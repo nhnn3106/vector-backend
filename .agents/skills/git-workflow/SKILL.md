@@ -69,5 +69,9 @@ Whenever you are working on a task related to the IAM Service, your branch name 
    - **Features (`feature/`)**: Must branch off from `develop` and merge back into `develop`.
    - **Releases**: Code flows from `develop` to `main` when preparing for a production release.
    - **Hotfixes (`hotfix/`)**: Urgent fixes that branch off from `develop` and merge directly into `main` (and usually backported to `develop` to keep them in sync).
-3. Ensure all commits have meaningful messages and correct scopes.
-4. When making a commit, always double-check the `git status` to ensure you are not accidentally committing files from another service into your current service's branch.
+3. **Secret Protection**:
+   - **NEVER** push sensitive documents like `.env`, database passwords, or private keys to the repository.
+   - Such files must be added to `.gitignore`.
+   - Instead, create a template or example file (e.g., `.env.example`) containing dummy values and commit that instead.
+4. Ensure all commits have meaningful messages and correct scopes.
+5. When making a commit, always double-check the `git status` to ensure you are not accidentally committing files from another service into your current service's branch.
