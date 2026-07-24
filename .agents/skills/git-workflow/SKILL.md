@@ -60,7 +60,14 @@ Whenever you are working on a task related to the IAM Service, your branch name 
 - Example: `bugfix/iam-service/otp-validation-error`
 - Example: `chore/iam-service/setup-swagger`
 
-## 3. Workflow Rules
-1. **Never commit directly to `main` or `master`.** Always create a new branch following the conventions above.
-2. Ensure all commits have meaningful messages and correct scopes.
-3. When making a commit, always double-check the `git status` to ensure you are not accidentally committing files from another service into your current service's branch.
+## 3. Workflow Rules (Git Flow)
+1. **Core Branches**:
+   - `main`: This is the **production** branch. Code here must always be stable and deployable.
+   - `develop`: This is the **development** branch. It serves as an integration branch for new features.
+2. **Branching & Merging Flow**:
+   - **Never commit directly to `main` or `develop`.** Always create a new branch.
+   - **Features (`feature/`)**: Must branch off from `develop` and merge back into `develop`.
+   - **Releases**: Code flows from `develop` to `main` when preparing for a production release.
+   - **Hotfixes (`hotfix/`)**: Urgent fixes that branch off from `develop` and merge directly into `main` (and usually backported to `develop` to keep them in sync).
+3. Ensure all commits have meaningful messages and correct scopes.
+4. When making a commit, always double-check the `git status` to ensure you are not accidentally committing files from another service into your current service's branch.
