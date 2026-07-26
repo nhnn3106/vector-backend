@@ -1,10 +1,10 @@
 package iuh.fit.se.fleetservice.dto.drivers;
 
+import java.util.UUID;
+
 import iuh.fit.se.fleetservice.enums.DriverStatus;
 import lombok.Builder;
 import lombok.Value;
-
-import java.util.UUID;
 
 @Value
 @Builder

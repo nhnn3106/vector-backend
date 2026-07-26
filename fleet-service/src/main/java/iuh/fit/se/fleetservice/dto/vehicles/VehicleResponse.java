@@ -1,11 +1,11 @@
 package iuh.fit.se.fleetservice.dto.vehicles;
 
+import java.util.UUID;
+
 import iuh.fit.se.fleetservice.enums.VehicleStatus;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import lombok.Builder;
 import lombok.Value;
-
-import java.util.UUID;
 
 @Value
 @Builder
