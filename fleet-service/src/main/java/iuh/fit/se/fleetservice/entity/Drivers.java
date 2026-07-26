@@ -1,0 +1,42 @@
+package iuh.fit.se.fleetservice.entity;
+
+import java.util.UUID;
+
+import iuh.fit.se.fleetservice.enums.DriverStatus;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Entity
+@Table(name = "drivers")
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class Drivers {
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(name = "user_id", unique = true, nullable = false)
+    private UUID userId;
+
+    @Column(name = "license_number")
+    private String licenseNumber;
+
+    @Column(name = "current_vehicle_id", unique = true)
+    private UUID currentVehicleId;
+
+    @Enumerated(EnumType.STRING)
+    @Builder.Default
+    private DriverStatus status = DriverStatus.AVAILABLE;
+}
