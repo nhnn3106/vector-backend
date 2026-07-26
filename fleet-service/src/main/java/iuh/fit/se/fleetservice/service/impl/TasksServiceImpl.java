@@ -1,0 +1,150 @@
+package iuh.fit.se.fleetservice.service.impl;
+
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import iuh.fit.se.fleetservice.dto.tasks.TaskCreateRequest;
+import iuh.fit.se.fleetservice.dto.tasks.TaskResponse;
+import iuh.fit.se.fleetservice.dto.tasks.TaskStatusUpdateRequest;
+import iuh.fit.se.fleetservice.dto.tasks.TaskUpdateRequest;
+import iuh.fit.se.fleetservice.entity.Tasks;
+import iuh.fit.se.fleetservice.enums.TaskStatus;
+import iuh.fit.se.fleetservice.enums.TaskType;
+import iuh.fit.se.fleetservice.exception.BusinessRuleViolationException;
+import iuh.fit.se.fleetservice.exception.ResourceNotFoundException;
+import iuh.fit.se.fleetservice.repository.TasksRepository;
+import iuh.fit.se.fleetservice.service.TasksService;
+
+@Service
+@Transactional
+public class TasksServiceImpl implements TasksService {
+
+    private final TasksRepository tasksRepository;
+
+    public TasksServiceImpl(TasksRepository tasksRepository) {
+        this.tasksRepository = tasksRepository;
+    }
+
+    @Override
+    public TaskResponse create(TaskCreateRequest request) {
+        tasksRepository.findByOrderId(request.getOrderId()).ifPresent(existing -> {
+            throw new BusinessRuleViolationException("Task already exists for this order");
+        });
+
+        Tasks task = Tasks.builder()
+                .orderId(request.getOrderId())
+                .manifestId(request.getManifestId())
+                .taskType(request.getTaskType())
+                .address(request.getAddress())
+                .lat(request.getLat())
+                .lng(request.getLng())
+                .sequenceOrder(request.getSequenceOrder())
+                .status(TaskStatus.ASSIGNED)
+                .build();
+
+        return toResponse(tasksRepository.save(task));
+    }
+
+    @Override
+    public TaskResponse update(UUID id, TaskUpdateRequest request) {
+        Tasks task = getTask(id);
+        if (request.getManifestId() != null) task.setManifestId(request.getManifestId());
+        if (request.getTaskType() != null) task.setTaskType(request.getTaskType());
+        if (request.getAddress() != null) task.setAddress(request.getAddress());
+        if (request.getLat() != null) task.setLat(request.getLat());
+        if (request.getLng() != null) task.setLng(request.getLng());
+        if (request.getSequenceOrder() != null) task.setSequenceOrder(request.getSequenceOrder());
+
+        return toResponse(tasksRepository.save(task));
+    }
+
+    @Override
+    public TaskResponse updateStatus(UUID id, TaskStatusUpdateRequest request) {
+        Tasks task = getTask(id);
+        validateTransition(task.getStatus(), request.getStatus());
+        task.setStatus(request.getStatus());
+        return toResponse(tasksRepository.save(task));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TaskResponse findById(UUID id) {
+        return toResponse(getTask(id));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<TaskResponse> findAll(TaskStatus status, TaskType taskType, UUID manifestId, UUID orderId) {
+        if (orderId != null) {
+            return findByOrderId(orderId);
+        }
+        if (manifestId != null) {
+            return findByManifestId(manifestId);
+        }
+        if (status != null) {
+            return tasksRepository.findByStatus(status).stream().map(this::toResponse).toList();
+        }
+        if (taskType != null) {
+            return tasksRepository.findByTaskType(taskType).stream().map(this::toResponse).toList();
+        }
+        return tasksRepository.findAll().stream().map(this::toResponse).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<TaskResponse> findByOrderId(UUID orderId) {
+        return tasksRepository.findByOrderId(orderId)
+                .map(task -> List.of(toResponse(task)))
+                .orElseGet(List::of);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<TaskResponse> findByManifestId(UUID manifestId) {
+        return tasksRepository.findByManifestId(manifestId).stream().map(this::toResponse).toList();
+    }
+
+    private Tasks getTask(UUID id) {
+        return tasksRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Task not found: " + id));
+    }
+
+    private TaskResponse toResponse(Tasks task) {
+        return TaskResponse.builder()
+                .id(task.getId())
+                .manifestId(task.getManifestId())
+                .orderId(task.getOrderId())
+                .taskType(task.getTaskType())
+                .address(task.getAddress())
+                .lat(task.getLat())
+                .lng(task.getLng())
+                .sequenceOrder(task.getSequenceOrder())
+                .status(task.getStatus())
+                .createdAt(task.getCreatedAt())
+                .updatedAt(task.getUpdatedAt())
+                .build();
+    }
+
+    private void validateTransition(TaskStatus current, TaskStatus next) {
+        if (current == next) {
+            return;
+        }
+        if (current == TaskStatus.SUCCESS || current == TaskStatus.FAILED) {
+            throw new BusinessRuleViolationException("Completed task cannot change status");
+        }
+
+        boolean allowed = switch (current) {
+            case ASSIGNED -> next == TaskStatus.EN_ROUTE || next == TaskStatus.FAILED;
+            case EN_ROUTE -> next == TaskStatus.ARRIVED || next == TaskStatus.FAILED;
+            case ARRIVED -> next == TaskStatus.SUCCESS || next == TaskStatus.FAILED;
+            default -> false;
+        };
+
+        if (!allowed) {
+            throw new BusinessRuleViolationException("Invalid task status transition from " + current + " to " + next);
+        }
+    }
+}

@@ -1,12 +1,12 @@
 package iuh.fit.se.fleetservice.service;
 
+import java.util.List;
+import java.util.UUID;
+
 import iuh.fit.se.fleetservice.dto.drivers.DriverCreateRequest;
 import iuh.fit.se.fleetservice.dto.drivers.DriverResponse;
 import iuh.fit.se.fleetservice.dto.drivers.DriverStatusUpdateRequest;
 import iuh.fit.se.fleetservice.dto.drivers.DriverUpdateRequest;
-
-import java.util.List;
-import java.util.UUID;
 
 public interface DriversService {
     DriverResponse create(DriverCreateRequest request);
