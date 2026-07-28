@@ -26,38 +26,52 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
-    @PostMapping("/register/phone")
-    public ResponseEntity<AuthResponse> registerByPhone(@Valid @RequestBody PhoneRegisterRequest request) {
-        log.info("Received phone registration request for: {}", request.getPhoneNumber());
-        AuthResponse response = authService.registerByPhone(request);
+    @PostMapping("/register")
+    public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest request) {
+        log.info("Received registration request for phone: {}", request.getPhoneNumber());
+        AuthResponse response = authService.register(request);
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
-    @PostMapping("/register/email")
-    public ResponseEntity<AuthResponse> registerByEmail(@Valid @RequestBody EmailRegisterRequest request) {
-        log.info("Received email registration request for: {}", request.getEmail());
-        AuthResponse response = authService.registerByEmail(request);
+    @PostMapping("/logout")
+    public ResponseEntity<AuthResponse> logout(@Valid @RequestBody LogoutRequest request) {
+        log.info("Received logout request");
+        AuthResponse response = authService.logout(request);
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
-    @PostMapping("/verify-otp/phone")
-    public ResponseEntity<AuthResponse> verifyPhoneOtp(@Valid @RequestBody OtpVerifyRequest request) {
-        log.info("Received phone OTP verification request for: {}", request.getTarget());
-        AuthResponse response = authService.verifyPhoneOtpAndRegister(request);
-        return ResponseEntity.status(response.getStatus()).body(response);
-    }
-
-    @PostMapping("/verify-otp/email")
-    public ResponseEntity<AuthResponse> verifyEmailOtp(@Valid @RequestBody OtpVerifyRequest request) {
-        log.info("Received email OTP verification request for: {}", request.getTarget());
-        AuthResponse response = authService.verifyEmailOtp(request);
+    @PostMapping("/refresh")
+    public ResponseEntity<AuthResponse> refresh(@Valid @RequestBody RefreshRequest request) {
+        log.info("Received token refresh request");
+        AuthResponse response = authService.refresh(request);
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
     @PostMapping("/social")
     public ResponseEntity<AuthResponse> socialLogin(@Valid @RequestBody SocialLoginRequest request) {
-        log.info("Received social login request provider: {}", request.getProvider());
+        log.info("Received social login request for provider: {}", request.getProvider());
         AuthResponse response = authService.socialLogin(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
+    @PostMapping("/role")
+    public ResponseEntity<AuthResponse> setRole(@Valid @RequestBody RoleSelectionRequest request, org.springframework.security.core.Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return ResponseEntity.status(401).body(AuthResponse.builder().status(401).message("Unauthorized").build());
+        }
+        
+        Object principal = authentication.getPrincipal();
+        java.util.UUID userId;
+        
+        if (principal instanceof fit.iuh.se.iamservice.security.CustomUserDetails) {
+            userId = ((fit.iuh.se.iamservice.security.CustomUserDetails) principal).getUser().getId();
+        } else {
+            // Fallback to parsing from name if it's the subject string
+            userId = java.util.UUID.fromString(authentication.getName());
+        }
+        
+        log.info("Received set role request for user: {}", userId);
+        AuthResponse response = authService.setRole(request, userId);
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 }
