@@ -1,16 +1,28 @@
 package iuh.fit.se.fleetservice.entity;
 
+import java.time.LocalDateTime;
+import java.util.UUID;
 
+import org.hibernate.annotations.CreationTimestamp;
 
 import iuh.fit.se.fleetservice.enums.IncidentStatus;
 import iuh.fit.se.fleetservice.enums.IncidentType;
 import iuh.fit.se.fleetservice.enums.Severity;
-import jakarta.persistence.*;
-import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
-
-import java.time.LocalDateTime;
-import java.util.UUID;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
 @Entity
 @Table(name = "driver_incidents")
@@ -32,7 +44,7 @@ public class Incidents {
     private Vehicles vehicle;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "task_id")
+    @JoinColumn(name = "task_id", nullable = false)
     private Tasks task;
 
     @Enumerated(EnumType.STRING)
@@ -52,7 +64,8 @@ public class Incidents {
     private String evidenceImages; // Lưu trữ chuỗi JSON
 
     @Enumerated(EnumType.STRING)
-    private IncidentStatus status;
+    @Builder.Default
+    private IncidentStatus status = IncidentStatus.REPORTED;
 
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
