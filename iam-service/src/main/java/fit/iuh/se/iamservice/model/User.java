@@ -42,6 +42,10 @@ public class User {
 
     @Column(nullable = false)
     @Builder.Default
+    private boolean isRoleSelected = false;
+
+    @Column(nullable = false)
+    @Builder.Default
     private int failedLoginAttempts = 0;
 
     private Instant lockedUntil;

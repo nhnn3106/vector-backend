@@ -1,6 +1,5 @@
 package fit.iuh.se.iamservice.service.impl;
 
-import com.google.api.client.googleapis.auth.oauth2.GoogleIdToken;
 import fit.iuh.se.iamservice.dto.request.*;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.TokenResponse;
@@ -9,12 +8,13 @@ import fit.iuh.se.iamservice.model.User;
 import fit.iuh.se.iamservice.model.UserStatus;
 import fit.iuh.se.iamservice.repository.SessionRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
+import fit.iuh.se.iamservice.repository.RoleRepository;
+import fit.iuh.se.iamservice.model.Role;
 import fit.iuh.se.iamservice.security.JwtTokenProvider;
-import fit.iuh.se.iamservice.service.*;
+import fit.iuh.se.iamservice.service.AuthService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -29,23 +29,19 @@ public class AuthServiceImpl implements AuthService {
     private final SessionRepository sessionRepository;
     private final JwtTokenProvider tokenProvider;
     private final PasswordEncoder passwordEncoder;
-    private final OtpService otpService;
-    private final ZaloZnsService zaloZnsService;
-    private final ResendEmailService resendEmailService;
-    private final GoogleAuthService googleAuthService;
+    private final RoleRepository roleRepository;
+    private final String googleClientId;
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
-                           OtpService otpService, ZaloZnsService zaloZnsService,
-                           ResendEmailService resendEmailService, GoogleAuthService googleAuthService) {
+                           RoleRepository roleRepository,
+                           @org.springframework.beans.factory.annotation.Value("${app.google.client-id}") String googleClientId) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.tokenProvider = tokenProvider;
         this.passwordEncoder = passwordEncoder;
-        this.otpService = otpService;
-        this.zaloZnsService = zaloZnsService;
-        this.resendEmailService = resendEmailService;
-        this.googleAuthService = googleAuthService;
+        this.roleRepository = roleRepository;
+        this.googleClientId = googleClientId;
     }
 
     @Override
@@ -92,116 +88,135 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    public AuthResponse registerByPhone(PhoneRegisterRequest request) {
-        log.info("Processing phone registration for: {}", request.getPhoneNumber());
+    public AuthResponse register(RegisterRequest request) {
+        log.info("Processing registration for phone: {}", request.getPhoneNumber());
         if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
-            log.warn("Phone registration failed: Phone number {} already exists", request.getPhoneNumber());
+            log.warn("Registration failed: Phone {} already exists", request.getPhoneNumber());
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
         }
-
-        String otp = otpService.generateOtp(request.getPhoneNumber(), 5);
-        zaloZnsService.sendOtpSms(request.getPhoneNumber(), otp);
-
-        otpService.saveRegisterToken(request.getPhoneNumber(), request.getPassword() + "|" + request.getDisplayName(), 10);
-
-        log.info("OTP sent successfully to phone: {}", request.getPhoneNumber());
-        return AuthResponse.builder().status(200).message("OTP sent to phone").build();
-    }
-
-    @Override
-    @Transactional
-    public AuthResponse verifyPhoneOtpAndRegister(OtpVerifyRequest request) {
-        log.info("Verifying phone OTP for: {}", request.getTarget());
-        if (!otpService.validateOtp(request.getTarget(), request.getOtp())) {
-            log.warn("Invalid OTP for phone: {}", request.getTarget());
-            return AuthResponse.builder().status(400).message("Invalid OTP").build();
+        if (request.getEmail() != null && !request.getEmail().trim().isEmpty()) {
+            if (userRepository.findByEmail(request.getEmail()).isPresent()) {
+                log.warn("Registration failed: Email {} already exists", request.getEmail());
+                return AuthResponse.builder().status(400).message("Email already exists").build();
+            }
         }
-
-        String savedData = otpService.getEmailFromRegisterToken(request.getTarget());
-        if (savedData == null) {
-            return AuthResponse.builder().status(400).message("Registration session expired").build();
-        }
-
-        String[] parts = savedData.split("\\|");
-        String password = parts[0];
-        String displayName = parts.length > 1 ? parts[1] : "";
 
         User user = User.builder()
-                .phoneNumber(request.getTarget())
-                .passwordHash(passwordEncoder.encode(password))
-                .displayName(displayName)
-                .isPhoneVerified(true)
+                .phoneNumber(request.getPhoneNumber())
+                .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
+                .passwordHash(passwordEncoder.encode(request.getPassword()))
+                .displayName(request.getDisplayName())
+                .isPhoneVerified(false)
                 .build();
 
         userRepository.save(user);
-        otpService.deleteRegisterToken(request.getTarget());
 
-        log.info("User registered successfully via phone: {}", request.getTarget());
+        log.info("User registered successfully: {}", request.getPhoneNumber());
         return createTokensForUser(user);
     }
 
     @Override
-    public AuthResponse registerByEmail(EmailRegisterRequest request) {
-        log.info("Processing email registration for: {}", request.getEmail());
-        if (userRepository.findByEmail(request.getEmail()).isPresent()) {
-            log.warn("Email registration failed: Email {} already exists", request.getEmail());
-            return AuthResponse.builder().status(400).message("Email already exists").build();
+    public AuthResponse logout(LogoutRequest request) {
+        log.info("Processing logout for refresh token");
+        Optional<Session> sessionOpt = sessionRepository.findByRefreshToken(request.getRefreshToken());
+        if (sessionOpt.isPresent()) {
+            sessionRepository.delete(sessionOpt.get());
+            log.info("Session deleted successfully during logout");
+        } else {
+            log.warn("Logout attempted with invalid or already deleted refresh token");
         }
-
-        String otp = otpService.generateOtp(request.getEmail(), 5);
-        resendEmailService.sendOtpEmail(request.getEmail(), otp);
-
-        otpService.saveRegisterToken(request.getEmail(), request.getPassword() + "|" + request.getDisplayName(), 15);
-
-        log.info("OTP sent successfully to email: {}", request.getEmail());
-        return AuthResponse.builder().status(200).message("OTP sent to email").build();
+        return AuthResponse.builder().status(200).message("Logged out successfully").build();
     }
 
     @Override
-    public AuthResponse verifyEmailOtp(OtpVerifyRequest request) {
-        log.info("Verifying email OTP for: {}", request.getTarget());
-        if (!otpService.validateOtp(request.getTarget(), request.getOtp())) {
-            log.warn("Invalid OTP for email: {}", request.getTarget());
-            return AuthResponse.builder().status(400).message("Invalid OTP").build();
+    public AuthResponse refresh(RefreshRequest request) {
+        log.info("Processing token refresh");
+        Optional<Session> sessionOpt = sessionRepository.findByRefreshToken(request.getRefreshToken());
+        if (sessionOpt.isEmpty()) {
+            log.warn("Refresh failed: Invalid refresh token");
+            return AuthResponse.builder().status(401).message("Invalid refresh token").build();
         }
 
-        String registerToken = UUID.randomUUID().toString();
-        otpService.saveRegisterToken(registerToken, request.getTarget(), 15);
+        Session session = sessionOpt.get();
+        if (session.getExpiresAt().isBefore(Instant.now())) {
+            log.warn("Refresh failed: Refresh token expired");
+            sessionRepository.delete(session);
+            return AuthResponse.builder().status(401).message("Refresh token expired").build();
+        }
 
-        log.info("Email verified successfully: {}", request.getTarget());
-        return AuthResponse.builder().status(200).message("Email verified").data(registerToken).build();
+        User user = session.getUser();
+        String newAccessToken = tokenProvider.generateTokenFromUser(user);
+        String newRefreshToken = UUID.randomUUID().toString();
+
+        // Update session with new refresh token and extend expiration
+        session.setRefreshToken(newRefreshToken);
+        session.setExpiresAt(Instant.now().plus(30, ChronoUnit.DAYS));
+        sessionRepository.save(session);
+
+        TokenResponse tokenResponse = TokenResponse.builder()
+                .accessToken(newAccessToken)
+                .refreshToken(newRefreshToken)
+                .tokenType("Bearer")
+                .expiresIn(1800) // 30 mins
+                .isRoleSelected(user.isRoleSelected())
+                .build();
+
+        log.info("Token refreshed successfully for user: {}", user.getId());
+        return AuthResponse.builder().status(200).message("Token refreshed successfully").data(tokenResponse).build();
     }
 
     @Override
     public AuthResponse socialLogin(SocialLoginRequest request) {
-        log.info("Processing social login via provider: {}", request.getProvider());
+        log.info("Processing social login for provider: {}", request.getProvider());
         if (!"GOOGLE".equalsIgnoreCase(request.getProvider())) {
-            log.warn("Unsupported social login provider: {}", request.getProvider());
             return AuthResponse.builder().status(400).message("Unsupported provider").build();
         }
 
-        Optional<GoogleIdToken.Payload> payloadOpt = googleAuthService.verifyToken(request.getToken());
-        if (payloadOpt.isEmpty()) {
-            log.warn("Social login failed: Invalid token from provider {}", request.getProvider());
-            return AuthResponse.builder().status(401).message("Invalid social token").build();
-        }
+        try {
+            com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier verifier = 
+                new com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier.Builder(
+                    new com.google.api.client.http.javanet.NetHttpTransport(),
+                    new com.google.api.client.json.gson.GsonFactory())
+                .setAudience(java.util.Collections.singletonList(googleClientId))
+                .build();
 
-        GoogleIdToken.Payload payload = payloadOpt.get();
-        String email = payload.getEmail();
+            com.google.api.client.googleapis.auth.oauth2.GoogleIdToken idToken = verifier.verify(request.getToken());
+            if (idToken != null) {
+                com.google.api.client.googleapis.auth.oauth2.GoogleIdToken.Payload payload = idToken.getPayload();
+                String email = payload.getEmail();
+                String name = (String) payload.get("name");
+                String pictureUrl = (String) payload.get("picture");
 
-        Optional<User> userOpt = userRepository.findByEmail(email);
-        if (userOpt.isPresent()) {
-            User user = userOpt.get();
-            if (user.getPhoneNumber() != null && user.isPhoneVerified()) {
+                Optional<User> userOpt = userRepository.findByEmail(email);
+                User user;
+                if (userOpt.isEmpty()) {
+                    user = User.builder()
+                            .email(email)
+                            .phoneNumber(request.getPhoneNumber())
+                            .displayName(name)
+                            .avatarUrl(pictureUrl)
+                            .isPhoneVerified(false) // Or true depending on logic
+                            .build();
+                    userRepository.save(user);
+                    log.info("Created new user from social login: {}", email);
+                } else {
+                    user = userOpt.get();
+                    if (user.getPhoneNumber() == null && request.getPhoneNumber() != null) {
+                        user.setPhoneNumber(request.getPhoneNumber());
+                        userRepository.save(user);
+                    }
+                    log.info("Existing user logged in via social login: {}", email);
+                }
+
                 return createTokensForUser(user);
+            } else {
+                log.warn("Invalid ID token.");
+                return AuthResponse.builder().status(401).message("Invalid ID token").build();
             }
+        } catch (Exception e) {
+            log.error("Failed to verify social token", e);
+            return AuthResponse.builder().status(500).message("Failed to verify social token").build();
         }
-
-        String registerToken = UUID.randomUUID().toString();
-        otpService.saveRegisterToken(registerToken, email, 15);
-
-        log.info("Social login requires phone verification for email: {}", email);
-        return AuthResponse.builder().status(428).message("Precondition Required: Phone number missing").data(registerToken).build();
     }
 
     private AuthResponse createTokensForUser(User user) {
@@ -220,8 +235,44 @@ public class AuthServiceImpl implements AuthService {
                 .refreshToken(refreshToken)
                 .tokenType("Bearer")
                 .expiresIn(1800) // 30 mins
+                .isRoleSelected(user.isRoleSelected())
                 .build();
 
         return AuthResponse.builder().status(200).message("Success").data(tokenResponse).build();
+    }
+
+    @Override
+    public AuthResponse setRole(RoleSelectionRequest request, UUID userId) {
+        log.info("Setting role {} for user {}", request.getRole(), userId);
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        if (user.isRoleSelected()) {
+            return AuthResponse.builder().status(400).message("Role already selected").build();
+        }
+
+        String roleName = request.getRole().toUpperCase();
+        if (!roleName.startsWith("ROLE_")) {
+            roleName = "ROLE_" + roleName;
+        }
+
+        Optional<Role> roleOpt = roleRepository.findByName(roleName);
+        Role role;
+        if (roleOpt.isEmpty()) {
+            // Auto-create role if it doesn't exist for now, or just reject
+            role = Role.builder().name(roleName).build();
+            role = roleRepository.save(role);
+        } else {
+            role = roleOpt.get();
+        }
+
+        user.getRoles().add(role);
+        user.setRoleSelected(true);
+        userRepository.save(user);
+
+        return createTokensForUser(user);
     }
 }
