@@ -3,14 +3,16 @@ package iuh.fit.se.fleetservice.entity;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.VehicleStatus;
-import iuh.fit.se.fleetservice.enums.VehicleType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -34,21 +36,9 @@ public class Vehicles {
     @Column(name = "current_driver_id", unique = true)
     private UUID currentDriverId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "vehicle_type")
-    private VehicleType vehicleType;
-
-    @Column(name = "max_weight")
-    private Double maxWeight;
-
-    @Column(name = "box_length")
-    private Double boxLength;
-
-    @Column(name = "box_width")
-    private Double boxWidth;
-
-    @Column(name = "box_height")
-    private Double boxHeight;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "category_id", nullable = false)
+    private VehicleCategories vehicleCategories;
 
     @Enumerated(EnumType.STRING)
     @Builder.Default
