@@ -9,3 +9,4 @@ Thumbs.db
 
 /.vscode
 fleet-service/SYSTEM_SUMMARY.md
+fleet-service/.env.example
