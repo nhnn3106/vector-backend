@@ -22,10 +22,13 @@ import iuh.fit.se.fleetservice.dto.incidents.IncidentsStatusUpdateRequest;
 import iuh.fit.se.fleetservice.enums.IncidentStatus;
 import iuh.fit.se.fleetservice.enums.IncidentType;
 import iuh.fit.se.fleetservice.service.IncidentsService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 
 @RestController
 @RequestMapping("/api/v1/incidents")
+@Tag(name = "Incidents", description = "APIs for reporting and tracking delivery incidents, route blocks, vehicle breakdowns, or accidents.")
 public class IncidentsController {
 
     private final IncidentsService incidentsService;
@@ -35,21 +38,25 @@ public class IncidentsController {
     }
 
     @PostMapping
+    @Operation(summary = "Report incident", description = "Submit a new incident report linked to a driver and task.")
     public ResponseEntity<IncidentResponse> create(@Valid @RequestBody IncidentCreateRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(incidentsService.create(request));
     }
 
     @PutMapping("/{id}/details")
+    @Operation(summary = "Update incident details", description = "Modify the details or description of a reported incident.")
     public ResponseEntity<IncidentResponse> updateDetails(@PathVariable UUID id, @RequestBody IncidentUpdateDetailsRequest request) {
         return ResponseEntity.ok(incidentsService.updateDetails(id, request));
     }
 
     @PatchMapping("/{id}/status")
+    @Operation(summary = "Update incident status", description = "Update the processing status of an incident (e.g., REPORTED, PROCESSING, RESOLVED).")
     public ResponseEntity<IncidentResponse> updateStatus(@PathVariable UUID id, @Valid @RequestBody IncidentsStatusUpdateRequest request) {
         return ResponseEntity.ok(incidentsService.updateStatus(id, request));
     }
 
     @GetMapping
+    @Operation(summary = "Search incidents", description = "Query incident reports using filters like status, type, driverId, taskId, or vehicleId.")
     public ResponseEntity<List<IncidentResponse>> findAll(
             @RequestParam(required = false) IncidentStatus status,
             @RequestParam(required = false) IncidentType incidentType,
@@ -60,21 +67,25 @@ public class IncidentsController {
     }
 
     @GetMapping("/{id}")
+    @Operation(summary = "Get incident by ID", description = "Retrieve a single incident report details by its UUID.")
     public ResponseEntity<IncidentResponse> findById(@PathVariable UUID id) {
         return ResponseEntity.ok(incidentsService.findById(id));
     }
 
     @GetMapping("/by-driver/{driverId}")
+    @Operation(summary = "Get incidents by Driver ID", description = "Retrieve all incidents reported by or related to a specific driver.")
     public ResponseEntity<List<IncidentResponse>> findByDriverId(@PathVariable UUID driverId) {
         return ResponseEntity.ok(incidentsService.findByDriverId(driverId));
     }
 
     @GetMapping("/by-task/{taskId}")
+    @Operation(summary = "Get incidents by Task ID", description = "Retrieve all incidents recorded during a specific task's execution.")
     public ResponseEntity<List<IncidentResponse>> findByTaskId(@PathVariable UUID taskId) {
         return ResponseEntity.ok(incidentsService.findByTaskId(taskId));
     }
 
     @GetMapping("/by-vehicle/{vehicleId}")
+    @Operation(summary = "Get incidents by Vehicle ID", description = "Retrieve all incidents associated with a specific vehicle.")
     public ResponseEntity<List<IncidentResponse>> findByVehicleId(@PathVariable UUID vehicleId) {
         return ResponseEntity.ok(incidentsService.findByVehicleId(vehicleId));
     }
