@@ -18,10 +18,13 @@ export class ProxyMiddleware implements NestMiddleware {
   });
 
   use(req: Request, res: Response, next: NextFunction) {
-    if (req.url.startsWith('/v1/auth')) {
+    console.log(`[API Gateway] Incoming: ${req.method} ${req.originalUrl} (url: ${req.url})`);
+    if (req.originalUrl.includes('/auth')) {
+      console.log(`[API Gateway] Routing to IAM Service: ${this.iamServiceUrl}`);
       return this.iamProxy(req, res, next);
     }
-    if (req.url.startsWith('/api/v1')) {
+    if (req.originalUrl.startsWith('/api') || req.originalUrl.startsWith('/v1')) {
+      console.log(`[API Gateway] Routing to Fleet Service: ${this.fleetServiceUrl}`);
       return this.fleetProxy(req, res, next);
     }
     next();
