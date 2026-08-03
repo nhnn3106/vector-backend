@@ -63,6 +63,8 @@ services:
     container_name: vector_api_gateway
     ports:
       - "8080:8080"
+    env_file:
+      - ./api-gateway/.env
     environment:
       - SERVER_PORT=8080
       - IAM_SERVICE_URL=http://iam-service:8081

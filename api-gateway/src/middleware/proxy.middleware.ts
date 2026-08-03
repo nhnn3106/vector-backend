@@ -10,6 +10,9 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly iamProxy = createProxyMiddleware({
     target: this.iamServiceUrl,
     changeOrigin: true,
+    pathRewrite: {
+      '^/api': '',
+    },
     on: {
       proxyReq: fixRequestBody,
     }
@@ -18,6 +21,9 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly fleetProxy = createProxyMiddleware({
     target: this.fleetServiceUrl,
     changeOrigin: true,
+    pathRewrite: {
+      '^/api': '',
+    },
     on: {
       proxyReq: fixRequestBody,
     }
