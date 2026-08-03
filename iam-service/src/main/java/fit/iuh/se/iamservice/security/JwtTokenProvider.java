@@ -43,7 +43,7 @@ public class JwtTokenProvider {
         Date expiryDate = new Date(now.getTime() + jwtExpirationMs);
 
         List<String> roles = user.getRoles().stream()
-                .map(Role::getName)
+                .map(role -> role.getName().name())
                 .collect(Collectors.toList());
 
         List<String> permissions = user.getRoles().stream()
@@ -69,7 +69,7 @@ public class JwtTokenProvider {
         Date expiryDate = new Date(now.getTime() + jwtExpirationMs);
 
         List<String> roles = user.getRoles().stream()
-                .map(Role::getName)
+                .map(role -> role.getName().name())
                 .collect(Collectors.toList());
 
         List<String> permissions = user.getRoles().stream()

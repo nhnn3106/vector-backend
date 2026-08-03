@@ -74,4 +74,24 @@ public class AuthController {
         AuthResponse response = authService.setRole(request, userId);
         return ResponseEntity.status(response.getStatus()).body(response);
     }
+
+    @GetMapping("/me")
+    public ResponseEntity<AuthResponse> getMe(org.springframework.security.core.Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return ResponseEntity.status(401).body(AuthResponse.builder().status(401).message("Unauthorized").build());
+        }
+        
+        Object principal = authentication.getPrincipal();
+        java.util.UUID userId;
+        
+        if (principal instanceof fit.iuh.se.iamservice.security.CustomUserDetails) {
+            userId = ((fit.iuh.se.iamservice.security.CustomUserDetails) principal).getUser().getId();
+        } else {
+            userId = java.util.UUID.fromString(authentication.getName());
+        }
+        
+        log.info("Received request for user profile. UserID: {}", userId);
+        AuthResponse response = authService.getMe(userId);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
 }

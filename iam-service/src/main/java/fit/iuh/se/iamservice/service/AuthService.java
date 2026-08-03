@@ -10,4 +10,5 @@ public interface AuthService {
     AuthResponse refresh(RefreshRequest request);
     AuthResponse socialLogin(SocialLoginRequest request);
     AuthResponse setRole(RoleSelectionRequest request, java.util.UUID userId);
+    AuthResponse getMe(java.util.UUID userId);
 }

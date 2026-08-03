@@ -10,6 +10,8 @@ import iuh.fit.se.fleetservice.exception.BusinessRuleViolationException;
 import iuh.fit.se.fleetservice.exception.ResourceNotFoundException;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.service.DriversService;
+import iuh.fit.se.fleetservice.service.DriverEventPublisherService;
+import iuh.fit.se.fleetservice.dto.event.DriverSetupCompletedEvent;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,9 +23,11 @@ import java.util.UUID;
 public class DriversServiceImpl implements DriversService {
 
     private final DriversRepository driversRepository;
+    private final DriverEventPublisherService driverEventPublisherService;
 
-    public DriversServiceImpl(DriversRepository driversRepository) {
+    public DriversServiceImpl(DriversRepository driversRepository, DriverEventPublisherService driverEventPublisherService) {
         this.driversRepository = driversRepository;
+        this.driverEventPublisherService = driverEventPublisherService;
     }
 
     @Override
@@ -38,7 +42,16 @@ public class DriversServiceImpl implements DriversService {
                 .status(DriverStatus.AVAILABLE)
                 .build();
 
-        return toResponse(driversRepository.save(driver));
+        Drivers savedDriver = driversRepository.save(driver);
+
+        driverEventPublisherService.publishDriverSetupCompleted(
+                DriverSetupCompletedEvent.builder()
+                        .userId(savedDriver.getUserId())
+                        .driverStatus("ACTIVE")
+                        .build()
+        );
+
+        return toResponse(savedDriver);
     }
 
     @Override

@@ -11,6 +11,19 @@ services:
       - redis_data:/data
     restart: unless-stopped
 
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: vector_rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USERNAME}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    restart: unless-stopped
+
   iam-service:
     build:
       context: ./iam-service
@@ -22,9 +35,43 @@ services:
       - ./iam-service/.env
     environment:
       - REDIS_HOST=redis
+      - RABBITMQ_HOST=rabbitmq
     depends_on:
       - redis
+      - rabbitmq
+    restart: unless-stopped
+
+  fleet-service:
+    build:
+      context: ./fleet-service
+      dockerfile: Dockerfile
+    container_name: vector_fleet_service
+    ports:
+      - "8082:8082"
+    env_file:
+      - ./fleet-service/.env
+    environment:
+      - RABBITMQ_HOST=rabbitmq
+    depends_on:
+      - rabbitmq
+    restart: unless-stopped
+
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    container_name: vector_api_gateway
+    ports:
+      - "8080:8080"
+    environment:
+      - SERVER_PORT=8080
+      - IAM_SERVICE_URL=http://iam-service:8081
+      - FLEET_SERVICE_URL=http://fleet-service:8082
+    depends_on:
+      - iam-service
+      - fleet-service
     restart: unless-stopped
 
 volumes:
   redis_data:
+  rabbitmq_data:
