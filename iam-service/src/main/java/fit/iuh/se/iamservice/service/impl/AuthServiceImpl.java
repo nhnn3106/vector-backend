@@ -6,6 +6,7 @@ import fit.iuh.se.iamservice.dto.response.TokenResponse;
 import fit.iuh.se.iamservice.model.Session;
 import fit.iuh.se.iamservice.model.User;
 import fit.iuh.se.iamservice.model.UserStatus;
+import fit.iuh.se.iamservice.model.LoginType;
 import fit.iuh.se.iamservice.repository.SessionRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
 import fit.iuh.se.iamservice.repository.RoleRepository;
@@ -107,6 +108,7 @@ public class AuthServiceImpl implements AuthService {
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .displayName(request.getDisplayName())
                 .isPhoneVerified(false)
+                .loginType(LoginType.LOCAL)
                 .build();
 
         userRepository.save(user);
@@ -196,6 +198,7 @@ public class AuthServiceImpl implements AuthService {
                             .displayName(name)
                             .avatarUrl(pictureUrl)
                             .isPhoneVerified(false) // Or true depending on logic
+                            .loginType(LoginType.GLOBAL)
                             .build();
                     userRepository.save(user);
                     log.info("Created new user from social login: {}", email);

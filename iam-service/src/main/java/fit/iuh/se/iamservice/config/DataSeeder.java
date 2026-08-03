@@ -3,6 +3,7 @@ package fit.iuh.se.iamservice.config;
 import fit.iuh.se.iamservice.model.Role;
 import fit.iuh.se.iamservice.model.User;
 import fit.iuh.se.iamservice.model.UserStatus;
+import fit.iuh.se.iamservice.model.LoginType;
 import fit.iuh.se.iamservice.repository.RoleRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -56,6 +57,7 @@ public class DataSeeder implements CommandLineRunner {
                         .status(UserStatus.ACTIVE)
                         .isPhoneVerified(true)
                         .isRoleSelected(true)
+                        .loginType(LoginType.LOCAL)
                         .build();
 
                 user.getRoles().add(role);
