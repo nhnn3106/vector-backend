@@ -116,6 +116,15 @@ public class VehiclesServiceImpl implements VehiclesService {
             throw new BusinessRuleViolationException("Driver is already assigned to another vehicle");
         }
 
+        // Self-healing: if any OTHER driver currently points to this vehicle, clear their assignment first
+        driversRepository.findByCurrentVehicleId(vehicleId).ifPresent(otherDriver -> {
+            if (!otherDriver.getId().equals(driverId)) {
+                otherDriver.setCurrentVehicleId(null);
+                otherDriver.setStatus(iuh.fit.se.fleetservice.enums.DriverStatus.AVAILABLE);
+                driversRepository.save(otherDriver);
+            }
+        });
+
         vehicle.setCurrentDriverId(driverId);
         driver.setCurrentVehicleId(vehicleId);
         driver.setStatus(iuh.fit.se.fleetservice.enums.DriverStatus.BUSY);
