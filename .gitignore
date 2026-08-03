@@ -9,3 +9,5 @@ Thumbs.db
 
 /.vscode
 fleet-service/SYSTEM_SUMMARY.md
+/api-gateway/node_modules
+/api-gateway/dist
