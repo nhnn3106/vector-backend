@@ -1,0 +1,2471 @@
+{
+    "openapi": "3.1.0",
+    "info": {
+        "title": "Fleet Service API",
+        "description": "Fleet Management Service APIs for managing drivers, vehicles, vehicle categories, tasks, bookings, and incidents.",
+        "version": "v1"
+    },
+    "servers": [
+        {
+            "url": "http://localhost:8082",
+            "description": "Generated server url"
+        }
+    ],
+    "security": [
+        {
+            "bearerAuth": []
+        }
+    ],
+    "tags": [
+        {
+            "name": "Incidents",
+            "description": "APIs for reporting and tracking delivery incidents, route blocks, vehicle breakdowns, or accidents."
+        },
+        {
+            "name": "Vehicle Categories",
+            "description": "APIs for managing vehicle specifications, dimensions, types, and weight limits."
+        },
+        {
+            "name": "Tasks",
+            "description": "APIs for delivery task lifecycle, order assignment tracking, and task status updates."
+        },
+        {
+            "name": "Drivers",
+            "description": "APIs for driver profiles, status updates, and vehicle assignment synchronization."
+        },
+        {
+            "name": "Vehicles",
+            "description": "APIs for managing fleet vehicles, including model descriptions, capacities, and driver assignments."
+        },
+        {
+            "name": "Vehicle Bookings",
+            "description": "APIs for scheduling and booking fleet vehicles for specific shifts, routes, orders, or manifests."
+        }
+    ],
+    "paths": {
+        "/api/v1/vehicles/{id}": {
+            "get": {
+                "tags": [
+                    "Vehicles"
+                ],
+                "summary": "Get vehicle by ID",
+                "description": "Retrieve details of a specific vehicle by its UUID.",
+                "operationId": "findById",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "tags": [
+                    "Vehicles"
+                ],
+                "summary": "Update vehicle details",
+                "description": "Update attributes of a vehicle (license plate, status, description, category).",
+                "operationId": "update",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VehicleUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-bookings/{id}": {
+            "get": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Get booking by ID",
+                "description": "Retrieve details of a single vehicle booking by UUID.",
+                "operationId": "findById_1",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleBookingResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Update booking details",
+                "description": "Update the planned schedule, route assignments, or metadata of a booking.",
+                "operationId": "update_1",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VehicleBookingUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleBookingResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/tasks/{id}": {
+            "get": {
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Get task by ID",
+                "description": "Retrieve details of a single task by its UUID.",
+                "operationId": "findById_2",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TaskResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Update task details",
+                "description": "Update attributes of a task (task type, planned times, addresses).",
+                "operationId": "update_2",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TaskUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TaskResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents/{id}/details": {
+            "put": {
+                "tags": [
+                    "Incidents"
+                ],
+                "summary": "Update incident details",
+                "description": "Modify the details or description of a reported incident.",
+                "operationId": "updateDetails",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/IncidentUpdateDetailsRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IncidentResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/drivers/{id}": {
+            "get": {
+                "tags": [
+                    "Drivers"
+                ],
+                "summary": "Get driver by ID",
+                "description": "Retrieve detailed driver profile by its UUID.",
+                "operationId": "findById_3",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DriverResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "tags": [
+                    "Drivers"
+                ],
+                "summary": "Update driver profile",
+                "description": "Update personal information, license numbers, and other details of a driver.",
+                "operationId": "update_3",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DriverUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DriverResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicles": {
+            "get": {
+                "tags": [
+                    "Vehicles"
+                ],
+                "summary": "Get all vehicles",
+                "description": "Retrieve a list of all vehicles in the fleet.",
+                "operationId": "findAll",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/VehicleResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "tags": [
+                    "Vehicles"
+                ],
+                "summary": "Create vehicle profile",
+                "description": "Register a new vehicle with license plate, dimensions, and optional category.",
+                "operationId": "create",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VehicleCreateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicles/{vehicleId}/revoke": {
+            "post": {
+                "tags": [
+                    "Vehicles"
+                ],
+                "summary": "Revoke driver from vehicle",
+                "description": "Remove the association between a vehicle and its driver.",
+                "operationId": "revokeDriver",
+                "parameters": [
+                    {
+                        "name": "vehicleId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicles/{vehicleId}/assign/{driverId}": {
+            "post": {
+                "tags": [
+                    "Vehicles"
+                ],
+                "summary": "Assign vehicle to driver",
+                "description": "Link a vehicle to a driver (enforcing 1-to-1 relationship constraints).",
+                "operationId": "assignDriver",
+                "parameters": [
+                    {
+                        "name": "vehicleId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "driverId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-categories": {
+            "get": {
+                "tags": [
+                    "Vehicle Categories"
+                ],
+                "summary": "Get all vehicle categories",
+                "description": "Retrieve a list of all registered vehicle categories.",
+                "operationId": "getAllCategories",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/VehicleCategories"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "tags": [
+                    "Vehicle Categories"
+                ],
+                "summary": "Create a vehicle category",
+                "description": "Create a new vehicle category with specified weight limits, box dimensions, and vehicle type.",
+                "operationId": "createCategory",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VehicleCategoryCreateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleCategories"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-categories/{id}": {
+            "get": {
+                "tags": [
+                    "Vehicle Categories"
+                ],
+                "summary": "Get a vehicle category by ID",
+                "description": "Retrieve detailed information of a vehicle category using its unique UUID.",
+                "operationId": "getCategoryById",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleCategories"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "tags": [
+                    "Vehicle Categories"
+                ],
+                "summary": "Update a vehicle category",
+                "description": "Update the details (name, dimensions, weight capacity, type) of an existing vehicle category by ID.",
+                "operationId": "updateCategory",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VehicleCategoryUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleCategories"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "tags": [
+                    "Vehicle Categories"
+                ],
+                "summary": "Delete a vehicle category",
+                "description": "Remove a vehicle category from the system by ID.",
+                "operationId": "deleteCategory",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-bookings": {
+            "get": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Search bookings",
+                "description": "Search and filter vehicle bookings by status, vehicle, driver, order, manifest, or task.",
+                "operationId": "findAll_1",
+                "parameters": [
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "BOOKED",
+                                "IN_PROGRESS",
+                                "COMPLETED",
+                                "CANCELLED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "vehicleId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "driverId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "orderId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "manifestId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "taskId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/VehicleBookingResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Create vehicle booking",
+                "description": "Create a booking reservation for a vehicle during a planned time window.",
+                "operationId": "create_1",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VehicleBookingCreateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleBookingResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-bookings/{id}/start": {
+            "post": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Start booking",
+                "description": "Transition booking state to ACTIVE and set the actual start time.",
+                "operationId": "startBooking",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleBookingResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-bookings/{id}/complete": {
+            "post": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Complete booking",
+                "description": "Transition booking state to COMPLETED and set the actual completion time.",
+                "operationId": "completeBooking",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleBookingResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-bookings/{id}/cancel": {
+            "post": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Cancel booking",
+                "description": "Cancel the booking reservation.",
+                "operationId": "cancelBooking",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleBookingResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/tasks": {
+            "get": {
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Search tasks",
+                "description": "Query tasks with optional filters like status, type, manifestId, or orderId.",
+                "operationId": "findAll_2",
+                "parameters": [
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "ASSIGNED",
+                                "EN_ROUTE",
+                                "ARRIVED",
+                                "SUCCESS",
+                                "FAILED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "taskType",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "PICKUP",
+                                "DELIVERY"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "manifestId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "orderId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/TaskResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Create task",
+                "description": "Create a new delivery/pickup task linked to a manifest or order.",
+                "operationId": "create_2",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TaskCreateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TaskResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents": {
+            "get": {
+                "tags": [
+                    "Incidents"
+                ],
+                "summary": "Search incidents",
+                "description": "Query incident reports using filters like status, type, driverId, taskId, or vehicleId.",
+                "operationId": "findAll_3",
+                "parameters": [
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "REPORTED",
+                                "PROCESSING",
+                                "RESOLVED"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "incidentType",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "BREAKDOWN",
+                                "ACCIDENT",
+                                "WEATHER",
+                                "TRAFFIC_JAM"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "driverId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "taskId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "vehicleId",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/IncidentResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "tags": [
+                    "Incidents"
+                ],
+                "summary": "Report incident",
+                "description": "Submit a new incident report linked to a driver and task.",
+                "operationId": "create_3",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/IncidentCreateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IncidentResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/drivers": {
+            "get": {
+                "tags": [
+                    "Drivers"
+                ],
+                "summary": "Get all drivers",
+                "description": "Retrieve a list of all drivers in the system.",
+                "operationId": "findAll_4",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/DriverResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "tags": [
+                    "Drivers"
+                ],
+                "summary": "Create driver profile",
+                "description": "Register a new driver linked to a userId from IAM Service.",
+                "operationId": "create_4",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DriverCreateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DriverResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-bookings/{id}/status": {
+            "patch": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Update booking status",
+                "description": "Manually change a booking's status (e.g., PENDING, CONFIRMED, COMPLETED, CANCELLED).",
+                "operationId": "updateStatus",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VehicleBookingStatusUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleBookingResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/tasks/{id}/status": {
+            "patch": {
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Update task status",
+                "description": "Advance the task through its lifecycle (e.g., ASSIGNED, IN_PROGRESS, COMPLETED, FAILED).",
+                "operationId": "updateStatus_1",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TaskStatusUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TaskResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents/{id}/status": {
+            "patch": {
+                "tags": [
+                    "Incidents"
+                ],
+                "summary": "Update incident status",
+                "description": "Update the processing status of an incident (e.g., REPORTED, PROCESSING, RESOLVED).",
+                "operationId": "updateStatus_2",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/IncidentsStatusUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IncidentResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/drivers/{id}/status": {
+            "patch": {
+                "tags": [
+                    "Drivers"
+                ],
+                "summary": "Update driver status",
+                "description": "Change a driver's operational status (e.g., ACTIVE, INACTIVE, BUSY).",
+                "operationId": "updateStatus_3",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DriverStatusUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DriverResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicles/{id}/status": {
+            "get": {
+                "tags": [
+                    "Vehicles"
+                ],
+                "summary": "Get vehicle status",
+                "description": "Retrieve the current operational status (e.g., ACTIVE, MAINTENANCE, INACTIVE) of a vehicle.",
+                "operationId": "findStatus",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-bookings/by-vehicle/{vehicleId}": {
+            "get": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Get bookings by Vehicle ID",
+                "description": "Retrieve booking history or schedules for a specific vehicle.",
+                "operationId": "findByVehicleId",
+                "parameters": [
+                    {
+                        "name": "vehicleId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/VehicleBookingResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-bookings/by-driver/{driverId}": {
+            "get": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Get bookings by Driver ID",
+                "description": "Retrieve all bookings assigned to a specific driver.",
+                "operationId": "findByDriverId",
+                "parameters": [
+                    {
+                        "name": "driverId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/VehicleBookingResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/vehicle-bookings/available-vehicles": {
+            "get": {
+                "tags": [
+                    "Vehicle Bookings"
+                ],
+                "summary": "Find available vehicles",
+                "description": "Retrieve a list of available vehicle UUIDs during a planned time window (plannedStartAt to plannedEndAt).",
+                "operationId": "findAvailableVehicles",
+                "parameters": [
+                    {
+                        "name": "plannedStartAt",
+                        "in": "query",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "date-time"
+                        }
+                    },
+                    {
+                        "name": "plannedEndAt",
+                        "in": "query",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "date-time"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/tasks/by-order/{orderId}": {
+            "get": {
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Get tasks by Order ID",
+                "description": "Retrieve all tasks associated with a specific order.",
+                "operationId": "findByOrderId",
+                "parameters": [
+                    {
+                        "name": "orderId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/TaskResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/tasks/by-manifest/{manifestId}": {
+            "get": {
+                "tags": [
+                    "Tasks"
+                ],
+                "summary": "Get tasks by Manifest ID",
+                "description": "Retrieve all tasks grouped under a specific manifest.",
+                "operationId": "findByManifestId",
+                "parameters": [
+                    {
+                        "name": "manifestId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/TaskResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents/{id}": {
+            "get": {
+                "tags": [
+                    "Incidents"
+                ],
+                "summary": "Get incident by ID",
+                "description": "Retrieve a single incident report details by its UUID.",
+                "operationId": "findById_4",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IncidentResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents/by-vehicle/{vehicleId}": {
+            "get": {
+                "tags": [
+                    "Incidents"
+                ],
+                "summary": "Get incidents by Vehicle ID",
+                "description": "Retrieve all incidents associated with a specific vehicle.",
+                "operationId": "findByVehicleId_1",
+                "parameters": [
+                    {
+                        "name": "vehicleId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/IncidentResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/incidents/by-task/{taskId}": {
+            "get": {
+                "tags": [
+                    "Incidents"
+                ],
+                "summary": "Get incidents by Task ID",
+                "description": "Retrieve all incidents recorded during a specific task's execution.",
+                "operationId": "findByTaskId",
+                "parameters": [
+                    {
+                        "name": "taskId",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/IncidentResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "/api/v1/incidents/by-driver/{driverId}": {
+        "get": {
+            "tags": [
+                "Incidents"
+            ],
+            "summary": "Get incidents by Driver ID",
+            "description": "Retrieve all incidents reported by or related to a specific driver.",
+            "operationId": "findByDriverId_1",
+            "parameters": [
+                {
+                    "name": "driverId",
+                    "in": "path",
+                    "required": true,
+                    "schema": {
+                        "type": "string",
+                        "format": "uuid"
+                    }
+                }
+            ],
+            "responses": {
+                "200": {
+                    "description": "OK",
+                    "content": {
+                        "*/*": {
+                            "schema": {
+                                "type": "array",
+                                "items": {
+                                    "$ref": "#/components/schemas/IncidentResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+},
+"components": {
+    "schemas": {
+        "VehicleUpdateRequest": {
+            "type": "object",
+            "properties": {
+                "plateNumber": {
+                    "type": "string"
+                },
+                "vehicleType": {
+                    "type": "string",
+                    "enum": [
+                        "TRUCK",
+                        "VAN",
+                        "MOTORBIKE"
+                    ]
+                },
+                "maxWeight": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxLength": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxWidth": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxHeight": {
+                    "type": "number",
+                    "format": "double"
+                }
+            }
+        },
+        "VehicleResponse": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "plateNumber": {
+                    "type": "string"
+                },
+                "vehicleType": {
+                    "type": "string",
+                    "enum": [
+                        "TRUCK",
+                        "VAN",
+                        "MOTORBIKE"
+                    ]
+                },
+                "maxWeight": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxLength": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxWidth": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxHeight": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "currentDriverId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "ACTIVE",
+                        "MAINTENANCE",
+                        "BROKEN"
+                    ]
+                }
+            }
+        },
+        "VehicleBookingUpdateRequest": {
+            "type": "object",
+            "properties": {
+                "vehicleId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "driverId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "orderId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "manifestId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "taskId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "plannedStartAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "plannedEndAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "note": {
+                    "type": "string"
+                }
+            }
+        },
+        "VehicleBookingResponse": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "bookingCode": {
+                    "type": "string"
+                },
+                "vehicleId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "driverId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "orderId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "manifestId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "taskId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "plannedStartAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "plannedEndAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "actualStartAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "actualEndAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "BOOKED",
+                        "IN_PROGRESS",
+                        "COMPLETED",
+                        "CANCELLED"
+                    ]
+                },
+                "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "updatedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                }
+            }
+        },
+        "TaskUpdateRequest": {
+            "type": "object",
+            "properties": {
+                "manifestId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "taskType": {
+                    "type": "string",
+                    "enum": [
+                        "PICKUP",
+                        "DELIVERY"
+                    ]
+                },
+                "address": {
+                    "type": "string"
+                },
+                "lat": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "lng": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "sequenceOrder": {
+                    "type": "integer",
+                    "format": "int32"
+                }
+            }
+        },
+        "TaskResponse": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "manifestId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "orderId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "taskType": {
+                    "type": "string",
+                    "enum": [
+                        "PICKUP",
+                        "DELIVERY"
+                    ]
+                },
+                "address": {
+                    "type": "string"
+                },
+                "lat": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "lng": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "sequenceOrder": {
+                    "type": "integer",
+                    "format": "int32"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "ASSIGNED",
+                        "EN_ROUTE",
+                        "ARRIVED",
+                        "SUCCESS",
+                        "FAILED"
+                    ]
+                },
+                "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "updatedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                }
+            }
+        },
+        "IncidentUpdateDetailsRequest": {
+            "type": "object",
+            "properties": {
+                "severity": {
+                    "type": "string",
+                    "enum": [
+                        "LOW",
+                        "MEDIUM",
+                        "HIGH",
+                        "CRITICAL"
+                    ]
+                },
+                "description": {
+                    "type": "string"
+                },
+                "evidenceImages": {
+                    "type": "string"
+                }
+            }
+        },
+        "IncidentResponse": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "driverId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "vehicleId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "taskId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "incidentType": {
+                    "type": "string",
+                    "enum": [
+                        "BREAKDOWN",
+                        "ACCIDENT",
+                        "WEATHER",
+                        "TRAFFIC_JAM"
+                    ]
+                },
+                "severity": {
+                    "type": "string",
+                    "enum": [
+                        "LOW",
+                        "MEDIUM",
+                        "HIGH",
+                        "CRITICAL"
+                    ]
+                },
+                "description": {
+                    "type": "string"
+                },
+                "lat": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "lng": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "evidenceImages": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "REPORTED",
+                        "PROCESSING",
+                        "RESOLVED"
+                    ]
+                },
+                "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "resolvedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                }
+            }
+        },
+        "DriverUpdateRequest": {
+            "type": "object",
+            "properties": {
+                "licenseNumber": {
+                    "type": "string"
+                }
+            }
+        },
+        "DriverResponse": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "userId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "licenseNumber": {
+                    "type": "string"
+                },
+                "currentVehicleId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "AVAILABLE",
+                        "BUSY",
+                        "OFFLINE"
+                    ]
+                }
+            }
+        },
+        "VehicleCreateRequest": {
+            "type": "object",
+            "properties": {
+                "plateNumber": {
+                    "type": "string"
+                },
+                "vehicleType": {
+                    "type": "string",
+                    "enum": [
+                        "TRUCK",
+                        "VAN",
+                        "MOTORBIKE"
+                    ]
+                },
+                "maxWeight": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxLength": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxWidth": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxHeight": {
+                    "type": "number",
+                    "format": "double"
+                }
+            },
+            "required": [
+                "plateNumber",
+                "vehicleType"
+            ]
+        },
+        "VehicleCategoryCreateRequest": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "vehicleType": {
+                    "type": "string",
+                    "enum": [
+                        "TRUCK",
+                        "VAN",
+                        "MOTORBIKE"
+                    ]
+                },
+                "maxWeight": {
+                    "type": "number",
+                    "format": "double",
+                    "minimum": 1
+                },
+                "boxLength": {
+                    "type": "number",
+                    "format": "double",
+                    "minimum": 1
+                },
+                "boxWidth": {
+                    "type": "number",
+                    "format": "double",
+                    "minimum": 1
+                },
+                "boxHeight": {
+                    "type": "number",
+                    "format": "double",
+                    "minimum": 1
+                }
+            },
+            "required": [
+                "boxHeight",
+                "boxLength",
+                "boxWidth",
+                "maxWeight",
+                "name",
+                "vehicleType"
+            ]
+        },
+        "VehicleCategories": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "vehicleType": {
+                    "type": "string",
+                    "enum": [
+                        "TRUCK",
+                        "VAN",
+                        "MOTORBIKE"
+                    ]
+                },
+                "maxWeight": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxLength": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxWidth": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxHeight": {
+                    "type": "number",
+                    "format": "double"
+                }
+            }
+        },
+        "VehicleCategoryUpdateRequest": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "vehicleType": {
+                    "type": "string",
+                    "enum": [
+                        "TRUCK",
+                        "VAN",
+                        "MOTORBIKE"
+                    ]
+                },
+                "maxWeight": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxLength": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxWidth": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "boxHeight": {
+                    "type": "number",
+                    "format": "double"
+                }
+            }
+        },
+        "VehicleBookingCreateRequest": {
+            "type": "object",
+            "properties": {
+                "vehicleId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "driverId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "orderId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "manifestId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "taskId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "plannedStartAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "plannedEndAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "note": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "driverId",
+                "plannedEndAt",
+                "plannedStartAt",
+                "vehicleId"
+            ]
+        },
+        "TaskCreateRequest": {
+            "type": "object",
+            "properties": {
+                "orderId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "manifestId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "taskType": {
+                    "type": "string",
+                    "enum": [
+                        "PICKUP",
+                        "DELIVERY"
+                    ]
+                },
+                "address": {
+                    "type": "string"
+                },
+                "lat": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "lng": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "sequenceOrder": {
+                    "type": "integer",
+                    "format": "int32"
+                }
+            },
+            "required": [
+                "orderId",
+                "taskType"
+            ]
+        },
+        "IncidentCreateRequest": {
+            "type": "object",
+            "properties": {
+                "driverId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "taskId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "vehicleId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "incidentType": {
+                    "type": "string",
+                    "enum": [
+                        "BREAKDOWN",
+                        "ACCIDENT",
+                        "WEATHER",
+                        "TRAFFIC_JAM"
+                    ]
+                },
+                "severity": {
+                    "type": "string",
+                    "enum": [
+                        "LOW",
+                        "MEDIUM",
+                        "HIGH",
+                        "CRITICAL"
+                    ]
+                },
+                "description": {
+                    "type": "string"
+                },
+                "lat": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "lng": {
+                    "type": "number",
+                    "format": "double"
+                },
+                "evidenceImages": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "description",
+                "driverId",
+                "evidenceImages",
+                "incidentType",
+                "lat",
+                "lng",
+                "severity",
+                "taskId"
+            ]
+        },
+        "DriverCreateRequest": {
+            "type": "object",
+            "properties": {
+                "userId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "licenseNumber": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "userId"
+            ]
+        },
+        "VehicleBookingStatusUpdateRequest": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "BOOKED",
+                        "IN_PROGRESS",
+                        "COMPLETED",
+                        "CANCELLED"
+                    ]
+                }
+            },
+            "required": [
+                "status"
+            ]
+        },
+        "TaskStatusUpdateRequest": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "ASSIGNED",
+                        "EN_ROUTE",
+                        "ARRIVED",
+                        "SUCCESS",
+                        "FAILED"
+                    ]
+                }
+            },
+            "required": [
+                "status"
+            ]
+        },
+        "IncidentsStatusUpdateRequest": {
+            "type": "object",
+            "properties": {
+                "incidentStatus": {
+                    "type": "string",
+                    "enum": [
+                        "REPORTED",
+                        "PROCESSING",
+                        "RESOLVED"
+                    ]
+                }
+            },
+            "required": [
+                "incidentStatus"
+            ]
+        },
+        "DriverStatusUpdateRequest": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "AVAILABLE",
+                        "BUSY",
+                        "OFFLINE"
+                    ]
+                }
+            },
+            "required": [
+                "status"
+            ]
+        }
+    },
+    "securitySchemes": {
+        "bearerAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT"
+        }
+    }
+}
+}

@@ -19,10 +19,13 @@ import iuh.fit.se.fleetservice.dto.drivers.DriverResponse;
 import iuh.fit.se.fleetservice.dto.drivers.DriverStatusUpdateRequest;
 import iuh.fit.se.fleetservice.dto.drivers.DriverUpdateRequest;
 import iuh.fit.se.fleetservice.service.DriversService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 
 @RestController
 @RequestMapping("/api/v1/drivers")
+@Tag(name = "Drivers", description = "APIs for driver profiles, status updates, and vehicle assignment synchronization.")
 public class DriversController {
 
     private final DriversService driversService;
@@ -32,26 +35,31 @@ public class DriversController {
     }
 
     @PostMapping
+    @Operation(summary = "Create driver profile", description = "Register a new driver linked to a userId from IAM Service.")
     public ResponseEntity<DriverResponse> create(@Valid @RequestBody DriverCreateRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(driversService.create(request));
     }
 
     @PutMapping("/{id}")
+    @Operation(summary = "Update driver profile", description = "Update personal information, license numbers, and other details of a driver.")
     public ResponseEntity<DriverResponse> update(@PathVariable UUID id, @RequestBody DriverUpdateRequest request) {
         return ResponseEntity.ok(driversService.update(id, request));
     }
 
     @GetMapping
+    @Operation(summary = "Get all drivers", description = "Retrieve a list of all drivers in the system.")
     public ResponseEntity<List<DriverResponse>> findAll() {
         return ResponseEntity.ok(driversService.findAll());
     }
 
     @GetMapping("/{id}")
+    @Operation(summary = "Get driver by ID", description = "Retrieve detailed driver profile by its UUID.")
     public ResponseEntity<DriverResponse> findById(@PathVariable UUID id) {
         return ResponseEntity.ok(driversService.findById(id));
     }
 
     @PatchMapping("/{id}/status")
+    @Operation(summary = "Update driver status", description = "Change a driver's operational status (e.g., ACTIVE, INACTIVE, BUSY).")
     public ResponseEntity<DriverResponse> updateStatus(@PathVariable UUID id, @Valid @RequestBody DriverStatusUpdateRequest request) {
         return ResponseEntity.ok(driversService.updateStatus(id, request));
     }
