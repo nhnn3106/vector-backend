@@ -132,14 +132,14 @@ public class TasksServiceImpl implements TasksService {
         if (current == next) {
             return;
         }
-        if (current == TaskStatus.SUCCESS || current == TaskStatus.FAILED) {
-            throw new BusinessRuleViolationException("Completed task cannot change status");
+        if (current == TaskStatus.SUCCESS || current == TaskStatus.FAILED || current == TaskStatus.CANCELLED) {
+            throw new BusinessRuleViolationException("Completed or cancelled task cannot change status");
         }
 
         boolean allowed = switch (current) {
-            case ASSIGNED -> next == TaskStatus.EN_ROUTE || next == TaskStatus.FAILED;
-            case EN_ROUTE -> next == TaskStatus.ARRIVED || next == TaskStatus.FAILED;
-            case ARRIVED -> next == TaskStatus.SUCCESS || next == TaskStatus.FAILED;
+            case ASSIGNED -> next == TaskStatus.EN_ROUTE || next == TaskStatus.FAILED || next == TaskStatus.CANCELLED;
+            case EN_ROUTE -> next == TaskStatus.ARRIVED || next == TaskStatus.FAILED || next == TaskStatus.CANCELLED;
+            case ARRIVED -> next == TaskStatus.SUCCESS || next == TaskStatus.FAILED || next == TaskStatus.CANCELLED;
             default -> false;
         };
 

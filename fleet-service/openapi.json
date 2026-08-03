@@ -117,6 +117,111 @@
                 }
             }
         },
+        "/api/v1/vehicle-categories/{id}": {
+            "get": {
+                "tags": [
+                    "Vehicle Categories"
+                ],
+                "summary": "Get a vehicle category by ID",
+                "description": "Retrieve detailed information of a vehicle category using its unique UUID.",
+                "operationId": "getCategoryById",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleCategories"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "tags": [
+                    "Vehicle Categories"
+                ],
+                "summary": "Update a vehicle category",
+                "description": "Update the details (name, dimensions, weight capacity, type) of an existing vehicle category by ID.",
+                "operationId": "updateCategory",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/VehicleCategoryUpdateRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/VehicleCategories"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "tags": [
+                    "Vehicle Categories"
+                ],
+                "summary": "Delete a vehicle category",
+                "description": "Remove a vehicle category from the system by ID.",
+                "operationId": "deleteCategory",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "content": {
+                            "*/*": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/vehicle-bookings/{id}": {
             "get": {
                 "tags": [
@@ -567,111 +672,6 @@
                 }
             }
         },
-        "/api/v1/vehicle-categories/{id}": {
-            "get": {
-                "tags": [
-                    "Vehicle Categories"
-                ],
-                "summary": "Get a vehicle category by ID",
-                "description": "Retrieve detailed information of a vehicle category using its unique UUID.",
-                "operationId": "getCategoryById",
-                "parameters": [
-                    {
-                        "name": "id",
-                        "in": "path",
-                        "required": true,
-                        "schema": {
-                            "type": "string",
-                            "format": "uuid"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "content": {
-                            "*/*": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/VehicleCategories"
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            "post": {
-                "tags": [
-                    "Vehicle Categories"
-                ],
-                "summary": "Update a vehicle category",
-                "description": "Update the details (name, dimensions, weight capacity, type) of an existing vehicle category by ID.",
-                "operationId": "updateCategory",
-                "parameters": [
-                    {
-                        "name": "id",
-                        "in": "path",
-                        "required": true,
-                        "schema": {
-                            "type": "string",
-                            "format": "uuid"
-                        }
-                    }
-                ],
-                "requestBody": {
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "$ref": "#/components/schemas/VehicleCategoryUpdateRequest"
-                            }
-                        }
-                    },
-                    "required": true
-                },
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "content": {
-                            "*/*": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/VehicleCategories"
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            "delete": {
-                "tags": [
-                    "Vehicle Categories"
-                ],
-                "summary": "Delete a vehicle category",
-                "description": "Remove a vehicle category from the system by ID.",
-                "operationId": "deleteCategory",
-                "parameters": [
-                    {
-                        "name": "id",
-                        "in": "path",
-                        "required": true,
-                        "schema": {
-                            "type": "string",
-                            "format": "uuid"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "content": {
-                            "*/*": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
         "/api/v1/vehicle-bookings": {
             "get": {
                 "tags": [
@@ -907,7 +907,8 @@
                                 "EN_ROUTE",
                                 "ARRIVED",
                                 "SUCCESS",
-                                "FAILED"
+                                "FAILED",
+                                "CANCELLED"
                             ]
                         }
                     },
@@ -1608,42 +1609,6 @@
                         "content": {
                             "*/*": {
                                 "schema": {
-                                    "type": "array",
-                                    "items": {
-                                        "$ref": "#/components/schemas/IncidentResponse"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        "/api/v1/incidents/by-task/{taskId}": {
-            "get": {
-                "tags": [
-                    "Incidents"
-                ],
-                "summary": "Get incidents by Task ID",
-                "description": "Retrieve all incidents recorded during a specific task's execution.",
-                "operationId": "findByTaskId",
-                "parameters": [
-                    {
-                        "name": "taskId",
-                        "in": "path",
-                        "required": true,
-                        "schema": {
-                            "type": "string",
-                            "format": "uuid"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "content": {
-                            "*/*": {
-                                "schema": {
                                     "$ref": "#/components/schemas/IncidentResponse"
                                 }
                             }
@@ -1653,17 +1618,17 @@
             }
         }
     },
-    "/api/v1/incidents/by-driver/{driverId}": {
+    "/api/v1/incidents/by-task/{taskId}": {
         "get": {
             "tags": [
                 "Incidents"
             ],
-            "summary": "Get incidents by Driver ID",
-            "description": "Retrieve all incidents reported by or related to a specific driver.",
-            "operationId": "findByDriverId_1",
+            "summary": "Get incidents by Task ID",
+            "description": "Retrieve all incidents recorded during a specific task's execution.",
+            "operationId": "findByTaskId",
             "parameters": [
                 {
-                    "name": "driverId",
+                    "name": "taskId",
                     "in": "path",
                     "required": true,
                     "schema": {
@@ -1678,10 +1643,7 @@
                     "content": {
                         "*/*": {
                             "schema": {
-                                "type": "array",
-                                "items": {
-                                    "$ref": "#/components/schemas/IncidentResponse"
-                                }
+                                "$ref": "#/components/schemas/IncidentResponse"
                             }
                         }
                     }
@@ -1690,782 +1652,819 @@
         }
     }
 },
+"/api/v1/incidents/by-driver/{driverId}": {
+    "get": {
+        "tags": [
+            "Incidents"
+        ],
+        "summary": "Get incidents by Driver ID",
+        "description": "Retrieve all incidents reported by or related to a specific driver.",
+        "operationId": "findByDriverId_1",
+        "parameters": [
+            {
+                "name": "driverId",
+                "in": "path",
+                "required": true,
+                "schema": {
+                    "type": "string",
+                    "format": "uuid"
+                }
+            }
+        ],
+        "responses": {
+            "200": {
+                "description": "OK",
+                "content": {
+                    "*/*": {
+                        "schema": {
+                            "$ref": "#/components/schemas/IncidentResponse"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+}
+},
 "components": {
-    "schemas": {
-        "VehicleUpdateRequest": {
-            "type": "object",
-            "properties": {
-                "plateNumber": {
-                    "type": "string"
-                },
-                "vehicleType": {
-                    "type": "string",
-                    "enum": [
-                        "TRUCK",
-                        "VAN",
-                        "MOTORBIKE"
-                    ]
-                },
-                "maxWeight": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxLength": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxWidth": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxHeight": {
-                    "type": "number",
-                    "format": "double"
-                }
-            }
+"schemas": {
+"VehicleUpdateRequest": {
+    "type": "object",
+    "properties": {
+        "plateNumber": {
+            "type": "string"
         },
-        "VehicleResponse": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "plateNumber": {
-                    "type": "string"
-                },
-                "vehicleType": {
-                    "type": "string",
-                    "enum": [
-                        "TRUCK",
-                        "VAN",
-                        "MOTORBIKE"
-                    ]
-                },
-                "maxWeight": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxLength": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxWidth": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxHeight": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "currentDriverId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "status": {
-                    "type": "string",
-                    "enum": [
-                        "ACTIVE",
-                        "MAINTENANCE",
-                        "BROKEN"
-                    ]
-                }
-            }
-        },
-        "VehicleBookingUpdateRequest": {
-            "type": "object",
-            "properties": {
-                "vehicleId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "driverId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "orderId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "manifestId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "taskId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "plannedStartAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "plannedEndAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "note": {
-                    "type": "string"
-                }
-            }
-        },
-        "VehicleBookingResponse": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "bookingCode": {
-                    "type": "string"
-                },
-                "vehicleId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "driverId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "orderId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "manifestId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "taskId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "plannedStartAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "plannedEndAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "actualStartAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "actualEndAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "note": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "string",
-                    "enum": [
-                        "BOOKED",
-                        "IN_PROGRESS",
-                        "COMPLETED",
-                        "CANCELLED"
-                    ]
-                },
-                "createdAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "updatedAt": {
-                    "type": "string",
-                    "format": "date-time"
-                }
-            }
-        },
-        "TaskUpdateRequest": {
-            "type": "object",
-            "properties": {
-                "manifestId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "taskType": {
-                    "type": "string",
-                    "enum": [
-                        "PICKUP",
-                        "DELIVERY"
-                    ]
-                },
-                "address": {
-                    "type": "string"
-                },
-                "lat": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "lng": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "sequenceOrder": {
-                    "type": "integer",
-                    "format": "int32"
-                }
-            }
-        },
-        "TaskResponse": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "manifestId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "orderId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "taskType": {
-                    "type": "string",
-                    "enum": [
-                        "PICKUP",
-                        "DELIVERY"
-                    ]
-                },
-                "address": {
-                    "type": "string"
-                },
-                "lat": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "lng": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "sequenceOrder": {
-                    "type": "integer",
-                    "format": "int32"
-                },
-                "status": {
-                    "type": "string",
-                    "enum": [
-                        "ASSIGNED",
-                        "EN_ROUTE",
-                        "ARRIVED",
-                        "SUCCESS",
-                        "FAILED"
-                    ]
-                },
-                "createdAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "updatedAt": {
-                    "type": "string",
-                    "format": "date-time"
-                }
-            }
-        },
-        "IncidentUpdateDetailsRequest": {
-            "type": "object",
-            "properties": {
-                "severity": {
-                    "type": "string",
-                    "enum": [
-                        "LOW",
-                        "MEDIUM",
-                        "HIGH",
-                        "CRITICAL"
-                    ]
-                },
-                "description": {
-                    "type": "string"
-                },
-                "evidenceImages": {
-                    "type": "string"
-                }
-            }
-        },
-        "IncidentResponse": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "driverId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "vehicleId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "taskId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "incidentType": {
-                    "type": "string",
-                    "enum": [
-                        "BREAKDOWN",
-                        "ACCIDENT",
-                        "WEATHER",
-                        "TRAFFIC_JAM"
-                    ]
-                },
-                "severity": {
-                    "type": "string",
-                    "enum": [
-                        "LOW",
-                        "MEDIUM",
-                        "HIGH",
-                        "CRITICAL"
-                    ]
-                },
-                "description": {
-                    "type": "string"
-                },
-                "lat": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "lng": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "evidenceImages": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "string",
-                    "enum": [
-                        "REPORTED",
-                        "PROCESSING",
-                        "RESOLVED"
-                    ]
-                },
-                "createdAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "resolvedAt": {
-                    "type": "string",
-                    "format": "date-time"
-                }
-            }
-        },
-        "DriverUpdateRequest": {
-            "type": "object",
-            "properties": {
-                "licenseNumber": {
-                    "type": "string"
-                }
-            }
-        },
-        "DriverResponse": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "userId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "licenseNumber": {
-                    "type": "string"
-                },
-                "currentVehicleId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "status": {
-                    "type": "string",
-                    "enum": [
-                        "AVAILABLE",
-                        "BUSY",
-                        "OFFLINE"
-                    ]
-                }
-            }
-        },
-        "VehicleCreateRequest": {
-            "type": "object",
-            "properties": {
-                "plateNumber": {
-                    "type": "string"
-                },
-                "vehicleType": {
-                    "type": "string",
-                    "enum": [
-                        "TRUCK",
-                        "VAN",
-                        "MOTORBIKE"
-                    ]
-                },
-                "maxWeight": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxLength": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxWidth": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxHeight": {
-                    "type": "number",
-                    "format": "double"
-                }
-            },
-            "required": [
-                "plateNumber",
-                "vehicleType"
+        "vehicleType": {
+            "type": "string",
+            "enum": [
+                "TRUCK",
+                "VAN",
+                "MOTORBIKE"
             ]
         },
-        "VehicleCategoryCreateRequest": {
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string"
-                },
-                "vehicleType": {
-                    "type": "string",
-                    "enum": [
-                        "TRUCK",
-                        "VAN",
-                        "MOTORBIKE"
-                    ]
-                },
-                "maxWeight": {
-                    "type": "number",
-                    "format": "double",
-                    "minimum": 1
-                },
-                "boxLength": {
-                    "type": "number",
-                    "format": "double",
-                    "minimum": 1
-                },
-                "boxWidth": {
-                    "type": "number",
-                    "format": "double",
-                    "minimum": 1
-                },
-                "boxHeight": {
-                    "type": "number",
-                    "format": "double",
-                    "minimum": 1
-                }
-            },
-            "required": [
-                "boxHeight",
-                "boxLength",
-                "boxWidth",
-                "maxWeight",
-                "name",
-                "vehicleType"
+        "maxWeight": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxLength": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxWidth": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxHeight": {
+            "type": "number",
+            "format": "double"
+        }
+    }
+},
+"VehicleResponse": {
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "plateNumber": {
+            "type": "string"
+        },
+        "vehicleType": {
+            "type": "string",
+            "enum": [
+                "TRUCK",
+                "VAN",
+                "MOTORBIKE"
             ]
         },
-        "VehicleCategories": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "vehicleType": {
-                    "type": "string",
-                    "enum": [
-                        "TRUCK",
-                        "VAN",
-                        "MOTORBIKE"
-                    ]
-                },
-                "maxWeight": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxLength": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxWidth": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxHeight": {
-                    "type": "number",
-                    "format": "double"
-                }
-            }
+        "maxWeight": {
+            "type": "number",
+            "format": "double"
         },
-        "VehicleCategoryUpdateRequest": {
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string"
-                },
-                "vehicleType": {
-                    "type": "string",
-                    "enum": [
-                        "TRUCK",
-                        "VAN",
-                        "MOTORBIKE"
-                    ]
-                },
-                "maxWeight": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxLength": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxWidth": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "boxHeight": {
-                    "type": "number",
-                    "format": "double"
-                }
-            }
+        "boxLength": {
+            "type": "number",
+            "format": "double"
         },
-        "VehicleBookingCreateRequest": {
-            "type": "object",
-            "properties": {
-                "vehicleId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "driverId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "orderId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "manifestId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "taskId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "plannedStartAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "plannedEndAt": {
-                    "type": "string",
-                    "format": "date-time"
-                },
-                "note": {
-                    "type": "string"
-                }
-            },
-            "required": [
-                "driverId",
-                "plannedEndAt",
-                "plannedStartAt",
-                "vehicleId"
+        "boxWidth": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxHeight": {
+            "type": "number",
+            "format": "double"
+        },
+        "currentDriverId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "status": {
+            "type": "string",
+            "enum": [
+                "ACTIVE",
+                "MAINTENANCE",
+                "BROKEN"
+            ]
+        }
+    }
+},
+"VehicleCategoryUpdateRequest": {
+    "type": "object",
+    "properties": {
+        "name": {
+            "type": "string"
+        },
+        "vehicleType": {
+            "type": "string",
+            "enum": [
+                "TRUCK",
+                "VAN",
+                "MOTORBIKE"
             ]
         },
-        "TaskCreateRequest": {
-            "type": "object",
-            "properties": {
-                "orderId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "manifestId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "taskType": {
-                    "type": "string",
-                    "enum": [
-                        "PICKUP",
-                        "DELIVERY"
-                    ]
-                },
-                "address": {
-                    "type": "string"
-                },
-                "lat": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "lng": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "sequenceOrder": {
-                    "type": "integer",
-                    "format": "int32"
-                }
-            },
-            "required": [
-                "orderId",
-                "taskType"
+        "maxWeight": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxLength": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxWidth": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxHeight": {
+            "type": "number",
+            "format": "double"
+        }
+    }
+},
+"VehicleCategories": {
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "name": {
+            "type": "string"
+        },
+        "vehicleType": {
+            "type": "string",
+            "enum": [
+                "TRUCK",
+                "VAN",
+                "MOTORBIKE"
             ]
         },
-        "IncidentCreateRequest": {
-            "type": "object",
-            "properties": {
-                "driverId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "taskId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "vehicleId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "incidentType": {
-                    "type": "string",
-                    "enum": [
-                        "BREAKDOWN",
-                        "ACCIDENT",
-                        "WEATHER",
-                        "TRAFFIC_JAM"
-                    ]
-                },
-                "severity": {
-                    "type": "string",
-                    "enum": [
-                        "LOW",
-                        "MEDIUM",
-                        "HIGH",
-                        "CRITICAL"
-                    ]
-                },
-                "description": {
-                    "type": "string"
-                },
-                "lat": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "lng": {
-                    "type": "number",
-                    "format": "double"
-                },
-                "evidenceImages": {
-                    "type": "string"
-                }
-            },
-            "required": [
-                "description",
-                "driverId",
-                "evidenceImages",
-                "incidentType",
-                "lat",
-                "lng",
-                "severity",
-                "taskId"
+        "maxWeight": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxLength": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxWidth": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxHeight": {
+            "type": "number",
+            "format": "double"
+        }
+    }
+},
+"VehicleBookingUpdateRequest": {
+    "type": "object",
+    "properties": {
+        "vehicleId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "driverId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "orderId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "manifestId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "taskId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "plannedStartAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "plannedEndAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "note": {
+            "type": "string"
+        }
+    }
+},
+"VehicleBookingResponse": {
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "bookingCode": {
+            "type": "string"
+        },
+        "vehicleId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "driverId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "orderId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "manifestId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "taskId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "plannedStartAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "plannedEndAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "actualStartAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "actualEndAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "note": {
+            "type": "string"
+        },
+        "status": {
+            "type": "string",
+            "enum": [
+                "BOOKED",
+                "IN_PROGRESS",
+                "COMPLETED",
+                "CANCELLED"
             ]
         },
-        "DriverCreateRequest": {
-            "type": "object",
-            "properties": {
-                "userId": {
-                    "type": "string",
-                    "format": "uuid"
-                },
-                "licenseNumber": {
-                    "type": "string"
-                }
-            },
-            "required": [
-                "userId"
+        "createdAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+        }
+    }
+},
+"TaskUpdateRequest": {
+    "type": "object",
+    "properties": {
+        "manifestId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "taskType": {
+            "type": "string",
+            "enum": [
+                "PICKUP",
+                "DELIVERY"
             ]
         },
-        "VehicleBookingStatusUpdateRequest": {
-            "type": "object",
-            "properties": {
-                "status": {
-                    "type": "string",
-                    "enum": [
-                        "BOOKED",
-                        "IN_PROGRESS",
-                        "COMPLETED",
-                        "CANCELLED"
-                    ]
-                }
-            },
-            "required": [
-                "status"
+        "address": {
+            "type": "string"
+        },
+        "lat": {
+            "type": "number",
+            "format": "double"
+        },
+        "lng": {
+            "type": "number",
+            "format": "double"
+        },
+        "sequenceOrder": {
+            "type": "integer",
+            "format": "int32"
+        }
+    }
+},
+"TaskResponse": {
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "manifestId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "orderId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "taskType": {
+            "type": "string",
+            "enum": [
+                "PICKUP",
+                "DELIVERY"
             ]
         },
-        "TaskStatusUpdateRequest": {
-            "type": "object",
-            "properties": {
-                "status": {
-                    "type": "string",
-                    "enum": [
-                        "ASSIGNED",
-                        "EN_ROUTE",
-                        "ARRIVED",
-                        "SUCCESS",
-                        "FAILED"
-                    ]
-                }
-            },
-            "required": [
-                "status"
+        "address": {
+            "type": "string"
+        },
+        "lat": {
+            "type": "number",
+            "format": "double"
+        },
+        "lng": {
+            "type": "number",
+            "format": "double"
+        },
+        "sequenceOrder": {
+            "type": "integer",
+            "format": "int32"
+        },
+        "status": {
+            "type": "string",
+            "enum": [
+                "ASSIGNED",
+                "EN_ROUTE",
+                "ARRIVED",
+                "SUCCESS",
+                "FAILED",
+                "CANCELLED"
             ]
         },
-        "IncidentsStatusUpdateRequest": {
-            "type": "object",
-            "properties": {
-                "incidentStatus": {
-                    "type": "string",
-                    "enum": [
-                        "REPORTED",
-                        "PROCESSING",
-                        "RESOLVED"
-                    ]
-                }
-            },
-            "required": [
-                "incidentStatus"
+        "createdAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+        }
+    }
+},
+"IncidentUpdateDetailsRequest": {
+    "type": "object",
+    "properties": {
+        "severity": {
+            "type": "string",
+            "enum": [
+                "LOW",
+                "MEDIUM",
+                "HIGH",
+                "CRITICAL"
             ]
         },
-        "DriverStatusUpdateRequest": {
-            "type": "object",
-            "properties": {
-                "status": {
-                    "type": "string",
-                    "enum": [
-                        "AVAILABLE",
-                        "BUSY",
-                        "OFFLINE"
-                    ]
-                }
-            },
-            "required": [
-                "status"
+        "description": {
+            "type": "string"
+        },
+        "evidenceImages": {
+            "type": "string"
+        }
+    }
+},
+"IncidentResponse": {
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "driverId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "vehicleId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "taskId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "incidentType": {
+            "type": "string",
+            "enum": [
+                "BREAKDOWN",
+                "ACCIDENT",
+                "WEATHER",
+                "TRAFFIC_JAM"
+            ]
+        },
+        "severity": {
+            "type": "string",
+            "enum": [
+                "LOW",
+                "MEDIUM",
+                "HIGH",
+                "CRITICAL"
+            ]
+        },
+        "description": {
+            "type": "string"
+        },
+        "lat": {
+            "type": "number",
+            "format": "double"
+        },
+        "lng": {
+            "type": "number",
+            "format": "double"
+        },
+        "evidenceImages": {
+            "type": "string"
+        },
+        "status": {
+            "type": "string",
+            "enum": [
+                "REPORTED",
+                "PROCESSING",
+                "RESOLVED"
+            ]
+        },
+        "createdAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "resolvedAt": {
+            "type": "string",
+            "format": "date-time"
+        }
+    }
+},
+"DriverUpdateRequest": {
+    "type": "object",
+    "properties": {
+        "licenseNumber": {
+            "type": "string"
+        }
+    }
+},
+"DriverResponse": {
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "userId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "licenseNumber": {
+            "type": "string"
+        },
+        "currentVehicleId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "status": {
+            "type": "string",
+            "enum": [
+                "AVAILABLE",
+                "BUSY",
+                "OFFLINE"
+            ]
+        }
+    }
+},
+"VehicleCreateRequest": {
+    "type": "object",
+    "properties": {
+        "plateNumber": {
+            "type": "string"
+        },
+        "vehicleType": {
+            "type": "string",
+            "enum": [
+                "TRUCK",
+                "VAN",
+                "MOTORBIKE"
+            ]
+        },
+        "maxWeight": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxLength": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxWidth": {
+            "type": "number",
+            "format": "double"
+        },
+        "boxHeight": {
+            "type": "number",
+            "format": "double"
+        }
+    },
+    "required": [
+        "plateNumber",
+        "vehicleType"
+    ]
+},
+"VehicleCategoryCreateRequest": {
+    "type": "object",
+    "properties": {
+        "name": {
+            "type": "string"
+        },
+        "vehicleType": {
+            "type": "string",
+            "enum": [
+                "TRUCK",
+                "VAN",
+                "MOTORBIKE"
+            ]
+        },
+        "maxWeight": {
+            "type": "number",
+            "format": "double",
+            "minimum": 1
+        },
+        "boxLength": {
+            "type": "number",
+            "format": "double",
+            "minimum": 1
+        },
+        "boxWidth": {
+            "type": "number",
+            "format": "double",
+            "minimum": 1
+        },
+        "boxHeight": {
+            "type": "number",
+            "format": "double",
+            "minimum": 1
+        }
+    },
+    "required": [
+        "boxHeight",
+        "boxLength",
+        "boxWidth",
+        "maxWeight",
+        "name",
+        "vehicleType"
+    ]
+},
+"VehicleBookingCreateRequest": {
+    "type": "object",
+    "properties": {
+        "vehicleId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "driverId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "orderId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "manifestId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "taskId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "plannedStartAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "plannedEndAt": {
+            "type": "string",
+            "format": "date-time"
+        },
+        "note": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "driverId",
+        "plannedEndAt",
+        "plannedStartAt",
+        "vehicleId"
+    ]
+},
+"TaskCreateRequest": {
+    "type": "object",
+    "properties": {
+        "orderId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "manifestId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "taskType": {
+            "type": "string",
+            "enum": [
+                "PICKUP",
+                "DELIVERY"
+            ]
+        },
+        "address": {
+            "type": "string"
+        },
+        "lat": {
+            "type": "number",
+            "format": "double"
+        },
+        "lng": {
+            "type": "number",
+            "format": "double"
+        },
+        "sequenceOrder": {
+            "type": "integer",
+            "format": "int32"
+        }
+    },
+    "required": [
+        "orderId",
+        "taskType"
+    ]
+},
+"IncidentCreateRequest": {
+    "type": "object",
+    "properties": {
+        "driverId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "taskId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "vehicleId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "incidentType": {
+            "type": "string",
+            "enum": [
+                "BREAKDOWN",
+                "ACCIDENT",
+                "WEATHER",
+                "TRAFFIC_JAM"
+            ]
+        },
+        "severity": {
+            "type": "string",
+            "enum": [
+                "LOW",
+                "MEDIUM",
+                "HIGH",
+                "CRITICAL"
+            ]
+        },
+        "description": {
+            "type": "string"
+        },
+        "lat": {
+            "type": "number",
+            "format": "double"
+        },
+        "lng": {
+            "type": "number",
+            "format": "double"
+        },
+        "evidenceImages": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "description",
+        "driverId",
+        "evidenceImages",
+        "incidentType",
+        "lat",
+        "lng",
+        "severity",
+        "taskId"
+    ]
+},
+"DriverCreateRequest": {
+    "type": "object",
+    "properties": {
+        "userId": {
+            "type": "string",
+            "format": "uuid"
+        },
+        "licenseNumber": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "userId"
+    ]
+},
+"VehicleBookingStatusUpdateRequest": {
+    "type": "object",
+    "properties": {
+        "status": {
+            "type": "string",
+            "enum": [
+                "BOOKED",
+                "IN_PROGRESS",
+                "COMPLETED",
+                "CANCELLED"
             ]
         }
     },
-    "securitySchemes": {
-        "bearerAuth": {
-            "type": "http",
-            "scheme": "bearer",
-            "bearerFormat": "JWT"
+    "required": [
+        "status"
+    ]
+},
+"TaskStatusUpdateRequest": {
+    "type": "object",
+    "properties": {
+        "status": {
+            "type": "string",
+            "enum": [
+                "ASSIGNED",
+                "EN_ROUTE",
+                "ARRIVED",
+                "SUCCESS",
+                "FAILED",
+                "CANCELLED"
+            ]
         }
-    }
+    },
+    "required": [
+        "status"
+    ]
+},
+"IncidentsStatusUpdateRequest": {
+    "type": "object",
+    "properties": {
+        "incidentStatus": {
+            "type": "string",
+            "enum": [
+                "REPORTED",
+                "PROCESSING",
+                "RESOLVED"
+            ]
+        }
+    },
+    "required": [
+        "incidentStatus"
+    ]
+},
+"DriverStatusUpdateRequest": {
+    "type": "object",
+    "properties": {
+        "status": {
+            "type": "string",
+            "enum": [
+                "AVAILABLE",
+                "BUSY",
+                "OFFLINE"
+            ]
+        }
+    },
+    "required": [
+        "status"
+    ]
+}
+},
+"securitySchemes": {
+"bearerAuth": {
+    "type": "http",
+    "scheme": "bearer",
+    "bearerFormat": "JWT"
+}
+}
 }
 }
