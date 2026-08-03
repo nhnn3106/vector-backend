@@ -41,7 +41,7 @@ public class VehicleCategoryController {
         return ResponseEntity.status(HttpStatus.CREATED).body(createdCategory);
     }
 
-    @PostMapping("/{id}")
+    @PutMapping("/{id}")
     @Operation(summary = "Update a vehicle category", description = "Update the details (name, dimensions, weight capacity, type) of an existing vehicle category by ID.")
     public ResponseEntity<VehicleCategories> updateCategory(@PathVariable UUID id, @RequestBody VehicleCategoryUpdateRequest request){
         return ResponseEntity.ok(categoryService.updateCategory(request, id));

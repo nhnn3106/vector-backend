@@ -36,8 +36,8 @@
 - **Properties:** Name, type, max weight limit, and box dimensions (length, width, height) to ensure safety and dispatcher load compatibility.
 
 ### 4. Tasks (`/api/v1/tasks`)
-- **Lifecycle:** `PENDING` ➔ `ASSIGNED` ➔ `IN_PROGRESS` ➔ `COMPLETED` / `FAILED`.
-- **Constraint:** Once a task is `COMPLETED` or `FAILED`, status updates are locked to maintain historical auditing integrity.
+- **Lifecycle:** `PENDING` ➔ `ASSIGNED` ➔ `IN_PROGRESS` ➔ `COMPLETED` / `FAILED` / `CANCELLED`.
+- **Constraint:** Once a task is `COMPLETED`, `FAILED`, or `CANCELLED`, status updates are locked to maintain historical auditing integrity.
 
 ### 5. Vehicle Bookings (`/api/v1/vehicle-bookings`)
 - **Core Function:** Reservational bookings for vehicle-driver-shift pairs.
@@ -48,6 +48,16 @@
 - **Lifecycle:** `REPORTED` ➔ `PROCESSING` ➔ `RESOLVED`.
 - **Integrity:** Every incident must be linked to a driver and task. If a vehicle is specified, it must match the driver's currently assigned vehicle.
 - **Audit Lock:** Once resolved, details are locked and the `resolvedAt` timestamp is set automatically.
+
+### 🔗 Mối liên kết giữa Vehicle Bookings và Vehicle Assignment (Workflow)
+Quy trình gán tài xế vào xe và đặt lịch ca xe chạy hoạt động theo luồng tuần tự như sau:
+1. **Gán xe (Vehicle Assignment)**: Gọi `POST /api/v1/vehicles/{vehicleId}/assign/{driverId}` để gán xe cho tài xế. Logic này sẽ tự động:
+   - Tạo liên kết hai chiều 1-1 giữa xe và tài xế.
+   - Chuyển trạng thái của tài xế thành `BUSY` (bắt buộc đối với việc tạo booking tiếp theo).
+2. **Tạo Booking (Create Booking)**: Gọi `POST /api/v1/vehicle-bookings` để tạo lịch ca xe. 
+   - *Quy tắc nghiệp vụ:* Để tạo được booking, Driver được chỉ định phải đang được gán (assignment) cho chiếc xe đó và có trạng thái là `BUSY`.
+3. **Bắt đầu ca chạy (Start Booking)**: Gọi `POST /api/v1/vehicle-bookings/{id}/start` để bắt đầu ca chạy.
+   - *Lưu ý:* API start booking **không tự động thực hiện gán xe**. Việc gán xe (Bước 1) bắt buộc phải được thực hiện trước khi tạo/bắt đầu một booking. Frontend/Mobile chỉ cần gọi API `start` để ghi nhận thời gian chạy thực tế của ca đã lên lịch.
 
 ---
 
@@ -70,7 +80,7 @@
 | **Vehicle Categories** | `GET` | `/api/v1/vehicle-categories` | Get all vehicle categories |
 | | `GET` | `/api/v1/vehicle-categories/{id}` | Get category by ID |
 | | `POST` | `/api/v1/vehicle-categories` | Create vehicle category |
-| | `POST` | `/api/v1/vehicle-categories/{id}` | Update category |
+| | `PUT` | `/api/v1/vehicle-categories/{id}` | Update category |
 | | `DELETE` | `/api/v1/vehicle-categories/{id}` | Delete category |
 | **Tasks** | `POST` | `/api/v1/tasks` | Create task |
 | | `PUT` | `/api/v1/tasks/{id}` | Update task details |
@@ -102,35 +112,3 @@ When the service is running, you can access the interactive Swagger UI to test a
 - **OpenAPI JSON Spec:** [http://localhost:8082/v3/api-docs](http://localhost:8082/v3/api-docs)
 
 ---
-
-## 🛠️ Run and Setup Guide
-
-### Prerequisites
-- **Java JDK 21** or higher
-- **Maven** 3.9+ (or use the included wrapper `./mvnw`)
-- **PostgreSQL** running locally or in Docker
-
-### Configuration
-Update the database connection details in `src/main/resources/application.properties` or set them via Environment Variables:
-```env
-SERVER_PORT=8082
-DB_URL=jdbc:postgresql://localhost:5432/vector_fleet
-DB_USERNAME=postgres
-DB_PASSWORD=postgres
-```
-
-### Steps to Run
-
-#### Option A: Run with PostgreSQL (Default)
-1. Make sure your local PostgreSQL database is running.
-2. Create the database `vector_fleet` in PostgreSQL.
-3. Run the application:
-   ```bash
-   ./mvnw spring-boot:run
-   ```
-
-#### Option B: Run with H2 In-Memory Database (No Setup Required)
-You can run the application with the `h2` profile active. This starts the service instantly without requiring any local PostgreSQL setup:
-```bash
-./mvnw spring-boot:run -Dspring-boot.run.profiles=h2
-```

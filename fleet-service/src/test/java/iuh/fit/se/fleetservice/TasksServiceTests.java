@@ -41,4 +41,35 @@ class TasksServiceTests {
         var updated = tasksService.updateStatus(created.getId(), updateRequest);
         assertThat(updated.getStatus()).isEqualTo(TaskStatus.EN_ROUTE);
     }
+
+    @Test
+    @Transactional
+    void cancelledTaskTransition() {
+        TaskCreateRequest request = new TaskCreateRequest();
+        request.setOrderId(UUID.randomUUID());
+        request.setManifestId(UUID.randomUUID());
+        request.setTaskType(TaskType.DELIVERY);
+        request.setAddress("456 Delivery Rd");
+        request.setLat(10.789);
+        request.setLng(106.789);
+        request.setSequenceOrder(2);
+
+        var created = tasksService.create(request);
+        assertThat(created.getStatus()).isEqualTo(TaskStatus.ASSIGNED);
+
+        TaskStatusUpdateRequest updateRequest = new TaskStatusUpdateRequest();
+        updateRequest.setStatus(TaskStatus.CANCELLED);
+
+        var updated = tasksService.updateStatus(created.getId(), updateRequest);
+        assertThat(updated.getStatus()).isEqualTo(TaskStatus.CANCELLED);
+
+        // Verification: Further transition from CANCELLED is prohibited
+        TaskStatusUpdateRequest invalidUpdateRequest = new TaskStatusUpdateRequest();
+        invalidUpdateRequest.setStatus(TaskStatus.EN_ROUTE);
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                iuh.fit.se.fleetservice.exception.BusinessRuleViolationException.class,
+                () -> tasksService.updateStatus(created.getId(), invalidUpdateRequest)
+        );
+    }
 }
