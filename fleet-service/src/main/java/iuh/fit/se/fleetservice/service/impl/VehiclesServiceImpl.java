@@ -116,6 +116,12 @@ public class VehiclesServiceImpl implements VehiclesService {
             throw new BusinessRuleViolationException("Driver is already assigned to another vehicle");
         }
 
+        // Validate that this vehicle is not registered/associated with any other driver in the database
+        java.util.Optional<Drivers> otherDriver = driversRepository.findByCurrentVehicleId(vehicleId);
+        if (otherDriver.isPresent() && !otherDriver.get().getId().equals(driverId)) {
+            throw new BusinessRuleViolationException("Vehicle is already registered to another driver");
+        }
+
         vehicle.setCurrentDriverId(driverId);
         driver.setCurrentVehicleId(vehicleId);
         driver.setStatus(iuh.fit.se.fleetservice.enums.DriverStatus.BUSY);
