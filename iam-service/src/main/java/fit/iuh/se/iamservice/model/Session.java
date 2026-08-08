@@ -8,6 +8,7 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "sessions")
+@EntityListeners(org.springframework.data.jpa.domain.support.AuditingEntityListener.class)
 @Getter
 @Setter
 @NoArgsConstructor
@@ -35,4 +36,11 @@ public class Session {
 
     @Column(length = 255)
     private String deviceInfo;
+
+    @Column(length = 45)
+    private String ipAddress;
+
+    @org.springframework.data.annotation.CreatedDate
+    @Column(nullable = false, updatable = false)
+    private Instant createdAt;
 }

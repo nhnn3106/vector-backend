@@ -66,6 +66,7 @@ services:
     environment:
       - IAM_SERVICE_URL=http://iam-service:8081
       - FLEET_SERVICE_URL=http://fleet-service:8082
+      - STORAGE_SERVICE_URL=http://storage-service:8088
     depends_on:
       - iam-service
       - fleet-service
@@ -141,6 +142,17 @@ services:
       - "8087:8087"
     env_file:
       - ./ai-routing-service/.env
+    restart: unless-stopped
+
+  storage-service:
+    build:
+      context: ./storage-service
+      dockerfile: Dockerfile
+    container_name: vector_storage_service
+    ports:
+      - "8088:8088"
+    env_file:
+      - ./storage-service/.env
     restart: unless-stopped
 
 volumes:

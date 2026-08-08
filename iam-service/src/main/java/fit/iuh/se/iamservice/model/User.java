@@ -10,6 +10,7 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "users")
+@EntityListeners(org.springframework.data.jpa.domain.support.AuditingEntityListener.class)
 @Getter
 @Setter
 @NoArgsConstructor
@@ -68,4 +69,21 @@ public class User {
     )
     @Builder.Default
     private Set<Role> roles = new HashSet<>();
+
+    @Column(length = 255)
+    private String providerId;
+
+    @Column(nullable = false)
+    @Builder.Default
+    private boolean isEmailVerified = false;
+
+    @org.springframework.data.annotation.CreatedDate
+    @Column(nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @org.springframework.data.annotation.LastModifiedDate
+    @Column(nullable = false)
+    private Instant updatedAt;
+
+    private Instant deletedAt;
 }
