@@ -3,10 +3,29 @@
 .env.*
 !.env.example
 
+# Node.js
+node_modules/
+dist/
+npm-debug.log
+
+# Java
+target/
+*.jar
+*.war
+.mvn/wrapper/maven-wrapper.jar
+
+# Python
+__pycache__/
+*.py[cod]
+
 # OS generated files
 .DS_Store
 Thumbs.db
 
+# IDEs
 /.vscode
+.idea/
+
+# Custom
 fleet-service/SYSTEM_SUMMARY.md
 fleet-service/.env.example
