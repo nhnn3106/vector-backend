@@ -1,0 +1,75 @@
+package fit.iuh.se.orderservice.entities;
+
+import jakarta.persistence.*;
+import lombok.*;
+
+import java.util.UUID;
+
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+@Entity
+@Table(name = "order_contacts")
+public class OrderContact {
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @OneToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "order_id", nullable = false)
+    @ToString.Exclude
+    @EqualsAndHashCode.Exclude
+    private Order order;
+
+    // Sender Information
+    @Column(name = "sender_name", length = 50)
+    private String senderName;
+
+    @Column(name = "sender_phone", length = 20)
+    private String senderPhone;
+
+    @Column(name = "sender_address", columnDefinition = "TEXT")
+    private String senderAddress;
+
+    @Column(name = "sender_province")
+    private String senderProvince;
+
+    @Column(name = "sender_district")
+    private String senderDistrict;
+
+    @Column(name = "sender_ward")
+    private String senderWard;
+
+    @Column(name = "sender_lat")
+    private Double senderLat;
+
+    @Column(name = "sender_lng")
+    private Double senderLng;
+
+    // Receiver Information
+    @Column(name = "receiver_name", length = 50)
+    private String receiverName;
+
+    @Column(name = "receiver_phone", length = 20)
+    private String receiverPhone;
+
+    @Column(name = "receiver_address", columnDefinition = "TEXT")
+    private String receiverAddress;
+
+    @Column(name = "receiver_province")
+    private String receiverProvince;
+
+    @Column(name = "receiver_district")
+    private String receiverDistrict;
+
+    @Column(name = "receiver_ward")
+    private String receiverWard;
+
+    @Column(name = "receiver_lat")
+    private Double receiverLat;
+
+    @Column(name = "receiver_lng")
+    private Double receiverLng;
+}
