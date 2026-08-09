@@ -33,6 +33,13 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
+    @PostMapping("/register-enterprise")
+    public ResponseEntity<AuthResponse> registerEnterprise(@Valid @RequestBody EnterpriseRegisterRequest request) {
+        log.info("Received enterprise registration request for company: {}", request.getCompanyLegalName());
+        AuthResponse response = authService.registerEnterprise(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
     @PostMapping("/logout")
     public ResponseEntity<AuthResponse> logout(@Valid @RequestBody LogoutRequest request) {
         log.info("Received logout request");

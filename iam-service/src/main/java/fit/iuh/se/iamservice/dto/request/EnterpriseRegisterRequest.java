@@ -1,0 +1,33 @@
+package fit.iuh.se.iamservice.dto.request;
+
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import lombok.Getter;
+import lombok.Setter;
+
+@Getter
+@Setter
+public class EnterpriseRegisterRequest {
+    @NotBlank(message = "Email is required")
+    @Email(message = "Invalid email format")
+    private String email;
+
+    @NotBlank(message = "Password is required")
+    @Pattern(regexp = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[@$!%*?&])[A-Za-z\\d@$!%*?&]{8,}$", message = "Password must be at least 8 characters and contain at least one lowercase letter, one uppercase letter, one number, and one special character")
+    private String password;
+
+    @NotBlank(message = "Phone number is required")
+    private String phoneNumber;
+
+    @NotBlank(message = "Company legal name is required")
+    @Size(max = 255, message = "Company legal name must not exceed 255 characters")
+    private String companyLegalName;
+
+    @NotBlank(message = "Tax code is required")
+    @Pattern(regexp = "^\\d{10}(-\\d{3})?$", message = "Tax code must be 10 digits, optionally followed by a hyphen and 3 digits for branches")
+    private String taxCode;
+
+    private String businessLicenseUrl;
+}

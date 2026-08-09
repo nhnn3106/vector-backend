@@ -35,6 +35,7 @@ services:
       - ./iam-service/.env
     environment:
       - REDIS_HOST=redis
+      - JAVA_OPTS=-Xmx256m -Xms128m -XX:+UseSerialGC
     depends_on:
       - redis
     restart: unless-stopped

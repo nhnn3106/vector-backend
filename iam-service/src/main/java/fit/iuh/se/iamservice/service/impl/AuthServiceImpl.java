@@ -17,6 +17,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
+import fit.iuh.se.iamservice.model.Enterprise;
+import fit.iuh.se.iamservice.repository.EnterpriseRepository;
+import fit.iuh.se.iamservice.publisher.EnterpriseMessagePublisher;
+import fit.iuh.se.iamservice.dto.message.EnterpriseCreatedMessage;
+import fit.iuh.se.iamservice.model.VerifyStatus;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
@@ -31,17 +36,22 @@ public class AuthServiceImpl implements AuthService {
     private final JwtTokenProvider tokenProvider;
     private final PasswordEncoder passwordEncoder;
     private final RoleRepository roleRepository;
+    private final EnterpriseRepository enterpriseRepository;
+    private final EnterpriseMessagePublisher enterpriseMessagePublisher;
     private final String googleClientId;
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
-                           RoleRepository roleRepository,
+                           RoleRepository roleRepository, EnterpriseRepository enterpriseRepository,
+                           EnterpriseMessagePublisher enterpriseMessagePublisher,
                            @org.springframework.beans.factory.annotation.Value("${app.google.client-id}") String googleClientId) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.tokenProvider = tokenProvider;
         this.passwordEncoder = passwordEncoder;
         this.roleRepository = roleRepository;
+        this.enterpriseRepository = enterpriseRepository;
+        this.enterpriseMessagePublisher = enterpriseMessagePublisher;
         this.googleClientId = googleClientId;
     }
 
@@ -114,6 +124,72 @@ public class AuthServiceImpl implements AuthService {
         userRepository.save(user);
 
         log.info("User registered successfully: {}", request.getPhoneNumber());
+        return createTokensForUser(user);
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse registerEnterprise(EnterpriseRegisterRequest request) {
+        log.info("Processing enterprise registration for email: {}", request.getEmail());
+        
+        if (userRepository.findByEmail(request.getEmail()).isPresent()) {
+            log.warn("Enterprise registration failed: Email {} already exists", request.getEmail());
+            return AuthResponse.builder().status(400).message("Email already exists").build();
+        }
+        
+        if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+            log.warn("Enterprise registration failed: Phone {} already exists", request.getPhoneNumber());
+            return AuthResponse.builder().status(400).message("Phone number already exists").build();
+        }
+        
+        if (enterpriseRepository.findByTaxCode(request.getTaxCode()).isPresent()) {
+            log.warn("Enterprise registration failed: Tax code {} already exists", request.getTaxCode());
+            return AuthResponse.builder().status(400).message("Tax code already exists").build();
+        }
+
+        // 1. Create User
+        User user = User.builder()
+                .phoneNumber(request.getPhoneNumber())
+                .email(request.getEmail())
+                .passwordHash(passwordEncoder.encode(request.getPassword()))
+                .displayName(request.getCompanyLegalName()) // Map companyLegalName to displayName
+                .isPhoneVerified(false)
+                .loginType(LoginType.LOCAL)
+                .build();
+                
+        // Assign ROLE_ENTERPRISE
+        Optional<Role> roleOpt = roleRepository.findByName("ROLE_ENTERPRISE");
+        Role role = roleOpt.orElseGet(() -> roleRepository.save(Role.builder().name("ROLE_ENTERPRISE").build()));
+        user.getRoles().add(role);
+        user.setRoleSelected(true);
+        
+        userRepository.save(user);
+
+        // 2. Create Enterprise
+        Enterprise enterprise = Enterprise.builder()
+                .user(user)
+                .companyLegalName(request.getCompanyLegalName())
+                .taxCode(request.getTaxCode())
+                .businessLicenseUrl(request.getBusinessLicenseUrl() != null ? request.getBusinessLicenseUrl() : "")
+                .verifyStatus(VerifyStatus.PENDING)
+                .build();
+                
+        enterpriseRepository.save(enterprise);
+
+        // 3. Publish to RabbitMQ
+        EnterpriseCreatedMessage message = EnterpriseCreatedMessage.builder()
+                .enterpriseId(enterprise.getId())
+                .userId(user.getId())
+                .email(user.getEmail())
+                .phoneNumber(user.getPhoneNumber())
+                .companyLegalName(enterprise.getCompanyLegalName())
+                .taxCode(enterprise.getTaxCode())
+                .createdAt(Instant.now())
+                .build();
+                
+        enterpriseMessagePublisher.publishEnterpriseCreatedEvent(message);
+
+        log.info("Enterprise registered successfully: {}", enterprise.getId());
         return createTokensForUser(user);
     }
 
