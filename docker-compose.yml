@@ -35,9 +35,11 @@ services:
       - ./iam-service/.env
     environment:
       - REDIS_HOST=redis
+      - RABBITMQ_HOST=rabbitmq
       - JAVA_OPTS=-Xmx256m -Xms128m -XX:+UseSerialGC
     depends_on:
       - redis
+      - rabbitmq
     restart: unless-stopped
 
   fleet-service:

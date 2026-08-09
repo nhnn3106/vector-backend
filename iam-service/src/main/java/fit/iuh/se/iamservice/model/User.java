@@ -86,4 +86,7 @@ public class User {
     private Instant updatedAt;
 
     private Instant deletedAt;
+
+    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    private UserProfile userProfile;
 }

@@ -1,5 +1,6 @@
 package iuh.fit.se.fleetservice.entity;
 
+import java.time.LocalDate;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.DriverStatus;
@@ -32,6 +33,21 @@ public class Drivers {
 
     @Column(name = "license_number")
     private String licenseNumber;
+
+    @Column(name = "license_class", length = 20)
+    private String licenseClass;
+
+    @Column(name = "license_issue_date")
+    private LocalDate licenseIssueDate;
+
+    @Column(name = "license_expiry_date")
+    private LocalDate licenseExpiryDate;
+
+    @Column(name = "license_front_image_url", length = 500)
+    private String licenseFrontImageUrl;
+
+    @Column(name = "license_back_image_url", length = 500)
+    private String licenseBackImageUrl;
 
     @Column(name = "current_vehicle_id", unique = true)
     private UUID currentVehicleId;

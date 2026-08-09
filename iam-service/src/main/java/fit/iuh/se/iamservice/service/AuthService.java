@@ -10,5 +10,6 @@ public interface AuthService {
     AuthResponse logout(LogoutRequest request);
     AuthResponse refresh(RefreshRequest request);
     AuthResponse socialLogin(SocialLoginRequest request);
+    AuthResponse checkExists(CheckExistsRequest request);
     AuthResponse setRole(RoleSelectionRequest request, java.util.UUID userId);
 }

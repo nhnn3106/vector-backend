@@ -18,6 +18,7 @@ import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
 import iuh.fit.se.fleetservice.service.VehiclesService;
+import iuh.fit.se.fleetservice.enums.VehicleType;
 import lombok.RequiredArgsConstructor;
 
 @Service
@@ -94,8 +95,14 @@ public class VehiclesServiceImpl implements VehiclesService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<VehicleResponse> findAll() {
-        return vehiclesRepository.findAll().stream().map(this::toResponse).toList();
+    public List<VehicleResponse> findAll(VehicleType vehicleType) {
+        List<Vehicles> vehicles;
+        if (vehicleType != null) {
+            vehicles = vehiclesRepository.findByVehicleCategories_VehicleType(vehicleType);
+        } else {
+            vehicles = vehiclesRepository.findAll();
+        }
+        return vehicles.stream().map(this::toResponse).toList();
     }
 
     @Override
@@ -104,53 +111,7 @@ public class VehiclesServiceImpl implements VehiclesService {
         return toResponse(getVehicle(id));
     }
 
-    @Override
-    public VehicleResponse assignDriver(UUID vehicleId, UUID driverId) {
-        Vehicles vehicle = getVehicle(vehicleId);
-        Drivers driver = getDriver(driverId);
 
-        if (vehicle.getCurrentDriverId() != null && !vehicle.getCurrentDriverId().equals(driverId)) {
-            throw new BusinessRuleViolationException("Vehicle is already assigned to another driver");
-        }
-        if (driver.getCurrentVehicleId() != null && !driver.getCurrentVehicleId().equals(vehicleId)) {
-            throw new BusinessRuleViolationException("Driver is already assigned to another vehicle");
-        }
-
-        // Validate that this vehicle is not registered/associated with any other driver in the database
-        java.util.Optional<Drivers> otherDriver = driversRepository.findByCurrentVehicleId(vehicleId);
-        if (otherDriver.isPresent() && !otherDriver.get().getId().equals(driverId)) {
-            throw new BusinessRuleViolationException("Vehicle is already registered to another driver");
-        }
-
-        vehicle.setCurrentDriverId(driverId);
-        driver.setCurrentVehicleId(vehicleId);
-        driver.setStatus(iuh.fit.se.fleetservice.enums.DriverStatus.BUSY);
-
-        vehiclesRepository.save(vehicle);
-        driversRepository.save(driver);
-
-        return toResponse(vehicle);
-    }
-
-    @Override
-    public VehicleResponse revokeDriver(UUID vehicleId) {
-        Vehicles vehicle = getVehicle(vehicleId);
-        if (vehicle.getCurrentDriverId() == null) {
-            throw new BusinessRuleViolationException("Vehicle is not assigned to any driver");
-        }
-
-        Drivers driver = getDriver(vehicle.getCurrentDriverId());
-        vehicle.setCurrentDriverId(null);
-        driver.setCurrentVehicleId(null);
-        if (driver.getStatus() == iuh.fit.se.fleetservice.enums.DriverStatus.BUSY) {
-            driver.setStatus(iuh.fit.se.fleetservice.enums.DriverStatus.AVAILABLE);
-        }
-
-        vehiclesRepository.save(vehicle);
-        driversRepository.save(driver);
-
-        return toResponse(vehicle);
-    }
 
     @Override
     @Transactional(readOnly = true)

@@ -1,5 +1,6 @@
 package iuh.fit.se.fleetservice.entity;
 
+import java.time.LocalDate;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.VehicleStatus;
@@ -32,6 +33,24 @@ public class Vehicles {
 
     @Column(name = "plate_number", unique = true, nullable = false)
     private String plateNumber;
+
+    @Column(length = 100)
+    private String brand;
+
+    @Column(length = 50)
+    private String color;
+
+    @Column(name = "registration_certificate_front_image_url", length = 500)
+    private String registrationCertificateFrontImageUrl;
+
+    @Column(name = "registration_certificate_back_image_url", length = 500)
+    private String registrationCertificateBackImageUrl;
+
+    @Column(name = "inspection_expiry_date")
+    private LocalDate inspectionExpiryDate;
+
+    @Column(name = "inspection_certificate_image_url", length = 500)
+    private String inspectionCertificateImageUrl;
 
     @Column(name = "current_driver_id", unique = true)
     private UUID currentDriverId;

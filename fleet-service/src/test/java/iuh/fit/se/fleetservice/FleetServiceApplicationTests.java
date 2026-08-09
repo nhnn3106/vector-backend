@@ -27,33 +27,6 @@ class FleetServiceApplicationTests {
     void contextLoads() {
     }
 
-    @Test
-    @Transactional
-    void assignAndRevokeVehicleKeepsOneToOneConstraint() {
-        UUID userId = UUID.randomUUID();
 
-        DriverCreateRequest driverRequest = new DriverCreateRequest();
-        driverRequest.setUserId(userId);
-        driverRequest.setLicenseNumber("B2-123456");
-
-        var driver = driversService.create(driverRequest);
-
-        VehicleCreateRequest vehicleRequest = new VehicleCreateRequest();
-        vehicleRequest.setPlateNumber("51A-12345");
-        vehicleRequest.setVehicleType(VehicleType.TRUCK);
-        vehicleRequest.setMaxWeight(1500.0);
-
-        var vehicle = vehiclesService.create(vehicleRequest);
-
-        var assignedVehicle = vehiclesService.assignDriver(vehicle.getId(), driver.getId());
-
-        assertThat(assignedVehicle.getCurrentDriverId()).isEqualTo(driver.getId());
-        assertThat(driversService.findById(driver.getId()).getCurrentVehicleId()).isEqualTo(vehicle.getId());
-
-        var revokedVehicle = vehiclesService.revokeDriver(vehicle.getId());
-
-        assertThat(revokedVehicle.getCurrentDriverId()).isNull();
-        assertThat(driversService.findById(driver.getId()).getCurrentVehicleId()).isNull();
-    }
 
 }

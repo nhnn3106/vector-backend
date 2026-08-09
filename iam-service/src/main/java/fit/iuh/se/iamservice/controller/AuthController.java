@@ -40,6 +40,13 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
+    @PostMapping("/check-exists")
+    public ResponseEntity<AuthResponse> checkExists(@Valid @RequestBody CheckExistsRequest request) {
+        log.info("Received check exists request");
+        AuthResponse response = authService.checkExists(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
     @PostMapping("/logout")
     public ResponseEntity<AuthResponse> logout(@Valid @RequestBody LogoutRequest request) {
         log.info("Received logout request");

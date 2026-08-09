@@ -298,6 +298,17 @@ public class AuthServiceImpl implements AuthService {
         }
     }
 
+    @Override
+    public AuthResponse checkExists(CheckExistsRequest request) {
+        if (request.getPhoneNumber() != null && userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Số điện thoại đã tồn tại").build();
+        }
+        if (request.getEmail() != null && !request.getEmail().isEmpty() && userRepository.findByEmail(request.getEmail()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Email đã tồn tại").build();
+        }
+        return AuthResponse.builder().status(200).message("Tài khoản chưa tồn tại").build();
+    }
+
     private AuthResponse createTokensForUser(User user) {
         String accessToken = tokenProvider.generateTokenFromUser(user);
         String refreshToken = UUID.randomUUID().toString();
