@@ -28,12 +28,18 @@ public class RoleNameMigration implements ApplicationRunner {
     @Transactional
     public void run(ApplicationArguments args) {
         List<Map<String, Object>> legacyRoles = jdbcTemplate.queryForList(
-                "SELECT id, name FROM roles WHERE name LIKE 'ROLE\\_%' ESCAPE '\\'");
+                "SELECT id, name FROM roles "
+                        + "WHERE name LIKE 'ROLE\\_%' ESCAPE '\\' OR name = 'ENTERPRISE'");
 
         for (Map<String, Object> legacyRole : legacyRoles) {
             UUID legacyRoleId = (UUID) legacyRole.get("id");
             String legacyName = (String) legacyRole.get("name");
-            String normalizedName = legacyName.substring("ROLE_".length());
+            String normalizedName = legacyName.startsWith("ROLE_")
+                    ? legacyName.substring("ROLE_".length())
+                    : legacyName;
+            if ("ENTERPRISE".equals(normalizedName)) {
+                normalizedName = "BUSINESS";
+            }
 
             List<UUID> normalizedRoleIds = jdbcTemplate.query(
                     "SELECT id FROM roles WHERE name = ?",

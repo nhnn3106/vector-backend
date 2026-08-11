@@ -4,6 +4,5 @@ public enum RoleType {
     BUSINESS,
     DRIVER,
     SUPER_ADMIN,
-    DISPATCHER,
-    ENTERPRISE
+    DISPATCHER
 }
