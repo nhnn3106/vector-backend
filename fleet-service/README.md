@@ -3,61 +3,62 @@
 [![Java Version](https://img.shields.io/badge/Java-21-orange?logo=openjdk)](https://openjdk.org/)
 [![Spring Boot Version](https://img.shields.io/badge/Spring%20Boot-4.1.0-brightgreen?logo=springboot)](https://spring.io/projects/spring-boot)
 [![Swagger](https://img.shields.io/badge/OpenAPI-3.0-blue?logo=swagger)](https://swagger.io/)
+[![RabbitMQ](https://img.shields.io/badge/Messaging-RabbitMQ-orange?logo=rabbitmq)](https://www.rabbitmq.com/)
 [![Database](https://img.shields.io/badge/Database-PostgreSQL%20%7C%20H2-blue?logo=postgresql)](https://www.postgresql.org/)
 
-**Fleet Service** is a core microservice of the Vector Delivery & Logistics platform. It is responsible for managing drivers, physical vehicles, vehicle load capacities, delivery tasks, vehicle bookings, and operational incidents.
+**Fleet Service** is a core microservice of the **Vector Delivery & Logistics Platform** (`nhnn3106/vector-backend`). It is responsible for managing drivers, physical vehicles, load capacities, delivery tasks, vehicle bookings, operational incidents, real-time driver telemetry, operational analytics, and asynchronous event synchronization with Order Service.
 
 ---
 
 ## 🚀 Technology Stack
 
 - **Language:** Java 21
-- **Framework:** Spring Boot 4.1.0 (Spring Framework 7.0.8)
-- **Database:** PostgreSQL (Production/Staging), H2 Database (Local Testing)
-- **Persistence:** Spring Data JPA / Hibernate
-- **Validation:** Jakarta Bean Validation
-- **Documentation:** SpringDoc OpenAPI Web UI (Swagger)
+- **Framework:** Spring Boot 4.1.0 (Spring WebMVC, Spring Boot Actuator)
+- **Messaging & Integration:** Spring AMQP / RabbitMQ (`spring-boot-starter-amqp`)
+- **Documentation:** SpringDoc OpenAPI Web UI (Swagger 3.0)
+- **Persistence:** Spring Data JPA / Hibernate (PostgreSQL in production/staging, H2 for local unit tests)
+- **Object Mapping & Utilities:** MapStruct (1.5.5.Final), Project Lombok
+- **Validation:** Jakarta Bean Validation (`spring-boot-starter-validation`)
 
 ---
 
-## 📦 Core Business Modules & Business Rules
+## 📦 Core Business Modules & Architecture
 
 ### 1. Drivers (`/api/v1/drivers`)
 - **Business Rule:** Each driver profile must link to a valid `userId` from the **IAM Service**.
 - **Assignment:** A driver can be assigned to only one vehicle at a time.
-- **Workflow:** When a vehicle is assigned/revoked, the driver profile is automatically synchronized.
+- **Workflow:** When a vehicle is assigned/revoked, the driver profile status (`AVAILABLE`, `BUSY`, `OFFLINE`) is automatically synchronized.
 
 ### 2. Vehicles (`/api/v1/vehicles`)
 - **Business Rule:** Enforces strict **1-to-1 relationship** between active vehicles and active drivers.
 - **Auto-Sync:** Assigning a driver to a vehicle (`POST /api/v1/vehicles/{vehicleId}/assign/{driverId}`) updates both the driver and vehicle entities in a transactional block. Revocation clears both sides simultaneously.
 
-### 3. Vehicle Categories (`/api/v1/vehicle-categories`)
-- **Core Function:** Standardizes physical capacities.
-- **Properties:** Name, type, max weight limit, and box dimensions (length, width, height) to ensure safety and dispatcher load compatibility.
+### 3. Tasks (`/api/v1/tasks`)
+- **Lifecycle:** `ASSIGNED` ➔ `EN_ROUTE` ➔ `ARRIVED` ➔ `SUCCESS` / `FAILED` / `CANCELLED`.
+- **Event Sync:** Every status transition publishes a `TaskStatusChangedEvent` to RabbitMQ, propagating state changes back to `order-service`.
 
-### 4. Tasks (`/api/v1/tasks`)
-- **Lifecycle:** `PENDING` ➔ `ASSIGNED` ➔ `IN_PROGRESS` ➔ `COMPLETED` / `FAILED` / `CANCELLED`.
-- **Constraint:** Once a task is `COMPLETED`, `FAILED`, or `CANCELLED`, status updates are locked to maintain historical auditing integrity.
-
-### 5. Vehicle Bookings (`/api/v1/vehicle-bookings`)
+### 4. Vehicle Bookings (`/api/v1/vehicle-bookings`)
 - **Core Function:** Reservational bookings for vehicle-driver-shift pairs.
 - **Overlap Validation:** The service prevents duplicate bookings for the same vehicle or driver within overlapping time ranges.
-- **Helper Endpoints:** Find all available vehicles (`GET /available-vehicles`) in a given time frame for easy dispatch scheduling.
 
-### 6. Incidents (`/api/v1/incidents`)
+### 5. Incidents (`/api/v1/incidents`)
 - **Lifecycle:** `REPORTED` ➔ `PROCESSING` ➔ `RESOLVED`.
-- **Integrity:** Every incident must be linked to a driver and task. If a vehicle is specified, it must match the driver's currently assigned vehicle.
-- **Audit Lock:** Once resolved, details are locked and the `resolvedAt` timestamp is set automatically.
+- **Integrity:** Every incident must be linked to a driver and task.
+- **Event Sync:** Incident creation publishes an `IncidentReportedEvent` to `order-service` to flag affected orders as `DELAYED`.
 
-### 🔗 Mối liên kết giữa Vehicle Bookings và Vehicle Assignment (Workflow)
-Quy trình gán tài xế vào xe và đặt lịch ca xe chạy hoạt động theo luồng tuần tự như sau:
-1. **Gán xe (Vehicle Assignment)**: Gọi `POST /api/v1/vehicles/{vehicleId}/assign/{driverId}` để gán xe cho tài xế. Logic này sẽ tự động:
-   - Tạo liên kết hai chiều 1-1 giữa xe và tài xế.
-   - Chuyển trạng thái của tài xế thành `BUSY` (bắt buộc đối với việc tạo booking tiếp theo).
-2. **Tạo Booking (Create Booking)**: Gọi `POST /api/v1/vehicle-bookings` để tạo lịch ca xe. 
-   - *Quy tắc nghiệp vụ:* Để tạo được booking, Driver được chỉ định phải đang được gán (assignment) cho chiếc xe đó và có trạng thái là `BUSY`.
-3. **Bắt đầu ca chạy (Start Booking)**: Gọi `POST /api/v1/vehicle-bookings/{id}/start` để bắt đầu ca chạy.
-   - *Lưu ý:* API start booking **không tự động thực hiện gán xe**. Việc gán xe (Bước 1) bắt buộc phải được thực hiện trước khi tạo/bắt đầu một booking. Frontend/Mobile chỉ cần gọi API `start` để ghi nhận thời gian chạy thực tế của ca đã lên lịch.
+### 6. Fleet Analytics (`/api/v1/fleet/analytics`)
+- **Real-Time Operational Dashboard:** Exposes aggregate metrics for dispatchers:
+  - Task progress counts (`assignedTasks`, `enRouteTasks`, `arrivedTasks`, `successTasks`, `failedTasks`).
+  - Driver & Vehicle utilization (`activeDrivers`, `idleDrivers`, `activeVehicles`, `maintenanceVehicles`).
+  - Incident breakdown by status and severity (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`).
+
+### 7. Driver Location Telemetry (`/api/v1/drivers/location`)
+- **GPS Tracking:** Provides endpoints for mobile devices to push real-time GPS coordinates, heading, and speed during active delivery tasks (`POST /location`) and query cached positions (`GET /{driverId}/location`).
+
+### 8. Event-Driven Integration (RabbitMQ)
+- **Inbound Event (`order.assigned`)**: `OrderEventListener` consumes from `fleet.order-assigned.queue` and auto-creates a `PICKUP` task for newly assigned orders.
+- **Outbound Event (`task.status.changed`)**: `FleetEventPublisher` broadcasts task updates to routing key `task.status.changed`.
+- **Outbound Event (`incident.reported`)**: `FleetEventPublisher` broadcasts incident reports to routing key `incident.reported`.
 
 ---
 
@@ -69,46 +70,68 @@ Quy trình gán tài xế vào xe và đặt lịch ca xe chạy hoạt động 
 | | `PUT` | `/api/v1/drivers/{id}` | Update driver profile details |
 | | `GET` | `/api/v1/drivers` | Find all drivers |
 | | `GET` | `/api/v1/drivers/{id}` | Find driver profile by ID |
-| | `PATCH` | `/api/v1/drivers/{id}/status` | Update driver status (`ACTIVE`, `INACTIVE`) |
+| | `PATCH` | `/api/v1/drivers/{id}/status` | Update driver status (`AVAILABLE`, `BUSY`, `OFFLINE`) |
 | **Vehicles** | `POST` | `/api/v1/vehicles` | Create new vehicle |
 | | `PUT` | `/api/v1/vehicles/{id}` | Update vehicle details |
 | | `GET` | `/api/v1/vehicles` | List all vehicles |
 | | `GET` | `/api/v1/vehicles/{id}` | Find vehicle by ID |
 | | `POST` | `/api/v1/vehicles/{vehicleId}/assign/{driverId}` | Assign vehicle to driver (1-to-1 link) |
 | | `POST` | `/api/v1/vehicles/{vehicleId}/revoke` | Revoke driver from vehicle |
-| | `GET` | `/api/v1/vehicles/{id}/status` | Check current vehicle status |
-| **Vehicle Categories** | `GET` | `/api/v1/vehicle-categories` | Get all vehicle categories |
-| | `GET` | `/api/v1/vehicle-categories/{id}` | Get category by ID |
-| | `POST` | `/api/v1/vehicle-categories` | Create vehicle category |
-| | `PUT` | `/api/v1/vehicle-categories/{id}` | Update category |
-| | `DELETE` | `/api/v1/vehicle-categories/{id}` | Delete category |
 | **Tasks** | `POST` | `/api/v1/tasks` | Create task |
 | | `PUT` | `/api/v1/tasks/{id}` | Update task details |
 | | `PATCH` | `/api/v1/tasks/{id}/status` | Advance task status |
 | | `GET` | `/api/v1/tasks` | Find tasks with optional query filters |
-| | `GET` | `/api/v1/tasks/{id}` | Get task details by ID |
 | | `GET` | `/api/v1/tasks/by-order/{orderId}` | Get tasks by Order ID |
-| | `GET` | `/api/v1/tasks/by-manifest/{manifestId}` | Get tasks by Manifest ID |
 | **Vehicle Bookings** | `POST` | `/api/v1/vehicle-bookings` | Reserve a booking slot |
-| | `PUT` | `/api/v1/vehicle-bookings/{id}` | Update booking schedule |
-| | `PATCH` | `/api/v1/vehicle-bookings/{id}/status` | Update booking status |
 | | `POST` | `/api/v1/vehicle-bookings/{id}/start` | Start vehicle booking |
 | | `POST` | `/api/v1/vehicle-bookings/{id}/complete` | Complete vehicle booking |
-| | `POST` | `/api/v1/vehicle-bookings/{id}/cancel` | Cancel vehicle booking |
-| | `GET` | `/api/v1/vehicle-bookings` | Search and filter bookings |
-| | `GET` | `/api/v1/vehicle-bookings/available-vehicles`| Find available vehicles for a time slot |
 | **Incidents** | `POST` | `/api/v1/incidents` | Report a route or vehicle incident |
-| | `PUT` | `/api/v1/incidents/{id}/details` | Update incident notes/details |
 | | `PATCH` | `/api/v1/incidents/{id}/status` | Update status (`REPORTED`, `PROCESSING`, `RESOLVED`)|
-| | `GET` | `/api/v1/incidents` | Query incidents |
+| **Fleet Analytics** | `GET` | `/api/v1/fleet/analytics` | Get real-time operational dashboard metrics |
+| **Driver Location** | `POST` | `/api/v1/drivers/location` | Push real-time driver GPS coordinates & telemetry |
+| | `GET` | `/api/v1/drivers/{driverId}/location` | Query latest cached driver location |
 
 ---
 
 ## 📘 Interactive API Documentation (Swagger UI)
 
-When the service is running, you can access the interactive Swagger UI to test and inspect the API endpoints:
+When the service is running, you can access the interactive Swagger UI to inspect, test, and execute API endpoints:
 
 - **Swagger Web UI:** [http://localhost:8082/swagger-ui/index.html](http://localhost:8082/swagger-ui/index.html)
 - **OpenAPI JSON Spec:** [http://localhost:8082/v3/api-docs](http://localhost:8082/v3/api-docs)
 
 ---
+
+## ⚙️ Configuration & Environment Variables
+
+| Variable | Default Value | Description |
+| :--- | :--- | :--- |
+| `SERVER_PORT` | `8082` | HTTP server port |
+| `DB_HOST` | `localhost` | PostgreSQL database host |
+| `DB_PORT` | `5432` | PostgreSQL database port |
+| `DB_NAME` | `fleet_db` | PostgreSQL database name |
+| `DB_USERNAME` | `postgres` | Database username |
+| `DB_PASSWORD` | `postgres` | Database password |
+| `RABBITMQ_HOST` | `localhost` | RabbitMQ broker host |
+| `RABBITMQ_PORT` | `5672` | RabbitMQ AMQP port |
+| `RABBITMQ_USER` | `admin` | RabbitMQ username |
+| `RABBITMQ_PASSWORD` | `rabbit123` | RabbitMQ password |
+
+---
+
+## 🛠️ Getting Started
+
+### Prerequisites
+- **Java JDK 21** or later
+- **Maven 3.9+** (or use `./mvnw`)
+- **PostgreSQL 15+**
+- **RabbitMQ 3.12+**
+
+### Execution
+
+```bash
+cd fleet-service
+./mvnw clean package -DskipTests
+./mvnw spring-boot:run
+```
+The service will start on port `8082`.
