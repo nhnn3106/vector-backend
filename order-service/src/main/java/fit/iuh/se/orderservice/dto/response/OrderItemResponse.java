@@ -1,6 +1,5 @@
 package fit.iuh.se.orderservice.dto.response;
 
-import fit.iuh.se.orderservice.entities.OrderItem;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -22,20 +21,4 @@ public class OrderItemResponse {
     private Boolean isFragile;
     private BigDecimal declaredValue;
     private String notes;
-
-    public static OrderItemResponse fromEntity(OrderItem entity) {
-        if (entity == null) return null;
-        return OrderItemResponse.builder()
-                .id(entity.getId())
-                .itemName(entity.getItemName())
-                .length(entity.getLength())
-                .height(entity.getHeight())
-                .width(entity.getWidth())
-                .weight(entity.getWeight())
-                .quantity(entity.getQuantity())
-                .isFragile(entity.getIsFragile())
-                .declaredValue(entity.getDeclaredValue())
-                .notes(entity.getNotes())
-                .build();
-    }
 }

@@ -1,6 +1,5 @@
 package fit.iuh.se.orderservice.dto.response;
 
-import fit.iuh.se.orderservice.entities.OrderContact;
 import lombok.*;
 
 import java.util.UUID;
@@ -32,27 +31,4 @@ public class OrderContactResponse {
     private String receiverWard;
     private Double receiverLat;
     private Double receiverLng;
-
-    public static OrderContactResponse fromEntity(OrderContact entity) {
-        if (entity == null) return null;
-        return OrderContactResponse.builder()
-                .id(entity.getId())
-                .senderName(entity.getSenderName())
-                .senderPhone(entity.getSenderPhone())
-                .senderAddress(entity.getSenderAddress())
-                .senderProvince(entity.getSenderProvince())
-                .senderDistrict(entity.getSenderDistrict())
-                .senderWard(entity.getSenderWard())
-                .senderLat(entity.getSenderLat())
-                .senderLng(entity.getSenderLng())
-                .receiverName(entity.getReceiverName())
-                .receiverPhone(entity.getReceiverPhone())
-                .receiverAddress(entity.getReceiverAddress())
-                .receiverProvince(entity.getReceiverProvince())
-                .receiverDistrict(entity.getReceiverDistrict())
-                .receiverWard(entity.getReceiverWard())
-                .receiverLat(entity.getReceiverLat())
-                .receiverLng(entity.getReceiverLng())
-                .build();
-    }
 }

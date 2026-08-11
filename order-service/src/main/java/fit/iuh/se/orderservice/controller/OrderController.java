@@ -9,6 +9,8 @@ import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.service.OrderService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -18,6 +20,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.UUID;
 
+@Tag(name = "Orders", description = "Order management and tracking APIs")
 @RestController
 @RequestMapping("/api/v1/orders")
 @RequiredArgsConstructor
@@ -25,6 +28,7 @@ public class OrderController {
 
     private final OrderService orderService;
 
+    @Operation(summary = "Create a new order", description = "Creates a new shipping order along with items and contact info")
     @PostMapping
     public ResponseEntity<ApiResponse<OrderResponse>> createOrder(@Valid @RequestBody CreateOrderRequest request) {
         OrderResponse response = orderService.createOrder(request);
@@ -32,18 +36,21 @@ public class OrderController {
                 .body(ApiResponse.success("Order created successfully", response));
     }
 
+    @Operation(summary = "Get order by ID", description = "Retrieves an order details by its UUID")
     @GetMapping("/{id}")
     public ResponseEntity<ApiResponse<OrderResponse>> getOrderById(@PathVariable UUID id) {
         OrderResponse response = orderService.getOrderById(id);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @Operation(summary = "Get order by order code", description = "Retrieves order details by unique order code (e.g. ORD-123456-ABCD)")
     @GetMapping("/code/{orderCode}")
     public ResponseEntity<ApiResponse<OrderResponse>> getOrderByCode(@PathVariable String orderCode) {
         OrderResponse response = orderService.getOrderByCode(orderCode);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @Operation(summary = "Get paginated orders", description = "Retrieves paginated list of orders with optional filters by customer ID or status")
     @GetMapping
     public ResponseEntity<ApiResponse<PageResponse<OrderResponse>>> getAllOrders(
             @RequestParam(defaultValue = "0") int page,
@@ -65,12 +72,14 @@ public class OrderController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @Operation(summary = "Get order history timeline", description = "Retrieves the status transition history for a given order")
     @GetMapping("/{id}/histories")
     public ResponseEntity<ApiResponse<List<OrderHistoryResponse>>> getOrderHistories(@PathVariable UUID id) {
         List<OrderHistoryResponse> response = orderService.getOrderHistories(id);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @Operation(summary = "Update order status", description = "Updates order status and appends a log to history")
     @PatchMapping("/{id}/status")
     public ResponseEntity<ApiResponse<OrderResponse>> updateOrderStatus(
             @PathVariable UUID id,
@@ -79,6 +88,7 @@ public class OrderController {
         return ResponseEntity.ok(ApiResponse.success("Order status updated successfully", response));
     }
 
+    @Operation(summary = "Update order details", description = "Updates shipping fee, payment method/status, notes, service type, or priority type")
     @PutMapping("/{id}")
     public ResponseEntity<ApiResponse<OrderResponse>> updateOrderDetails(
             @PathVariable UUID id,
@@ -87,6 +97,7 @@ public class OrderController {
         return ResponseEntity.ok(ApiResponse.success("Order details updated successfully", response));
     }
 
+    @Operation(summary = "Cancel order", description = "Cancels an active order with an optional reason")
     @PostMapping("/{id}/cancel")
     public ResponseEntity<ApiResponse<OrderResponse>> cancelOrder(
             @PathVariable UUID id,
