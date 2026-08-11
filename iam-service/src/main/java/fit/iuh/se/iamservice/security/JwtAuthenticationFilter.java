@@ -44,7 +44,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
                 List<GrantedAuthority> authorities = new ArrayList<>();
                 if (roles != null) {
-                    roles.forEach(role -> authorities.add(new SimpleGrantedAuthority("ROLE_" + role)));
+                    roles.forEach(role -> authorities.add(new SimpleGrantedAuthority(role)));
                 }
                 if (permissions != null) {
                     permissions.forEach(permission -> authorities.add(new SimpleGrantedAuthority(permission)));

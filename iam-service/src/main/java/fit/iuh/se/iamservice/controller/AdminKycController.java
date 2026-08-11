@@ -26,7 +26,7 @@ public class AdminKycController {
     private final AdminKycService adminKycService;
 
     @GetMapping("/drivers")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAuthority('SUPER_ADMIN')")
     public ResponseEntity<Page<DriverKycResponse>> getDrivers(
             @RequestParam(required = false) VerifyStatus status,
             @RequestParam(defaultValue = "0") int page,
@@ -36,7 +36,7 @@ public class AdminKycController {
     }
 
     @GetMapping("/enterprises")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAuthority('SUPER_ADMIN')")
     public ResponseEntity<Page<EnterpriseKycResponse>> getEnterprises(
             @RequestParam(required = false) VerifyStatus status,
             @RequestParam(defaultValue = "0") int page,
@@ -46,7 +46,7 @@ public class AdminKycController {
     }
 
     @PutMapping("/drivers/{id}/verify")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAuthority('SUPER_ADMIN')")
     public ResponseEntity<DriverKycResponse> verifyDriver(
             @PathVariable UUID id,
             @RequestBody VerifyRequest request,
@@ -56,7 +56,7 @@ public class AdminKycController {
     }
 
     @PutMapping("/enterprises/{id}/verify")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAuthority('SUPER_ADMIN')")
     public ResponseEntity<EnterpriseKycResponse> verifyEnterprise(
             @PathVariable UUID id,
             @RequestBody VerifyRequest request,

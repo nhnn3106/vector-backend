@@ -2,8 +2,9 @@ package fit.iuh.se.iamservice.config;
 
 import fit.iuh.se.iamservice.model.Role;
 import fit.iuh.se.iamservice.model.User;
-import fit.iuh.se.iamservice.model.UserStatus;
-import fit.iuh.se.iamservice.model.LoginType;
+import fit.iuh.se.iamservice.enums.UserStatus;
+import fit.iuh.se.iamservice.enums.LoginType;
+import fit.iuh.se.iamservice.enums.RoleType;
 import fit.iuh.se.iamservice.repository.RoleRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -31,12 +32,13 @@ public class DataSeeder implements CommandLineRunner {
     public void run(String... args) throws Exception {
         log.info("Bắt đầu quá trình seed dữ liệu...");
 
-        String[] roles = {"ROLE_BUSINESS", "ROLE_DRIVER"};
+        RoleType[] roles = {RoleType.BUSINESS, RoleType.DRIVER,
+                RoleType.SUPER_ADMIN, RoleType.DISPATCHER};
 
-        for (String roleName : roles) {
-            if (roleRepository.findByName(roleName).isEmpty()) {
-                roleRepository.save(Role.builder().name(roleName).build());
-                log.info("Đã tạo Role: {}", roleName);
+        for (RoleType roleType : roles) {
+            if (roleRepository.findByName(roleType).isEmpty()) {
+                roleRepository.save(Role.builder().name(roleType).build());
+                log.info("Đã tạo Role: {}", roleType);
             }
         }
 
@@ -45,7 +47,7 @@ public class DataSeeder implements CommandLineRunner {
             String phoneNumber = "08980000" + num;
             String password = "user" + num;
             String displayName = "Test User " + num;
-            String assignedRole = i < 5 ? "ROLE_BUSINESS" : "ROLE_DRIVER";
+            RoleType assignedRole = i < 5 ? RoleType.BUSINESS : RoleType.DRIVER;
 
             if (userRepository.findByUsername(phoneNumber).isEmpty()) {
                 Role role = roleRepository.findByName(assignedRole).get();

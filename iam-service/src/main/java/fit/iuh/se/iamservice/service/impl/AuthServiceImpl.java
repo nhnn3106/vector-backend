@@ -3,16 +3,23 @@ package fit.iuh.se.iamservice.service.impl;
 import fit.iuh.se.iamservice.dto.request.*;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.TokenResponse;
+import fit.iuh.se.iamservice.dto.response.UserResponse;
 import fit.iuh.se.iamservice.model.Session;
 import fit.iuh.se.iamservice.model.User;
-import fit.iuh.se.iamservice.model.UserStatus;
-import fit.iuh.se.iamservice.model.LoginType;
+import fit.iuh.se.iamservice.enums.UserStatus;
+import fit.iuh.se.iamservice.enums.LoginType;
+import fit.iuh.se.iamservice.enums.RoleType;
+import fit.iuh.se.iamservice.enums.DriverStatus;
 import fit.iuh.se.iamservice.repository.SessionRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
 import fit.iuh.se.iamservice.repository.RoleRepository;
+import fit.iuh.se.iamservice.repository.DriverRepository;
 import fit.iuh.se.iamservice.model.Role;
 import fit.iuh.se.iamservice.security.JwtTokenProvider;
 import fit.iuh.se.iamservice.service.AuthService;
+import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
+import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
+import fit.iuh.se.iamservice.service.UserEventPublisherService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -26,6 +33,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -36,23 +44,29 @@ public class AuthServiceImpl implements AuthService {
     private final JwtTokenProvider tokenProvider;
     private final PasswordEncoder passwordEncoder;
     private final RoleRepository roleRepository;
+    private final DriverRepository driverRepository;
     private final EnterpriseRepository enterpriseRepository;
     private final EnterpriseMessagePublisher enterpriseMessagePublisher;
     private final String googleClientId;
+    private final UserEventPublisherService userEventPublisherService;
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
-                           RoleRepository roleRepository, EnterpriseRepository enterpriseRepository,
+                           RoleRepository roleRepository, DriverRepository driverRepository,
+                           EnterpriseRepository enterpriseRepository,
                            EnterpriseMessagePublisher enterpriseMessagePublisher,
-                           @org.springframework.beans.factory.annotation.Value("${app.google.client-id}") String googleClientId) {
+                           @org.springframework.beans.factory.annotation.Value("${app.google.client-id}") String googleClientId,
+                           UserEventPublisherService userEventPublisherService) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.tokenProvider = tokenProvider;
         this.passwordEncoder = passwordEncoder;
         this.roleRepository = roleRepository;
+        this.driverRepository = driverRepository;
         this.enterpriseRepository = enterpriseRepository;
         this.enterpriseMessagePublisher = enterpriseMessagePublisher;
         this.googleClientId = googleClientId;
+        this.userEventPublisherService = userEventPublisherService;
     }
 
     @Override
@@ -157,9 +171,9 @@ public class AuthServiceImpl implements AuthService {
                 .loginType(LoginType.LOCAL)
                 .build();
                 
-        // Assign ROLE_ENTERPRISE
-        Optional<Role> roleOpt = roleRepository.findByName("ROLE_ENTERPRISE");
-        Role role = roleOpt.orElseGet(() -> roleRepository.save(Role.builder().name("ROLE_ENTERPRISE").build()));
+        // Assign the business role to the enterprise account.
+        Optional<Role> roleOpt = roleRepository.findByName(RoleType.BUSINESS);
+        Role role = roleOpt.orElseGet(() -> roleRepository.save(Role.builder().name(RoleType.BUSINESS).build()));
         user.getRoles().add(role);
         user.setRoleSelected(true);
         
@@ -344,16 +358,19 @@ public class AuthServiceImpl implements AuthService {
             return AuthResponse.builder().status(400).message("Role already selected").build();
         }
 
-        String roleName = request.getRole().toUpperCase();
-        if (!roleName.startsWith("ROLE_")) {
-            roleName = "ROLE_" + roleName;
+        String roleStr = request.getRole().toUpperCase();
+
+        RoleType roleType;
+        try {
+            roleType = RoleType.valueOf(roleStr);
+        } catch (IllegalArgumentException e) {
+            return AuthResponse.builder().status(400).message("Invalid role: " + request.getRole()).build();
         }
 
-        Optional<Role> roleOpt = roleRepository.findByName(roleName);
+        Optional<Role> roleOpt = roleRepository.findByName(roleType);
         Role role;
         if (roleOpt.isEmpty()) {
-            // Auto-create role if it doesn't exist for now, or just reject
-            role = Role.builder().name(roleName).build();
+            role = Role.builder().name(roleType).build();
             role = roleRepository.save(role);
         } else {
             role = roleOpt.get();
@@ -363,6 +380,60 @@ public class AuthServiceImpl implements AuthService {
         user.setRoleSelected(true);
         userRepository.save(user);
 
+        if (roleType == RoleType.DRIVER) {
+            userEventPublisherService.publishDriverCreated(
+                DriverUserCreatedEvent.builder()
+                    .userId(user.getId())
+                    .email(user.getEmail())
+                    .phoneNumber(user.getPhoneNumber())
+                    .displayName(user.getDisplayName())
+                    .build()
+            );
+        } else if (roleType == RoleType.BUSINESS) {
+            userEventPublisherService.publishBusinessCreated(
+                BusinessUserCreatedEvent.builder()
+                    .userId(user.getId())
+                    .email(user.getEmail())
+                    .phoneNumber(user.getPhoneNumber())
+                    .displayName(user.getDisplayName())
+                    .build()
+            );
+        }
+
         return createTokensForUser(user);
+    }
+
+    @Override
+    public AuthResponse getMe(UUID userId) {
+        log.info("Fetching user details for ID: {}", userId);
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            log.warn("Fetch failed: User ID {} not found", userId);
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+
+        java.util.Set<String> roles = user.getRoles().stream()
+                .map(role -> role.getName().name())
+                .collect(Collectors.toSet());
+
+        UserResponse userResponse = UserResponse.builder()
+                .id(user.getId())
+                .phoneNumber(user.getPhoneNumber())
+                .email(user.getEmail())
+                .displayName(user.getDisplayName())
+                .avatarUrl(user.getAvatarUrl())
+                .isPhoneVerified(user.isPhoneVerified())
+                .isRoleSelected(user.isRoleSelected())
+                .status(user.getStatus())
+                .loginType(user.getLoginType())
+                .driverStatus(driverRepository.findByUserId(userId)
+                        .map(driver -> driver.getDriverStatus())
+                        .orElse(DriverStatus.NONE))
+                .roles(roles)
+                .build();
+
+        return AuthResponse.builder().status(200).message("Success").data(userResponse).build();
     }
 }

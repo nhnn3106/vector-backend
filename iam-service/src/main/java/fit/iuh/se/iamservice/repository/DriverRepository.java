@@ -12,6 +12,7 @@ import java.util.UUID;
 
 @Repository
 public interface DriverRepository extends JpaRepository<Driver, UUID> {
+    Optional<Driver> findByUserId(UUID userId);
     Optional<Driver> findByNationalId(String nationalId);
     Optional<Driver> findByLicenseNumber(String licenseNumber);
     Page<Driver> findByVerifyStatus(VerifyStatus verifyStatus, Pageable pageable);

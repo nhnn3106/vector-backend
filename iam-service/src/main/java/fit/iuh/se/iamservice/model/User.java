@@ -3,6 +3,8 @@ package fit.iuh.se.iamservice.model;
 import jakarta.persistence.*;
 import lombok.*;
 
+import fit.iuh.se.iamservice.enums.UserStatus;
+import fit.iuh.se.iamservice.enums.LoginType;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.Set;

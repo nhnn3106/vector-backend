@@ -67,6 +67,7 @@ services:
     env_file:
       - ./api-gateway/.env
     environment:
+      - SERVER_PORT=8080
       - IAM_SERVICE_URL=http://iam-service:8081
       - FLEET_SERVICE_URL=http://fleet-service:8082
       - STORAGE_SERVICE_URL=http://storage-service:8088
@@ -123,6 +124,7 @@ services:
       - REDIS_HOST=redis
     depends_on:
       - redis
+      - rabbitmq
     restart: unless-stopped
 
   dispatcher-service:

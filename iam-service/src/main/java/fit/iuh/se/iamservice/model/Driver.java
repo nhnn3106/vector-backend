@@ -1,5 +1,6 @@
 package fit.iuh.se.iamservice.model;
 
+import fit.iuh.se.iamservice.enums.DriverStatus;
 import jakarta.persistence.*;
 import lombok.*;
 import org.springframework.data.annotation.CreatedDate;
@@ -55,6 +56,11 @@ public class Driver {
     @Column(nullable = false)
     @Builder.Default
     private VerifyStatus verifyStatus = VerifyStatus.PENDING;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    @Builder.Default
+    private DriverStatus driverStatus = DriverStatus.NONE;
 
     @Column(columnDefinition = "TEXT")
     private String rejectReason;
