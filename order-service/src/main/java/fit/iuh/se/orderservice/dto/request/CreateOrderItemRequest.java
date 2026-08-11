@@ -2,7 +2,6 @@ package fit.iuh.se.orderservice.dto.request;
 
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -27,7 +26,7 @@ public class CreateOrderItemRequest {
     @Min(value = 1, message = "Quantity must be at least 1")
     private int quantity;
 
-    private boolean isFragile;
+    private Boolean isFragile;
 
     private BigDecimal declaredValue;
 

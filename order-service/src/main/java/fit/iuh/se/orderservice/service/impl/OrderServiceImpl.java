@@ -1,6 +1,5 @@
 package fit.iuh.se.orderservice.service.impl;
 
-import fit.iuh.se.orderservice.dto.request.CreateOrderContactRequest;
 import fit.iuh.se.orderservice.dto.request.CreateOrderItemRequest;
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
@@ -9,14 +8,14 @@ import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
 import fit.iuh.se.orderservice.entities.Order;
-import fit.iuh.se.orderservice.entities.OrderContact;
 import fit.iuh.se.orderservice.entities.OrderHistory;
-import fit.iuh.se.orderservice.entities.OrderItem;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.PriorityType;
 import fit.iuh.se.orderservice.enums.ServiceType;
 import fit.iuh.se.orderservice.exception.BadRequestException;
 import fit.iuh.se.orderservice.exception.ResourceNotFoundException;
+import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
+import fit.iuh.se.orderservice.mapper.OrderMapper;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.service.OrderService;
@@ -30,10 +29,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -42,15 +39,31 @@ public class OrderServiceImpl implements OrderService {
 
     private final OrderRepository orderRepository;
     private final OrderHistoryRepository orderHistoryRepository;
+    private final OrderMapper orderMapper;
+    private final OrderHistoryMapper orderHistoryMapper;
 
     @Override
     @Transactional
     public OrderResponse createOrder(CreateOrderRequest request) {
         log.info("Creating new order for customer: {}", request.getCustomerId());
 
-        String orderCode = generateOrderCode();
-        BigDecimal shippingFee = request.getShippingFee() != null ? request.getShippingFee() : BigDecimal.ZERO;
+        Order order = orderMapper.toEntity(request);
+
+        // Set generated & calculated fields
+        order.setOrderCode(generateOrderCode());
+        order.setPaymentStatus("UNPAID");
+        order.setStatus(OrderStatus.CREATED);
         
+        if (order.getServiceType() == null) {
+            order.setServiceType(ServiceType.STANDARD);
+        }
+        if (order.getPriorityType() == null) {
+            order.setPriorityType(PriorityType.NORMAL);
+        }
+        if (order.getShippingFee() == null) {
+            order.setShippingFee(BigDecimal.ZERO);
+        }
+
         // Calculate total amount from items declared value
         BigDecimal totalAmount = BigDecimal.ZERO;
         if (request.getItems() != null) {
@@ -61,63 +74,8 @@ public class OrderServiceImpl implements OrderService {
                 }
             }
         }
-        BigDecimal finalAmount = totalAmount.add(shippingFee);
-
-        Order order = Order.builder()
-                .orderCode(orderCode)
-                .customerId(request.getCustomerId())
-                .totalAmount(totalAmount)
-                .shippingFee(shippingFee)
-                .finalAmount(finalAmount)
-                .paymentMethod(request.getPaymentMethod())
-                .paymentStatus("UNPAID")
-                .status(OrderStatus.CREATED)
-                .serviceType(request.getServiceType() != null ? request.getServiceType() : ServiceType.STANDARD)
-                .priorityType(request.getPriorityType() != null ? request.getPriorityType() : PriorityType.NORMAL)
-                .notes(request.getNotes())
-                .build();
-
-        // Create Contact
-        if (request.getContact() != null) {
-            CreateOrderContactRequest contactReq = request.getContact();
-            OrderContact contact = OrderContact.builder()
-                    .senderName(contactReq.getSenderName())
-                    .senderPhone(contactReq.getSenderPhone())
-                    .senderAddress(contactReq.getSenderAddress())
-                    .senderProvince(contactReq.getSenderProvince())
-                    .senderDistrict(contactReq.getSenderDistrict())
-                    .senderWard(contactReq.getSenderWard())
-                    .senderLat(contactReq.getSenderLat())
-                    .senderLng(contactReq.getSenderLng())
-                    .receiverName(contactReq.getReceiverName())
-                    .receiverPhone(contactReq.getReceiverPhone())
-                    .receiverAddress(contactReq.getReceiverAddress())
-                    .receiverProvince(contactReq.getReceiverProvince())
-                    .receiverDistrict(contactReq.getReceiverDistrict())
-                    .receiverWard(contactReq.getReceiverWard())
-                    .receiverLat(contactReq.getReceiverLat())
-                    .receiverLng(contactReq.getReceiverLng())
-                    .build();
-            order.setContact(contact);
-        }
-
-        // Create Items
-        if (request.getItems() != null) {
-            for (CreateOrderItemRequest itemReq : request.getItems()) {
-                OrderItem item = OrderItem.builder()
-                        .itemName(itemReq.getItemName())
-                        .length(itemReq.getLength())
-                        .height(itemReq.getHeight())
-                        .width(itemReq.getWidth())
-                        .weight(itemReq.getWeight())
-                        .quantity(itemReq.getQuantity())
-                        .isFragile(itemReq.isFragile())
-                        .declaredValue(itemReq.getDeclaredValue())
-                        .notes(itemReq.getNotes())
-                        .build();
-                order.addItem(item);
-            }
-        }
+        order.setTotalAmount(totalAmount);
+        order.setFinalAmount(totalAmount.add(order.getShippingFee()));
 
         // Add Initial History
         OrderHistory initialHistory = OrderHistory.builder()
@@ -129,7 +87,7 @@ public class OrderServiceImpl implements OrderService {
 
         Order savedOrder = orderRepository.save(order);
         log.info("Order created successfully with ID: {} and code: {}", savedOrder.getId(), savedOrder.getOrderCode());
-        return OrderResponse.fromEntity(savedOrder);
+        return orderMapper.toResponse(savedOrder);
     }
 
     @Override
@@ -137,7 +95,7 @@ public class OrderServiceImpl implements OrderService {
     public OrderResponse getOrderById(UUID id) {
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
-        return OrderResponse.fromEntity(order);
+        return orderMapper.toResponse(order);
     }
 
     @Override
@@ -145,7 +103,7 @@ public class OrderServiceImpl implements OrderService {
     public OrderResponse getOrderByCode(String orderCode) {
         Order order = orderRepository.findByOrderCode(orderCode)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with code: " + orderCode));
-        return OrderResponse.fromEntity(order);
+        return orderMapper.toResponse(order);
     }
 
     @Override
@@ -154,7 +112,7 @@ public class OrderServiceImpl implements OrderService {
         Sort sort = sortDir.equalsIgnoreCase(Sort.Direction.ASC.name()) ? Sort.by(sortBy).ascending() : Sort.by(sortBy).descending();
         Pageable pageable = PageRequest.of(page, size, sort);
         Page<Order> orderPage = orderRepository.findAll(pageable);
-        Page<OrderResponse> responsePage = orderPage.map(OrderResponse::fromEntity);
+        Page<OrderResponse> responsePage = orderPage.map(orderMapper::toResponse);
         return PageResponse.from(responsePage);
     }
 
@@ -163,7 +121,7 @@ public class OrderServiceImpl implements OrderService {
     public PageResponse<OrderResponse> getOrdersByCustomerId(UUID customerId, int page, int size) {
         Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
         Page<Order> orderPage = orderRepository.findByCustomerId(customerId, pageable);
-        Page<OrderResponse> responsePage = orderPage.map(OrderResponse::fromEntity);
+        Page<OrderResponse> responsePage = orderPage.map(orderMapper::toResponse);
         return PageResponse.from(responsePage);
     }
 
@@ -172,7 +130,7 @@ public class OrderServiceImpl implements OrderService {
     public PageResponse<OrderResponse> getOrdersByStatus(OrderStatus status, int page, int size) {
         Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
         Page<Order> orderPage = orderRepository.findByStatus(status, pageable);
-        Page<OrderResponse> responsePage = orderPage.map(OrderResponse::fromEntity);
+        Page<OrderResponse> responsePage = orderPage.map(orderMapper::toResponse);
         return PageResponse.from(responsePage);
     }
 
@@ -182,10 +140,8 @@ public class OrderServiceImpl implements OrderService {
         if (!orderRepository.existsById(orderId)) {
             throw new ResourceNotFoundException("Order not found with ID: " + orderId);
         }
-        return orderHistoryRepository.findByOrderIdOrderByCreatedAtDesc(orderId)
-                .stream()
-                .map(OrderHistoryResponse::fromEntity)
-                .collect(Collectors.toList());
+        List<OrderHistory> histories = orderHistoryRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
+        return orderHistoryMapper.toResponseList(histories);
     }
 
     @Override
@@ -210,7 +166,7 @@ public class OrderServiceImpl implements OrderService {
         order.addHistory(history);
 
         Order updatedOrder = orderRepository.save(order);
-        return OrderResponse.fromEntity(updatedOrder);
+        return orderMapper.toResponse(updatedOrder);
     }
 
     @Override
@@ -223,28 +179,14 @@ public class OrderServiceImpl implements OrderService {
             throw new BadRequestException("Cannot update completed or cancelled order");
         }
 
-        if (request.getShippingFee() != null) {
-            order.setShippingFee(request.getShippingFee());
+        orderMapper.updateEntityFromRequest(request, order);
+
+        if (request.getShippingFee() != null && order.getTotalAmount() != null) {
             order.setFinalAmount(order.getTotalAmount().add(request.getShippingFee()));
-        }
-        if (request.getPaymentMethod() != null) {
-            order.setPaymentMethod(request.getPaymentMethod());
-        }
-        if (request.getPaymentStatus() != null) {
-            order.setPaymentStatus(request.getPaymentStatus());
-        }
-        if (request.getServiceType() != null) {
-            order.setServiceType(request.getServiceType());
-        }
-        if (request.getPriorityType() != null) {
-            order.setPriorityType(request.getPriorityType());
-        }
-        if (request.getNotes() != null) {
-            order.setNotes(request.getNotes());
         }
 
         Order updatedOrder = orderRepository.save(order);
-        return OrderResponse.fromEntity(updatedOrder);
+        return orderMapper.toResponse(updatedOrder);
     }
 
     @Override
@@ -269,7 +211,7 @@ public class OrderServiceImpl implements OrderService {
 
         Order cancelledOrder = orderRepository.save(order);
         log.info("Order {} cancelled successfully", id);
-        return OrderResponse.fromEntity(cancelledOrder);
+        return orderMapper.toResponse(cancelledOrder);
     }
 
     private String generateOrderCode() {
