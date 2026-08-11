@@ -1,7 +1,7 @@
 package fit.iuh.se.iamservice.security;
 
 import fit.iuh.se.iamservice.model.User;
-import fit.iuh.se.iamservice.model.UserStatus;
+import fit.iuh.se.iamservice.enums.UserStatus;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -26,7 +26,7 @@ public class CustomUserDetails implements UserDetails {
     public Collection<? extends GrantedAuthority> getAuthorities() {
         Set<GrantedAuthority> authorities = new HashSet<>();
         user.getRoles().forEach(role -> {
-            authorities.add(new SimpleGrantedAuthority("ROLE_" + role.getName()));
+            authorities.add(new SimpleGrantedAuthority(role.getName().name()));
             role.getPermissions().forEach(permission -> 
                 authorities.add(new SimpleGrantedAuthority(permission.getName()))
             );

@@ -1,0 +1,40 @@
+package fit.iuh.se.iamservice.service.impl;
+
+import fit.iuh.se.iamservice.config.RabbitMQConfig;
+import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
+import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
+import fit.iuh.se.iamservice.service.UserEventPublisherService;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.stereotype.Service;
+
+@Slf4j
+@Service
+public class UserEventPublisherServiceImpl implements UserEventPublisherService {
+
+    private final RabbitTemplate rabbitTemplate;
+
+    public UserEventPublisherServiceImpl(RabbitTemplate rabbitTemplate) {
+        this.rabbitTemplate = rabbitTemplate;
+    }
+
+    @Override
+    public void publishDriverCreated(DriverUserCreatedEvent event) {
+        log.info("Publishing DriverUserCreatedEvent for userId: {}", event.getUserId());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.USER_EXCHANGE,
+                RabbitMQConfig.DRIVER_CREATED_ROUTING_KEY,
+                event
+        );
+    }
+
+    @Override
+    public void publishBusinessCreated(BusinessUserCreatedEvent event) {
+        log.info("Publishing BusinessUserCreatedEvent for userId: {}", event.getUserId());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.USER_EXCHANGE,
+                RabbitMQConfig.BUSINESS_CREATED_ROUTING_KEY,
+                event
+        );
+    }
+}

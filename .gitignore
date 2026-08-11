@@ -29,3 +29,5 @@ Thumbs.db
 # Custom
 fleet-service/SYSTEM_SUMMARY.md
 fleet-service/.env.example
+/api-gateway/node_modules
+/api-gateway/dist

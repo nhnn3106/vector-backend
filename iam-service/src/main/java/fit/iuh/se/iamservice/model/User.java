@@ -3,6 +3,9 @@ package fit.iuh.se.iamservice.model;
 import jakarta.persistence.*;
 import lombok.*;
 
+import fit.iuh.se.iamservice.enums.UserStatus;
+import fit.iuh.se.iamservice.enums.LoginType;
+import fit.iuh.se.iamservice.enums.DriverStatus;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.Set;
@@ -60,6 +63,11 @@ public class User {
     @Column(nullable = false)
     @Builder.Default
     private LoginType loginType = LoginType.LOCAL;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    @Builder.Default
+    private DriverStatus driverStatus = DriverStatus.NONE;
 
     @ManyToMany(fetch = FetchType.EAGER)
     @JoinTable(
