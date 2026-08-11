@@ -18,15 +18,19 @@ import iuh.fit.se.fleetservice.exception.ResourceNotFoundException;
 import iuh.fit.se.fleetservice.repository.TasksRepository;
 import iuh.fit.se.fleetservice.service.TasksService;
 
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import iuh.fit.se.fleetservice.publisher.FleetEventPublisher;
+import iuh.fit.se.fleetservice.dto.event.TaskStatusChangedEvent;
+
+@Slf4j
 @Service
 @Transactional
+@RequiredArgsConstructor
 public class TasksServiceImpl implements TasksService {
 
     private final TasksRepository tasksRepository;
-
-    public TasksServiceImpl(TasksRepository tasksRepository) {
-        this.tasksRepository = tasksRepository;
-    }
+    private final FleetEventPublisher fleetEventPublisher;
 
     @Override
     public TaskResponse create(TaskCreateRequest request) {
@@ -64,9 +68,31 @@ public class TasksServiceImpl implements TasksService {
     @Override
     public TaskResponse updateStatus(UUID id, TaskStatusUpdateRequest request) {
         Tasks task = getTask(id);
-        validateTransition(task.getStatus(), request.getStatus());
+        TaskStatus previousStatus = task.getStatus();
+        validateTransition(previousStatus, request.getStatus());
         task.setStatus(request.getStatus());
-        return toResponse(tasksRepository.save(task));
+        Tasks updatedTask = tasksRepository.save(task);
+
+        publishTaskStatusChangedEvent(updatedTask, previousStatus);
+
+        return toResponse(updatedTask);
+    }
+
+    private void publishTaskStatusChangedEvent(Tasks task, TaskStatus previousStatus) {
+        try {
+            TaskStatusChangedEvent event = TaskStatusChangedEvent.builder()
+                    .taskId(task.getId())
+                    .orderId(task.getOrderId())
+                    .manifestId(task.getManifestId())
+                    .taskType(task.getTaskType() != null ? task.getTaskType().name() : null)
+                    .previousStatus(previousStatus != null ? previousStatus.name() : null)
+                    .newStatus(task.getStatus() != null ? task.getStatus().name() : null)
+                    .timestamp(java.time.LocalDateTime.now())
+                    .build();
+            fleetEventPublisher.publishTaskStatusChanged(event);
+        } catch (Exception e) {
+            log.error("Failed to publish TaskStatusChangedEvent for task {}: {}", task.getId(), e.getMessage(), e);
+        }
     }
 
     @Override
