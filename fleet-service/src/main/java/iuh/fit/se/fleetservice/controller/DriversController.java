@@ -35,7 +35,7 @@ public class DriversController {
     }
 
     @PostMapping
-    @Operation(summary = "Create driver profile", description = "Register a new driver linked to a userId from IAM Service.")
+    @Operation(summary = "Create driver profile", description = "Register an operational driver profile linked to its parent User identity in IAM Service.")
     public ResponseEntity<DriverResponse> create(@Valid @RequestBody DriverCreateRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(driversService.create(request));
     }
