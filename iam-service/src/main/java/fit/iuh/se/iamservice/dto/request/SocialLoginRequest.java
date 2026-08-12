@@ -12,4 +12,6 @@ public class SocialLoginRequest {
     
     @NotBlank(message = "Provider is required (e.g., GOOGLE, FACEBOOK)")
     private String provider;
+    
+    private String phoneNumber;
 }

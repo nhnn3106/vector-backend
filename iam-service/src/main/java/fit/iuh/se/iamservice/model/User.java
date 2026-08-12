@@ -3,6 +3,8 @@ package fit.iuh.se.iamservice.model;
 import jakarta.persistence.*;
 import lombok.*;
 
+import fit.iuh.se.iamservice.enums.UserStatus;
+import fit.iuh.se.iamservice.enums.LoginType;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.Set;
@@ -10,6 +12,7 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "users")
+@EntityListeners(org.springframework.data.jpa.domain.support.AuditingEntityListener.class)
 @Getter
 @Setter
 @NoArgsConstructor
@@ -42,6 +45,10 @@ public class User {
 
     @Column(nullable = false)
     @Builder.Default
+    private boolean isRoleSelected = false;
+
+    @Column(nullable = false)
+    @Builder.Default
     private int failedLoginAttempts = 0;
 
     private Instant lockedUntil;
@@ -51,6 +58,11 @@ public class User {
     @Builder.Default
     private UserStatus status = UserStatus.ACTIVE;
 
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    @Builder.Default
+    private LoginType loginType = LoginType.LOCAL;
+
     @ManyToMany(fetch = FetchType.EAGER)
     @JoinTable(
             name = "user_roles",
@@ -59,4 +71,30 @@ public class User {
     )
     @Builder.Default
     private Set<Role> roles = new HashSet<>();
+
+    @Column(length = 255)
+    private String providerId;
+
+    @Column(nullable = false)
+    @Builder.Default
+    private boolean isEmailVerified = false;
+
+    @org.springframework.data.annotation.CreatedDate
+    @Column(nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @org.springframework.data.annotation.LastModifiedDate
+    @Column(nullable = false)
+    private Instant updatedAt;
+
+    private Instant deletedAt;
+
+    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    private UserProfile userProfile;
+
+    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    private Driver driverProfile;
+
+    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    private Enterprise enterpriseProfile;
 }

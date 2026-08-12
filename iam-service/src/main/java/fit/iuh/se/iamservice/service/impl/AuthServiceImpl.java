@@ -1,25 +1,44 @@
 package fit.iuh.se.iamservice.service.impl;
 
-import com.google.api.client.googleapis.auth.oauth2.GoogleIdToken;
 import fit.iuh.se.iamservice.dto.request.*;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
+import fit.iuh.se.iamservice.dto.response.DriverProfileResponse;
+import fit.iuh.se.iamservice.dto.response.EnterpriseProfileResponse;
 import fit.iuh.se.iamservice.dto.response.TokenResponse;
+import fit.iuh.se.iamservice.dto.response.UserResponse;
 import fit.iuh.se.iamservice.model.Session;
 import fit.iuh.se.iamservice.model.User;
-import fit.iuh.se.iamservice.model.UserStatus;
+import fit.iuh.se.iamservice.model.Driver;
+import fit.iuh.se.iamservice.enums.UserStatus;
+import fit.iuh.se.iamservice.enums.LoginType;
+import fit.iuh.se.iamservice.enums.RoleType;
+import fit.iuh.se.iamservice.enums.DriverStatus;
 import fit.iuh.se.iamservice.repository.SessionRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
+import fit.iuh.se.iamservice.repository.RoleRepository;
+import fit.iuh.se.iamservice.repository.DriverRepository;
+import fit.iuh.se.iamservice.model.Role;
 import fit.iuh.se.iamservice.security.JwtTokenProvider;
-import fit.iuh.se.iamservice.service.*;
+import fit.iuh.se.iamservice.service.AuthService;
+import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
+import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
+import fit.iuh.se.iamservice.service.UserEventPublisherService;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
+import fit.iuh.se.iamservice.model.Enterprise;
+import fit.iuh.se.iamservice.repository.EnterpriseRepository;
+import fit.iuh.se.iamservice.publisher.EnterpriseMessagePublisher;
+import fit.iuh.se.iamservice.dto.message.EnterpriseCreatedMessage;
+import fit.iuh.se.iamservice.model.VerifyStatus;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 public class AuthServiceImpl implements AuthService {
 
@@ -27,37 +46,48 @@ public class AuthServiceImpl implements AuthService {
     private final SessionRepository sessionRepository;
     private final JwtTokenProvider tokenProvider;
     private final PasswordEncoder passwordEncoder;
-    private final OtpService otpService;
-    private final ZaloZnsService zaloZnsService;
-    private final ResendEmailService resendEmailService;
-    private final GoogleAuthService googleAuthService;
+    private final RoleRepository roleRepository;
+    private final DriverRepository driverRepository;
+    private final EnterpriseRepository enterpriseRepository;
+    private final EnterpriseMessagePublisher enterpriseMessagePublisher;
+    private final String googleClientId;
+    private final UserEventPublisherService userEventPublisherService;
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
-                           OtpService otpService, ZaloZnsService zaloZnsService,
-                           ResendEmailService resendEmailService, GoogleAuthService googleAuthService) {
+                           RoleRepository roleRepository, DriverRepository driverRepository,
+                           EnterpriseRepository enterpriseRepository,
+                           EnterpriseMessagePublisher enterpriseMessagePublisher,
+                           @org.springframework.beans.factory.annotation.Value("${app.google.client-id}") String googleClientId,
+                           UserEventPublisherService userEventPublisherService) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.tokenProvider = tokenProvider;
         this.passwordEncoder = passwordEncoder;
-        this.otpService = otpService;
-        this.zaloZnsService = zaloZnsService;
-        this.resendEmailService = resendEmailService;
-        this.googleAuthService = googleAuthService;
+        this.roleRepository = roleRepository;
+        this.driverRepository = driverRepository;
+        this.enterpriseRepository = enterpriseRepository;
+        this.enterpriseMessagePublisher = enterpriseMessagePublisher;
+        this.googleClientId = googleClientId;
+        this.userEventPublisherService = userEventPublisherService;
     }
 
     @Override
     public AuthResponse login(LoginRequest request) {
+        log.info("Attempting login for username: {}", request.getUsername());
         Optional<User> userOpt = userRepository.findByUsername(request.getUsername());
         if (userOpt.isEmpty()) {
+            log.warn("Login failed: Username {} not found", request.getUsername());
             return AuthResponse.builder().status(401).message("Invalid credentials").build();
         }
 
         User user = userOpt.get();
         if (user.getStatus() == UserStatus.LOCKED) {
             if (user.getLockedUntil() != null && Instant.now().isBefore(user.getLockedUntil())) {
+                log.warn("Login failed: User {} account is currently locked until {}", user.getId(), user.getLockedUntil());
                 return AuthResponse.builder().status(403).message("Account is locked").build();
             } else {
+                log.info("User {} account lock duration expired, unlocking", user.getId());
                 user.setStatus(UserStatus.ACTIVE);
                 user.setFailedLoginAttempts(0);
                 user.setLockedUntil(null);
@@ -68,8 +98,11 @@ public class AuthServiceImpl implements AuthService {
             int attempts = user.getFailedLoginAttempts() + 1;
             user.setFailedLoginAttempts(attempts);
             if (attempts >= 5) {
+                log.warn("User {} has been locked out due to 5 consecutive failed login attempts", user.getId());
                 user.setStatus(UserStatus.LOCKED);
                 user.setLockedUntil(Instant.now().plus(15, ChronoUnit.MINUTES));
+            } else {
+                log.warn("Login failed for user {}: Incorrect password (Attempt {}/5)", user.getId(), attempts);
             }
             userRepository.save(user);
             return AuthResponse.builder().status(401).message("Invalid credentials").build();
@@ -78,104 +111,222 @@ public class AuthServiceImpl implements AuthService {
         user.setFailedLoginAttempts(0);
         userRepository.save(user);
 
+        log.info("User {} successfully logged in", user.getId());
         return createTokensForUser(user);
     }
 
     @Override
-    public AuthResponse registerByPhone(PhoneRegisterRequest request) {
+    public AuthResponse register(RegisterRequest request) {
+        log.info("Processing registration for phone: {}", request.getPhoneNumber());
         if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+            log.warn("Registration failed: Phone {} already exists", request.getPhoneNumber());
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
         }
-
-        String otp = otpService.generateOtp(request.getPhoneNumber(), 5);
-        zaloZnsService.sendOtpSms(request.getPhoneNumber(), otp);
-
-        otpService.saveRegisterToken(request.getPhoneNumber(), request.getPassword() + "|" + request.getDisplayName(), 10);
-
-        return AuthResponse.builder().status(200).message("OTP sent to phone").build();
-    }
-
-    @Override
-    @Transactional
-    public AuthResponse verifyPhoneOtpAndRegister(OtpVerifyRequest request) {
-        if (!otpService.validateOtp(request.getTarget(), request.getOtp())) {
-            return AuthResponse.builder().status(400).message("Invalid OTP").build();
+        if (request.getEmail() != null && !request.getEmail().trim().isEmpty()) {
+            if (userRepository.findByEmail(request.getEmail()).isPresent()) {
+                log.warn("Registration failed: Email {} already exists", request.getEmail());
+                return AuthResponse.builder().status(400).message("Email already exists").build();
+            }
         }
-
-        String savedData = otpService.getEmailFromRegisterToken(request.getTarget());
-        if (savedData == null) {
-            return AuthResponse.builder().status(400).message("Registration session expired").build();
-        }
-
-        String[] parts = savedData.split("\\|");
-        String password = parts[0];
-        String displayName = parts.length > 1 ? parts[1] : "";
 
         User user = User.builder()
-                .phoneNumber(request.getTarget())
-                .passwordHash(passwordEncoder.encode(password))
-                .displayName(displayName)
-                .isPhoneVerified(true)
+                .phoneNumber(request.getPhoneNumber())
+                .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
+                .passwordHash(passwordEncoder.encode(request.getPassword()))
+                .displayName(request.getDisplayName())
+                .isPhoneVerified(false)
+                .loginType(LoginType.LOCAL)
                 .build();
 
         userRepository.save(user);
-        otpService.deleteRegisterToken(request.getTarget());
 
+        log.info("User registered successfully: {}", request.getPhoneNumber());
         return createTokensForUser(user);
     }
 
     @Override
-    public AuthResponse registerByEmail(EmailRegisterRequest request) {
-        if (userRepository.findByEmail(request.getEmail()).isPresent()) {
-            return AuthResponse.builder().status(400).message("Email already exists").build();
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse registerEnterprise(EnterpriseRegisterRequest request) {
+        log.info("Processing enterprise registration for email: {}", request.getEmail());
+        
+        if (request.getEmail() != null && !request.getEmail().trim().isEmpty()) {
+            if (userRepository.findByEmail(request.getEmail()).isPresent()) {
+                log.warn("Enterprise registration failed: Email {} already exists", request.getEmail());
+                return AuthResponse.builder().status(400).message("Email already exists").build();
+            }
+        }
+        
+        if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+            log.warn("Enterprise registration failed: Phone {} already exists", request.getPhoneNumber());
+            return AuthResponse.builder().status(400).message("Phone number already exists").build();
+        }
+        
+        if (enterpriseRepository.findByTaxCode(request.getTaxCode()).isPresent()) {
+            log.warn("Enterprise registration failed: Tax code {} already exists", request.getTaxCode());
+            return AuthResponse.builder().status(400).message("Tax code already exists").build();
         }
 
-        String otp = otpService.generateOtp(request.getEmail(), 5);
-        resendEmailService.sendOtpEmail(request.getEmail(), otp);
+        // 1. Create User
+        User user = User.builder()
+                .phoneNumber(request.getPhoneNumber())
+                .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
+                .passwordHash(passwordEncoder.encode(request.getPassword()))
+                .displayName(request.getCompanyLegalName()) // Map companyLegalName to displayName
+                .isPhoneVerified(false)
+                .loginType(LoginType.LOCAL)
+                .build();
+                
+        // Assign the business role to the enterprise account.
+        Optional<Role> roleOpt = roleRepository.findByName(RoleType.BUSINESS);
+        Role role = roleOpt.orElseGet(() -> roleRepository.save(Role.builder().name(RoleType.BUSINESS).build()));
+        user.getRoles().add(role);
+        user.setRoleSelected(true);
+        
+        userRepository.save(user);
 
-        otpService.saveRegisterToken(request.getEmail(), request.getPassword() + "|" + request.getDisplayName(), 15);
+        // 2. Create Enterprise
+        Enterprise enterprise = Enterprise.builder()
+                .user(user)
+                .companyLegalName(request.getCompanyLegalName())
+                .taxCode(request.getTaxCode())
+                .businessLicenseUrl(request.getBusinessLicenseUrl() != null ? request.getBusinessLicenseUrl() : "")
+                .verifyStatus(VerifyStatus.PENDING)
+                .build();
+                
+        enterpriseRepository.save(enterprise);
+        user.setEnterpriseProfile(enterprise);
 
-        return AuthResponse.builder().status(200).message("OTP sent to email").build();
+        // 3. Publish to RabbitMQ
+        EnterpriseCreatedMessage message = EnterpriseCreatedMessage.builder()
+                .enterpriseId(enterprise.getId())
+                .userId(user.getId())
+                .email(user.getEmail())
+                .phoneNumber(user.getPhoneNumber())
+                .companyLegalName(enterprise.getCompanyLegalName())
+                .taxCode(enterprise.getTaxCode())
+                .createdAt(Instant.now())
+                .build();
+                
+        enterpriseMessagePublisher.publishEnterpriseCreatedEvent(message);
+
+        log.info("Enterprise registered successfully: {}", enterprise.getId());
+        return createTokensForUser(user);
     }
 
     @Override
-    public AuthResponse verifyEmailOtp(OtpVerifyRequest request) {
-        if (!otpService.validateOtp(request.getTarget(), request.getOtp())) {
-            return AuthResponse.builder().status(400).message("Invalid OTP").build();
+    public AuthResponse logout(LogoutRequest request) {
+        log.info("Processing logout for refresh token");
+        Optional<Session> sessionOpt = sessionRepository.findByRefreshToken(request.getRefreshToken());
+        if (sessionOpt.isPresent()) {
+            sessionRepository.delete(sessionOpt.get());
+            log.info("Session deleted successfully during logout");
+        } else {
+            log.warn("Logout attempted with invalid or already deleted refresh token");
+        }
+        return AuthResponse.builder().status(200).message("Logged out successfully").build();
+    }
+
+    @Override
+    public AuthResponse refresh(RefreshRequest request) {
+        log.info("Processing token refresh");
+        Optional<Session> sessionOpt = sessionRepository.findByRefreshToken(request.getRefreshToken());
+        if (sessionOpt.isEmpty()) {
+            log.warn("Refresh failed: Invalid refresh token");
+            return AuthResponse.builder().status(401).message("Invalid refresh token").build();
         }
 
-        String registerToken = UUID.randomUUID().toString();
-        otpService.saveRegisterToken(registerToken, request.getTarget(), 15);
+        Session session = sessionOpt.get();
+        if (session.getExpiresAt().isBefore(Instant.now())) {
+            log.warn("Refresh failed: Refresh token expired");
+            sessionRepository.delete(session);
+            return AuthResponse.builder().status(401).message("Refresh token expired").build();
+        }
 
-        return AuthResponse.builder().status(200).message("Email verified").data(registerToken).build();
+        User user = session.getUser();
+        String newAccessToken = tokenProvider.generateTokenFromUser(user);
+        String newRefreshToken = UUID.randomUUID().toString();
+
+        // Update session with new refresh token and extend expiration
+        session.setRefreshToken(newRefreshToken);
+        session.setExpiresAt(Instant.now().plus(30, ChronoUnit.DAYS));
+        sessionRepository.save(session);
+
+        TokenResponse tokenResponse = TokenResponse.builder()
+                .accessToken(newAccessToken)
+                .refreshToken(newRefreshToken)
+                .tokenType("Bearer")
+                .expiresIn(1800) // 30 mins
+                .isRoleSelected(user.isRoleSelected())
+                .build();
+
+        log.info("Token refreshed successfully for user: {}", user.getId());
+        return AuthResponse.builder().status(200).message("Token refreshed successfully").data(tokenResponse).build();
     }
 
     @Override
     public AuthResponse socialLogin(SocialLoginRequest request) {
+        log.info("Processing social login for provider: {}", request.getProvider());
         if (!"GOOGLE".equalsIgnoreCase(request.getProvider())) {
             return AuthResponse.builder().status(400).message("Unsupported provider").build();
         }
 
-        Optional<GoogleIdToken.Payload> payloadOpt = googleAuthService.verifyToken(request.getToken());
-        if (payloadOpt.isEmpty()) {
-            return AuthResponse.builder().status(401).message("Invalid social token").build();
-        }
+        try {
+            com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier verifier = 
+                new com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier.Builder(
+                    new com.google.api.client.http.javanet.NetHttpTransport(),
+                    new com.google.api.client.json.gson.GsonFactory())
+                .setAudience(java.util.Collections.singletonList(googleClientId))
+                .build();
 
-        GoogleIdToken.Payload payload = payloadOpt.get();
-        String email = payload.getEmail();
+            com.google.api.client.googleapis.auth.oauth2.GoogleIdToken idToken = verifier.verify(request.getToken());
+            if (idToken != null) {
+                com.google.api.client.googleapis.auth.oauth2.GoogleIdToken.Payload payload = idToken.getPayload();
+                String email = payload.getEmail();
+                String name = (String) payload.get("name");
+                String pictureUrl = (String) payload.get("picture");
 
-        Optional<User> userOpt = userRepository.findByEmail(email);
-        if (userOpt.isPresent()) {
-            User user = userOpt.get();
-            if (user.getPhoneNumber() != null && user.isPhoneVerified()) {
+                Optional<User> userOpt = userRepository.findByEmail(email);
+                User user;
+                if (userOpt.isEmpty()) {
+                    user = User.builder()
+                            .email(email)
+                            .phoneNumber(request.getPhoneNumber())
+                            .displayName(name)
+                            .avatarUrl(pictureUrl)
+                            .isPhoneVerified(false) // Or true depending on logic
+                            .loginType(LoginType.GLOBAL)
+                            .build();
+                    userRepository.save(user);
+                    log.info("Created new user from social login: {}", email);
+                } else {
+                    user = userOpt.get();
+                    if (user.getPhoneNumber() == null && request.getPhoneNumber() != null) {
+                        user.setPhoneNumber(request.getPhoneNumber());
+                        userRepository.save(user);
+                    }
+                    log.info("Existing user logged in via social login: {}", email);
+                }
+
                 return createTokensForUser(user);
+            } else {
+                log.warn("Invalid ID token.");
+                return AuthResponse.builder().status(401).message("Invalid ID token").build();
             }
+        } catch (Exception e) {
+            log.error("Failed to verify social token", e);
+            return AuthResponse.builder().status(500).message("Failed to verify social token").build();
         }
+    }
 
-        String registerToken = UUID.randomUUID().toString();
-        otpService.saveRegisterToken(registerToken, email, 15);
-
-        return AuthResponse.builder().status(428).message("Precondition Required: Phone number missing").data(registerToken).build();
+    @Override
+    public AuthResponse checkExists(CheckExistsRequest request) {
+        if (request.getPhoneNumber() != null && userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Số điện thoại đã tồn tại").build();
+        }
+        if (request.getEmail() != null && !request.getEmail().isEmpty() && userRepository.findByEmail(request.getEmail()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Email đã tồn tại").build();
+        }
+        return AuthResponse.builder().status(200).message("Tài khoản chưa tồn tại").build();
     }
 
     private AuthResponse createTokensForUser(User user) {
@@ -194,8 +345,119 @@ public class AuthServiceImpl implements AuthService {
                 .refreshToken(refreshToken)
                 .tokenType("Bearer")
                 .expiresIn(1800) // 30 mins
+                .isRoleSelected(user.isRoleSelected())
                 .build();
 
         return AuthResponse.builder().status(200).message("Success").data(tokenResponse).build();
+    }
+
+    @Override
+    public AuthResponse setRole(RoleSelectionRequest request, UUID userId) {
+        log.info("Setting role {} for user {}", request.getRole(), userId);
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        if (user.isRoleSelected()) {
+            return AuthResponse.builder().status(400).message("Role already selected").build();
+        }
+
+        String roleStr = request.getRole().toUpperCase();
+
+        RoleType roleType;
+        try {
+            roleType = RoleType.valueOf(roleStr);
+        } catch (IllegalArgumentException e) {
+            return AuthResponse.builder().status(400).message("Invalid role: " + request.getRole()).build();
+        }
+
+        Optional<Role> roleOpt = roleRepository.findByName(roleType);
+        Role role;
+        if (roleOpt.isEmpty()) {
+            role = Role.builder().name(roleType).build();
+            role = roleRepository.save(role);
+        } else {
+            role = roleOpt.get();
+        }
+
+        user.getRoles().add(role);
+        user.setRoleSelected(true);
+        userRepository.save(user);
+
+        if (roleType == RoleType.DRIVER) {
+            userEventPublisherService.publishDriverCreated(
+                DriverUserCreatedEvent.builder()
+                    .userId(user.getId())
+                    .email(user.getEmail())
+                    .phoneNumber(user.getPhoneNumber())
+                    .displayName(user.getDisplayName())
+                    .build()
+            );
+        } else if (roleType == RoleType.BUSINESS) {
+            userEventPublisherService.publishBusinessCreated(
+                BusinessUserCreatedEvent.builder()
+                    .userId(user.getId())
+                    .email(user.getEmail())
+                    .phoneNumber(user.getPhoneNumber())
+                    .displayName(user.getDisplayName())
+                    .build()
+            );
+        }
+
+        return createTokensForUser(user);
+    }
+
+    @Override
+    public AuthResponse getMe(UUID userId) {
+        log.info("Fetching user details for ID: {}", userId);
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            log.warn("Fetch failed: User ID {} not found", userId);
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        Optional<Driver> driverProfile = driverRepository.findByUserId(userId);
+        Optional<Enterprise> enterpriseProfile = enterpriseRepository.findByUserId(userId);
+
+        java.util.Set<String> roles = user.getRoles().stream()
+                .map(role -> role.getName().name())
+                .collect(Collectors.toSet());
+
+        UserResponse userResponse = UserResponse.builder()
+                .id(user.getId())
+                .phoneNumber(user.getPhoneNumber())
+                .email(user.getEmail())
+                .displayName(user.getDisplayName())
+                .avatarUrl(user.getAvatarUrl())
+                .isPhoneVerified(user.isPhoneVerified())
+                .isRoleSelected(user.isRoleSelected())
+                .status(user.getStatus())
+                .loginType(user.getLoginType())
+                .driverStatus(driverProfile
+                        .map(Driver::getDriverStatus)
+                        .orElse(DriverStatus.NONE))
+                .driverProfile(driverProfile
+                        .map(driver -> DriverProfileResponse.builder()
+                                .id(driver.getId())
+                                .fullName(driver.getFullName())
+                                .verifyStatus(driver.getVerifyStatus())
+                                .driverStatus(driver.getDriverStatus())
+                                .build())
+                        .orElse(null))
+                .enterpriseProfile(enterpriseProfile
+                        .map(enterprise -> EnterpriseProfileResponse.builder()
+                                .id(enterprise.getId())
+                                .companyLegalName(enterprise.getCompanyLegalName())
+                                .taxCode(enterprise.getTaxCode())
+                                .verifyStatus(enterprise.getVerifyStatus())
+                                .build())
+                        .orElse(null))
+                .roles(roles)
+                .build();
+
+        return AuthResponse.builder().status(200).message("Success").data(userResponse).build();
     }
 }

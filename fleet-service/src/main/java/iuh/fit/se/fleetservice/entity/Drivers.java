@@ -1,0 +1,59 @@
+package iuh.fit.se.fleetservice.entity;
+
+import java.time.LocalDate;
+import java.util.UUID;
+
+import iuh.fit.se.fleetservice.enums.DriverStatus;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Entity
+@Table(name = "drivers")
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class Drivers {
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    /** ID of the parent User identity in IAM for this operational profile. */
+    @Column(name = "user_id", unique = true, nullable = false)
+    private UUID userId;
+
+    @Column(name = "license_number")
+    private String licenseNumber;
+
+    @Column(name = "license_class", length = 20)
+    private String licenseClass;
+
+    @Column(name = "license_issue_date")
+    private LocalDate licenseIssueDate;
+
+    @Column(name = "license_expiry_date")
+    private LocalDate licenseExpiryDate;
+
+    @Column(name = "license_front_image_url", length = 500)
+    private String licenseFrontImageUrl;
+
+    @Column(name = "license_back_image_url", length = 500)
+    private String licenseBackImageUrl;
+
+    @Column(name = "current_vehicle_id", unique = true)
+    private UUID currentVehicleId;
+
+    @Enumerated(EnumType.STRING)
+    @Builder.Default
+    private DriverStatus status = DriverStatus.AVAILABLE;
+}

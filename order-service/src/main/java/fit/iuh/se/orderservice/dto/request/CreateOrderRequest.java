@@ -1,0 +1,41 @@
+package fit.iuh.se.orderservice.dto.request;
+
+import fit.iuh.se.orderservice.enums.PriorityType;
+import fit.iuh.se.orderservice.enums.ServiceType;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import lombok.*;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class CreateOrderRequest {
+    private UUID customerId;
+
+    private BigDecimal shippingFee;
+
+    @NotBlank(message = "Payment method is required")
+    private String paymentMethod;
+
+    private ServiceType serviceType;
+
+    private PriorityType priorityType;
+
+    private String notes;
+
+    @NotNull(message = "Order contact information is required")
+    @Valid
+    private CreateOrderContactRequest contact;
+
+    @NotEmpty(message = "Order items list cannot be empty")
+    @Valid
+    private List<CreateOrderItemRequest> items;
+}

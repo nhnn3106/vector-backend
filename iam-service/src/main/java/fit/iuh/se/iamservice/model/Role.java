@@ -3,6 +3,7 @@ package fit.iuh.se.iamservice.model;
 import jakarta.persistence.*;
 import lombok.*;
 
+import fit.iuh.se.iamservice.enums.RoleType;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
@@ -20,8 +21,9 @@ public class Role {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
+    @Enumerated(EnumType.STRING)
     @Column(nullable = false, unique = true, length = 50)
-    private String name;
+    private RoleType name;
 
     @Column(length = 255)
     private String description;

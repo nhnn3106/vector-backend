@@ -7,6 +7,7 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Component
 public class JwtTokenProvider {
 
@@ -41,7 +43,7 @@ public class JwtTokenProvider {
         Date expiryDate = new Date(now.getTime() + jwtExpirationMs);
 
         List<String> roles = user.getRoles().stream()
-                .map(Role::getName)
+                .map(role -> role.getName().name())
                 .collect(Collectors.toList());
 
         List<String> permissions = user.getRoles().stream()
@@ -67,7 +69,7 @@ public class JwtTokenProvider {
         Date expiryDate = new Date(now.getTime() + jwtExpirationMs);
 
         List<String> roles = user.getRoles().stream()
-                .map(Role::getName)
+                .map(role -> role.getName().name())
                 .collect(Collectors.toList());
 
         List<String> permissions = user.getRoles().stream()
@@ -111,8 +113,7 @@ public class JwtTokenProvider {
             Jwts.parser().verifyWith(jwtSecretKey).build().parseSignedClaims(authToken);
             return true;
         } catch (JwtException | IllegalArgumentException ex) {
-            // Log error
-            System.err.println("Invalid JWT token: " + ex.getMessage());
+            log.error("Invalid JWT token: {}", ex.getMessage());
         }
         return false;
     }

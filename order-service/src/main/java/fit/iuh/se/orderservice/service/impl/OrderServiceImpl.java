@@ -1,0 +1,254 @@
+package fit.iuh.se.orderservice.service.impl;
+
+import fit.iuh.se.orderservice.dto.request.CreateOrderItemRequest;
+import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
+import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
+import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
+import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
+import fit.iuh.se.orderservice.dto.response.OrderResponse;
+import fit.iuh.se.orderservice.dto.response.PageResponse;
+import fit.iuh.se.orderservice.entities.Order;
+import fit.iuh.se.orderservice.entities.OrderHistory;
+import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.PriorityType;
+import fit.iuh.se.orderservice.enums.ServiceType;
+import fit.iuh.se.orderservice.exception.BadRequestException;
+import fit.iuh.se.orderservice.exception.ResourceNotFoundException;
+import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
+import fit.iuh.se.orderservice.mapper.OrderMapper;
+import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
+import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.service.OrderService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class OrderServiceImpl implements OrderService {
+
+    private final OrderRepository orderRepository;
+    private final OrderHistoryRepository orderHistoryRepository;
+    private final OrderMapper orderMapper;
+    private final OrderHistoryMapper orderHistoryMapper;
+    private final fit.iuh.se.orderservice.publisher.OrderEventPublisher orderEventPublisher;
+
+    @Override
+    @Transactional
+    public OrderResponse createOrder(CreateOrderRequest request) {
+        log.info("Creating new order for customer: {}", request.getCustomerId());
+
+        Order order = orderMapper.toEntity(request);
+
+        // Set generated & calculated fields
+        order.setOrderCode(generateOrderCode());
+        order.setPaymentStatus("UNPAID");
+        order.setStatus(OrderStatus.CREATED);
+        
+        if (order.getServiceType() == null) {
+            order.setServiceType(ServiceType.STANDARD);
+        }
+        if (order.getPriorityType() == null) {
+            order.setPriorityType(PriorityType.NORMAL);
+        }
+        if (order.getShippingFee() == null) {
+            order.setShippingFee(BigDecimal.ZERO);
+        }
+
+        // Calculate total amount from items declared value
+        BigDecimal totalAmount = BigDecimal.ZERO;
+        if (request.getItems() != null) {
+            for (CreateOrderItemRequest itemReq : request.getItems()) {
+                if (itemReq.getDeclaredValue() != null) {
+                    BigDecimal itemTotal = itemReq.getDeclaredValue().multiply(BigDecimal.valueOf(itemReq.getQuantity()));
+                    totalAmount = totalAmount.add(itemTotal);
+                }
+            }
+        }
+        order.setTotalAmount(totalAmount);
+        order.setFinalAmount(totalAmount.add(order.getShippingFee()));
+
+        // Add Initial History
+        OrderHistory initialHistory = OrderHistory.builder()
+                .status(OrderStatus.CREATED)
+                .description("Order created successfully")
+                .updatedByUserId(request.getCustomerId())
+                .build();
+        order.addHistory(initialHistory);
+
+        Order savedOrder = orderRepository.save(order);
+        log.info("Order created successfully with ID: {} and code: {}", savedOrder.getId(), savedOrder.getOrderCode());
+        return orderMapper.toResponse(savedOrder);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public OrderResponse getOrderById(UUID id) {
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
+        return orderMapper.toResponse(order);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public OrderResponse getOrderByCode(String orderCode) {
+        Order order = orderRepository.findByOrderCode(orderCode)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with code: " + orderCode));
+        return orderMapper.toResponse(order);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<OrderResponse> getAllOrders(int page, int size, String sortBy, String sortDir) {
+        Sort sort = sortDir.equalsIgnoreCase(Sort.Direction.ASC.name()) ? Sort.by(sortBy).ascending() : Sort.by(sortBy).descending();
+        Pageable pageable = PageRequest.of(page, size, sort);
+        Page<Order> orderPage = orderRepository.findAll(pageable);
+        Page<OrderResponse> responsePage = orderPage.map(orderMapper::toResponse);
+        return PageResponse.from(responsePage);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<OrderResponse> getOrdersByCustomerId(UUID customerId, int page, int size) {
+        Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
+        Page<Order> orderPage = orderRepository.findByCustomerId(customerId, pageable);
+        Page<OrderResponse> responsePage = orderPage.map(orderMapper::toResponse);
+        return PageResponse.from(responsePage);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<OrderResponse> getOrdersByStatus(OrderStatus status, int page, int size) {
+        Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
+        Page<Order> orderPage = orderRepository.findByStatus(status, pageable);
+        Page<OrderResponse> responsePage = orderPage.map(orderMapper::toResponse);
+        return PageResponse.from(responsePage);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderHistoryResponse> getOrderHistories(UUID orderId) {
+        if (!orderRepository.existsById(orderId)) {
+            throw new ResourceNotFoundException("Order not found with ID: " + orderId);
+        }
+        List<OrderHistory> histories = orderHistoryRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
+        return orderHistoryMapper.toResponseList(histories);
+    }
+
+    @Override
+    @Transactional
+    public OrderResponse updateOrderStatus(UUID id, UpdateOrderStatusRequest request) {
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
+
+        OrderStatus newStatus = request.getStatus();
+        log.info("Updating status for order {} from {} to {}", id, order.getStatus(), newStatus);
+
+        order.setStatus(newStatus);
+
+        OrderHistory history = OrderHistory.builder()
+                .status(newStatus)
+                .locationHubId(request.getLocationHubId())
+                .driverId(request.getDriverId())
+                .description(request.getDescription() != null ? request.getDescription() : "Status updated to " + newStatus)
+                .updatedByUserId(request.getUpdatedByUserId())
+                .build();
+
+        order.addHistory(history);
+
+        Order updatedOrder = orderRepository.save(order);
+
+        if (newStatus == OrderStatus.ASSIGNED) {
+            publishOrderAssignedEvent(updatedOrder, request.getDriverId());
+        }
+
+        return orderMapper.toResponse(updatedOrder);
+    }
+
+    private void publishOrderAssignedEvent(Order order, UUID driverId) {
+        try {
+            fit.iuh.se.orderservice.entities.OrderContact contact = order.getContact();
+            fit.iuh.se.orderservice.dto.event.OrderAssignedEvent event = fit.iuh.se.orderservice.dto.event.OrderAssignedEvent.builder()
+                    .orderId(order.getId())
+                    .orderCode(order.getOrderCode())
+                    .customerId(order.getCustomerId())
+                    .driverId(driverId)
+                    .pickupAddress(contact != null ? contact.getSenderAddress() : null)
+                    .pickupLat(contact != null ? contact.getSenderLat() : null)
+                    .pickupLng(contact != null ? contact.getSenderLng() : null)
+                    .deliveryAddress(contact != null ? contact.getReceiverAddress() : null)
+                    .deliveryLat(contact != null ? contact.getReceiverLat() : null)
+                    .deliveryLng(contact != null ? contact.getReceiverLng() : null)
+                    .timestamp(java.time.LocalDateTime.now())
+                    .build();
+            orderEventPublisher.publishOrderAssigned(event);
+        } catch (Exception e) {
+            log.error("Failed to publish OrderAssignedEvent for order {}: {}", order.getId(), e.getMessage(), e);
+        }
+    }
+
+    @Override
+    @Transactional
+    public OrderResponse updateOrderDetails(UUID id, UpdateOrderRequest request) {
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
+
+        if (order.getStatus() == OrderStatus.DELIVERED || order.getStatus() == OrderStatus.CANCELED) {
+            throw new BadRequestException("Cannot update completed or cancelled order");
+        }
+
+        orderMapper.updateEntityFromRequest(request, order);
+
+        if (request.getShippingFee() != null && order.getTotalAmount() != null) {
+            order.setFinalAmount(order.getTotalAmount().add(request.getShippingFee()));
+        }
+
+        Order updatedOrder = orderRepository.save(order);
+        return orderMapper.toResponse(updatedOrder);
+    }
+
+    @Override
+    @Transactional
+    public OrderResponse cancelOrder(UUID id, String reason, UUID cancelledByUserId) {
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
+
+        if (order.getStatus() == OrderStatus.DELIVERED || order.getStatus() == OrderStatus.CANCELED) {
+            throw new BadRequestException("Order cannot be cancelled in status: " + order.getStatus());
+        }
+
+        order.setStatus(OrderStatus.CANCELED);
+
+        OrderHistory history = OrderHistory.builder()
+                .status(OrderStatus.CANCELED)
+                .description(reason != null ? "Cancelled: " + reason : "Order cancelled")
+                .updatedByUserId(cancelledByUserId)
+                .build();
+
+        order.addHistory(history);
+
+        Order cancelledOrder = orderRepository.save(order);
+        log.info("Order {} cancelled successfully", id);
+        return orderMapper.toResponse(cancelledOrder);
+    }
+
+    private String generateOrderCode() {
+        String code;
+        do {
+            long timestamp = System.currentTimeMillis() % 1000000;
+            String randomPart = UUID.randomUUID().toString().substring(0, 4).toUpperCase();
+            code = "ORD-" + timestamp + "-" + randomPart;
+        } while (orderRepository.existsByOrderCode(code));
+        return code;
+    }
+}
