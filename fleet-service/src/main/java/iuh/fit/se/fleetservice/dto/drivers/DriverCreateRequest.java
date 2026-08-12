@@ -9,7 +9,7 @@ import lombok.Setter;
 @Getter
 @Setter
 public class DriverCreateRequest {
-    @NotNull(message = "userId is required")
+    @NotNull(message = "IAM userId is required")
     private UUID userId;
 
     private String licenseNumber;

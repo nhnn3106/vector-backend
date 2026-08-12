@@ -12,6 +12,7 @@ import java.util.UUID;
 
 @Repository
 public interface EnterpriseRepository extends JpaRepository<Enterprise, UUID> {
+    Optional<Enterprise> findByUserId(UUID userId);
     Optional<Enterprise> findByTaxCode(String taxCode);
     Page<Enterprise> findByVerifyStatus(VerifyStatus verifyStatus, Pageable pageable);
 }

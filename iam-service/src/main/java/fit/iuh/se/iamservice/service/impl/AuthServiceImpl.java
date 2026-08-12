@@ -2,10 +2,13 @@ package fit.iuh.se.iamservice.service.impl;
 
 import fit.iuh.se.iamservice.dto.request.*;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
+import fit.iuh.se.iamservice.dto.response.DriverProfileResponse;
+import fit.iuh.se.iamservice.dto.response.EnterpriseProfileResponse;
 import fit.iuh.se.iamservice.dto.response.TokenResponse;
 import fit.iuh.se.iamservice.dto.response.UserResponse;
 import fit.iuh.se.iamservice.model.Session;
 import fit.iuh.se.iamservice.model.User;
+import fit.iuh.se.iamservice.model.Driver;
 import fit.iuh.se.iamservice.enums.UserStatus;
 import fit.iuh.se.iamservice.enums.LoginType;
 import fit.iuh.se.iamservice.enums.RoleType;
@@ -189,6 +192,7 @@ public class AuthServiceImpl implements AuthService {
                 .build();
                 
         enterpriseRepository.save(enterprise);
+        user.setEnterpriseProfile(enterprise);
 
         // 3. Publish to RabbitMQ
         EnterpriseCreatedMessage message = EnterpriseCreatedMessage.builder()
@@ -413,6 +417,8 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = userOpt.get();
+        Optional<Driver> driverProfile = driverRepository.findByUserId(userId);
+        Optional<Enterprise> enterpriseProfile = enterpriseRepository.findByUserId(userId);
 
         java.util.Set<String> roles = user.getRoles().stream()
                 .map(role -> role.getName().name())
@@ -428,9 +434,25 @@ public class AuthServiceImpl implements AuthService {
                 .isRoleSelected(user.isRoleSelected())
                 .status(user.getStatus())
                 .loginType(user.getLoginType())
-                .driverStatus(driverRepository.findByUserId(userId)
-                        .map(driver -> driver.getDriverStatus())
+                .driverStatus(driverProfile
+                        .map(Driver::getDriverStatus)
                         .orElse(DriverStatus.NONE))
+                .driverProfile(driverProfile
+                        .map(driver -> DriverProfileResponse.builder()
+                                .id(driver.getId())
+                                .fullName(driver.getFullName())
+                                .verifyStatus(driver.getVerifyStatus())
+                                .driverStatus(driver.getDriverStatus())
+                                .build())
+                        .orElse(null))
+                .enterpriseProfile(enterpriseProfile
+                        .map(enterprise -> EnterpriseProfileResponse.builder()
+                                .id(enterprise.getId())
+                                .companyLegalName(enterprise.getCompanyLegalName())
+                                .taxCode(enterprise.getTaxCode())
+                                .verifyStatus(enterprise.getVerifyStatus())
+                                .build())
+                        .orElse(null))
                 .roles(roles)
                 .build();
 

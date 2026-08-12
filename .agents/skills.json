@@ -1,5 +1,6 @@
 {
   "entries": [
-    { "path": "iam-service/skills" }
+    { "path": "iam-service/skills" },
+    { "path": "skills" }
   ]
 }
