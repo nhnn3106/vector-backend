@@ -1,14 +1,16 @@
 # Build stage
-FROM maven:3.9.6-eclipse-temurin-21-alpine AS build
+FROM maven:3.9.11-eclipse-temurin-21-alpine AS builder
 WORKDIR /app
-COPY pom.xml .
-RUN mvn dependency:go-offline
+COPY pom.xml ./
+RUN --mount=type=cache,id=vector-maven-repository,target=/root/.m2,sharing=locked \
+    mvn -B -ntp -Dmaven.wagon.http.retryHandler.count=5 dependency:go-offline
 COPY src ./src
-RUN mvn clean package -DskipTests
+RUN --mount=type=cache,id=vector-maven-repository,target=/root/.m2,sharing=locked \
+    mvn -B -ntp -DskipTests -Dmaven.wagon.http.retryHandler.count=5 package
 
 # Run stage
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
-COPY --from=build /app/target/*.jar app.jar
+COPY --from=builder /app/target/*.jar app.jar
 EXPOSE 8082
 ENTRYPOINT ["java", "-jar", "app.jar"]

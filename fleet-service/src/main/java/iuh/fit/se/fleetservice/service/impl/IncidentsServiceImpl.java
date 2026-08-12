@@ -25,8 +25,15 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import iuh.fit.se.fleetservice.publisher.FleetEventPublisher;
+import iuh.fit.se.fleetservice.dto.event.IncidentReportedEvent;
+
+@Slf4j
 @Service
 @Transactional
+@RequiredArgsConstructor
 public class IncidentsServiceImpl implements IncidentsService {
 
     private final IncidentsRepository incidentsRepository;
@@ -34,18 +41,7 @@ public class IncidentsServiceImpl implements IncidentsService {
     private final VehiclesRepository vehiclesRepository;
     private final TasksRepository tasksRepository;
     private final IncidentMapper incidentMapper;
-
-    public IncidentsServiceImpl(IncidentsRepository incidentsRepository,
-                                DriversRepository driversRepository,
-                                VehiclesRepository vehiclesRepository,
-                                TasksRepository tasksRepository,
-                                IncidentMapper incidentMapper) {
-        this.incidentsRepository = incidentsRepository;
-        this.driversRepository = driversRepository;
-        this.vehiclesRepository = vehiclesRepository;
-        this.tasksRepository = tasksRepository;
-        this.incidentMapper = incidentMapper;
-    }
+    private final FleetEventPublisher fleetEventPublisher;
 
     @Override
     public IncidentResponse create(IncidentCreateRequest request) {
@@ -63,7 +59,29 @@ public class IncidentsServiceImpl implements IncidentsService {
         Incidents incident = incidentMapper.toEntity(request, driver, task, vehicle);
         incident.setStatus(IncidentStatus.REPORTED);
 
-        return incidentMapper.toResponse(incidentsRepository.save(incident));
+        Incidents savedIncident = incidentsRepository.save(incident);
+
+        publishIncidentReportedEvent(savedIncident);
+
+        return incidentMapper.toResponse(savedIncident);
+    }
+
+    private void publishIncidentReportedEvent(Incidents incident) {
+        try {
+            IncidentReportedEvent event = IncidentReportedEvent.builder()
+                    .incidentId(incident.getId())
+                    .taskId(incident.getTask() != null ? incident.getTask().getId() : null)
+                    .orderId(incident.getTask() != null ? incident.getTask().getOrderId() : null)
+                    .driverId(incident.getDriver() != null ? incident.getDriver().getId() : null)
+                    .incidentType(incident.getIncidentType() != null ? incident.getIncidentType().name() : null)
+                    .severity(incident.getSeverity() != null ? incident.getSeverity().name() : null)
+                    .description(incident.getDescription())
+                    .timestamp(LocalDateTime.now())
+                    .build();
+            fleetEventPublisher.publishIncidentReported(event);
+        } catch (Exception e) {
+            log.error("Failed to publish IncidentReportedEvent for incident {}: {}", incident.getId(), e.getMessage(), e);
+        }
     }
 
     @Override

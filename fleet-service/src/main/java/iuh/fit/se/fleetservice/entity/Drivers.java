@@ -28,6 +28,7 @@ public class Drivers {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
+    /** ID of the parent User identity in IAM for this operational profile. */
     @Column(name = "user_id", unique = true, nullable = false)
     private UUID userId;
 

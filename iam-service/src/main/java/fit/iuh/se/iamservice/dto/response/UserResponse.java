@@ -26,5 +26,7 @@ public class UserResponse {
     private UserStatus status;
     private LoginType loginType;
     private DriverStatus driverStatus;
+    private DriverProfileResponse driverProfile;
+    private EnterpriseProfileResponse enterpriseProfile;
     private Set<String> roles;
 }

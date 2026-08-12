@@ -1,34 +1,51 @@
 ---
 name: seed_mock_data
-description: Bơm dữ liệu mẫu cho iam-service và fleet-service
+description: Làm sạch và bơm dữ liệu mẫu đồng bộ cho iam-service và fleet-service.
 ---
 
-# Hướng dẫn Bơm dữ liệu mẫu (Mock Data Seeder)
+# Seed mock data đồng bộ
 
-Kỹ năng này giúp AI hoặc người dùng có thể tự động tạo ra một bộ dữ liệu mẫu (mock data) đồng bộ giữa hai service `iam-service` và `fleet-service`.
+Skill này quản lý bộ dữ liệu phát triển dùng chung giữa `iam-service` và `fleet-service`.
 
-## Cấu trúc dữ liệu
-Script sẽ tự động tạo:
-1. Một **User** (Role Freelancer Driver) và một **UserProfile** trong database của `iam-service`. Lấy được `user_id`.
-2. Một **Vehicle Category** (Xe máy).
-3. Một **Driver Profile** sử dụng `user_id` ở trên và một **Vehicle** liên kết với tài xế đó, lưu vào database của `fleet-service`.
+## Dữ liệu được tạo
 
-## Cách sử dụng (cho AI)
+- IAM: 4 role (`BUSINESS`, `DRIVER`, `SUPER_ADMIN`, `DISPATCHER`), 10 user và 10 user profile.
+- IAM: 5 enterprise dùng role `BUSINESS` và 5 driver dùng role `DRIVER`.
+- Fleet: 5 driver có cùng `user_id` với 5 IAM driver, 5 vehicle và 2 vehicle category.
+- Mật khẩu của toàn bộ tài khoản mẫu là `123456789`.
 
-Khi User yêu cầu "Hãy bơm dữ liệu mẫu", "Tạo mock data", AI cần làm các bước sau:
-1. Đảm bảo file cấu hình `.env` của hệ thống đã đúng (script dùng `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`).
-2. Mở terminal và chuyển hướng vào thư mục script của skill này:
+## Cấu hình
+
+Script đọc file `.env` tại root repository và cần các biến:
+
+- `IAM_DB_HOST`, `IAM_DB_PORT`, `IAM_DB_NAME`, `IAM_DB_USER`, `IAM_DB_PASSWORD`.
+- `FLEET_DB_HOST`, `FLEET_DB_PORT`, `FLEET_DB_NAME`, `FLEET_DB_USER`, `FLEET_DB_PASSWORD`.
+- Có thể đặt `IAM_DB_SSL` hoặc `FLEET_DB_SSL`; mặc định bật SSL cho host không phải local.
+
+Không được in password hoặc connection string chứa password ra log.
+
+## Quy trình bắt buộc cho agent
+
+Chạy lệnh trong `.agents/skills/seed_mock_data/scripts`:
+
+1. Kiểm tra chính xác database đích và số dòng hiện tại:
+
    ```bash
-   cd c:\Users\NHAN\Projects\vector\vector-backend\.agents\skills\seed_mock_data\scripts
+   npm run check
    ```
-3. Chạy lệnh cài đặt thư viện (nếu chưa cài):
-   ```bash
-   npm install
-   ```
-4. Thực thi file seeder:
+
+2. Nếu chỉ cần upsert bộ seed mà không xóa dữ liệu khác:
+
    ```bash
    npm run seed
    ```
-5. Đọc log kết quả và báo cáo lại cho người dùng.
 
-> Chú ý: Script này dùng raw SQL `INSERT` trực tiếp qua thư viện `pg`. Đảm bảo database đang chạy (Docker hoặc Localhost) và cấu hình mật khẩu đúng trong `.env`.
+3. Chỉ khi người dùng yêu cầu rõ việc xóa/reset dữ liệu, chạy:
+
+   ```bash
+   npm run seed:reset
+   ```
+
+`seed:reset` là thao tác phá hủy dữ liệu. Script từ chối database hệ thống (`postgres`, `template0`, `template1`), kiểm tra đủ schema, reset trong transaction và xác minh các `user_id` driver đồng bộ trước khi commit.
+
+Sau khi chạy, báo cáo database đích (không kèm secret), số lượng record và kết quả đồng bộ.

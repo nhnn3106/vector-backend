@@ -1,6 +1,5 @@
 package fit.iuh.se.orderservice.dto.response;
 
-import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import lombok.*;
 
@@ -20,17 +19,4 @@ public class OrderHistoryResponse {
     private String description;
     private UUID updatedByUserId;
     private LocalDateTime createdAt;
-
-    public static OrderHistoryResponse fromEntity(OrderHistory entity) {
-        if (entity == null) return null;
-        return OrderHistoryResponse.builder()
-                .id(entity.getId())
-                .status(entity.getStatus())
-                .locationHubId(entity.getLocationHubId())
-                .driverId(entity.getDriverId())
-                .description(entity.getDescription())
-                .updatedByUserId(entity.getUpdatedByUserId())
-                .createdAt(entity.getCreatedAt())
-                .build();
-    }
 }

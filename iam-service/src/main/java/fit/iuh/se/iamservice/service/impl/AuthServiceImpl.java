@@ -2,10 +2,13 @@ package fit.iuh.se.iamservice.service.impl;
 
 import fit.iuh.se.iamservice.dto.request.*;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
+import fit.iuh.se.iamservice.dto.response.DriverProfileResponse;
+import fit.iuh.se.iamservice.dto.response.EnterpriseProfileResponse;
 import fit.iuh.se.iamservice.dto.response.TokenResponse;
 import fit.iuh.se.iamservice.dto.response.UserResponse;
 import fit.iuh.se.iamservice.model.Session;
 import fit.iuh.se.iamservice.model.User;
+import fit.iuh.se.iamservice.model.Driver;
 import fit.iuh.se.iamservice.enums.UserStatus;
 import fit.iuh.se.iamservice.enums.LoginType;
 import fit.iuh.se.iamservice.enums.RoleType;
@@ -13,6 +16,7 @@ import fit.iuh.se.iamservice.enums.DriverStatus;
 import fit.iuh.se.iamservice.repository.SessionRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
 import fit.iuh.se.iamservice.repository.RoleRepository;
+import fit.iuh.se.iamservice.repository.DriverRepository;
 import fit.iuh.se.iamservice.model.Role;
 import fit.iuh.se.iamservice.security.JwtTokenProvider;
 import fit.iuh.se.iamservice.service.AuthService;
@@ -43,6 +47,7 @@ public class AuthServiceImpl implements AuthService {
     private final JwtTokenProvider tokenProvider;
     private final PasswordEncoder passwordEncoder;
     private final RoleRepository roleRepository;
+    private final DriverRepository driverRepository;
     private final EnterpriseRepository enterpriseRepository;
     private final EnterpriseMessagePublisher enterpriseMessagePublisher;
     private final String googleClientId;
@@ -50,7 +55,8 @@ public class AuthServiceImpl implements AuthService {
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
-                           RoleRepository roleRepository, EnterpriseRepository enterpriseRepository,
+                           RoleRepository roleRepository, DriverRepository driverRepository,
+                           EnterpriseRepository enterpriseRepository,
                            EnterpriseMessagePublisher enterpriseMessagePublisher,
                            @org.springframework.beans.factory.annotation.Value("${app.google.client-id}") String googleClientId,
                            UserEventPublisherService userEventPublisherService) {
@@ -59,6 +65,7 @@ public class AuthServiceImpl implements AuthService {
         this.tokenProvider = tokenProvider;
         this.passwordEncoder = passwordEncoder;
         this.roleRepository = roleRepository;
+        this.driverRepository = driverRepository;
         this.enterpriseRepository = enterpriseRepository;
         this.enterpriseMessagePublisher = enterpriseMessagePublisher;
         this.googleClientId = googleClientId;
@@ -167,9 +174,9 @@ public class AuthServiceImpl implements AuthService {
                 .loginType(LoginType.LOCAL)
                 .build();
                 
-        // Assign ROLE_ENTERPRISE
-        Optional<Role> roleOpt = roleRepository.findByName("ROLE_ENTERPRISE");
-        Role role = roleOpt.orElseGet(() -> roleRepository.save(Role.builder().name("ROLE_ENTERPRISE").build()));
+        // Assign the business role to the enterprise account.
+        Optional<Role> roleOpt = roleRepository.findByName(RoleType.BUSINESS);
+        Role role = roleOpt.orElseGet(() -> roleRepository.save(Role.builder().name(RoleType.BUSINESS).build()));
         user.getRoles().add(role);
         user.setRoleSelected(true);
         
@@ -185,6 +192,7 @@ public class AuthServiceImpl implements AuthService {
                 .build();
                 
         enterpriseRepository.save(enterprise);
+        user.setEnterpriseProfile(enterprise);
 
         // 3. Publish to RabbitMQ
         EnterpriseCreatedMessage message = EnterpriseCreatedMessage.builder()
@@ -355,9 +363,6 @@ public class AuthServiceImpl implements AuthService {
         }
 
         String roleStr = request.getRole().toUpperCase();
-        if (roleStr.startsWith("ROLE_")) {
-            roleStr = roleStr.substring(5);
-        }
 
         RoleType roleType;
         try {
@@ -380,8 +385,6 @@ public class AuthServiceImpl implements AuthService {
         userRepository.save(user);
 
         if (roleType == RoleType.DRIVER) {
-            user.setDriverStatus(DriverStatus.INCOMPLETE);
-            userRepository.save(user);
             userEventPublisherService.publishDriverCreated(
                 DriverUserCreatedEvent.builder()
                     .userId(user.getId())
@@ -414,6 +417,8 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = userOpt.get();
+        Optional<Driver> driverProfile = driverRepository.findByUserId(userId);
+        Optional<Enterprise> enterpriseProfile = enterpriseRepository.findByUserId(userId);
 
         java.util.Set<String> roles = user.getRoles().stream()
                 .map(role -> role.getName().name())
@@ -429,7 +434,25 @@ public class AuthServiceImpl implements AuthService {
                 .isRoleSelected(user.isRoleSelected())
                 .status(user.getStatus())
                 .loginType(user.getLoginType())
-                .driverStatus(user.getDriverStatus())
+                .driverStatus(driverProfile
+                        .map(Driver::getDriverStatus)
+                        .orElse(DriverStatus.NONE))
+                .driverProfile(driverProfile
+                        .map(driver -> DriverProfileResponse.builder()
+                                .id(driver.getId())
+                                .fullName(driver.getFullName())
+                                .verifyStatus(driver.getVerifyStatus())
+                                .driverStatus(driver.getDriverStatus())
+                                .build())
+                        .orElse(null))
+                .enterpriseProfile(enterpriseProfile
+                        .map(enterprise -> EnterpriseProfileResponse.builder()
+                                .id(enterprise.getId())
+                                .companyLegalName(enterprise.getCompanyLegalName())
+                                .taxCode(enterprise.getTaxCode())
+                                .verifyStatus(enterprise.getVerifyStatus())
+                                .build())
+                        .orElse(null))
                 .roles(roles)
                 .build();
 

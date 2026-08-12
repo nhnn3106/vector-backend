@@ -5,7 +5,7 @@ import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverSetupCompletedEvent;
 import fit.iuh.se.iamservice.enums.DriverStatus;
-import fit.iuh.se.iamservice.repository.UserRepository;
+import fit.iuh.se.iamservice.repository.DriverRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;
@@ -14,10 +14,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class UserEventListener {
 
-    private final UserRepository userRepository;
+    private final DriverRepository driverRepository;
 
-    public UserEventListener(UserRepository userRepository) {
-        this.userRepository = userRepository;
+    public UserEventListener(DriverRepository driverRepository) {
+        this.driverRepository = driverRepository;
     }
 
     @RabbitListener(queues = RabbitMQConfig.DRIVER_CREATED_QUEUE)
@@ -33,15 +33,15 @@ public class UserEventListener {
     @RabbitListener(queues = RabbitMQConfig.DRIVER_SETUP_QUEUE)
     public void handleDriverSetupCompleted(DriverSetupCompletedEvent event) {
         log.info("Received DriverSetupCompletedEvent from queue: {}", event);
-        userRepository.findById(event.getUserId()).ifPresentOrElse(user -> {
+        driverRepository.findByUserId(event.getUserId()).ifPresentOrElse(driver -> {
             try {
                 DriverStatus status = DriverStatus.valueOf(event.getDriverStatus().toUpperCase());
-                user.setDriverStatus(status);
-                userRepository.save(user);
-                log.info("Successfully updated driver status to {} for user: {}", status, user.getId());
+                driver.setDriverStatus(status);
+                driverRepository.save(driver);
+                log.info("Successfully updated driver status to {} for user: {}", status, event.getUserId());
             } catch (IllegalArgumentException e) {
                 log.error("Invalid driver status received: {}", event.getDriverStatus());
             }
-        }, () -> log.warn("User ID {} not found while processing DriverSetupCompletedEvent", event.getUserId()));
+        }, () -> log.warn("Driver for user ID {} not found while processing DriverSetupCompletedEvent", event.getUserId()));
     }
 }

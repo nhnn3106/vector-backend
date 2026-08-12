@@ -5,7 +5,6 @@ import lombok.*;
 
 import fit.iuh.se.iamservice.enums.UserStatus;
 import fit.iuh.se.iamservice.enums.LoginType;
-import fit.iuh.se.iamservice.enums.DriverStatus;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.Set;
@@ -64,11 +63,6 @@ public class User {
     @Builder.Default
     private LoginType loginType = LoginType.LOCAL;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false)
-    @Builder.Default
-    private DriverStatus driverStatus = DriverStatus.NONE;
-
     @ManyToMany(fetch = FetchType.EAGER)
     @JoinTable(
             name = "user_roles",
@@ -97,4 +91,10 @@ public class User {
 
     @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
     private UserProfile userProfile;
+
+    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    private Driver driverProfile;
+
+    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    private Enterprise enterpriseProfile;
 }
