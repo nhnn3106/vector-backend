@@ -1,6 +1,6 @@
 import { Injectable, NestMiddleware } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
-import { createProxyMiddleware, fixRequestBody } from 'http-proxy-middleware';
+import { createProxyMiddleware } from 'http-proxy-middleware';
 
 @Injectable()
 export class ProxyMiddleware implements NestMiddleware {
@@ -10,23 +10,11 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly iamProxy = createProxyMiddleware({
     target: this.iamServiceUrl,
     changeOrigin: true,
-    pathRewrite: {
-      '^/api': '',
-    },
-    on: {
-      proxyReq: fixRequestBody,
-    }
   });
 
   private readonly fleetProxy = createProxyMiddleware({
     target: this.fleetServiceUrl,
     changeOrigin: true,
-    pathRewrite: {
-      '^/api': '',
-    },
-    on: {
-      proxyReq: fixRequestBody,
-    }
   });
 
   use(req: Request, res: Response, next: NextFunction) {
@@ -34,6 +22,7 @@ export class ProxyMiddleware implements NestMiddleware {
     
     // Restore req.url to originalUrl so that the proxy forwards the complete path
     req.url = req.originalUrl;
+    console.log(`[API Gateway] Body:`, req.body);
 
     if (req.originalUrl.includes('/auth')) {
       console.log(`[API Gateway] Routing to IAM Service: ${this.iamServiceUrl}`);
