@@ -3,10 +3,11 @@
 [![Java Version](https://img.shields.io/badge/Java-21-orange?logo=openjdk)](https://openjdk.org/)
 [![Spring Boot Version](https://img.shields.io/badge/Spring%20Boot-4.1.0-brightgreen?logo=springboot)](https://spring.io/projects/spring-boot)
 [![Swagger](https://img.shields.io/badge/OpenAPI-3.0-blue?logo=swagger)](https://swagger.io/)
+[![RabbitMQ](https://img.shields.io/badge/Messaging-RabbitMQ-orange?logo=rabbitmq)](https://www.rabbitmq.com/)
 [![Database](https://img.shields.io/badge/Database-PostgreSQL%20%7C%20MongoDB-blue?logo=postgresql)](https://www.postgresql.org/)
 [![Build Tool](https://img.shields.io/badge/Build-Maven-red?logo=apachemaven)](https://maven.apache.org/)
 
-**Order Service** is a core microservice of the **Vector Delivery & Logistics Platform** (`nhnn3106/vector-backend`). It is responsible for managing the complete lifecycle of customer orders, package itemizations, sender/receiver contact details, pricing calculations, status progression, and historical audit logs.
+**Order Service** is a core microservice of the **Vector Delivery & Logistics Platform** (`nhnn3106/vector-backend`). It is responsible for managing the complete lifecycle of customer orders, package itemizations, sender/receiver contact details, pricing calculations, status progression, historical audit logs, and asynchronous event-driven integration with Fleet Service.
 
 ---
 
@@ -14,6 +15,7 @@
 
 - **Language:** Java 21
 - **Framework:** Spring Boot 4.1.0 (Spring WebMVC, Spring Boot Actuator)
+- **Messaging & Integration:** Spring AMQP / RabbitMQ (`spring-boot-starter-amqp`)
 - **Documentation:** SpringDoc OpenAPI Web UI (Swagger 3.0)
 - **Persistence & Databases:**
   - **Relational:** PostgreSQL (via Spring Data JPA / Hibernate)
@@ -57,6 +59,11 @@
   - `description`: Custom message or status reason.
   - `updatedByUserId`: UUID of the user/system updating the status.
 
+### 5. Event-Driven Messaging Integration (RabbitMQ)
+- **Outbound Event (`order.assigned`)**: When an order's status transitions to `ASSIGNED`, `OrderEventPublisher` publishes `OrderAssignedEvent` containing order code, customer ID, driver ID, and address coordinates to the `vector.events` TopicExchange.
+- **Inbound Event (`task.status.changed`)**: `FleetEventListener` consumes task updates from `order.task-status.queue` and automatically maps task status (`EN_ROUTE` ➔ `IN_TRANSIT` / `PICKING_UP`, `ARRIVED` ➔ `PICKED_UP`, `SUCCESS` ➔ `DELIVERED`, `FAILED` ➔ `DELAYED`) onto the Order entity while appending an `OrderHistory` record.
+- **Inbound Event (`incident.reported`)**: `FleetEventListener` consumes incident alerts from `order.incident.queue`, automatically sets the Order status to `DELAYED`, and appends an incident audit log in `OrderHistory`.
+
 ---
 
 ## 🔄 Order Lifecycle & Business Rules
@@ -79,10 +86,6 @@
 - `RETURNING`: Package being returned to sender.
 - `RETURNED`: Package successfully returned.
 - `CANCELED`: Order cancelled prior to completion.
-
-#### Key Constraints
-1. **Immutable Final States:** Orders in `DELIVERED` or `CANCELED` state cannot be cancelled or updated.
-2. **Audit Logging:** Every call to `createOrder`, `updateOrderStatus`, or `cancelOrder` automatically appends an `OrderHistory` record.
 
 ---
 
@@ -112,8 +115,6 @@ When the service is running, you can access the interactive Swagger UI to inspec
 
 ## ⚙️ Configuration & Environment Variables
 
-The service can be configured via environment variables or `application.properties`:
-
 | Variable | Default Value | Description |
 | :--- | :--- | :--- |
 | `SERVER_PORT` | `8083` | HTTP server port |
@@ -122,6 +123,10 @@ The service can be configured via environment variables or `application.properti
 | `SPRING_DATASOURCE_PASSWORD` | `postgres` | Database password |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | `update` | Hibernate DDL auto schema management |
 | `MONGODB_URI` | `mongodb://localhost:27017/vector_order` | MongoDB URI |
+| `RABBITMQ_HOST` | `localhost` | RabbitMQ broker host |
+| `RABBITMQ_PORT` | `5672` | RabbitMQ AMQP port |
+| `RABBITMQ_USER` | `admin` | RabbitMQ username |
+| `RABBITMQ_PASSWORD` | `rabbit123` | RabbitMQ password |
 
 ---
 
@@ -132,18 +137,18 @@ The service can be configured via environment variables or `application.properti
 - **Maven 3.9+** (or use the provided `./mvnw` wrapper)
 - **PostgreSQL 15+**
 - **MongoDB 6+**
+- **RabbitMQ 3.12+**
 
 ### Local Setup & Execution
 
-1. **Clone the repository and navigate to the directory:**
+1. **Navigate to the directory:**
    ```bash
    cd order-service
    ```
 
-2. **Ensure PostgreSQL & MongoDB instances are running:**
-   Create PostgreSQL database `vector_order`:
-   ```sql
-   CREATE DATABASE vector_order;
+2. **Ensure infrastructure services are running via Docker Compose:**
+   ```bash
+   docker-compose up -d postgresql mongodb rabbitmq
    ```
 
 3. **Build the service:**
@@ -156,6 +161,3 @@ The service can be configured via environment variables or `application.properti
    ./mvnw spring-boot:run
    ```
    The service will start on port `8083`.
-
-
-

@@ -18,4 +18,6 @@ public interface TasksRepository extends JpaRepository<Tasks, UUID> {
     List<Tasks> findByStatus(TaskStatus status);
 
     List<Tasks> findByTaskType(TaskType taskType);
+
+    long countByStatus(TaskStatus status);
 }

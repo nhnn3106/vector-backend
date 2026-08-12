@@ -41,6 +41,7 @@ public class OrderServiceImpl implements OrderService {
     private final OrderHistoryRepository orderHistoryRepository;
     private final OrderMapper orderMapper;
     private final OrderHistoryMapper orderHistoryMapper;
+    private final fit.iuh.se.orderservice.publisher.OrderEventPublisher orderEventPublisher;
 
     @Override
     @Transactional
@@ -166,7 +167,34 @@ public class OrderServiceImpl implements OrderService {
         order.addHistory(history);
 
         Order updatedOrder = orderRepository.save(order);
+
+        if (newStatus == OrderStatus.ASSIGNED) {
+            publishOrderAssignedEvent(updatedOrder, request.getDriverId());
+        }
+
         return orderMapper.toResponse(updatedOrder);
+    }
+
+    private void publishOrderAssignedEvent(Order order, UUID driverId) {
+        try {
+            fit.iuh.se.orderservice.entities.OrderContact contact = order.getContact();
+            fit.iuh.se.orderservice.dto.event.OrderAssignedEvent event = fit.iuh.se.orderservice.dto.event.OrderAssignedEvent.builder()
+                    .orderId(order.getId())
+                    .orderCode(order.getOrderCode())
+                    .customerId(order.getCustomerId())
+                    .driverId(driverId)
+                    .pickupAddress(contact != null ? contact.getSenderAddress() : null)
+                    .pickupLat(contact != null ? contact.getSenderLat() : null)
+                    .pickupLng(contact != null ? contact.getSenderLng() : null)
+                    .deliveryAddress(contact != null ? contact.getReceiverAddress() : null)
+                    .deliveryLat(contact != null ? contact.getReceiverLat() : null)
+                    .deliveryLng(contact != null ? contact.getReceiverLng() : null)
+                    .timestamp(java.time.LocalDateTime.now())
+                    .build();
+            orderEventPublisher.publishOrderAssigned(event);
+        } catch (Exception e) {
+            log.error("Failed to publish OrderAssignedEvent for order {}: {}", order.getId(), e.getMessage(), e);
+        }
     }
 
     @Override

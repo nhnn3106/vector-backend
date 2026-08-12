@@ -12,7 +12,7 @@ import org.springframework.context.annotation.Configuration;
         info = @Info(
                 title = "Fleet Service API",
                 version = "v1",
-                description = "Fleet Management Service APIs for managing drivers, vehicles, vehicle categories, tasks, bookings, and incidents."
+                description = "Fleet, Driver, Vehicle, Task, and Incident Management Microservice APIs for Vector Platform."
         ),
         security = @SecurityRequirement(name = "bearerAuth")
 )
