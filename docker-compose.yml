@@ -40,6 +40,9 @@ services:
     depends_on:
       - redis
       - rabbitmq
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
     restart: unless-stopped
 
   fleet-service:
