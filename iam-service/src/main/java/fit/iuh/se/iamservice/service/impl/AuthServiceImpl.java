@@ -149,9 +149,11 @@ public class AuthServiceImpl implements AuthService {
     public AuthResponse registerEnterprise(EnterpriseRegisterRequest request) {
         log.info("Processing enterprise registration for email: {}", request.getEmail());
         
-        if (userRepository.findByEmail(request.getEmail()).isPresent()) {
-            log.warn("Enterprise registration failed: Email {} already exists", request.getEmail());
-            return AuthResponse.builder().status(400).message("Email already exists").build();
+        if (request.getEmail() != null && !request.getEmail().trim().isEmpty()) {
+            if (userRepository.findByEmail(request.getEmail()).isPresent()) {
+                log.warn("Enterprise registration failed: Email {} already exists", request.getEmail());
+                return AuthResponse.builder().status(400).message("Email already exists").build();
+            }
         }
         
         if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
@@ -167,7 +169,7 @@ public class AuthServiceImpl implements AuthService {
         // 1. Create User
         User user = User.builder()
                 .phoneNumber(request.getPhoneNumber())
-                .email(request.getEmail())
+                .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .displayName(request.getCompanyLegalName()) // Map companyLegalName to displayName
                 .isPhoneVerified(false)

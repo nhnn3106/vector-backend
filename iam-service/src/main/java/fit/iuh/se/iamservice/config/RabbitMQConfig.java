@@ -28,8 +28,8 @@ public class RabbitMQConfig {
     public static final String DRIVER_SETUP_ROUTING_KEY = "driver.setup.completed";
 
     @Bean
-    public DirectExchange eventExchange() {
-        return new DirectExchange(EXCHANGE_NAME);
+    public TopicExchange eventExchange() {
+        return new TopicExchange(EXCHANGE_NAME);
     }
 
     @Bean
@@ -63,7 +63,7 @@ public class RabbitMQConfig {
     }
 
     @Bean
-    public Binding enterpriseCreatedBinding(Queue enterpriseCreatedQueue, DirectExchange eventExchange) {
+    public Binding enterpriseCreatedBinding(Queue enterpriseCreatedQueue, TopicExchange eventExchange) {
         return BindingBuilder.bind(enterpriseCreatedQueue).to(eventExchange).with(ENTERPRISE_CREATED_ROUTING_KEY);
     }
 
