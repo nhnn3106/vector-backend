@@ -11,6 +11,12 @@ import fit.iuh.se.iamservice.repository.DriverRepository;
 import fit.iuh.se.iamservice.repository.EnterpriseRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
 import fit.iuh.se.iamservice.service.AdminKycService;
+import fit.iuh.se.iamservice.repository.RoleRepository;
+import fit.iuh.se.iamservice.model.Role;
+import fit.iuh.se.iamservice.enums.RoleType;
+import fit.iuh.se.iamservice.service.UserEventPublisherService;
+import fit.iuh.se.iamservice.dto.event.DriverVerifiedEvent;
+import fit.iuh.se.iamservice.dto.event.EnterpriseVerifiedEvent;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -27,6 +33,8 @@ public class AdminKycServiceImpl implements AdminKycService {
     private final DriverRepository driverRepository;
     private final EnterpriseRepository enterpriseRepository;
     private final UserRepository userRepository;
+    private final RoleRepository roleRepository;
+    private final UserEventPublisherService userEventPublisher;
 
     @Override
     @Transactional(readOnly = true)
@@ -62,6 +70,22 @@ public class AdminKycServiceImpl implements AdminKycService {
         driver.setVerifiedBy(admin);
         driver.setVerifiedAt(Instant.now());
 
+        if (request.getStatus() == VerifyStatus.APPROVED) {
+            User user = driver.getUser();
+            Role driverRole = roleRepository.findByName(RoleType.DRIVER)
+                    .orElseThrow(() -> new RuntimeException("Role DRIVER not found"));
+            user.getRoles().add(driverRole);
+            user.setRoleSelected(true);
+            userRepository.save(user);
+
+            userEventPublisher.publishDriverVerified(DriverVerifiedEvent.builder()
+                    .userId(user.getId())
+                    .driverId(driver.getId())
+                    .role("DRIVER")
+                    .verifyStatus("APPROVED")
+                    .build());
+        }
+
         Driver savedDriver = driverRepository.save(driver);
         return mapToDriverResponse(savedDriver);
     }
@@ -79,6 +103,22 @@ public class AdminKycServiceImpl implements AdminKycService {
         enterprise.setRejectReason(request.getRejectReason());
         enterprise.setVerifiedBy(admin);
         enterprise.setVerifiedAt(Instant.now());
+
+        if (request.getStatus() == VerifyStatus.APPROVED) {
+            User user = enterprise.getUser();
+            Role businessRole = roleRepository.findByName(RoleType.BUSINESS)
+                    .orElseThrow(() -> new RuntimeException("Role BUSINESS not found"));
+            user.getRoles().add(businessRole);
+            user.setRoleSelected(true);
+            userRepository.save(user);
+
+            userEventPublisher.publishEnterpriseVerified(EnterpriseVerifiedEvent.builder()
+                    .userId(user.getId())
+                    .enterpriseId(enterprise.getId())
+                    .role("BUSINESS")
+                    .verifyStatus("APPROVED")
+                    .build());
+        }
 
         Enterprise savedEnterprise = enterpriseRepository.save(enterprise);
         return mapToEnterpriseResponse(savedEnterprise);
