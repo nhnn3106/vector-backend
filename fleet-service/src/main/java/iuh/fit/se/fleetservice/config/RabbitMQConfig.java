@@ -24,6 +24,11 @@ public class RabbitMQConfig {
     
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String INCIDENT_REPORTED_ROUTING_KEY = "incident.reported";
+    
+    // External events from iam-service
+    public static final String USER_EXCHANGE = "user.exchange";
+    public static final String DRIVER_CREATED_ROUTING_KEY = "user.driver.created";
+    public static final String FLEET_DRIVER_CREATED_QUEUE = "fleet.driver.created.queue";
 
     @Bean
     public TopicExchange driverExchange() {
@@ -53,6 +58,21 @@ public class RabbitMQConfig {
     @Bean
     public Binding orderAssignedBinding(Queue orderAssignedQueue, TopicExchange eventExchange) {
         return BindingBuilder.bind(orderAssignedQueue).to(eventExchange).with(ORDER_ASSIGNED_ROUTING_KEY);
+    }
+
+    @Bean
+    public TopicExchange userExchange() {
+        return new TopicExchange(USER_EXCHANGE);
+    }
+
+    @Bean
+    public Queue fleetDriverCreatedQueue() {
+        return new Queue(FLEET_DRIVER_CREATED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding fleetDriverCreatedBinding(Queue fleetDriverCreatedQueue, TopicExchange userExchange) {
+        return BindingBuilder.bind(fleetDriverCreatedQueue).to(userExchange).with(DRIVER_CREATED_ROUTING_KEY);
     }
 
     @Bean

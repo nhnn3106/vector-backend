@@ -80,6 +80,11 @@ services:
   mongodb:
     image: mongo:latest
     container_name: vector_mongodb
+    env_file:
+      - ./location-service/.env
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${MONGODB_USER}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGODB_PASSWORD}
     ports:
       - "27017:27017"
     volumes:
@@ -96,9 +101,9 @@ services:
     env_file:
       - ./order-service/.env
     environment:
-      - MONGODB_URI=mongodb://mongodb:27017/vector_order
+      - RABBITMQ_HOST=rabbitmq
     depends_on:
-      - mongodb
+      - rabbitmq
     restart: unless-stopped
 
   payment-service:
@@ -110,6 +115,12 @@ services:
       - "8084:8084"
     env_file:
       - ./payment-service/.env
+    environment:
+      - REDIS_HOST=redis
+      - RABBITMQ_HOST=rabbitmq
+    depends_on:
+      - redis
+      - rabbitmq
     restart: unless-stopped
 
   location-service:
@@ -123,9 +134,15 @@ services:
       - ./location-service/.env
     environment:
       - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - MONGODB_HOST=mongodb
+      - MONGODB_PORT=27017
+      - MONGODB_NAME=vector-location
+      - RABBITMQ_HOST=rabbitmq
     depends_on:
       - redis
       - rabbitmq
+      - mongodb
     restart: unless-stopped
 
   dispatcher-service:
@@ -137,6 +154,10 @@ services:
       - "8086:8086"
     env_file:
       - ./dispatcher-service/.env
+    environment:
+      - RABBITMQ_HOST=rabbitmq
+    depends_on:
+      - rabbitmq
     restart: unless-stopped
 
   ai-routing-service:
@@ -148,6 +169,8 @@ services:
       - "8087:8087"
     env_file:
       - ./ai-routing-service/.env
+    environment:
+      - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
     restart: unless-stopped
 
   storage-service:

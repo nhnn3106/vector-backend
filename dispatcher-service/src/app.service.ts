@@ -1,8 +1,123 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { DispatcherOrder } from './entities/dispatcher-order.entity';
+import { Manifest } from './entities/manifest.entity';
+import { Merchant } from './entities/merchant.entity';
+import { connect, ChannelModel, Channel } from 'amqplib';
+import { v4 as uuidv4 } from 'uuid';
 
 @Injectable()
-export class AppService {
-  getHello(): string {
-    return 'Hello World!';
+export class AppService implements OnModuleInit, OnModuleDestroy {
+  private connection: ChannelModel;
+  private channel: Channel;
+
+  constructor(
+    @InjectRepository(DispatcherOrder)
+    private orderRepo: Repository<DispatcherOrder>,
+    @InjectRepository(Manifest)
+    private manifestRepo: Repository<Manifest>,
+    @InjectRepository(Merchant)
+    private merchantRepo: Repository<Merchant>,
+  ) {}
+
+  async onModuleInit() {
+    const rmqUrl = `amqp://${process.env.RABBITMQ_USERNAME}:${process.env.RABBITMQ_PASSWORD}@${process.env.RABBITMQ_HOST}:${process.env.RABBITMQ_PORT}`;
+    this.connection = await connect(rmqUrl);
+    this.channel = await this.connection.createChannel();
+    console.log('[Dispatcher] Connected to RabbitMQ for publishing');
+  }
+
+  async onModuleDestroy() {
+    if (this.channel) await this.channel.close();
+    if (this.connection) await (this.connection as any).close();
+  }
+
+  async processNewOrder(data: any) {
+    try {
+      // 1. Save to DispatcherOrders
+      const dispatcherOrder = this.orderRepo.create({
+        orderId: data.orderId,
+        merchantId: '00000000-0000-0000-0000-000000000000', // Mock merchant for now
+      });
+      await this.orderRepo.save(dispatcherOrder);
+      console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
+
+      // 2. Simulate 8-second delay to find driver
+      console.log(`[Dispatcher] Finding driver for order ${data.orderId}...`);
+      
+      setTimeout(async () => {
+        // Mock a real driver ID from fleet-service mock data
+        // Let's assume one of the mock driver UUIDs is generated or retrieved. 
+        // For demonstration, we will generate a valid UUID, but in reality we should query Fleet DB.
+        const driverId = uuidv4(); 
+
+        // 3. Create Manifest
+        const manifest = this.manifestRepo.create({
+          manifestCode: `MNF-${Date.now()}`,
+          driverId: driverId,
+          status: 'ASSIGNED',
+          totalOrders: 1,
+          totalWeight: data.totalWeight || 0,
+        });
+        await this.manifestRepo.save(manifest);
+        console.log(`[Dispatcher] Manifest created: ${manifest.manifestCode} assigned to driver ${driverId}`);
+
+        // 4. Publish DriverAssignedEvent to RMQ exchange 'vector.events'
+        const eventPayload = {
+          orderId: data.orderId,
+          orderCode: data.orderCode,
+          driverId: driverId,
+          manifestCode: manifest.manifestCode,
+          assignedAt: new Date().toISOString()
+        };
+
+        this.channel.publish(
+          'vector.events',
+          'driver.assigned',
+          Buffer.from(JSON.stringify(eventPayload))
+        );
+        console.log(`[Dispatcher] Published driver.assigned event for order ${data.orderId}`);
+
+      }, 8000);
+
+    } catch (error) {
+      console.error(`[Dispatcher] Error processing order:`, error);
+    }
+  }
+
+  async handleEnterpriseCreated(data: any) {
+    try {
+      const merchant = this.merchantRepo.create({
+        id: data.enterpriseId,
+        merchantName: data.companyLegalName,
+        phoneNumber: data.phoneNumber,
+        status: 'INACTIVE', // Step 1: Create as INACTIVE
+      });
+      await this.merchantRepo.save(merchant);
+      console.log(`[Dispatcher] Created INACTIVE Merchant from enterprise ${data.enterpriseId}`);
+    } catch (error) {
+      console.error(`[Dispatcher] Error creating merchant:`, error);
+    }
+  }
+
+  async handleEnterpriseVerified(data: any) {
+    try {
+      if (data.verifyStatus !== 'APPROVED') {
+        console.log(`[Dispatcher] Enterprise ${data.enterpriseId} verifyStatus is ${data.verifyStatus}, ignoring.`);
+        return;
+      }
+      
+      const merchant = await this.merchantRepo.findOne({ where: { id: data.enterpriseId } });
+      if (merchant) {
+        merchant.status = 'ACTIVE'; // Step 2: Update to ACTIVE
+        await this.merchantRepo.save(merchant);
+        console.log(`[Dispatcher] Activated Merchant ${data.enterpriseId} after verification.`);
+      } else {
+        console.warn(`[Dispatcher] Merchant ${data.enterpriseId} not found to activate.`);
+      }
+    } catch (error) {
+      console.error(`[Dispatcher] Error verifying merchant:`, error);
+    }
   }
 }

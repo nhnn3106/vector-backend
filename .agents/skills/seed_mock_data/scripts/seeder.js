@@ -33,6 +33,10 @@ const FLEET_TABLES = [
   'drivers',
 ];
 
+const DISPATCHER_TABLES = [
+  'merchants'
+];
+
 function parseBoolean(value, fallback) {
   if (value === undefined) return fallback;
   return value.toLowerCase() === 'true';
@@ -67,6 +71,13 @@ const fleetDbConfig = databaseConfig('FLEET', {
   user: 'postgres',
   password: 'postgres',
   database: 'vector-fleet',
+});
+
+const dispatcherDbConfig = databaseConfig('DISPATCHER', {
+  host: 'localhost',
+  user: 'postgres',
+  password: 'postgres',
+  database: 'dispatcher-service',
 });
 
 function deterministicUuid(group, index) {
@@ -386,6 +397,25 @@ async function seedFleet(client) {
   }
 }
 
+async function seedDispatcher(client) {
+  for (let index = 0; index < 5; index += 1) {
+    const number = String(index).padStart(2, '0');
+    const enterpriseId = deterministicUuid('50000000', index + 1);
+    const companyLegalName = `Cong ty Vector Mock ${number}`;
+    const phoneNumber = `08980000${number}`;
+
+    await client.query(
+      `INSERT INTO merchants (id, merchant_name, phone_number, status)
+       VALUES ($1, $2, $3, 'ACTIVE')
+       ON CONFLICT (id) DO UPDATE SET
+         merchant_name = EXCLUDED.merchant_name,
+         phone_number = EXCLUDED.phone_number,
+         status = EXCLUDED.status`,
+      [enterpriseId, companyLegalName, phoneNumber],
+    );
+  }
+}
+
 async function validateSeed(iamClient, fleetClient) {
   const iam = await iamClient.query(`
     SELECT
@@ -431,48 +461,52 @@ async function main() {
 
   const iamTarget = safeTarget(iamDbConfig);
   const fleetTarget = safeTarget(fleetDbConfig);
-  if (iamTarget === fleetTarget) {
-    throw new Error('IAM and Fleet must use different databases.');
-  }
+  const dispatcherTarget = safeTarget(dispatcherDbConfig);
 
   console.log(`IAM target: ${iamTarget}`);
   console.log(`Fleet target: ${fleetTarget}`);
+  console.log(`Dispatcher target: ${dispatcherTarget}`);
 
   const iamClient = new Client(iamDbConfig);
   const fleetClient = new Client(fleetDbConfig);
-  await Promise.all([iamClient.connect(), fleetClient.connect()]);
+  const dispatcherClient = new Client(dispatcherDbConfig);
+  await Promise.all([iamClient.connect(), fleetClient.connect(), dispatcherClient.connect()]);
 
   try {
     await assertTables(iamClient, IAM_TABLES, 'IAM');
     await assertTables(fleetClient, FLEET_TABLES, 'Fleet');
+    await assertTables(dispatcherClient, DISPATCHER_TABLES, 'Dispatcher');
 
     if (command === 'check') {
       await inspectDatabase(iamClient, 'IAM', IAM_TABLES);
       await inspectDatabase(fleetClient, 'Fleet', FLEET_TABLES);
+      await inspectDatabase(dispatcherClient, 'Dispatcher', DISPATCHER_TABLES);
       return;
     }
 
-    await Promise.all([iamClient.query('BEGIN'), fleetClient.query('BEGIN')]);
+    await Promise.all([iamClient.query('BEGIN'), fleetClient.query('BEGIN'), dispatcherClient.query('BEGIN')]);
     try {
       if (command === 'reset') {
-        console.warn('Confirmed destructive reset: truncating IAM and Fleet data.');
+        console.warn('Confirmed destructive reset: truncating IAM, Fleet, and Dispatcher data.');
         await resetDatabase(fleetClient, FLEET_TABLES);
+        await resetDatabase(dispatcherClient, DISPATCHER_TABLES);
         await resetDatabase(iamClient, IAM_TABLES);
       }
 
       const passwordHash = await bcrypt.hash('123456789', 10);
       await seedIam(iamClient, passwordHash);
       await seedFleet(fleetClient);
+      await seedDispatcher(dispatcherClient);
       await validateSeed(iamClient, fleetClient);
-      await Promise.all([iamClient.query('COMMIT'), fleetClient.query('COMMIT')]);
-      console.log('IAM and Fleet seed completed successfully.');
+      await Promise.all([iamClient.query('COMMIT'), fleetClient.query('COMMIT'), dispatcherClient.query('COMMIT')]);
+      console.log('IAM, Fleet, and Dispatcher seed completed successfully.');
       console.log('Mock login password: 123456789');
     } catch (error) {
-      await Promise.allSettled([iamClient.query('ROLLBACK'), fleetClient.query('ROLLBACK')]);
+      await Promise.allSettled([iamClient.query('ROLLBACK'), fleetClient.query('ROLLBACK'), dispatcherClient.query('ROLLBACK')]);
       throw error;
     }
   } finally {
-    await Promise.allSettled([iamClient.end(), fleetClient.end()]);
+    await Promise.allSettled([iamClient.end(), fleetClient.end(), dispatcherClient.end()]);
   }
 }
 

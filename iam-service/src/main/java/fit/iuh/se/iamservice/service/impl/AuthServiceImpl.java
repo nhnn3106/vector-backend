@@ -352,64 +352,6 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    public AuthResponse setRole(RoleSelectionRequest request, UUID userId) {
-        log.info("Setting role {} for user {}", request.getRole(), userId);
-        Optional<User> userOpt = userRepository.findById(userId);
-        if (userOpt.isEmpty()) {
-            return AuthResponse.builder().status(404).message("User not found").build();
-        }
-
-        User user = userOpt.get();
-        if (user.isRoleSelected()) {
-            return AuthResponse.builder().status(400).message("Role already selected").build();
-        }
-
-        String roleStr = request.getRole().toUpperCase();
-
-        RoleType roleType;
-        try {
-            roleType = RoleType.valueOf(roleStr);
-        } catch (IllegalArgumentException e) {
-            return AuthResponse.builder().status(400).message("Invalid role: " + request.getRole()).build();
-        }
-
-        Optional<Role> roleOpt = roleRepository.findByName(roleType);
-        Role role;
-        if (roleOpt.isEmpty()) {
-            role = Role.builder().name(roleType).build();
-            role = roleRepository.save(role);
-        } else {
-            role = roleOpt.get();
-        }
-
-        user.getRoles().add(role);
-        user.setRoleSelected(true);
-        userRepository.save(user);
-
-        if (roleType == RoleType.DRIVER) {
-            userEventPublisherService.publishDriverCreated(
-                DriverUserCreatedEvent.builder()
-                    .userId(user.getId())
-                    .email(user.getEmail())
-                    .phoneNumber(user.getPhoneNumber())
-                    .displayName(user.getDisplayName())
-                    .build()
-            );
-        } else if (roleType == RoleType.BUSINESS) {
-            userEventPublisherService.publishBusinessCreated(
-                BusinessUserCreatedEvent.builder()
-                    .userId(user.getId())
-                    .email(user.getEmail())
-                    .phoneNumber(user.getPhoneNumber())
-                    .displayName(user.getDisplayName())
-                    .build()
-            );
-        }
-
-        return createTokensForUser(user);
-    }
-
-    @Override
     public AuthResponse getMe(UUID userId) {
         log.info("Fetching user details for ID: {}", userId);
         Optional<User> userOpt = userRepository.findById(userId);

@@ -1,15 +1,14 @@
 from fastapi import FastAPI
-import os
-from dotenv import load_dotenv
+from app.api.routes import router
 
-load_dotenv()
+app = FastAPI(
+    title="Vector AI Routing Service",
+    description="Calculates routes and pricing for Vector logistics system.",
+    version="1.0.0"
+)
 
-app = FastAPI(title="AI Routing Service", description="VRP Routing optimization endpoints")
-
-@app.get("/")
-def read_root():
-    return {"message": "AI Routing Service is running"}
+app.include_router(router, prefix="/api/v1")
 
 @app.get("/health")
-def health_check():
-    return {"status": "UP"}
+async def health_check():
+    return {"status": "ok", "service": "ai-routing-service"}

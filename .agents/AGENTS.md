@@ -15,3 +15,7 @@ You must strictly follow these rules when working in the `iam-service` project:
 ## API Gateway Routing Rule
 
 - **API Gateway Sync:** Khi t?o ho?c ch?nh s?a b?t k? controller/endpoint nào ? các microservices (nhý iam-service, leet-service, order-service, storage-service), b?n **B?T BU?C** ph?i ki?m tra và c?p nh?t file proxy.middleware.ts trong pi-gateway ð? ð?m b?o Next.js frontend có th? giao ti?p ðý?c thông qua Gateway mà không b? l?i 404. Ph?i tuân th? danh sách ánh x? path (Context Paths Map) ðý?c ð?nh ngh?a trong skill pi-gateway-management.
+
+## RabbitMQ Event Registry Rule
+
+- **Ð?ng b? Event Registry:** Khi phát tri?n tính nãng liên quan ð?n RabbitMQ (thêm Publisher/Consumer), B?N B?T BU?C ph?i ð?c và c?p nh?t b?ng Event Registry n?m trong m?c 5 c?a .agents/skills/rabbitmq-event-management/SKILL.md ð? ð?m b?o tài li?u luôn ð?ng b? v?i code.

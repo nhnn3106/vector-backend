@@ -49,6 +49,7 @@ public class OrderServiceImpl implements OrderService {
         log.info("Creating new order for customer: {}", request.getCustomerId());
 
         Order order = orderMapper.toEntity(request);
+        orderMapper.linkRelationships(order); // Explicitly link relationships because MapStruct builder bypasses @AfterMapping
 
         // Set generated & calculated fields
         order.setOrderCode(generateOrderCode());
@@ -61,7 +62,20 @@ public class OrderServiceImpl implements OrderService {
         if (order.getPriorityType() == null) {
             order.setPriorityType(PriorityType.NORMAL);
         }
-        if (order.getShippingFee() == null) {
+        // Caculate pricing based on distance and service type
+        if (request.getContact() != null &&
+            request.getContact().getSenderLat() != null && request.getContact().getSenderLng() != null &&
+            request.getContact().getReceiverLat() != null && request.getContact().getReceiverLng() != null) {
+
+            double distanceKm = calculateDistance(
+                    request.getContact().getSenderLat(), request.getContact().getSenderLng(),
+                    request.getContact().getReceiverLat(), request.getContact().getReceiverLng()
+            );
+
+            BigDecimal calculatedFee = calculateShippingFee(distanceKm, order.getServiceType());
+            order.setShippingFee(calculatedFee);
+            log.info("Calculated shipping fee: {} for distance: {} km", calculatedFee, distanceKm);
+        } else if (order.getShippingFee() == null) {
             order.setShippingFee(BigDecimal.ZERO);
         }
 
@@ -87,6 +101,9 @@ public class OrderServiceImpl implements OrderService {
         order.addHistory(initialHistory);
 
         Order savedOrder = orderRepository.save(order);
+        
+        publishOrderCreatedEvent(savedOrder);
+        
         log.info("Order created successfully with ID: {} and code: {}", savedOrder.getId(), savedOrder.getOrderCode());
         return orderMapper.toResponse(savedOrder);
     }
@@ -250,5 +267,80 @@ public class OrderServiceImpl implements OrderService {
             code = "ORD-" + timestamp + "-" + randomPart;
         } while (orderRepository.existsByOrderCode(code));
         return code;
+    }
+
+    private void publishOrderCreatedEvent(Order order) {
+        try {
+            fit.iuh.se.orderservice.entities.OrderContact contact = order.getContact();
+            Double totalWeight = 0.0;
+            if (order.getItems() != null) {
+                totalWeight = order.getItems().stream()
+                        .mapToDouble(item -> item.getWeight() != null ? item.getWeight() * item.getQuantity() : 0.0)
+                        .sum();
+            }
+
+            fit.iuh.se.orderservice.dto.event.OrderCreatedEvent event = fit.iuh.se.orderservice.dto.event.OrderCreatedEvent.builder()
+                    .orderId(order.getId())
+                    .orderCode(order.getOrderCode())
+                    .customerId(order.getCustomerId())
+                    .senderAddress(contact != null ? contact.getSenderAddress() : null)
+                    .senderLat(contact != null ? contact.getSenderLat() : null)
+                    .senderLng(contact != null ? contact.getSenderLng() : null)
+                    .receiverAddress(contact != null ? contact.getReceiverAddress() : null)
+                    .receiverLat(contact != null ? contact.getReceiverLat() : null)
+                    .receiverLng(contact != null ? contact.getReceiverLng() : null)
+                    .serviceType(order.getServiceType())
+                    .priorityType(order.getPriorityType())
+                    .totalWeight(totalWeight)
+                    .timestamp(java.time.LocalDateTime.now())
+                    .build();
+            orderEventPublisher.publishOrderCreated(event);
+        } catch (Exception e) {
+            log.error("Failed to publish OrderCreatedEvent for order {}: {}", order.getId(), e.getMessage(), e);
+        }
+    }
+    private double calculateDistance(double lat1, double lon1, double lat2, double lon2) {
+        final int R = 6371; // Earth radius in km
+        double latDistance = Math.toRadians(lat2 - lat1);
+        double lonDistance = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(latDistance / 2) * Math.sin(latDistance / 2)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                * Math.sin(lonDistance / 2) * Math.sin(lonDistance / 2);
+        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return R * c;
+    }
+
+    private BigDecimal calculateShippingFee(double distanceKm, ServiceType serviceType) {
+        // Base rate: 15,000 VND for first 2 km.
+        // Additional rate: 5,500 VND per km after.
+        BigDecimal baseRate = new BigDecimal("15000");
+        BigDecimal ratePerKm = new BigDecimal("5500");
+        
+        BigDecimal fee = baseRate;
+        if (distanceKm > 2) {
+            BigDecimal extraDistance = BigDecimal.valueOf(distanceKm - 2);
+            fee = fee.add(extraDistance.multiply(ratePerKm));
+        }
+
+        // Multiplier based on service type
+        BigDecimal multiplier = BigDecimal.ONE;
+        if (serviceType != null) {
+            switch (serviceType) {
+                case EXPRESS:
+                    multiplier = new BigDecimal("1.5");
+                    break;
+                case STANDARD:
+                default:
+                    multiplier = BigDecimal.ONE;
+                    break;
+            }
+        }
+
+        fee = fee.multiply(multiplier);
+        
+        // Round to nearest hundreds (e.g. 23456 -> 23500)
+        fee = fee.divide(new BigDecimal("100"), 0, java.math.RoundingMode.HALF_UP).multiply(new BigDecimal("100"));
+        
+        return fee;
     }
 }

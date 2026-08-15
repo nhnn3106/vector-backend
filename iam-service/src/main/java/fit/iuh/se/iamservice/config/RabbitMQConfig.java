@@ -14,12 +14,9 @@ import org.springframework.context.annotation.Configuration;
 public class RabbitMQConfig {
 
     public static final String EXCHANGE_NAME = "vector.events";
-    public static final String ENTERPRISE_CREATED_QUEUE = "enterprise.created.queue";
     public static final String ENTERPRISE_CREATED_ROUTING_KEY = "enterprise.created";
 
     public static final String USER_EXCHANGE = "user.exchange";
-    public static final String DRIVER_CREATED_QUEUE = "driver.created.queue";
-    public static final String BUSINESS_CREATED_QUEUE = "business.created.queue";
     public static final String DRIVER_CREATED_ROUTING_KEY = "user.driver.created";
     public static final String BUSINESS_CREATED_ROUTING_KEY = "user.business.created";
 
@@ -42,40 +39,12 @@ public class RabbitMQConfig {
         return new TopicExchange(DRIVER_EXCHANGE);
     }
 
-    @Bean
-    public Queue enterpriseCreatedQueue() {
-        return new Queue(ENTERPRISE_CREATED_QUEUE, true);
-    }
-
-    @Bean
-    public Queue driverCreatedQueue() {
-        return new Queue(DRIVER_CREATED_QUEUE, true);
-    }
-
-    @Bean
-    public Queue businessCreatedQueue() {
-        return new Queue(BUSINESS_CREATED_QUEUE, true);
-    }
 
     @Bean
     public Queue driverSetupQueue() {
         return new Queue(DRIVER_SETUP_QUEUE, true);
     }
 
-    @Bean
-    public Binding enterpriseCreatedBinding(Queue enterpriseCreatedQueue, TopicExchange eventExchange) {
-        return BindingBuilder.bind(enterpriseCreatedQueue).to(eventExchange).with(ENTERPRISE_CREATED_ROUTING_KEY);
-    }
-
-    @Bean
-    public Binding driverCreatedBinding(Queue driverCreatedQueue, TopicExchange userExchange) {
-        return BindingBuilder.bind(driverCreatedQueue).to(userExchange).with(DRIVER_CREATED_ROUTING_KEY);
-    }
-
-    @Bean
-    public Binding businessCreatedBinding(Queue businessCreatedQueue, TopicExchange userExchange) {
-        return BindingBuilder.bind(businessCreatedQueue).to(userExchange).with(BUSINESS_CREATED_ROUTING_KEY);
-    }
 
     @Bean
     public Binding driverSetupBinding(Queue driverSetupQueue, TopicExchange driverExchange) {

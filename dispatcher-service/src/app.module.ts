@@ -1,9 +1,30 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { Merchant } from './entities/merchant.entity';
+import { DispatcherOrder } from './entities/dispatcher-order.entity';
+import { ExternalHub } from './entities/external-hub.entity';
+import { Zone } from './entities/zone.entity';
+import { Manifest } from './entities/manifest.entity';
 
 @Module({
-  imports: [],
+  imports: [
+    TypeOrmModule.forRoot({
+      type: 'postgres',
+      host: process.env.DB_HOST,
+      port: parseInt(process.env.DB_PORT || '5432'),
+      username: process.env.DB_USER,
+      password: process.env.DB_PASSWORD,
+      database: process.env.DB_NAME,
+      ssl: {
+        rejectUnauthorized: false,
+      },
+      entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest],
+      synchronize: true, // Auto-create tables for dev
+    }),
+    TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest]),
+  ],
   controllers: [AppController],
   providers: [AppService],
 })

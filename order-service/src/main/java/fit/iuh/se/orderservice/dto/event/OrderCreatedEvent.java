@@ -1,0 +1,36 @@
+package fit.iuh.se.orderservice.dto.event;
+
+import fit.iuh.se.orderservice.enums.PriorityType;
+import fit.iuh.se.orderservice.enums.ServiceType;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.io.Serializable;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class OrderCreatedEvent implements Serializable {
+    private UUID orderId;
+    private String orderCode;
+    private UUID customerId;
+    
+    private String senderAddress;
+    private Double senderLat;
+    private Double senderLng;
+    
+    private String receiverAddress;
+    private Double receiverLat;
+    private Double receiverLng;
+    
+    private ServiceType serviceType;
+    private PriorityType priorityType;
+    private Double totalWeight;
+    
+    private LocalDateTime timestamp;
+}
