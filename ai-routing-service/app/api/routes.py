@@ -1,11 +1,16 @@
 from fastapi import APIRouter, HTTPException
 from app.models.schemas import PricingQuoteRequest, PricingRequest, RouteRequest
+from app.models.vrp_schemas import OptimizeVrpRequest, OptimizeVrpResponse
 from app.services.mapbox_service import MapboxService
+from app.services.osrm_service import OsrmService
 from app.services.pricing_service import PricingService
+from app.services.vrp_service import VrpOptimizationService
 
 router = APIRouter()
+osrm_service = OsrmService()
 mapbox_service = MapboxService()
 pricing_service = PricingService()
+vrp_service = VrpOptimizationService()
 
 @router.post("/routes/calculate")
 async def calculate_route(request: RouteRequest):
@@ -15,13 +20,24 @@ async def calculate_route(request: RouteRequest):
     coords = [(loc.longitude, loc.latitude) for loc in request.locations]
     
     try:
-        route_data = await mapbox_service.get_route(coords)
+        # Primary: Local OSRM Server (Free, Fast, Offline)
+        route_data = await osrm_service.get_route(coords)
         return {
             "success": True,
-            "data": route_data
+            "data": route_data,
+            "provider": "osrm"
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as osrm_err:
+        try:
+            # Fallback: Mapbox API
+            route_data = await mapbox_service.get_route(coords)
+            return {
+                "success": True,
+                "data": route_data,
+                "provider": "mapbox"
+            }
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Routing calculation failed: {str(e)}")
 
 @router.post("/pricing/estimate")
 async def estimate_pricing(request: PricingRequest):
@@ -47,7 +63,11 @@ async def quote_pricing(request: PricingQuoteRequest):
     coords = [(location.longitude, location.latitude) for location in request.locations]
 
     try:
-        route_data = await mapbox_service.get_route(coords)
+        try:
+            route_data = await osrm_service.get_route(coords)
+        except Exception:
+            route_data = await mapbox_service.get_route(coords)
+
         estimate = pricing_service.estimate_price(
             distance_km=route_data["distance_km"],
             duration_minutes=route_data["duration_minutes"],
@@ -71,3 +91,17 @@ async def quote_pricing(request: PricingQuoteRequest):
         }
     except Exception as error:
         raise HTTPException(status_code=503, detail="Unable to calculate a delivery quote") from error
+
+
+@router.post("/routing/optimize-vrp", response_model=OptimizeVrpResponse)
+async def optimize_vrp(request: OptimizeVrpRequest):
+    """
+    Vehicle Routing Problem (VRP) optimization endpoint.
+    Batches candidate orders, clusters them by vehicle capacity,
+    and sequences multi-stop routes with precedence constraints (Pickup before Delivery).
+    """
+    try:
+        return vrp_service.optimize_routes(request)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"VRP optimization failed: {str(e)}")
+

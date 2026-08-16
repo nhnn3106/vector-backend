@@ -7,6 +7,9 @@ import { DispatcherOrder } from './entities/dispatcher-order.entity';
 import { ExternalHub } from './entities/external-hub.entity';
 import { Zone } from './entities/zone.entity';
 import { Manifest } from './entities/manifest.entity';
+import { ManifestStop } from './entities/manifest-stop.entity';
+import { DispatchController } from './dispatch/dispatch.controller';
+import { DispatchService } from './dispatch/dispatch.service';
 
 @Module({
   imports: [
@@ -17,15 +20,13 @@ import { Manifest } from './entities/manifest.entity';
       username: process.env.DB_USER,
       password: process.env.DB_PASSWORD,
       database: process.env.DB_NAME,
-      ssl: {
-        rejectUnauthorized: false,
-      },
-      entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest],
+      ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+      entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop],
       synchronize: true, // Auto-create tables for dev
     }),
-    TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest]),
+    TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop]),
   ],
-  controllers: [AppController],
-  providers: [AppService],
+  controllers: [AppController, DispatchController],
+  providers: [AppService, DispatchService],
 })
 export class AppModule {}
