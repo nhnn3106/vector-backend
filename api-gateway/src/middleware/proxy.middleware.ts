@@ -8,7 +8,9 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly fleetServiceUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
   private readonly storageServiceUrl = process.env.STORAGE_SERVICE_URL || 'http://localhost:8088';
   private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
-  private readonly locationServiceUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:3001';
+  private readonly locationServiceUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
+  private readonly dispatcherServiceUrl = process.env.DISPATCHER_SERVICE_URL || 'http://localhost:8086';
+  private readonly aiRoutingServiceUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
 
   private readonly iamProxy = createProxyMiddleware({
     target: this.iamServiceUrl,
@@ -39,6 +41,16 @@ export class ProxyMiddleware implements NestMiddleware {
     ws: true,
   });
 
+  private readonly dispatcherProxy = createProxyMiddleware({
+    target: this.dispatcherServiceUrl,
+    changeOrigin: true,
+  });
+
+  private readonly aiRoutingProxy = createProxyMiddleware({
+    target: this.aiRoutingServiceUrl,
+    changeOrigin: true,
+  });
+
   use(req: Request, res: Response, next: NextFunction) {
     console.log(`[API Gateway] Incoming: ${req.method} ${req.originalUrl} (url: ${req.url})`);
     
@@ -57,6 +69,14 @@ export class ProxyMiddleware implements NestMiddleware {
     if (req.originalUrl.includes('/orders')) {
       console.log(`[API Gateway] Routing to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
+    }
+    if (req.originalUrl.includes('/dispatch') || req.originalUrl.includes('/manifests')) {
+      console.log(`[API Gateway] Routing to Dispatcher Service: ${this.dispatcherServiceUrl}`);
+      return this.dispatcherProxy(req, res, next);
+    }
+    if (req.originalUrl.includes('/routing')) {
+      console.log(`[API Gateway] Routing to AI Routing Service: ${this.aiRoutingServiceUrl}`);
+      return this.aiRoutingProxy(req, res, next);
     }
     if (req.originalUrl.includes('/auth') || req.originalUrl.includes('/admin/kyc')) {
       console.log(`[API Gateway] Routing to IAM Service: ${this.iamServiceUrl}`);

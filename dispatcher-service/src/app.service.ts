@@ -22,10 +22,18 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   async onModuleInit() {
-    const rmqUrl = `amqp://${process.env.RABBITMQ_USERNAME}:${process.env.RABBITMQ_PASSWORD}@${process.env.RABBITMQ_HOST}:${process.env.RABBITMQ_PORT}`;
-    this.connection = await connect(rmqUrl);
-    this.channel = await this.connection.createChannel();
-    console.log('[Dispatcher] Connected to RabbitMQ for publishing');
+    try {
+      const host = process.env.RABBITMQ_HOST || 'rabbitmq';
+      const port = process.env.RABBITMQ_PORT || '5672';
+      const user = process.env.RABBITMQ_USERNAME || 'admin';
+      const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
+      const rmqUrl = process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
+      this.connection = await connect(rmqUrl);
+      this.channel = await this.connection.createChannel();
+      console.log('[Dispatcher] Connected to RabbitMQ for publishing');
+    } catch (e: any) {
+      console.warn('[Dispatcher] Could not connect to RabbitMQ:', e.message);
+    }
   }
 
   async onModuleDestroy() {
