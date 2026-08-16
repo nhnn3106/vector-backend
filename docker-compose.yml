@@ -160,6 +160,16 @@ services:
       - rabbitmq
     restart: unless-stopped
 
+  osrm:
+    image: osrm/osrm-backend:latest
+    container_name: vector_osrm
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - D:/KLTN/osrm-data:/data
+    command: osrm-routed --algorithm mld /data/vietnam-latest.osrm
+
   ai-routing-service:
     build:
       context: ./ai-routing-service
@@ -170,7 +180,10 @@ services:
     env_file:
       - ./ai-routing-service/.env
     environment:
+      - OSRM_URL=http://osrm:5000
       - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
+    depends_on:
+      - osrm
     restart: unless-stopped
 
   storage-service:

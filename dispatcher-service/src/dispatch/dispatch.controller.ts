@@ -1,0 +1,55 @@
+import { Controller, Post, Get, Body, Param, NotFoundException } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
+import { DispatchService } from './dispatch.service';
+import { AutoDispatchPlanRequest } from './dto/dispatch.dto';
+
+@ApiTags('Dispatch & Manifests')
+@Controller('api/v1')
+export class DispatchController {
+  constructor(private readonly dispatchService: DispatchService) {}
+
+  @Post('dispatch/auto-plan')
+  @ApiOperation({
+    summary: 'Trigger AI Auto-Dispatch Optimization',
+    description:
+      'Gathers pending orders (CREATED) and available fleet vehicles/drivers, calls AI Routing VRP Engine, generates optimized Manifests and Stops with precedence constraints, persists to DB, and publishes events via RabbitMQ.',
+  })
+  @ApiResponse({ status: 200, description: 'Auto-dispatch plan successfully created.' })
+  async autoPlanDispatch(@Body() request: AutoDispatchPlanRequest) {
+    return this.dispatchService.planAutoDispatch(request);
+  }
+
+  @Get('manifests')
+  @ApiOperation({
+    summary: 'Get all Manifests',
+    description: 'Retrieve all delivery manifests with associated stops and driver/vehicle assignments.',
+  })
+  @ApiResponse({ status: 200, description: 'List of manifests.' })
+  async getAllManifests() {
+    const manifests = await this.dispatchService.getAllManifests();
+    return {
+      success: true,
+      count: manifests.length,
+      data: manifests,
+    };
+  }
+
+  @Get('manifests/:id')
+  @ApiOperation({
+    summary: 'Get Manifest by ID',
+    description: 'Retrieve single manifest details including sequential stops and metrics.',
+  })
+  @ApiParam({ name: 'id', description: 'Manifest UUID' })
+  @ApiResponse({ status: 200, description: 'Manifest details.' })
+  @ApiResponse({ status: 404, description: 'Manifest not found.' })
+  async getManifestById(@Param('id') id: string) {
+    const manifest = await this.dispatchService.getManifestById(id);
+    if (!manifest) {
+      throw new NotFoundException(`Manifest with id ${id} not found.`);
+    }
+    return {
+      success: true,
+      data: manifest,
+    };
+  }
+}

@@ -22,6 +22,9 @@ public class RabbitMQConfig {
     public static final String ORDER_ASSIGNED_ROUTING_KEY = "order.assigned";
     public static final String ORDER_ASSIGNED_QUEUE = "fleet.order-assigned.queue";
     
+    public static final String MANIFEST_CREATED_ROUTING_KEY = "manifest.created";
+    public static final String MANIFEST_CREATED_QUEUE = "fleet.manifest-created.queue";
+    
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String INCIDENT_REPORTED_ROUTING_KEY = "incident.reported";
     
@@ -58,6 +61,16 @@ public class RabbitMQConfig {
     @Bean
     public Binding orderAssignedBinding(Queue orderAssignedQueue, TopicExchange eventExchange) {
         return BindingBuilder.bind(orderAssignedQueue).to(eventExchange).with(ORDER_ASSIGNED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue manifestCreatedQueue() {
+        return new Queue(MANIFEST_CREATED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding manifestCreatedBinding(Queue manifestCreatedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(manifestCreatedQueue).to(eventExchange).with(MANIFEST_CREATED_ROUTING_KEY);
     }
 
     @Bean
