@@ -8,6 +8,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly fleetServiceUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
   private readonly storageServiceUrl = process.env.STORAGE_SERVICE_URL || 'http://localhost:8088';
   private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
+  private readonly locationServiceUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:3001';
 
   private readonly iamProxy = createProxyMiddleware({
     target: this.iamServiceUrl,
@@ -32,6 +33,12 @@ export class ProxyMiddleware implements NestMiddleware {
     changeOrigin: true,
   });
 
+  private readonly locationProxy = createProxyMiddleware({
+    target: this.locationServiceUrl,
+    changeOrigin: true,
+    ws: true,
+  });
+
   use(req: Request, res: Response, next: NextFunction) {
     console.log(`[API Gateway] Incoming: ${req.method} ${req.originalUrl} (url: ${req.url})`);
     
@@ -39,6 +46,10 @@ export class ProxyMiddleware implements NestMiddleware {
     req.url = req.originalUrl;
     console.log(`[API Gateway] Body:`, req.body);
 
+    if (req.originalUrl.includes('/socket.io')) {
+      console.log(`[API Gateway] Routing to Location Service: ${this.locationServiceUrl}`);
+      return this.locationProxy(req, res, next);
+    }
     if (req.originalUrl.includes('/upload')) {
       console.log(`[API Gateway] Routing to Storage Service: ${this.storageServiceUrl}`);
       return this.storageProxy(req, res, next);

@@ -20,6 +20,19 @@ async function bootstrap() {
       queueOptions: {
         durable: true,
       },
+      deserializer: {
+        deserialize: (value: any, options?: Record<string, any>) => {
+          let data;
+          try {
+            data = JSON.parse(value.data.toString());
+          } catch {
+            data = value.data?.toString();
+          }
+          // Read routing key from amqplib properties. If missing, fallback to 'unknown'
+          const pattern = value.fields?.routingKey || 'unknown';
+          return { pattern, data };
+        },
+      },
     },
   });
   await app.startAllMicroservices();

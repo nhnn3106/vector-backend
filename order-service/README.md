@@ -93,6 +93,7 @@
 
 | Tag | Method | Endpoint | Description |
 | :--- | :--- | :--- | :--- |
+| **Order Management** | `POST` | `/api/v1/orders/quote` | Get a route-based shipping quote, including active surge pricing |
 | **Order Management** | `POST` | `/api/v1/orders` | Create a new order with items and contact details |
 | | `GET` | `/api/v1/orders/{id}` | Get order details by UUID |
 | | `GET` | `/api/v1/orders/code/{orderCode}` | Get order details by unique order code |

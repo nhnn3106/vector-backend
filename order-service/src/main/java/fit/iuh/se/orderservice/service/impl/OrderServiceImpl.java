@@ -1,12 +1,15 @@
 package fit.iuh.se.orderservice.service.impl;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderItemRequest;
+import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
+import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
+import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.enums.OrderStatus;
@@ -19,6 +22,7 @@ import fit.iuh.se.orderservice.mapper.OrderMapper;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.service.OrderService;
+import fit.iuh.se.orderservice.service.PricingQuoteService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -42,6 +46,12 @@ public class OrderServiceImpl implements OrderService {
     private final OrderMapper orderMapper;
     private final OrderHistoryMapper orderHistoryMapper;
     private final fit.iuh.se.orderservice.publisher.OrderEventPublisher orderEventPublisher;
+    private final PricingQuoteService pricingQuoteService;
+
+    @Override
+    public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request) {
+        return pricingQuoteService.getQuote(request);
+    }
 
     @Override
     @Transactional
@@ -62,22 +72,11 @@ public class OrderServiceImpl implements OrderService {
         if (order.getPriorityType() == null) {
             order.setPriorityType(PriorityType.NORMAL);
         }
-        // Caculate pricing based on distance and service type
-        if (request.getContact() != null &&
-            request.getContact().getSenderLat() != null && request.getContact().getSenderLng() != null &&
-            request.getContact().getReceiverLat() != null && request.getContact().getReceiverLng() != null) {
-
-            double distanceKm = calculateDistance(
-                    request.getContact().getSenderLat(), request.getContact().getSenderLng(),
-                    request.getContact().getReceiverLat(), request.getContact().getReceiverLng()
-            );
-
-            BigDecimal calculatedFee = calculateShippingFee(distanceKm, order.getServiceType());
-            order.setShippingFee(calculatedFee);
-            log.info("Calculated shipping fee: {} for distance: {} km", calculatedFee, distanceKm);
-        } else if (order.getShippingFee() == null) {
-            order.setShippingFee(BigDecimal.ZERO);
-        }
+        PricingQuoteResponse quote = getPricingQuote(buildPricingQuoteRequest(request, order.getServiceType()));
+        order.setShippingFee(quote.getShippingFee());
+        log.info(
+                "Calculated shipping fee: {} VND for {} km (surge multiplier: {})",
+                quote.getShippingFee(), quote.getDistanceKm(), quote.getSurgeMultiplier());
 
         // Calculate total amount from items declared value
         BigDecimal totalAmount = BigDecimal.ZERO;
@@ -299,48 +298,25 @@ public class OrderServiceImpl implements OrderService {
             log.error("Failed to publish OrderCreatedEvent for order {}: {}", order.getId(), e.getMessage(), e);
         }
     }
-    private double calculateDistance(double lat1, double lon1, double lat2, double lon2) {
-        final int R = 6371; // Earth radius in km
-        double latDistance = Math.toRadians(lat2 - lat1);
-        double lonDistance = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(latDistance / 2) * Math.sin(latDistance / 2)
-                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
-                * Math.sin(lonDistance / 2) * Math.sin(lonDistance / 2);
-        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-        return R * c;
-    }
-
-    private BigDecimal calculateShippingFee(double distanceKm, ServiceType serviceType) {
-        // Base rate: 15,000 VND for first 2 km.
-        // Additional rate: 5,500 VND per km after.
-        BigDecimal baseRate = new BigDecimal("15000");
-        BigDecimal ratePerKm = new BigDecimal("5500");
-        
-        BigDecimal fee = baseRate;
-        if (distanceKm > 2) {
-            BigDecimal extraDistance = BigDecimal.valueOf(distanceKm - 2);
-            fee = fee.add(extraDistance.multiply(ratePerKm));
+    private PricingQuoteRequest buildPricingQuoteRequest(CreateOrderRequest request, ServiceType serviceType) {
+        if (request.getContact() == null
+                || request.getContact().getSenderLat() == null
+                || request.getContact().getSenderLng() == null
+                || request.getContact().getReceiverLat() == null
+                || request.getContact().getReceiverLng() == null) {
+            throw new BadRequestException("Pickup and drop-off coordinates are required to calculate shipping fee");
         }
 
-        // Multiplier based on service type
-        BigDecimal multiplier = BigDecimal.ONE;
-        if (serviceType != null) {
-            switch (serviceType) {
-                case EXPRESS:
-                    multiplier = new BigDecimal("1.5");
-                    break;
-                case STANDARD:
-                default:
-                    multiplier = BigDecimal.ONE;
-                    break;
-            }
-        }
-
-        fee = fee.multiply(multiplier);
-        
-        // Round to nearest hundreds (e.g. 23456 -> 23500)
-        fee = fee.divide(new BigDecimal("100"), 0, java.math.RoundingMode.HALF_UP).multiply(new BigDecimal("100"));
-        
-        return fee;
+        return PricingQuoteRequest.builder()
+                .pickup(PricingLocationRequest.builder()
+                        .latitude(request.getContact().getSenderLat())
+                        .longitude(request.getContact().getSenderLng())
+                        .build())
+                .dropoff(PricingLocationRequest.builder()
+                        .latitude(request.getContact().getReceiverLat())
+                        .longitude(request.getContact().getReceiverLng())
+                        .build())
+                .serviceType(serviceType)
+                .build();
     }
 }

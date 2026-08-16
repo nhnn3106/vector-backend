@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 class MapboxService:
     def __init__(self):
         self.access_token = os.getenv("MAPBOX_ACCESS_TOKEN", "pk.test")
-        self.base_url = "https://api.mapbox.com/directions/v5/mapbox/driving"
+        self.base_url = "https://api.mapbox.com/directions/v5/mapbox/driving-traffic"
 
     async def get_route(self, coordinates: list[tuple[float, float]]):
         # Format: lon,lat;lon,lat

@@ -102,8 +102,10 @@ services:
       - ./order-service/.env
     environment:
       - RABBITMQ_HOST=rabbitmq
+      - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
     depends_on:
       - rabbitmq
+      - ai-routing-service
     restart: unless-stopped
 
   payment-service:
@@ -135,8 +137,6 @@ services:
     environment:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - MONGODB_HOST=mongodb
-      - MONGODB_PORT=27017
       - MONGODB_NAME=vector-location
       - RABBITMQ_HOST=rabbitmq
     depends_on:
