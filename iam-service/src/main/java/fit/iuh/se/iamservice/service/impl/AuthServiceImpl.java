@@ -189,9 +189,12 @@ public class AuthServiceImpl implements AuthService {
                 .user(user)
                 .companyLegalName(request.getCompanyLegalName())
                 .taxCode(request.getTaxCode())
-                .businessLicenseUrl(request.getBusinessLicenseUrl() != null ? request.getBusinessLicenseUrl() : "")
-                .verifyStatus(VerifyStatus.PENDING)
                 .build();
+        enterprise.setLongitude(request.getLongitude());
+        enterprise.setLatitude(request.getLatitude());
+        enterprise.setStreetAddress(request.getStreetAddress());
+        enterprise.setBusinessLicenseUrl(request.getBusinessLicenseUrl() != null ? request.getBusinessLicenseUrl() : "");
+        enterprise.setVerifyStatus(VerifyStatus.PENDING);
                 
         enterpriseRepository.save(enterprise);
         user.setEnterpriseProfile(enterprise);
@@ -204,6 +207,9 @@ public class AuthServiceImpl implements AuthService {
                 .phoneNumber(user.getPhoneNumber())
                 .companyLegalName(enterprise.getCompanyLegalName())
                 .taxCode(enterprise.getTaxCode())
+                .streetAddress(enterprise.getStreetAddress())
+                .longitude(enterprise.getLongitude())
+                .latitude(enterprise.getLatitude())
                 .createdAt(Instant.now())
                 .build();
                 
@@ -394,6 +400,9 @@ public class AuthServiceImpl implements AuthService {
                                 .id(enterprise.getId())
                                 .companyLegalName(enterprise.getCompanyLegalName())
                                 .taxCode(enterprise.getTaxCode())
+                                .longitude(enterprise.getLongitude())
+                                .latitude(enterprise.getLatitude())
+                                .streetAddress(enterprise.getStreetAddress())
                                 .verifyStatus(enterprise.getVerifyStatus())
                                 .build())
                         .orElse(null))

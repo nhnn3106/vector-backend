@@ -29,4 +29,11 @@ public class EnterpriseRegisterRequest {
     private String taxCode;
 
     private String businessLicenseUrl;
+
+    private Double longitude;
+
+    private Double latitude;
+
+    @NotBlank(message = "Street address is required")
+    private String streetAddress;
 }

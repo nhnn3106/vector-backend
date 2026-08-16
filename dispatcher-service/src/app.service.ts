@@ -47,11 +47,16 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       console.log(`[Dispatcher] Finding driver for order ${data.orderId}...`);
       
       setTimeout(async () => {
-        // Mock a real driver ID from fleet-service mock data
-        // Let's assume one of the mock driver UUIDs is generated or retrieved. 
-        // For demonstration, we will generate a valid UUID, but in reality we should query Fleet DB.
-        const driverId = uuidv4(); 
-
+        // Hardcode a valid driver ID from fleet-service mock data
+        // These correspond to "Tài xế mẫu 05" to "Tài xế mẫu 09"
+        const mockDriverIds = [
+          '40000000-0000-0000-0000-000000000006',
+          '40000000-0000-0000-0000-000000000007',
+          '40000000-0000-0000-0000-000000000008',
+          '40000000-0000-0000-0000-000000000009',
+          '40000000-0000-0000-0000-000000000010'
+        ];
+        const driverId = mockDriverIds[Math.floor(Math.random() * mockDriverIds.length)];
         // 3. Create Manifest
         const manifest = this.manifestRepo.create({
           manifestCode: `MNF-${Date.now()}`,
@@ -93,6 +98,9 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         merchantName: data.companyLegalName,
         phoneNumber: data.phoneNumber,
         status: 'INACTIVE', // Step 1: Create as INACTIVE
+        address: data.streetAddress,
+        lat: data.latitude,
+        lng: data.longitude,
       });
       await this.merchantRepo.save(merchant);
       console.log(`[Dispatcher] Created INACTIVE Merchant from enterprise ${data.enterpriseId}`);

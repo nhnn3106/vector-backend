@@ -22,14 +22,35 @@ async function bootstrap() {
       },
       deserializer: {
         deserialize: (value: any, options?: Record<string, any>) => {
-          let data;
-          try {
-            data = JSON.parse(value.data.toString());
-          } catch {
-            data = value.data?.toString();
+          // If it's already a NestJS formatted message
+          if (value && value.pattern && value.data) {
+            return value;
           }
-          // Read routing key from amqplib properties. If missing, fallback to 'unknown'
-          const pattern = value.fields?.routingKey || 'unknown';
+          
+          let pattern = 'unknown';
+          let data = value;
+
+          // Infer pattern based on payload structure from Spring Boot / other services
+          if (value && value.orderId && value.orderCode) {
+            pattern = 'order.created';
+          } else if (value && value.enterpriseId && value.companyLegalName) {
+            pattern = 'enterprise.created';
+          } else if (value && value.enterpriseId && value.verifyStatus) {
+            pattern = 'user.business.verified';
+          } else if (value && value.fields && value.fields.routingKey) {
+            pattern = value.fields.routingKey;
+          }
+          
+          // Handle case where payload is wrapped in 'data' but not standard NestJS format
+          if (value && value.data && !value.pattern) {
+             try {
+                data = typeof value.data === 'string' ? JSON.parse(value.data) : value.data;
+             } catch {
+                data = value.data;
+             }
+          }
+
+          console.log(`[Dispatcher Deserializer] Inferred pattern: ${pattern}`);
           return { pattern, data };
         },
       },

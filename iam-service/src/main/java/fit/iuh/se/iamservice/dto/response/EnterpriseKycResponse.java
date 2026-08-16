@@ -21,6 +21,9 @@ public class EnterpriseKycResponse {
     private String companyLegalName;
     private String taxCode;
     private String businessLicenseUrl;
+    private Double longitude;
+    private Double latitude;
+    private String streetAddress;
     private VerifyStatus verifyStatus;
     private String rejectReason;
     private Instant createdAt;
