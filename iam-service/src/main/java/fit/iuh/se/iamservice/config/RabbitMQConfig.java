@@ -15,6 +15,11 @@ public class RabbitMQConfig {
 
     public static final String EXCHANGE_NAME = "vector.events";
     public static final String ENTERPRISE_CREATED_ROUTING_KEY = "enterprise.created";
+    public static final String USER_BUSINESS_VERIFIED_ROUTING_KEY = "user.business.verified";
+    
+    // --- Queues for Dispatcher ---
+    public static final String DISPATCHER_ENTERPRISE_CREATED_QUEUE = "dispatcher.enterprise_created.queue";
+    public static final String DISPATCHER_USER_BUSINESS_VERIFIED_QUEUE = "dispatcher.user_business_verified.queue";
 
     public static final String USER_EXCHANGE = "user.exchange";
     public static final String DRIVER_CREATED_ROUTING_KEY = "user.driver.created";
@@ -49,6 +54,27 @@ public class RabbitMQConfig {
     @Bean
     public Binding driverSetupBinding(Queue driverSetupQueue, TopicExchange driverExchange) {
         return BindingBuilder.bind(driverSetupQueue).to(driverExchange).with(DRIVER_SETUP_ROUTING_KEY);
+    }
+
+    // --- Dispatcher Queues & Bindings ---
+    @Bean
+    public Queue dispatcherEnterpriseCreatedQueue() {
+        return new Queue(DISPATCHER_ENTERPRISE_CREATED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherEnterpriseCreatedBinding(Queue dispatcherEnterpriseCreatedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherEnterpriseCreatedQueue).to(eventExchange).with(ENTERPRISE_CREATED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue dispatcherUserBusinessVerifiedQueue() {
+        return new Queue(DISPATCHER_USER_BUSINESS_VERIFIED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherUserBusinessVerifiedBinding(Queue dispatcherUserBusinessVerifiedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherUserBusinessVerifiedQueue).to(eventExchange).with(USER_BUSINESS_VERIFIED_ROUTING_KEY);
     }
 
     @Bean

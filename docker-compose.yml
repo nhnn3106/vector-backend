@@ -16,8 +16,8 @@ services:
       - "5672:5672"
       - "15672:15672"
     environment:
-      - RABBITMQ_DEFAULT_USER=admin
-      - RABBITMQ_DEFAULT_PASS=rabbit123
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:-rabbit123}
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     restart: unless-stopped
@@ -32,25 +32,25 @@ services:
     env_file:
       - ./iam-service/.env
     environment:
-      - DB_HOST=ep-quiet-resonance-azf0tqzl-pooler.c-3.ap-southeast-1.aws.neon.tech
-      - DB_PORT=5432
-      - DB_NAME=neondb?sslmode=require
-      - DB_USER=neondb_owner
-      - DB_PASSWORD=npg_Ocum4YpVeP8o
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://ep-quiet-resonance-azf0tqzl-pooler.c-3.ap-southeast-1.aws.neon.tech:5432/neondb?sslmode=require
-      - SPRING_DATASOURCE_USERNAME=neondb_owner
-      - SPRING_DATASOURCE_PASSWORD=npg_Ocum4YpVeP8o
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=redis123
-      - RABBITMQ_HOST=rabbitmq
-      - RABBITMQ_PORT=5672
-      - RABBITMQ_USERNAME=admin
-      - RABBITMQ_PASSWORD=rabbit123
-      - JWT_SECRET=404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970
-      - JWT_EXPIRATION_MS=1800000
-      - JWT_REFRESH_EXPIRATION_MS=2592000000
-      - GOOGLE_CLIENT_ID=143669989258-ctdvse222p5qm53anop3nvp1bf8ks309.apps.googleusercontent.com
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${IAM_DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - SPRING_DATASOURCE_URL=${IAM_SPRING_DATASOURCE_URL}
+      - SPRING_DATASOURCE_USERNAME=${DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - JWT_SECRET=${JWT_SECRET}
+      - JWT_EXPIRATION_MS=${JWT_EXPIRATION_MS}
+      - JWT_REFRESH_EXPIRATION_MS=${JWT_REFRESH_EXPIRATION_MS}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
       - JAVA_OPTS=-Xmx256m -Xms128m -XX:+UseSerialGC
     depends_on:
       - redis
@@ -67,18 +67,18 @@ services:
     env_file:
       - ./fleet-service/.env
     environment:
-      - DB_HOST=ep-quiet-resonance-azf0tqzl-pooler.c-3.ap-southeast-1.aws.neon.tech
-      - DB_PORT=5432
-      - DB_NAME=vector-fleet?sslmode=require
-      - DB_USERNAME=neondb_owner
-      - DB_PASSWORD=npg_Ocum4YpVeP8o
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://ep-quiet-resonance-azf0tqzl-pooler.c-3.ap-southeast-1.aws.neon.tech:5432/vector-fleet?sslmode=require
-      - SPRING_DATASOURCE_USERNAME=neondb_owner
-      - SPRING_DATASOURCE_PASSWORD=npg_Ocum4YpVeP8o
-      - RABBITMQ_HOST=rabbitmq
-      - RABBITMQ_PORT=5672
-      - RABBITMQ_USERNAME=admin
-      - RABBITMQ_PASSWORD=rabbit123
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${FLEET_DB_NAME}
+      - DB_USERNAME=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - SPRING_DATASOURCE_URL=${FLEET_SPRING_DATASOURCE_URL}
+      - SPRING_DATASOURCE_USERNAME=${DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
     depends_on:
       - rabbitmq
     restart: unless-stopped
@@ -106,20 +106,6 @@ services:
       - fleet-service
     restart: unless-stopped
 
-  mongodb:
-    image: mongo:latest
-    container_name: vector_mongodb
-    env_file:
-      - ./location-service/.env
-    environment:
-      - MONGO_INITDB_ROOT_USERNAME=${MONGODB_USER}
-      - MONGO_INITDB_ROOT_PASSWORD=${MONGODB_PASSWORD}
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongodb_data:/data/db
-    restart: unless-stopped
-
   order-service:
     build:
       context: ./order-service
@@ -130,18 +116,18 @@ services:
     env_file:
       - ./order-service/.env
     environment:
-      - DB_HOST=ep-quiet-resonance-azf0tqzl-pooler.c-3.ap-southeast-1.aws.neon.tech
-      - DB_PORT=5432
-      - DB_NAME=neondb?sslmode=require
-      - DB_USERNAME=neondb_owner
-      - DB_PASSWORD=npg_Ocum4YpVeP8o
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://ep-quiet-resonance-azf0tqzl-pooler.c-3.ap-southeast-1.aws.neon.tech:5432/neondb?sslmode=require
-      - SPRING_DATASOURCE_USERNAME=neondb_owner
-      - SPRING_DATASOURCE_PASSWORD=npg_Ocum4YpVeP8o
-      - RABBITMQ_HOST=rabbitmq
-      - RABBITMQ_PORT=5672
-      - RABBITMQ_USER=admin
-      - RABBITMQ_PASSWORD=rabbit123
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${ORDER_DB_NAME}
+      - DB_USERNAME=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - SPRING_DATASOURCE_URL=${ORDER_SPRING_DATASOURCE_URL}
+      - SPRING_DATASOURCE_USERNAME=${DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USER=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
     depends_on:
       - rabbitmq
@@ -158,8 +144,8 @@ services:
     env_file:
       - ./payment-service/.env
     environment:
-      - REDIS_HOST=redis
-      - RABBITMQ_HOST=rabbitmq
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
     depends_on:
       - redis
       - rabbitmq
@@ -175,14 +161,13 @@ services:
     env_file:
       - ./location-service/.env
     environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - MONGODB_NAME=vector-location
-      - RABBITMQ_HOST=rabbitmq
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - MONGODB_NAME=${MONGODB_NAME:-vector-location}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
     depends_on:
       - redis
       - rabbitmq
-      - mongodb
     restart: unless-stopped
 
   dispatcher-service:
@@ -195,32 +180,23 @@ services:
     env_file:
       - ./dispatcher-service/.env
     environment:
-      - DB_HOST=ep-quiet-resonance-azf0tqzl-pooler.c-3.ap-southeast-1.aws.neon.tech
-      - DB_PORT=5432
-      - DB_NAME=vector-fleet
-      - DB_USER=neondb_owner
-      - DB_PASSWORD=npg_Ocum4YpVeP8o
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${DISPATCHER_DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
       - DB_SSL=true
       - ORDER_SERVICE_URL=http://order-service:8083
       - FLEET_SERVICE_URL=http://fleet-service:8082
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
-      - RABBITMQ_HOST=rabbitmq
-      - RABBITMQ_PORT=5672
-      - RABBITMQ_USERNAME=admin
-      - RABBITMQ_PASSWORD=rabbit123
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
     depends_on:
       - rabbitmq
     restart: unless-stopped
 
-  osrm:
-    image: osrm/osrm-backend:latest
-    container_name: vector_osrm
-    restart: unless-stopped
-    ports:
-      - "5000:5000"
-    volumes:
-      - D:/KLTN/osrm-data:/data
-    command: osrm-routed --algorithm mld /data/vietnam-latest.osrm
 
   ai-routing-service:
     build:
@@ -232,10 +208,8 @@ services:
     env_file:
       - ./ai-routing-service/.env
     environment:
-      - OSRM_URL=http://osrm:5000
+      - OSRM_URL=https://router.project-osrm.org
       - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
-    depends_on:
-      - osrm
     restart: unless-stopped
 
   storage-service:
@@ -252,4 +226,3 @@ services:
 volumes:
   redis_data:
   rabbitmq_data:
-  mongodb_data:

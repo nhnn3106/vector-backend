@@ -30,49 +30,36 @@ async function bootstrap() {
   const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
   const rmqUrl = `amqp://${user}:${pass}@${host}:${port}`;
 
-  app.connectMicroservice<MicroserviceOptions>({
-    transport: Transport.RMQ,
-    options: {
-      urls: [rmqUrl],
-      queue: 'dispatcher.order.queue',
-      queueOptions: {
-        durable: true,
-      },
-      deserializer: {
-        deserialize: (value: any, options?: Record<string, any>) => {
-          // If it's already a NestJS formatted message
-          if (value && value.pattern && value.data) {
-            return value;
-          }
-          let pattern = 'unknown';
-          let data = value;
-
-          // Infer pattern based on payload structure from Spring Boot / other services
-          if (value && value.orderId && value.orderCode) {
-            pattern = 'order.created';
-          } else if (value && value.enterpriseId && value.companyLegalName) {
-            pattern = 'enterprise.created';
-          } else if (value && value.enterpriseId && value.verifyStatus) {
-            pattern = 'user.business.verified';
-          } else if (value && value.fields && value.fields.routingKey) {
-            pattern = value.fields.routingKey;
-          }
-          
-          // Handle case where payload is wrapped in 'data' but not standard NestJS format
-          if (value && value.data && !value.pattern) {
-             try {
+  const createRmqMicroservice = (queueName: string, pattern: string) => {
+    app.connectMicroservice<MicroserviceOptions>({
+      transport: Transport.RMQ,
+      options: {
+        urls: [rmqUrl],
+        queue: queueName,
+        queueOptions: {
+          durable: true,
+        },
+        deserializer: {
+          deserialize: (value: any) => {
+            let data = value;
+            if (value && value.data && !value.pattern) {
+              try {
                 data = typeof value.data === 'string' ? JSON.parse(value.data) : value.data;
-             } catch {
+              } catch {
                 data = value.data;
-             }
-          }
-
-          console.log(`[Dispatcher Deserializer] Inferred pattern: ${pattern}`);
-          return { pattern, data };
+              }
+            }
+            console.log(`[Dispatcher Deserializer] Queue ${queueName} mapped to pattern: ${pattern}`);
+            return { pattern, data };
+          },
         },
       },
-    },
-  });
+    });
+  };
+
+  createRmqMicroservice('dispatcher.order_created.queue', 'order.created');
+  createRmqMicroservice('dispatcher.enterprise_created.queue', 'enterprise.created');
+  createRmqMicroservice('dispatcher.user_business_verified.queue', 'user.business.verified');
 
   await app.startAllMicroservices();
   const serverPort = process.env.PORT ?? 8086;
