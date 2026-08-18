@@ -40,13 +40,13 @@ public class RabbitMQConfig {
     }
 
     // --- New Queues for Dispatcher ---
-    public static final String DISPATCHER_QUEUE = "dispatcher.order.queue";
+    public static final String DISPATCHER_ORDER_CREATED_QUEUE = "dispatcher.order_created.queue";
     public static final String DRIVER_ASSIGNED_QUEUE = "order.driver-assigned.queue";
     public static final String DRIVER_ASSIGNED_ROUTING_KEY = "driver.assigned";
 
     @Bean
-    public Queue dispatcherQueue() {
-        return new Queue(DISPATCHER_QUEUE, true);
+    public Queue dispatcherOrderCreatedQueue() {
+        return new Queue(DISPATCHER_ORDER_CREATED_QUEUE, true);
     }
 
     @Bean
@@ -65,8 +65,8 @@ public class RabbitMQConfig {
     }
 
     @Bean
-    public Binding dispatcherBinding(Queue dispatcherQueue, TopicExchange eventExchange) {
-        return BindingBuilder.bind(dispatcherQueue).to(eventExchange).with(ORDER_CREATED_ROUTING_KEY);
+    public Binding dispatcherBinding(Queue dispatcherOrderCreatedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherOrderCreatedQueue).to(eventExchange).with(ORDER_CREATED_ROUTING_KEY);
     }
 
     @Bean
