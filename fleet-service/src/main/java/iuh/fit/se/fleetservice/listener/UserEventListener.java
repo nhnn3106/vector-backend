@@ -31,6 +31,8 @@ public class UserEventListener {
 
             Drivers newDriver = Drivers.builder()
                     .userId(event.getUserId())
+                    .fullName(event.getDisplayName())
+                    .phoneNumber(event.getPhoneNumber())
                     .status(DriverStatus.OFFLINE)
                     .build();
 

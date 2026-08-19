@@ -96,6 +96,8 @@ public class DriversServiceImpl implements DriversService {
         return DriverResponse.builder()
                 .id(driver.getId())
                 .userId(driver.getUserId())
+                .fullName(driver.getFullName())
+                .phoneNumber(driver.getPhoneNumber())
                 .licenseNumber(driver.getLicenseNumber())
                 .currentVehicleId(driver.getCurrentVehicleId())
                 .status(driver.getStatus())

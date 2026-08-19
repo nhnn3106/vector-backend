@@ -34,7 +34,7 @@ export class LocationGateway implements OnGatewayConnection, OnGatewayDisconnect
   // Mobile App (Driver) will emit this event to update location
   @SubscribeMessage('updateLocation')
   async handleUpdateLocation(
-    @MessageBody() data: { driverId: number; longitude: number; latitude: number },
+    @MessageBody() data: { driverId: string; longitude: number; latitude: number },
   ) {
     try {
       // 1. Update in Redis & DB

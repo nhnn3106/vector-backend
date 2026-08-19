@@ -4,7 +4,7 @@ import { Document } from 'mongoose';
 @Schema({ timestamps: true })
 export class LocationHistory extends Document {
   @Prop({ required: true })
-  driverId: number;
+  driverId: string;
 
   @Prop({ type: { type: String, enum: ['Point'], default: 'Point' }, coordinates: { type: [Number], required: true } })
   location: {

@@ -153,7 +153,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const res = await fetch(`${this.orderServiceUrl}/api/v1/orders?status=CREATED`);
       if (res.ok) {
         const data = await res.json();
-        const rawOrders = Array.isArray(data) ? data : data.data || [];
+        const rawOrders = Array.isArray(data) ? data : data.value || data.content || data.data || [];
 
         return rawOrders.map((o: any) => ({
           orderId: o.id,
@@ -209,17 +209,45 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const res = await fetch(`${this.fleetServiceUrl}/api/v1/vehicles`);
       if (res.ok) {
         const rawVehicles = await res.json();
-        const list = Array.isArray(rawVehicles) ? rawVehicles : rawVehicles.data || [];
+        const list = Array.isArray(rawVehicles) ? rawVehicles : rawVehicles.value || rawVehicles.data || [];
 
         if (list.length > 0) {
-          return list.map((v: any) => ({
-            vehicleId: v.id,
-            driverId: v.currentDriverId || uuidv4(),
-            plateNumber: v.plateNumber || '51K-DEFAULT',
-            maxWeightKg: 1000.0,
-            maxVolumeCbm: 8.0,
-            currentLocation: { lat: 10.82, lng: 106.685, address: 'Depot Go Vap' },
-          }));
+          // Fetch real-time locations from location-service
+          let locationMap = new Map();
+          try {
+            const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://location-service:8085';
+            // Use a center point of HCMC to grab all drivers in 1000km radius
+            const locationRes = await fetch(`${locationUrl}/api/v1/locations/nearest?longitude=106.68&latitude=10.8&radius=1000&limit=1000`);
+            if (locationRes.ok) {
+              const locData = await locationRes.json();
+              if (locData && locData.data) {
+                locData.data.forEach((d: any) => {
+                  locationMap.set(d.driverId, d);
+                });
+              }
+            }
+          } catch (locErr: any) {
+            this.logger.warn(`Could not fetch live locations from location-service: ${locErr.message}`);
+          }
+
+          return list.map((v: any) => {
+            const driverId = v.currentDriverId || uuidv4();
+            const realLoc = locationMap.get(driverId);
+            
+            const maxW = v.maxWeight || 500.0;
+            const maxV = (v.boxLength && v.boxWidth && v.boxHeight) 
+                ? (v.boxLength * v.boxWidth * v.boxHeight) 
+                : 4.0;
+
+            return {
+              vehicleId: v.id,
+              driverId: driverId,
+              plateNumber: v.plateNumber || '51K-DEFAULT',
+              maxWeightKg: maxW,
+              maxVolumeCbm: maxV,
+              currentLocation: realLoc ? { lat: realLoc.latitude, lng: realLoc.longitude, address: 'Real-time Location' } : { lat: 10.82, lng: 106.685, address: 'Depot Go Vap' },
+            };
+          });
         }
       }
     } catch (e: any) {

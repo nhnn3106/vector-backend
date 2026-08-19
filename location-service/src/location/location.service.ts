@@ -14,10 +14,10 @@ export class LocationService {
     @Inject('REDIS_CLIENT') private readonly redisClient: Redis,
   ) {}
 
-  async updateLocation(driverId: number, longitude: number, latitude: number): Promise<void> {
+  async updateLocation(driverId: string, longitude: number, latitude: number): Promise<void> {
     try {
       // 1. Update real-time location in Redis
-      await this.redisClient.geoadd(this.DRIVERS_LOCATION_KEY, longitude, latitude, driverId.toString());
+      await this.redisClient.geoadd(this.DRIVERS_LOCATION_KEY, longitude, latitude, driverId);
 
       // 2. Save history in MongoDB (can be optimized by batching later)
       const history = new this.locationHistoryModel({
@@ -52,7 +52,7 @@ export class LocationService {
       );
 
       return results.map((result: any) => ({
-        driverId: parseInt(result[0]),
+        driverId: result[0],
         distanceKm: parseFloat(result[1]),
         longitude: parseFloat(result[2][0]),
         latitude: parseFloat(result[2][1]),

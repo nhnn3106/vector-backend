@@ -1,5 +1,5 @@
-Write-Host "Resuming download of vietnam-latest.osm.pbf..."
-curl.exe -C - -L -o ".\osrm-data\vietnam-latest.osm.pbf" "https://download.geofabrik.de/asia/vietnam-latest.osm.pbf"
+Write-Host "Downloading vietnam-latest.osm.pbf..."
+curl.exe -L -o ".\osrm-data\vietnam-latest.osm.pbf" "https://download.geofabrik.de/asia/vietnam-latest.osm.pbf"
 
 Write-Host "Extracting Ho Chi Minh City from Vietnam map using Osmium (this solves the RAM issue!)..."
 docker run --rm -v "$($PWD.Path)\osrm-data:/data" ubuntu:22.04 bash -c "apt-get update && apt-get install -y osmium-tool && osmium extract -b 106.50,10.70,106.85,10.90 /data/vietnam-latest.osm.pbf -o /data/hcmc.osm.pbf --overwrite"
