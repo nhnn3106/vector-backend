@@ -69,21 +69,46 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    // 2. Gather Available Vehicles & Drivers
-    const vehicles = await this.gatherAvailableVehicles(request);
-    if (!vehicles || vehicles.length === 0) {
+    const centerLng = orders[0]?.pickup?.lng || 106.6881;
+    const centerLat = orders[0]?.pickup?.lat || 10.8225;
+
+    let currentRadius = 3;
+    const maxRadius = 50;
+    const step = 2;
+    let vrpResult = null;
+    let vehicles: VehicleInputDto[] = [];
+
+    // 2 & 3. Auto-expanding radius loop
+    while (currentRadius <= maxRadius) {
+      this.logger.log(`Searching for vehicles within ${currentRadius}km radius...`);
+      vehicles = await this.gatherAvailableVehicles(request, centerLng, centerLat, currentRadius);
+
+      if (vehicles && vehicles.length > 0) {
+        try {
+          vrpResult = await this.callAiRoutingVrp(orders, vehicles);
+          if (vrpResult && vrpResult.manifests && vrpResult.manifests.length > 0) {
+            this.logger.log(`AI Routing successfully assigned orders within ${currentRadius}km.`);
+            break; // Found valid assignment
+          } else {
+            this.logger.log(`Vehicles found in ${currentRadius}km, but AI Routing could not assign (capacity/route issues). Expanding radius...`);
+          }
+        } catch (err: any) {
+          this.logger.warn(`AI Routing failed at radius ${currentRadius}km: ${err.message}`);
+        }
+      } else {
+        this.logger.log(`No vehicles found in ${currentRadius}km. Expanding radius...`);
+      }
+
+      currentRadius += step;
+    }
+
+    if (!vrpResult || !vrpResult.manifests || vrpResult.manifests.length === 0) {
       return {
         success: false,
-        message: 'No AVAILABLE vehicles or drivers found in fleet.',
+        message: 'No vehicles could be assigned after expanding search radius to maximum limit.',
         totalManifests: 0,
         manifests: [],
       };
-    }
-
-    // 3. Call AI Routing Service (VRP Optimization)
-    const vrpResult = await this.callAiRoutingVrp(orders, vehicles);
-    if (!vrpResult || !vrpResult.manifests) {
-      throw new Error('AI Routing Service failed to generate VRP solution.');
     }
 
     // 4. Persist Manifests and Stops into Database
@@ -200,7 +225,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   /**
    * Fetch vehicles from fleet-service or fallback
    */
-  private async gatherAvailableVehicles(request: AutoDispatchPlanRequest): Promise<VehicleInputDto[]> {
+  private async gatherAvailableVehicles(
+    request: AutoDispatchPlanRequest,
+    centerLng: number = 106.68,
+    centerLat: number = 10.8,
+    radius: number = 1000
+  ): Promise<VehicleInputDto[]> {
     if (request.vehicles && request.vehicles.length > 0) {
       return request.vehicles;
     }
@@ -216,8 +246,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           let locationMap = new Map();
           try {
             const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://location-service:8085';
-            // Use a center point of HCMC to grab all drivers in 1000km radius
-            const locationRes = await fetch(`${locationUrl}/api/v1/locations/nearest?longitude=106.68&latitude=10.8&radius=1000&limit=1000`);
+            // Use provided center point and radius
+            const locationRes = await fetch(`${locationUrl}/api/v1/locations/nearest?longitude=${centerLng}&latitude=${centerLat}&radius=${radius}&limit=100`);
             if (locationRes.ok) {
               const locData = await locationRes.json();
               if (locData && locData.data) {
@@ -230,8 +260,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             this.logger.warn(`Could not fetch live locations from location-service: ${locErr.message}`);
           }
 
-          return list.map((v: any) => {
-            const driverId = v.currentDriverId || uuidv4();
+          const mappedVehicles = list.map((v: any) => {
+            const driverId = v.currentDriverId;
+            // Only include vehicles that have a driver and are within the radius
+            if (!driverId || !locationMap.has(driverId)) return null;
+
             const realLoc = locationMap.get(driverId);
             
             const maxW = v.maxWeight || 500.0;
@@ -245,25 +278,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               plateNumber: v.plateNumber || '51K-DEFAULT',
               maxWeightKg: maxW,
               maxVolumeCbm: maxV,
-              currentLocation: realLoc ? { lat: realLoc.latitude, lng: realLoc.longitude, address: 'Real-time Location' } : { lat: 10.82, lng: 106.685, address: 'Depot Go Vap' },
+              currentLocation: { lat: realLoc.latitude, lng: realLoc.longitude, address: 'Real-time Location' },
             };
-          });
+          }).filter((v: any) => v !== null);
+
+          return mappedVehicles;
         }
       }
     } catch (e: any) {
       this.logger.warn(`Could not fetch live vehicles from ${this.fleetServiceUrl}: ${e.message}`);
     }
 
-    return [
-      {
-        vehicleId: uuidv4(),
-        driverId: uuidv4(),
-        plateNumber: '51D-999.99',
-        maxWeightKg: 500.0,
-        maxVolumeCbm: 4.0,
-        currentLocation: { lat: 10.82, lng: 106.685, address: 'Depot Go Vap' },
-      },
-    ];
+    // Return empty array instead of mock data, so the expanding radius loop works correctly
+    return [];
   }
 
   /**
