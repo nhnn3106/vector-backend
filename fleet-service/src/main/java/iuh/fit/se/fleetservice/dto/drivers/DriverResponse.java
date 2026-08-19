@@ -11,6 +11,8 @@ import lombok.Value;
 public class DriverResponse {
     UUID id;
     UUID userId;
+    String fullName;
+    String phoneNumber;
     String licenseNumber;
     UUID currentVehicleId;
     DriverStatus status;

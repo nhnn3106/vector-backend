@@ -5,12 +5,12 @@ import { DispatcherOrder } from './entities/dispatcher-order.entity';
 import { Manifest } from './entities/manifest.entity';
 import { Merchant } from './entities/merchant.entity';
 import { connect, ChannelModel, Channel } from 'amqplib';
-import { v4 as uuidv4 } from 'uuid';
+import { DispatchService } from './dispatch/dispatch.service';
 
 @Injectable()
 export class AppService implements OnModuleInit, OnModuleDestroy {
-  private connection: ChannelModel;
-  private channel: Channel;
+  private connection: ChannelModel | null = null;
+  private channel: Channel | null = null;
 
   constructor(
     @InjectRepository(DispatcherOrder)
@@ -19,6 +19,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
     private manifestRepo: Repository<Manifest>,
     @InjectRepository(Merchant)
     private merchantRepo: Repository<Merchant>,
+    private readonly dispatchService: DispatchService,
   ) {}
 
   async onModuleInit() {
@@ -51,48 +52,28 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       await this.orderRepo.save(dispatcherOrder);
       console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
 
-      // 2. Simulate 8-second delay to find driver
-      console.log(`[Dispatcher] Finding driver for order ${data.orderId}...`);
+      // 2. Automatically plan and dispatch this single order using AI Routing
+      console.log(`[Dispatcher] Auto-dispatching order ${data.orderId} via VRP...`);
       
-      setTimeout(async () => {
-        // Hardcode a valid driver ID from fleet-service mock data
-        // These correspond to "Tài xế mẫu 05" to "Tài xế mẫu 09"
-        const mockDriverIds = [
-          '40000000-0000-0000-0000-000000000006',
-          '40000000-0000-0000-0000-000000000007',
-          '40000000-0000-0000-0000-000000000008',
-          '40000000-0000-0000-0000-000000000009',
-          '40000000-0000-0000-0000-000000000010'
-        ];
-        const driverId = mockDriverIds[Math.floor(Math.random() * mockDriverIds.length)];
-        // 3. Create Manifest
-        const manifest = this.manifestRepo.create({
-          manifestCode: `MNF-${Date.now()}`,
-          driverId: driverId,
-          status: 'ASSIGNED',
-          totalOrders: 1,
-          totalWeight: data.totalWeight || 0,
-        });
-        await this.manifestRepo.save(manifest);
-        console.log(`[Dispatcher] Manifest created: ${manifest.manifestCode} assigned to driver ${driverId}`);
+      const orderInput = {
+        orderId: data.orderId,
+        orderCode: data.orderCode,
+        weightKg: data.totalWeight || 0,
+        pickup: {
+          lat: data.senderLat || 10.8,
+          lng: data.senderLng || 106.6,
+          address: data.senderAddress || 'Unknown Pickup'
+        },
+        delivery: {
+          lat: data.receiverLat || 10.8,
+          lng: data.receiverLng || 106.6,
+          address: data.receiverAddress || 'Unknown Delivery'
+        }
+      };
 
-        // 4. Publish DriverAssignedEvent to RMQ exchange 'vector.events'
-        const eventPayload = {
-          orderId: data.orderId,
-          orderCode: data.orderCode,
-          driverId: driverId,
-          manifestCode: manifest.manifestCode,
-          assignedAt: new Date().toISOString()
-        };
-
-        this.channel.publish(
-          'vector.events',
-          'driver.assigned',
-          Buffer.from(JSON.stringify(eventPayload))
-        );
-        console.log(`[Dispatcher] Published driver.assigned event for order ${data.orderId}`);
-
-      }, 8000);
+      await this.dispatchService.planAutoDispatch({
+        orders: [orderInput]
+      });
 
     } catch (error) {
       console.error(`[Dispatcher] Error processing order:`, error);

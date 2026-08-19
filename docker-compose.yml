@@ -40,7 +40,7 @@ services:
       - SPRING_DATASOURCE_URL=${IAM_SPRING_DATASOURCE_URL}
       - SPRING_DATASOURCE_USERNAME=${DB_USER}
       - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
-      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_PASSWORD=${REDIS_PASSWORD}
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
@@ -144,7 +144,7 @@ services:
     env_file:
       - ./payment-service/.env
     environment:
-      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_HOST=redis
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
     depends_on:
       - redis
@@ -161,7 +161,7 @@ services:
     env_file:
       - ./location-service/.env
     environment:
-      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
       - MONGODB_NAME=${MONGODB_NAME:-vector-location}
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
@@ -197,6 +197,15 @@ services:
       - rabbitmq
     restart: unless-stopped
 
+  osrm:
+    image: osrm/osrm-backend
+    container_name: vector_osrm
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./osrm-data:/data
+    command: "osrm-routed --algorithm mld /data/hcmc.osrm"
+    restart: unless-stopped
 
   ai-routing-service:
     build:
@@ -208,7 +217,7 @@ services:
     env_file:
       - ./ai-routing-service/.env
     environment:
-      - OSRM_URL=https://router.project-osrm.org
+      - OSRM_URL=http://osrm:5000
       - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
     restart: unless-stopped
 

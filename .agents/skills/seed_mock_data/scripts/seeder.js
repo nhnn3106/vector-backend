@@ -43,7 +43,7 @@ function parseBoolean(value, fallback) {
 }
 
 function databaseConfig(prefix, defaults) {
-  const host = process.env[`${prefix}_DB_HOST`] || defaults.host;
+  const host = process.env[`${prefix}_DB_HOST`] || process.env.DB_HOST || defaults.host;
   const sslEnabled = parseBoolean(
     process.env[`${prefix}_DB_SSL`],
     !['localhost', '127.0.0.1', 'iam-postgres', 'fleet-postgres'].includes(host),
@@ -51,10 +51,10 @@ function databaseConfig(prefix, defaults) {
 
   return {
     host,
-    port: Number(process.env[`${prefix}_DB_PORT`] || 5432),
-    user: process.env[`${prefix}_DB_USER`] || defaults.user,
-    password: process.env[`${prefix}_DB_PASSWORD`] || defaults.password,
-    database: process.env[`${prefix}_DB_NAME`] || defaults.database,
+    port: Number(process.env[`${prefix}_DB_PORT`] || process.env.DB_PORT || 5432),
+    user: process.env[`${prefix}_DB_USER`] || process.env.DB_USER || defaults.user,
+    password: process.env[`${prefix}_DB_PASSWORD`] || process.env.DB_PASSWORD || defaults.password,
+    database: (process.env[`${prefix}_DB_NAME`] || defaults.database).split('?')[0],
     ssl: sslEnabled ? { rejectUnauthorized: false } : false,
   };
 }
@@ -362,15 +362,20 @@ async function seedFleet(client) {
       ],
     );
 
+    const displayName = isTruck ? `Tai xe mau ${number}` : `Tai xe mau ${number}`;
+    const phoneNumber = `08980000${number}`;
+
     await client.query(
       `INSERT INTO drivers (
-         id, user_id, license_number, license_class,
+         id, user_id, full_name, phone_number, license_number, license_class,
          license_issue_date, license_expiry_date,
          license_front_image_url, license_back_image_url,
          current_vehicle_id, status
-       ) VALUES ($1, $2, $3, $4, DATE '2020-01-01', DATE '2035-01-01', $5, $6, $7, 'AVAILABLE')
+       ) VALUES ($1, $2, $3, $4, $5, $6, DATE '2020-01-01', DATE '2035-01-01', $7, $8, $9, 'AVAILABLE')
        ON CONFLICT (id) DO UPDATE SET
          user_id = EXCLUDED.user_id,
+         full_name = EXCLUDED.full_name,
+         phone_number = EXCLUDED.phone_number,
          license_number = EXCLUDED.license_number,
          license_class = EXCLUDED.license_class,
          license_issue_date = EXCLUDED.license_issue_date,
@@ -382,6 +387,8 @@ async function seedFleet(client) {
       [
         driverId,
         userId,
+        displayName,
+        phoneNumber,
         `DL${String(index).padStart(4, '0')}`,
         isTruck ? 'B2' : 'A1',
         `https://example.com/license/front/${number}.jpg`,

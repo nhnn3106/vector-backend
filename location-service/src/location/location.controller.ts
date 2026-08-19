@@ -7,7 +7,7 @@ export class LocationController {
 
   @Post('update')
   async updateLocation(
-    @Body('driverId') driverId: number,
+    @Body('driverId') driverId: string,
     @Body('longitude') longitude: number,
     @Body('latitude') latitude: number,
   ) {
