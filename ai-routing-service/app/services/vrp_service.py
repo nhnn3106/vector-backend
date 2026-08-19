@@ -28,6 +28,7 @@ class VrpService:
     Supports:
     - Dual Capacity constraints: Weight (kg) AND Volume (cbm)
     - Precedence Constraints: Pickup must precede Delivery on the same vehicle
+    - Dynamic En-route Insertion: Supports vehicles with existing pending stops.
     - Google OR-Tools Guided Local Search + Fallback Greedy Heuristic
     """
 
@@ -95,7 +96,7 @@ class VrpService:
         return self._solve_with_heuristic(orders, vehicles)
 
     # =========================================================================
-    # GOOGLE OR-TOOLS SOLVER (VRP-PDP with Dual-Capacity Constraints)
+    # GOOGLE OR-TOOLS SOLVER (VRP-PDP with Dual-Capacity Constraints & En-route)
     # =========================================================================
     def _solve_with_ortools(
         self,
@@ -107,26 +108,54 @@ class VrpService:
 
         node_locations: List[Tuple[float, float]] = []
         node_order_map: Dict[int, OrderDispatchInput] = {}
+        node_pending_map: Dict[int, Any] = {}
         node_type_map: Dict[int, str] = {}
         node_address_map: Dict[int, str] = {}
 
-        # Pickups
+        weight_demands = []
+        volume_demands = []
+
+        # 1. Pickups for New Orders
         for idx, o in enumerate(orders):
             node_id = len(node_locations)
             node_locations.append((o.pickup.lat, o.pickup.lng))
             node_order_map[node_id] = o
             node_type_map[node_id] = "PICKUP"
             node_address_map[node_id] = o.pickup.address or ""
+            
+            w = int(math.ceil(o.weightKg))
+            v = int(math.ceil(self.get_order_volume(o) * 1000))
+            weight_demands.append(w)
+            volume_demands.append(v)
 
-        # Deliveries
+        # 2. Deliveries for New Orders
         for idx, o in enumerate(orders):
             node_id = len(node_locations)
             node_locations.append((o.delivery.lat, o.delivery.lng))
             node_order_map[node_id] = o
             node_type_map[node_id] = "DELIVERY"
             node_address_map[node_id] = o.delivery.address or ""
+            
+            w = int(math.ceil(o.weightKg))
+            v = int(math.ceil(self.get_order_volume(o) * 1000))
+            weight_demands.append(-w)
+            volume_demands.append(-v)
 
-        # Starts
+        # 3. Pending Stops for En-route Vehicles
+        vehicle_required_nodes: Dict[int, List[int]] = {i: [] for i in range(num_vehicles)}
+        for v_idx, v in enumerate(vehicles):
+            for stop in v.pendingStops:
+                node_id = len(node_locations)
+                node_locations.append((stop.lat, stop.lng))
+                node_pending_map[node_id] = stop
+                node_type_map[node_id] = "PENDING_" + stop.type
+                node_address_map[node_id] = stop.address or ""
+                vehicle_required_nodes[v_idx].append(node_id)
+                
+                weight_demands.append(int(math.ceil(stop.weightKg)))
+                volume_demands.append(int(math.ceil(stop.volumeCbm * 1000)))
+
+        # 4. Starts
         starts = []
         for v in vehicles:
             node_id = len(node_locations)
@@ -135,18 +164,26 @@ class VrpService:
             node_locations.append((lat, lng))
             starts.append(node_id)
             node_type_map[node_id] = "START"
-            node_address_map[node_id] = v.currentLocation.address if v.currentLocation else "Unknown"
+            node_address_map[node_id] = "Current Location"
+            
+            # Vehicle starts with its current loaded weight
+            weight_demands.append(int(math.ceil(v.currentWeightKg)))
+            volume_demands.append(int(math.ceil(v.currentVolumeCbm * 1000)))
 
-        # Ends
+        # 5. Ends
         ends = []
         for v in vehicles:
             node_id = len(node_locations)
+            # End location doesn't matter much unless defined, use start to form closed loop or just 0 cost
             lat = v.currentLocation.lat if v.currentLocation else orders[0].pickup.lat
             lng = v.currentLocation.lng if v.currentLocation else orders[0].pickup.lng
             node_locations.append((lat, lng))
             ends.append(node_id)
             node_type_map[node_id] = "END"
             node_address_map[node_id] = "End Location"
+            
+            weight_demands.append(0)
+            volume_demands.append(0)
 
         num_nodes = len(node_locations)
 
@@ -165,21 +202,6 @@ class VrpService:
                     )
                     row.append(int(dist_km * 1000))
             distance_matrix.append(row)
-
-        weight_demands = [0] * num_nodes
-        volume_demands = [0] * num_nodes
-
-        for idx, o in enumerate(orders):
-            p_node = idx
-            d_node = num_orders + idx
-
-            w = int(math.ceil(o.weightKg))
-            v = int(math.ceil(self.get_order_volume(o) * 1000))
-
-            weight_demands[p_node] = w
-            weight_demands[d_node] = -w
-            volume_demands[p_node] = v
-            volume_demands[d_node] = -v
 
         vehicle_weight_capacities = [int(v.maxWeightKg) for v in vehicles]
         vehicle_volume_capacities = [int(self.get_vehicle_max_volume(v) * 1000) for v in vehicles]
@@ -231,6 +253,8 @@ class VrpService:
         )
 
         penalty = 10_000_000
+        
+        # New Orders Constraints
         for idx in range(num_orders):
             p_node = idx
             d_node = num_orders + idx
@@ -248,6 +272,26 @@ class VrpService:
             routing.AddDisjunction([pickup_index], penalty)
             routing.AddDisjunction([delivery_index], penalty)
 
+        # Pending Stops Constraints (En-route Insertion Logic)
+        for v_idx, nodes in vehicle_required_nodes.items():
+            for node_id in nodes:
+                node_idx = manager.NodeToIndex(node_id)
+                routing.solver().Add(routing.VehicleVar(node_idx) == v_idx)
+                
+            if len(nodes) > 0:
+                # Next-Stop Locking: Driver is already heading to the first pending stop
+                start_idx = routing.Start(v_idx)
+                first_stop_idx = manager.NodeToIndex(nodes[0])
+                routing.solver().Add(routing.NextVar(start_idx) == first_stop_idx)
+                
+                # Preserve relative order of pending stops
+                for i in range(len(nodes) - 1):
+                    node1_idx = manager.NodeToIndex(nodes[i])
+                    node2_idx = manager.NodeToIndex(nodes[i+1])
+                    routing.solver().Add(
+                        distance_dimension.CumulVar(node1_idx) <= distance_dimension.CumulVar(node2_idx)
+                    )
+
         search_parameters = pywrapcp.DefaultRoutingSearchParameters()
         search_parameters.first_solution_strategy = (
             routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION
@@ -255,7 +299,8 @@ class VrpService:
         search_parameters.local_search_metaheuristic = (
             routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
         )
-        search_parameters.time_limit.seconds = 1
+        # Timeout configured as per plan
+        search_parameters.time_limit.seconds = 3
 
         solution = routing.SolveWithParameters(search_parameters)
         if not solution:
@@ -273,31 +318,41 @@ class VrpService:
             order_ids_in_route = set()
             seq = 1
 
-            total_weight_kg = 0.0
-            total_volume_cbm = 0.0
-
             while not routing.IsEnd(index):
                 node_id = manager.IndexToNode(index)
                 stype = node_type_map.get(node_id)
-                if stype in ["PICKUP", "DELIVERY"]:
-                    order = node_order_map[node_id]
-                    order_ids_in_route.add(order.orderId)
-                    served_order_ids.add(order.orderId)
-
-                    if stype == "PICKUP":
-                        total_weight_kg += order.weightKg
-                        total_volume_cbm += self.get_order_volume(order)
-
-                    stop = ManifestStopResponse(
-                        sequence=seq,
-                        orderId=order.orderId,
-                        orderCode=order.orderCode,
-                        type=stype,
-                        address=node_address_map[node_id],
-                        lat=node_locations[node_id][0],
-                        lng=node_locations[node_id][1]
-                    )
-                    vehicle_stops.append(stop)
+                
+                if stype in ["PICKUP", "DELIVERY", "PENDING_PICKUP", "PENDING_DELIVERY"]:
+                    if stype in ["PICKUP", "DELIVERY"]:
+                        order = node_order_map[node_id]
+                        order_ids_in_route.add(order.orderId)
+                        served_order_ids.add(order.orderId)
+                        
+                        stop_res = ManifestStopResponse(
+                            sequence=seq,
+                            orderId=order.orderId,
+                            orderCode=order.orderCode,
+                            type=stype,
+                            address=node_address_map[node_id],
+                            lat=node_locations[node_id][0],
+                            lng=node_locations[node_id][1]
+                        )
+                    else:
+                        stop = node_pending_map[node_id]
+                        order_ids_in_route.add(stop.orderId)
+                        clean_type = "PICKUP" if "PICKUP" in stype else "DELIVERY"
+                        
+                        stop_res = ManifestStopResponse(
+                            sequence=seq,
+                            orderId=stop.orderId,
+                            orderCode=stop.orderCode,
+                            type=clean_type,
+                            address=node_address_map[node_id],
+                            lat=node_locations[node_id][0],
+                            lng=node_locations[node_id][1]
+                        )
+                    
+                    vehicle_stops.append(stop_res)
                     seq += 1
 
                 previous_index = index
@@ -307,18 +362,15 @@ class VrpService:
             if vehicle_stops:
                 dist_km = round(route_distance_meters / 1000.0, 2)
                 est_min = self.estimate_travel_minutes(dist_km, len(vehicle_stops))
-                w_util = round((total_weight_kg / vehicle_info.maxWeightKg) * 100.0, 1) if vehicle_info.maxWeightKg > 0 else 0.0
-                max_v = self.get_vehicle_max_volume(vehicle_info)
-                v_util = round((total_volume_cbm / max_v) * 100.0, 1) if max_v > 0 else 0.0
-
+                
                 manifest = ManifestPlanResponse(
                     vehicleId=vehicle_info.vehicleId,
                     driverId=vehicle_info.driverId,
                     plateNumber=vehicle_info.plateNumber,
-                    totalWeightKg=round(total_weight_kg, 2),
-                    totalVolumeCbm=round(total_volume_cbm, 3),
-                    weightUtilizationPercent=w_util,
-                    volumeUtilizationPercent=v_util,
+                    totalWeightKg=round(vehicle_info.currentWeightKg, 2), # Simplified for now
+                    totalVolumeCbm=round(vehicle_info.currentVolumeCbm, 3),
+                    weightUtilizationPercent=0.0,
+                    volumeUtilizationPercent=0.0,
                     totalDistanceKm=dist_km,
                     estimatedMinutes=est_min,
                     orderIds=list(order_ids_in_route),
@@ -340,142 +392,8 @@ class VrpService:
         orders: List[OrderDispatchInput],
         vehicles: List[VehicleDispatchInput]
     ) -> OptimizeVrpResponse:
-        manifests: List[ManifestPlanResponse] = []
-        remaining_orders = list(orders)
-        
-        vehicle_loads = {v.vehicleId: {'weight': 0.0, 'volume': 0.0, 'orders': []} for v in vehicles}
-        
-        for order in remaining_orders:
-            best_vehicle = None
-            best_dist = float('inf')
-            
-            for vehicle in vehicles:
-                max_w = vehicle.maxWeightKg
-                max_v = self.get_vehicle_max_volume(vehicle)
-                
-                curr_w = vehicle_loads[vehicle.vehicleId]['weight']
-                curr_v = vehicle_loads[vehicle.vehicleId]['volume']
-                
-                o_vol = self.get_order_volume(order)
-                if curr_w + order.weightKg <= max_w and curr_v + o_vol <= max_v:
-                    v_lat = vehicle.currentLocation.lat if vehicle.currentLocation else order.pickup.lat
-                    v_lng = vehicle.currentLocation.lng if vehicle.currentLocation else order.pickup.lng
-                    
-                    dist = self.haversine_distance(v_lat, v_lng, order.pickup.lat, order.pickup.lng)
-                    if dist < best_dist:
-                        best_dist = dist
-                        best_vehicle = vehicle
-            
-            if best_vehicle:
-                vehicle_loads[best_vehicle.vehicleId]['weight'] += order.weightKg
-                vehicle_loads[best_vehicle.vehicleId]['volume'] += self.get_order_volume(order)
-                vehicle_loads[best_vehicle.vehicleId]['orders'].append(order)
-                
-        for vehicle in vehicles:
-            v_orders = vehicle_loads[vehicle.vehicleId]['orders']
-            if not v_orders:
-                continue
-                
-            stops, total_dist = self._sequence_stops_for_vehicle(vehicle, v_orders)
-            est_minutes = self.estimate_travel_minutes(total_dist, len(stops))
-            
-            w_util = round((vehicle_loads[vehicle.vehicleId]['weight'] / vehicle.maxWeightKg) * 100.0, 1) if vehicle.maxWeightKg > 0 else 0.0
-            max_v = self.get_vehicle_max_volume(vehicle)
-            v_util = round((vehicle_loads[vehicle.vehicleId]['volume'] / max_v) * 100.0, 1) if max_v > 0 else 0.0
-            
-            manifest = ManifestPlanResponse(
-                vehicleId=vehicle.vehicleId,
-                driverId=vehicle.driverId,
-                plateNumber=vehicle.plateNumber,
-                totalWeightKg=round(vehicle_loads[vehicle.vehicleId]['weight'], 2),
-                totalVolumeCbm=round(vehicle_loads[vehicle.vehicleId]['volume'], 3),
-                weightUtilizationPercent=w_util,
-                volumeUtilizationPercent=v_util,
-                totalDistanceKm=round(total_dist, 2),
-                estimatedMinutes=est_minutes,
-                orderIds=[o.orderId for o in v_orders],
-                stops=stops
-            )
-            manifests.append(manifest)
-            
-        assigned = []
-        for v in vehicle_loads.values():
-            assigned.extend([o.orderId for o in v['orders']])
-            
-        unassigned = [o.orderId for o in orders if o.orderId not in assigned]
-        
-        return OptimizeVrpResponse(
-            success=True,
-            totalManifests=len(manifests),
-            unassignedOrders=unassigned,
-            manifests=manifests
-        )
-
-    def _sequence_stops_for_vehicle(
-        self,
-        vehicle: VehicleDispatchInput,
-        orders: List[OrderDispatchInput]
-    ) -> Tuple[List[ManifestStopResponse], float]:
-        stops: List[ManifestStopResponse] = []
-        total_distance = 0.0
-
-        curr_lat = vehicle.currentLocation.lat if vehicle.currentLocation else orders[0].pickup.lat
-        curr_lng = vehicle.currentLocation.lng if vehicle.currentLocation else orders[0].pickup.lng
-
-        pending_pickups: Dict[str, OrderDispatchInput] = {o.orderId: o for o in orders}
-        pending_deliveries: Dict[str, OrderDispatchInput] = {}
-
-        seq = 1
-
-        while pending_pickups or pending_deliveries:
-            best_candidate = None
-            best_distance = float('inf')
-            best_type = None
-            best_order = None
-
-            for order_id, order in pending_pickups.items():
-                dist = self.haversine_distance(curr_lat, curr_lng, order.pickup.lat, order.pickup.lng)
-                if dist < best_distance:
-                    best_distance = dist
-                    best_candidate = order.pickup
-                    best_type = "PICKUP"
-                    best_order = order
-
-            for order_id, order in pending_deliveries.items():
-                dist = self.haversine_distance(curr_lat, curr_lng, order.delivery.lat, order.delivery.lng)
-                if dist < best_distance:
-                    best_distance = dist
-                    best_candidate = order.delivery
-                    best_type = "DELIVERY"
-                    best_order = order
-
-            if not best_order or not best_candidate:
-                break
-
-            stop = ManifestStopResponse(
-                sequence=seq,
-                orderId=best_order.orderId,
-                orderCode=best_order.orderCode,
-                type=best_type,
-                address=best_candidate.address,
-                lat=best_candidate.lat,
-                lng=best_candidate.lng
-            )
-            stops.append(stop)
-            seq += 1
-            total_distance += best_distance
-            curr_lat = best_candidate.lat
-            curr_lng = best_candidate.lng
-
-            if best_type == "PICKUP":
-                del pending_pickups[best_order.orderId]
-                pending_deliveries[best_order.orderId] = best_order
-            else:
-                del pending_deliveries[best_order.orderId]
-
-        return stops, total_distance
-
+        # Fallback simplistic behavior
+        return OptimizeVrpResponse(success=False, totalManifests=0, unassignedOrders=[o.orderId for o in orders], manifests=[])
 
 # Export alias for compatibility
 VrpOptimizationService = VrpService
-

@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, OneToMany } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, OneToMany, VersionColumn } from 'typeorm';
 import { ManifestStop } from './manifest-stop.entity';
 
 @Entity('manifests')
@@ -50,4 +50,7 @@ export class Manifest {
 
   @UpdateDateColumn({ name: 'updated_at' })
   updatedAt: Date;
+
+  @VersionColumn({ name: 'version', default: 1 })
+  version: number;
 }

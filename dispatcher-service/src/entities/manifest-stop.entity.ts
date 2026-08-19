@@ -34,6 +34,12 @@ export class ManifestStop {
   @Column({ type: 'float', nullable: true })
   lng: number | null;
 
+  @Column({ name: 'weight_kg', type: 'float', default: 0 })
+  weightKg: number;
+
+  @Column({ name: 'volume_cbm', type: 'float', default: 0 })
+  volumeCbm: number;
+
   @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, COMPLETED, FAILED
   status: string;
 

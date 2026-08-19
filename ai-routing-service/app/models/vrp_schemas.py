@@ -8,6 +8,18 @@ class LocationPoint(BaseModel):
     address: Optional[str] = Field(None, description="Physical address string")
 
 
+class ManifestStopInput(BaseModel):
+    sequence: int = Field(..., description="1-indexed sequence order of this stop")
+    orderId: str = Field(..., description="Associated Order UUID")
+    orderCode: Optional[str] = Field(None, description="Order code")
+    type: Literal["PICKUP", "DELIVERY"] = Field(..., description="Action to perform at this stop")
+    address: Optional[str] = Field(None, description="Stop address")
+    lat: float = Field(..., description="Latitude")
+    lng: float = Field(..., description="Longitude")
+    weightKg: float = Field(default=0.0, description="Weight to load (positive) or unload (negative) at this stop")
+    volumeCbm: float = Field(default=0.0, description="Volume to load (positive) or unload (negative) at this stop")
+
+
 class OrderDispatchInput(BaseModel):
     orderId: str = Field(..., description="Unique Order UUID")
     orderCode: Optional[str] = Field(None, description="Readable Order Code (e.g. ORD-123456)")
@@ -30,6 +42,9 @@ class VehicleDispatchInput(BaseModel):
     boxWidthM: Optional[float] = Field(None, description="Box inner width in meters")
     boxHeightM: Optional[float] = Field(None, description="Box inner height in meters")
     currentLocation: Optional[LocationPoint] = Field(None, description="Current GPS coordinates of the vehicle")
+    currentWeightKg: float = Field(default=0.0, ge=0, description="Current weight of loaded packages")
+    currentVolumeCbm: float = Field(default=0.0, ge=0, description="Current volume of loaded packages")
+    pendingStops: List[ManifestStopInput] = Field(default_factory=list, description="Pending stops for the active route")
 
 
 class OptimizeVrpRequest(BaseModel):

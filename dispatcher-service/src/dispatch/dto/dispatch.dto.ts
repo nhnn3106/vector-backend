@@ -16,6 +16,18 @@ export interface OrderInputDto {
   delivery: LocationDto;
 }
 
+export interface ManifestStopInputDto {
+  sequence: number;
+  orderId: string;
+  orderCode?: string;
+  type: 'PICKUP' | 'DELIVERY';
+  address?: string;
+  lat: number;
+  lng: number;
+  weightKg?: number;
+  volumeCbm?: number;
+}
+
 export interface VehicleInputDto {
   vehicleId: string;
   driverId: string;
@@ -26,6 +38,9 @@ export interface VehicleInputDto {
   boxWidthM?: number;
   boxHeightM?: number;
   currentLocation?: LocationDto;
+  currentWeightKg?: number;
+  currentVolumeCbm?: number;
+  pendingStops?: ManifestStopInputDto[];
 }
 
 export class AutoDispatchPlanRequest {
