@@ -318,7 +318,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               { status: 'IN_PROGRESS' },
               { status: 'ASSIGNED' }
             ],
-            relations: ['stops']
+            relations: { stops: true }
           });
           
           const activeManifestMap = new Map<string, Manifest>();
