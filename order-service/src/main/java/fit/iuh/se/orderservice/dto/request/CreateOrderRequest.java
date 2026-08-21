@@ -25,6 +25,8 @@ public class CreateOrderRequest {
     @NotBlank(message = "Payment method is required")
     private String paymentMethod;
 
+    private BigDecimal codAmount;
+
     private ServiceType serviceType;
 
     private PriorityType priorityType;

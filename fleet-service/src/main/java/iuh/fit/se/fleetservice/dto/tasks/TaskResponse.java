@@ -14,6 +14,8 @@ public class TaskResponse {
     UUID id;
     UUID manifestId;
     UUID orderId;
+    UUID driverId;
+    UUID vehicleId;
     TaskType taskType;
     String address;
     Double lat;

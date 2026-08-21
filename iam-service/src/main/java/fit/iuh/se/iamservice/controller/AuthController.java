@@ -68,27 +68,6 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
-    @PostMapping("/role")
-    public ResponseEntity<AuthResponse> setRole(@Valid @RequestBody RoleSelectionRequest request, org.springframework.security.core.Authentication authentication) {
-        if (authentication == null || !authentication.isAuthenticated()) {
-            return ResponseEntity.status(401).body(AuthResponse.builder().status(401).message("Unauthorized").build());
-        }
-        
-        Object principal = authentication.getPrincipal();
-        java.util.UUID userId;
-        
-        if (principal instanceof fit.iuh.se.iamservice.security.CustomUserDetails) {
-            userId = ((fit.iuh.se.iamservice.security.CustomUserDetails) principal).getUser().getId();
-        } else {
-            // Fallback to parsing from name if it's the subject string
-            userId = java.util.UUID.fromString(authentication.getName());
-        }
-        
-        log.info("Received set role request for user: {}", userId);
-        AuthResponse response = authService.setRole(request, userId);
-        return ResponseEntity.status(response.getStatus()).body(response);
-    }
-
     @GetMapping("/me")
     public ResponseEntity<AuthResponse> getMe(org.springframework.security.core.Authentication authentication) {
         if (authentication == null || !authentication.isAuthenticated()) {

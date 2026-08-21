@@ -33,13 +33,17 @@ const FLEET_TABLES = [
   'drivers',
 ];
 
+const DISPATCHER_TABLES = [
+  'merchants'
+];
+
 function parseBoolean(value, fallback) {
   if (value === undefined) return fallback;
   return value.toLowerCase() === 'true';
 }
 
 function databaseConfig(prefix, defaults) {
-  const host = process.env[`${prefix}_DB_HOST`] || defaults.host;
+  const host = process.env[`${prefix}_DB_HOST`] || process.env.DB_HOST || defaults.host;
   const sslEnabled = parseBoolean(
     process.env[`${prefix}_DB_SSL`],
     !['localhost', '127.0.0.1', 'iam-postgres', 'fleet-postgres'].includes(host),
@@ -47,10 +51,10 @@ function databaseConfig(prefix, defaults) {
 
   return {
     host,
-    port: Number(process.env[`${prefix}_DB_PORT`] || 5432),
-    user: process.env[`${prefix}_DB_USER`] || defaults.user,
-    password: process.env[`${prefix}_DB_PASSWORD`] || defaults.password,
-    database: process.env[`${prefix}_DB_NAME`] || defaults.database,
+    port: Number(process.env[`${prefix}_DB_PORT`] || process.env.DB_PORT || 5432),
+    user: process.env[`${prefix}_DB_USER`] || process.env.DB_USER || defaults.user,
+    password: process.env[`${prefix}_DB_PASSWORD`] || process.env.DB_PASSWORD || defaults.password,
+    database: (process.env[`${prefix}_DB_NAME`] || defaults.database).split('?')[0],
     ssl: sslEnabled ? { rejectUnauthorized: false } : false,
   };
 }
@@ -67,6 +71,13 @@ const fleetDbConfig = databaseConfig('FLEET', {
   user: 'postgres',
   password: 'postgres',
   database: 'vector-fleet',
+});
+
+const dispatcherDbConfig = databaseConfig('DISPATCHER', {
+  host: 'localhost',
+  user: 'postgres',
+  password: 'postgres',
+  database: 'dispatcher-service',
 });
 
 function deterministicUuid(group, index) {
@@ -351,15 +362,20 @@ async function seedFleet(client) {
       ],
     );
 
+    const displayName = isTruck ? `Tai xe mau ${number}` : `Tai xe mau ${number}`;
+    const phoneNumber = `08980000${number}`;
+
     await client.query(
       `INSERT INTO drivers (
-         id, user_id, license_number, license_class,
+         id, user_id, full_name, phone_number, license_number, license_class,
          license_issue_date, license_expiry_date,
          license_front_image_url, license_back_image_url,
          current_vehicle_id, status
-       ) VALUES ($1, $2, $3, $4, DATE '2020-01-01', DATE '2035-01-01', $5, $6, $7, 'AVAILABLE')
+       ) VALUES ($1, $2, $3, $4, $5, $6, DATE '2020-01-01', DATE '2035-01-01', $7, $8, $9, 'AVAILABLE')
        ON CONFLICT (id) DO UPDATE SET
          user_id = EXCLUDED.user_id,
+         full_name = EXCLUDED.full_name,
+         phone_number = EXCLUDED.phone_number,
          license_number = EXCLUDED.license_number,
          license_class = EXCLUDED.license_class,
          license_issue_date = EXCLUDED.license_issue_date,
@@ -371,6 +387,8 @@ async function seedFleet(client) {
       [
         driverId,
         userId,
+        displayName,
+        phoneNumber,
         `DL${String(index).padStart(4, '0')}`,
         isTruck ? 'B2' : 'A1',
         `https://example.com/license/front/${number}.jpg`,
@@ -382,6 +400,25 @@ async function seedFleet(client) {
     await client.query(
       'UPDATE vehicles SET current_driver_id = $1 WHERE id = $2',
       [driverId, vehicleId],
+    );
+  }
+}
+
+async function seedDispatcher(client) {
+  for (let index = 0; index < 5; index += 1) {
+    const number = String(index).padStart(2, '0');
+    const enterpriseId = deterministicUuid('50000000', index + 1);
+    const companyLegalName = `Cong ty Vector Mock ${number}`;
+    const phoneNumber = `08980000${number}`;
+
+    await client.query(
+      `INSERT INTO merchants (id, merchant_name, phone_number, status)
+       VALUES ($1, $2, $3, 'ACTIVE')
+       ON CONFLICT (id) DO UPDATE SET
+         merchant_name = EXCLUDED.merchant_name,
+         phone_number = EXCLUDED.phone_number,
+         status = EXCLUDED.status`,
+      [enterpriseId, companyLegalName, phoneNumber],
     );
   }
 }
@@ -431,48 +468,52 @@ async function main() {
 
   const iamTarget = safeTarget(iamDbConfig);
   const fleetTarget = safeTarget(fleetDbConfig);
-  if (iamTarget === fleetTarget) {
-    throw new Error('IAM and Fleet must use different databases.');
-  }
+  const dispatcherTarget = safeTarget(dispatcherDbConfig);
 
   console.log(`IAM target: ${iamTarget}`);
   console.log(`Fleet target: ${fleetTarget}`);
+  console.log(`Dispatcher target: ${dispatcherTarget}`);
 
   const iamClient = new Client(iamDbConfig);
   const fleetClient = new Client(fleetDbConfig);
-  await Promise.all([iamClient.connect(), fleetClient.connect()]);
+  const dispatcherClient = new Client(dispatcherDbConfig);
+  await Promise.all([iamClient.connect(), fleetClient.connect(), dispatcherClient.connect()]);
 
   try {
     await assertTables(iamClient, IAM_TABLES, 'IAM');
     await assertTables(fleetClient, FLEET_TABLES, 'Fleet');
+    await assertTables(dispatcherClient, DISPATCHER_TABLES, 'Dispatcher');
 
     if (command === 'check') {
       await inspectDatabase(iamClient, 'IAM', IAM_TABLES);
       await inspectDatabase(fleetClient, 'Fleet', FLEET_TABLES);
+      await inspectDatabase(dispatcherClient, 'Dispatcher', DISPATCHER_TABLES);
       return;
     }
 
-    await Promise.all([iamClient.query('BEGIN'), fleetClient.query('BEGIN')]);
+    await Promise.all([iamClient.query('BEGIN'), fleetClient.query('BEGIN'), dispatcherClient.query('BEGIN')]);
     try {
       if (command === 'reset') {
-        console.warn('Confirmed destructive reset: truncating IAM and Fleet data.');
+        console.warn('Confirmed destructive reset: truncating IAM, Fleet, and Dispatcher data.');
         await resetDatabase(fleetClient, FLEET_TABLES);
+        await resetDatabase(dispatcherClient, DISPATCHER_TABLES);
         await resetDatabase(iamClient, IAM_TABLES);
       }
 
       const passwordHash = await bcrypt.hash('123456789', 10);
       await seedIam(iamClient, passwordHash);
       await seedFleet(fleetClient);
+      await seedDispatcher(dispatcherClient);
       await validateSeed(iamClient, fleetClient);
-      await Promise.all([iamClient.query('COMMIT'), fleetClient.query('COMMIT')]);
-      console.log('IAM and Fleet seed completed successfully.');
+      await Promise.all([iamClient.query('COMMIT'), fleetClient.query('COMMIT'), dispatcherClient.query('COMMIT')]);
+      console.log('IAM, Fleet, and Dispatcher seed completed successfully.');
       console.log('Mock login password: 123456789');
     } catch (error) {
-      await Promise.allSettled([iamClient.query('ROLLBACK'), fleetClient.query('ROLLBACK')]);
+      await Promise.allSettled([iamClient.query('ROLLBACK'), fleetClient.query('ROLLBACK'), dispatcherClient.query('ROLLBACK')]);
       throw error;
     }
   } finally {
-    await Promise.allSettled([iamClient.end(), fleetClient.end()]);
+    await Promise.allSettled([iamClient.end(), fleetClient.end(), dispatcherClient.end()]);
   }
 }
 

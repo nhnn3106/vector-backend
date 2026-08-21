@@ -1,12 +1,15 @@
 package fit.iuh.se.orderservice.service.impl;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderItemRequest;
+import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
+import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
+import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.enums.OrderStatus;
@@ -19,6 +22,7 @@ import fit.iuh.se.orderservice.mapper.OrderMapper;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.service.OrderService;
+import fit.iuh.se.orderservice.service.PricingQuoteService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -42,6 +46,12 @@ public class OrderServiceImpl implements OrderService {
     private final OrderMapper orderMapper;
     private final OrderHistoryMapper orderHistoryMapper;
     private final fit.iuh.se.orderservice.publisher.OrderEventPublisher orderEventPublisher;
+    private final PricingQuoteService pricingQuoteService;
+
+    @Override
+    public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request) {
+        return pricingQuoteService.getQuote(request);
+    }
 
     @Override
     @Transactional
@@ -49,6 +59,7 @@ public class OrderServiceImpl implements OrderService {
         log.info("Creating new order for customer: {}", request.getCustomerId());
 
         Order order = orderMapper.toEntity(request);
+        orderMapper.linkRelationships(order); // Explicitly link relationships because MapStruct builder bypasses @AfterMapping
 
         // Set generated & calculated fields
         order.setOrderCode(generateOrderCode());
@@ -61,9 +72,11 @@ public class OrderServiceImpl implements OrderService {
         if (order.getPriorityType() == null) {
             order.setPriorityType(PriorityType.NORMAL);
         }
-        if (order.getShippingFee() == null) {
-            order.setShippingFee(BigDecimal.ZERO);
-        }
+        PricingQuoteResponse quote = getPricingQuote(buildPricingQuoteRequest(request, order.getServiceType()));
+        order.setShippingFee(quote.getShippingFee());
+        log.info(
+                "Calculated shipping fee: {} VND for {} km (surge multiplier: {})",
+                quote.getShippingFee(), quote.getDistanceKm(), quote.getSurgeMultiplier());
 
         // Calculate total amount from items declared value
         BigDecimal totalAmount = BigDecimal.ZERO;
@@ -87,6 +100,9 @@ public class OrderServiceImpl implements OrderService {
         order.addHistory(initialHistory);
 
         Order savedOrder = orderRepository.save(order);
+        
+        publishOrderCreatedEvent(savedOrder);
+        
         log.info("Order created successfully with ID: {} and code: {}", savedOrder.getId(), savedOrder.getOrderCode());
         return orderMapper.toResponse(savedOrder);
     }
@@ -250,5 +266,57 @@ public class OrderServiceImpl implements OrderService {
             code = "ORD-" + timestamp + "-" + randomPart;
         } while (orderRepository.existsByOrderCode(code));
         return code;
+    }
+
+    private void publishOrderCreatedEvent(Order order) {
+        try {
+            fit.iuh.se.orderservice.entities.OrderContact contact = order.getContact();
+            Double totalWeight = 0.0;
+            if (order.getItems() != null) {
+                totalWeight = order.getItems().stream()
+                        .mapToDouble(item -> item.getWeight() != null ? item.getWeight() * item.getQuantity() : 0.0)
+                        .sum();
+            }
+
+            fit.iuh.se.orderservice.dto.event.OrderCreatedEvent event = fit.iuh.se.orderservice.dto.event.OrderCreatedEvent.builder()
+                    .orderId(order.getId())
+                    .orderCode(order.getOrderCode())
+                    .customerId(order.getCustomerId())
+                    .senderAddress(contact != null ? contact.getSenderAddress() : null)
+                    .senderLat(contact != null ? contact.getSenderLat() : null)
+                    .senderLng(contact != null ? contact.getSenderLng() : null)
+                    .receiverAddress(contact != null ? contact.getReceiverAddress() : null)
+                    .receiverLat(contact != null ? contact.getReceiverLat() : null)
+                    .receiverLng(contact != null ? contact.getReceiverLng() : null)
+                    .serviceType(order.getServiceType())
+                    .priorityType(order.getPriorityType())
+                    .totalWeight(totalWeight)
+                    .timestamp(java.time.LocalDateTime.now())
+                    .build();
+            orderEventPublisher.publishOrderCreated(event);
+        } catch (Exception e) {
+            log.error("Failed to publish OrderCreatedEvent for order {}: {}", order.getId(), e.getMessage(), e);
+        }
+    }
+    private PricingQuoteRequest buildPricingQuoteRequest(CreateOrderRequest request, ServiceType serviceType) {
+        if (request.getContact() == null
+                || request.getContact().getSenderLat() == null
+                || request.getContact().getSenderLng() == null
+                || request.getContact().getReceiverLat() == null
+                || request.getContact().getReceiverLng() == null) {
+            throw new BadRequestException("Pickup and drop-off coordinates are required to calculate shipping fee");
+        }
+
+        return PricingQuoteRequest.builder()
+                .pickup(PricingLocationRequest.builder()
+                        .latitude(request.getContact().getSenderLat())
+                        .longitude(request.getContact().getSenderLng())
+                        .build())
+                .dropoff(PricingLocationRequest.builder()
+                        .latitude(request.getContact().getReceiverLat())
+                        .longitude(request.getContact().getReceiverLng())
+                        .build())
+                .serviceType(serviceType)
+                .build();
     }
 }

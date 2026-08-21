@@ -189,9 +189,12 @@ public class AuthServiceImpl implements AuthService {
                 .user(user)
                 .companyLegalName(request.getCompanyLegalName())
                 .taxCode(request.getTaxCode())
-                .businessLicenseUrl(request.getBusinessLicenseUrl() != null ? request.getBusinessLicenseUrl() : "")
-                .verifyStatus(VerifyStatus.PENDING)
                 .build();
+        enterprise.setLongitude(request.getLongitude());
+        enterprise.setLatitude(request.getLatitude());
+        enterprise.setStreetAddress(request.getStreetAddress());
+        enterprise.setBusinessLicenseUrl(request.getBusinessLicenseUrl() != null ? request.getBusinessLicenseUrl() : "");
+        enterprise.setVerifyStatus(VerifyStatus.PENDING);
                 
         enterpriseRepository.save(enterprise);
         user.setEnterpriseProfile(enterprise);
@@ -204,6 +207,9 @@ public class AuthServiceImpl implements AuthService {
                 .phoneNumber(user.getPhoneNumber())
                 .companyLegalName(enterprise.getCompanyLegalName())
                 .taxCode(enterprise.getTaxCode())
+                .streetAddress(enterprise.getStreetAddress())
+                .longitude(enterprise.getLongitude())
+                .latitude(enterprise.getLatitude())
                 .createdAt(Instant.now())
                 .build();
                 
@@ -352,64 +358,6 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    public AuthResponse setRole(RoleSelectionRequest request, UUID userId) {
-        log.info("Setting role {} for user {}", request.getRole(), userId);
-        Optional<User> userOpt = userRepository.findById(userId);
-        if (userOpt.isEmpty()) {
-            return AuthResponse.builder().status(404).message("User not found").build();
-        }
-
-        User user = userOpt.get();
-        if (user.isRoleSelected()) {
-            return AuthResponse.builder().status(400).message("Role already selected").build();
-        }
-
-        String roleStr = request.getRole().toUpperCase();
-
-        RoleType roleType;
-        try {
-            roleType = RoleType.valueOf(roleStr);
-        } catch (IllegalArgumentException e) {
-            return AuthResponse.builder().status(400).message("Invalid role: " + request.getRole()).build();
-        }
-
-        Optional<Role> roleOpt = roleRepository.findByName(roleType);
-        Role role;
-        if (roleOpt.isEmpty()) {
-            role = Role.builder().name(roleType).build();
-            role = roleRepository.save(role);
-        } else {
-            role = roleOpt.get();
-        }
-
-        user.getRoles().add(role);
-        user.setRoleSelected(true);
-        userRepository.save(user);
-
-        if (roleType == RoleType.DRIVER) {
-            userEventPublisherService.publishDriverCreated(
-                DriverUserCreatedEvent.builder()
-                    .userId(user.getId())
-                    .email(user.getEmail())
-                    .phoneNumber(user.getPhoneNumber())
-                    .displayName(user.getDisplayName())
-                    .build()
-            );
-        } else if (roleType == RoleType.BUSINESS) {
-            userEventPublisherService.publishBusinessCreated(
-                BusinessUserCreatedEvent.builder()
-                    .userId(user.getId())
-                    .email(user.getEmail())
-                    .phoneNumber(user.getPhoneNumber())
-                    .displayName(user.getDisplayName())
-                    .build()
-            );
-        }
-
-        return createTokensForUser(user);
-    }
-
-    @Override
     public AuthResponse getMe(UUID userId) {
         log.info("Fetching user details for ID: {}", userId);
         Optional<User> userOpt = userRepository.findById(userId);
@@ -452,6 +400,9 @@ public class AuthServiceImpl implements AuthService {
                                 .id(enterprise.getId())
                                 .companyLegalName(enterprise.getCompanyLegalName())
                                 .taxCode(enterprise.getTaxCode())
+                                .longitude(enterprise.getLongitude())
+                                .latitude(enterprise.getLatitude())
+                                .streetAddress(enterprise.getStreetAddress())
                                 .verifyStatus(enterprise.getVerifyStatus())
                                 .build())
                         .orElse(null))

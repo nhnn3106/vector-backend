@@ -1,10 +1,41 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { Merchant } from './entities/merchant.entity';
+import { DispatcherOrder } from './entities/dispatcher-order.entity';
+import { ExternalHub } from './entities/external-hub.entity';
+import { Zone } from './entities/zone.entity';
+import { Manifest } from './entities/manifest.entity';
+import { ManifestStop } from './entities/manifest-stop.entity';
+import { DispatchController } from './dispatch/dispatch.controller';
+import { DispatchService } from './dispatch/dispatch.service';
+import * as dotenv from 'dotenv';
+dotenv.config();
+
+const dbHost = process.env.DB_HOST || 'ep-quiet-resonance-azf0tqzl-pooler.c-3.ap-southeast-1.aws.neon.tech';
+const dbPort = parseInt(process.env.DB_PORT || '5432', 10);
+const dbUser = process.env.DB_USER || 'neondb_owner';
+const dbPassword = process.env.DB_PASSWORD || 'npg_Ocum4YpVeP8o';
+const dbName = process.env.DB_NAME || 'vector-fleet';
+const isSsl = process.env.DB_SSL === 'true' || dbHost.includes('neon.tech');
 
 @Module({
-  imports: [],
-  controllers: [AppController],
-  providers: [AppService],
+  imports: [
+    TypeOrmModule.forRoot({
+      type: 'postgres',
+      host: dbHost,
+      port: dbPort,
+      username: dbUser,
+      password: dbPassword,
+      database: dbName,
+      ssl: isSsl ? { rejectUnauthorized: false } : false,
+      entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop],
+      synchronize: true,
+    }),
+    TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop]),
+  ],
+  controllers: [AppController, DispatchController],
+  providers: [AppService, DispatchService],
 })
 export class AppModule {}

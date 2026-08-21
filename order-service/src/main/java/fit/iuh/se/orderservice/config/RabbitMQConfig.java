@@ -15,6 +15,7 @@ public class RabbitMQConfig {
 
     public static final String EXCHANGE_NAME = "vector.events";
     
+    public static final String ORDER_CREATED_ROUTING_KEY = "order.created";
     public static final String ORDER_ASSIGNED_ROUTING_KEY = "order.assigned";
     
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
@@ -38,6 +39,21 @@ public class RabbitMQConfig {
         return new Queue(INCIDENT_QUEUE, true);
     }
 
+    // --- New Queues for Dispatcher ---
+    public static final String DISPATCHER_ORDER_CREATED_QUEUE = "dispatcher.order_created.queue";
+    public static final String DRIVER_ASSIGNED_QUEUE = "order.driver-assigned.queue";
+    public static final String DRIVER_ASSIGNED_ROUTING_KEY = "driver.assigned";
+
+    @Bean
+    public Queue dispatcherOrderCreatedQueue() {
+        return new Queue(DISPATCHER_ORDER_CREATED_QUEUE, true);
+    }
+
+    @Bean
+    public Queue driverAssignedQueue() {
+        return new Queue(DRIVER_ASSIGNED_QUEUE, true);
+    }
+
     @Bean
     public Binding taskStatusBinding(Queue taskStatusQueue, TopicExchange eventExchange) {
         return BindingBuilder.bind(taskStatusQueue).to(eventExchange).with(TASK_STATUS_CHANGED_ROUTING_KEY);
@@ -46,6 +62,16 @@ public class RabbitMQConfig {
     @Bean
     public Binding incidentBinding(Queue incidentQueue, TopicExchange eventExchange) {
         return BindingBuilder.bind(incidentQueue).to(eventExchange).with(INCIDENT_REPORTED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Binding dispatcherBinding(Queue dispatcherOrderCreatedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherOrderCreatedQueue).to(eventExchange).with(ORDER_CREATED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Binding driverAssignedBinding(Queue driverAssignedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(driverAssignedQueue).to(eventExchange).with(DRIVER_ASSIGNED_ROUTING_KEY);
     }
 
     @Bean

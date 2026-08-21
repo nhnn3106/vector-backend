@@ -19,5 +19,8 @@ public class EnterpriseCreatedMessage {
     private String phoneNumber;
     private String companyLegalName;
     private String taxCode;
+    private String streetAddress;
+    private Double longitude;
+    private Double latitude;
     private Instant createdAt;
 }

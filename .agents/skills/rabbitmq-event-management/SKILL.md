@@ -21,5 +21,22 @@ Khi làm việc với hệ thống messaging (RabbitMQ) giữa các service tron
    - **Idempotency:** Xử lý message một cách an toàn để dù hệ thống có gửi trùng (duplicate), DB vẫn không bị lỗi (ví dụ: kiểm tra tồn tại trước khi insert).
 
 4. **Configuration (Cấu hình):**
-   - Khai báo Exchange, Queue và Binding rõ ràng trong file `RabbitMQConfig.java` của từng service.
-   - **QUAN TRỌNG:** Đảm bảo cấu hình loại Exchange (như `TopicExchange`) phải hoàn toàn ĐỒNG NHẤT trên tất cả các service dùng chung Exchange đó để tránh lỗi `PRECONDITION_FAILED`.
+24.    - Khai báo Exchange, Queue và Binding rõ ràng trong file `RabbitMQConfig.java` của từng service.
+25.    - **QUAN TRỌNG:** Đảm bảo cấu hình loại Exchange (như `TopicExchange`) phải hoàn toàn ĐỒNG NHẤT trên tất cả các service dùng chung Exchange đó để tránh lỗi `PRECONDITION_FAILED`.
+
+## 5. Bảng Đăng ký Sự kiện (Event Registry)
+
+> **Mục đích:** Khi cần phát triển tính năng mới liên quan đến RabbitMQ, BẮT BUỘC tra cứu bảng này. NẾU thêm event mới hoặc tạo thêm consumer, BẠN PHẢI cập nhật lại bảng này để đồng bộ.
+
+| Event / Payload DTO | Exchange | Routing Key | Publisher (Nguồn phát) | Consumers (Nơi nhận) | Tình trạng (Status) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`DriverUserCreatedEvent`** | `user.exchange` | `user.driver.created` | `iam-service` | `fleet-service`, `iam-service` | 🟢 Đang sử dụng |
+| **`BusinessUserCreatedEvent`** | `user.exchange` | `user.business.created` | `iam-service` | `iam-service` (chỉ log) | 🟡 Chờ phát triển |
+| **`DriverVerifiedEvent`** | `user.exchange` | `user.driver.verified` | `iam-service` | *(Chưa có)* | 🔴 Chưa sử dụng |
+| **`EnterpriseVerifiedEvent`**| `user.exchange` | `user.business.verified`| `iam-service` | *(Chưa có)* | 🔴 Chưa sử dụng |
+| **`EnterpriseCreatedMessage`** | `vector.events` | `enterprise.created` | `iam-service` | *(Chưa có)* | 🔴 Chưa sử dụng |
+| **`DriverSetupCompletedEvent`**| `driver.exchange` | `driver.setup.completed`| `fleet-service` | `iam-service` | 🟢 Đang sử dụng |
+| **`TaskStatusChangedEvent`** | `vector.events` | `task.status.changed` | `fleet-service` | `order-service` | 🟢 Đang sử dụng |
+| **`IncidentReportedEvent`** | `vector.events` | `incident.reported` | `fleet-service` | `order-service` | 🟢 Đang sử dụng |
+| **`OrderCreatedEvent`** | `vector.events` | `order.created` | `order-service` | `dispatcher-service` | 🟢 Đang sử dụng |
+| **`OrderAssignedEvent`** | `vector.events` | `order.assigned` | `order-service` | `fleet-service` | 🟢 Đang sử dụng |

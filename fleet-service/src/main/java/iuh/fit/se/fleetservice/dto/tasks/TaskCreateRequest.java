@@ -14,6 +14,8 @@ public class TaskCreateRequest {
     private UUID orderId;
 
     private UUID manifestId;
+    private UUID driverId;
+    private UUID vehicleId;
 
     @NotNull(message = "taskType is required")
     private TaskType taskType;

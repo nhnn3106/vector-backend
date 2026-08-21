@@ -36,6 +36,15 @@ public class Enterprise {
     @Column(nullable = false, length = 500)
     private String businessLicenseUrl;
 
+    @Column(name = "longitude")
+    private Double longitude;
+
+    @Column(name = "latitude")
+    private Double latitude;
+
+    @Column(length = 255)
+    private String streetAddress;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     @Builder.Default

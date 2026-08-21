@@ -6,4 +6,6 @@ import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 public interface UserEventPublisherService {
     void publishDriverCreated(DriverUserCreatedEvent event);
     void publishBusinessCreated(BusinessUserCreatedEvent event);
+    void publishDriverVerified(fit.iuh.se.iamservice.dto.event.DriverVerifiedEvent event);
+    void publishEnterpriseVerified(fit.iuh.se.iamservice.dto.event.EnterpriseVerifiedEvent event);
 }
