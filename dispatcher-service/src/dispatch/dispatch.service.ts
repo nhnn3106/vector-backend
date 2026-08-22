@@ -100,9 +100,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
       if (vehicles && vehicles.length > 0) {
         try {
-          vrpResult = await this.callAiRoutingVrp(orders, vehicles);
+          // Preprocess and automatically split oversized orders if needed
+          const effectiveOrders = this.preprocessOrdersForSplitting(orders, vehicles);
+          vrpResult = await this.callAiRoutingVrp(effectiveOrders, vehicles);
           if (vrpResult && vrpResult.manifests && vrpResult.manifests.length > 0) {
-            this.logger.log(`AI Routing successfully assigned orders within ${currentRadius}km.`);
+            this.logger.log(`AI Routing successfully assigned orders within ${currentRadius}km (Orders evaluated: ${effectiveOrders.length}).`);
             break; // Found valid assignment
           } else {
             this.logger.log(`Vehicles found in ${currentRadius}km, but AI Routing could not assign (capacity/route issues). Expanding radius...`);
@@ -180,8 +182,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         let w = 0;
         let v = 0;
         
-        // Find dimensions from orders or vehicle's pending stops
-        const mOrder = orders.find(o => o.orderId === s.orderId);
+        // Find dimensions from split orders or regular orders or vehicle's pending stops
+        const effectiveOrders = this.preprocessOrdersForSplitting(orders, vehicles);
+        const mOrder = effectiveOrders.find(o => o.orderId === s.orderId) || orders.find(o => o.orderId === s.orderId);
         if (mOrder) {
            w = mOrder.weightKg || 0;
            v = mOrder.volumeCbm || 0;
@@ -197,7 +200,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         return this.stopRepo.create({
           manifestId: savedManifest.id,
           orderId: s.orderId,
-          orderCode: s.orderCode,
+          orderCode: mOrder?.orderCode || s.orderCode,
           sequenceOrder: s.sequence,
           stopType: s.type,
           address: s.address,
@@ -639,5 +642,119 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       where: { id },
       relations: { stops: true },
     });
+  }
+
+  /**
+   * Order Splitting Logic (Multi-Vehicle Knapsack Splitting)
+   * Splits a large order that exceeds available truck capacities into sub-orders.
+   */
+  private splitLargeOrder(order: OrderInputDto, maxCapWeight: number, maxCapVolume: number): OrderInputDto[] {
+    if (order.allowSplit === false) {
+      return [order];
+    }
+
+    const targetMaxWeight = Math.max(10, maxCapWeight * 0.9); // 90% threshold for safety margin
+    const targetMaxVolume = Math.max(0.1, maxCapVolume * 0.9);
+
+    // Case 1: Order has detailed sub-items
+    if (order.items && order.items.length > 0) {
+      const parts: any[][] = [[]];
+      let currentPartWeight = 0;
+      let currentPartVolume = 0;
+
+      // Sort items descending by weight
+      const sortedItems = [...order.items].sort((a, b) => b.weightKg - a.weightKg);
+
+      for (const item of sortedItems) {
+        const itemW = item.weightKg || 1;
+        const itemV = item.volumeCbm || 0.01;
+
+        if ((currentPartWeight + itemW > targetMaxWeight || currentPartVolume + itemV > targetMaxVolume) && parts[parts.length - 1].length > 0) {
+          parts.push([]);
+          currentPartWeight = 0;
+          currentPartVolume = 0;
+        }
+
+        parts[parts.length - 1].push(item);
+        currentPartWeight += itemW;
+        currentPartVolume += itemV;
+      }
+
+      const totalParts = parts.length;
+      return parts.map((partItems, idx) => {
+        const partNum = idx + 1;
+        const partWeight = partItems.reduce((s, i) => s + (i.weightKg || 0), 0);
+        const partVolume = partItems.reduce((s, i) => s + (i.volumeCbm || 0), 0);
+
+        return {
+          ...order,
+          orderId: `${order.orderId}_PART_${partNum}`,
+          orderCode: `${order.orderCode || order.orderId} [Phần ${partNum}/${totalParts}]`,
+          parentOrderId: order.orderId,
+          partNumber: partNum,
+          totalParts: totalParts,
+          weightKg: Math.round(partWeight * 100) / 100,
+          volumeCbm: Math.round(partVolume * 1000) / 1000,
+          items: partItems,
+        };
+      });
+    }
+
+    // Case 2: Order does not have individual items list, only aggregate weight/volume
+    const orderWeight = order.weightKg || 1;
+    const orderVolume = order.volumeCbm || 0.05;
+
+    const numPartsWeight = Math.ceil(orderWeight / targetMaxWeight);
+    const numPartsVolume = Math.ceil(orderVolume / targetMaxVolume);
+    const totalParts = Math.max(2, Math.max(numPartsWeight, numPartsVolume));
+
+    const subOrders: OrderInputDto[] = [];
+    const splitWeight = Math.round((orderWeight / totalParts) * 100) / 100;
+    const splitVolume = Math.round((orderVolume / totalParts) * 1000) / 1000;
+
+    for (let partNum = 1; partNum <= totalParts; partNum++) {
+      subOrders.push({
+        ...order,
+        orderId: `${order.orderId}_PART_${partNum}`,
+        orderCode: `${order.orderCode || order.orderId} [Phần ${partNum}/${totalParts}]`,
+        parentOrderId: order.orderId,
+        partNumber: partNum,
+        totalParts: totalParts,
+        weightKg: splitWeight,
+        volumeCbm: splitVolume,
+      });
+    }
+
+    return subOrders;
+  }
+
+  /**
+   * Preprocess candidate orders: automatically splits oversized orders across available trucks
+   */
+  private preprocessOrdersForSplitting(orders: OrderInputDto[], vehicles: VehicleInputDto[]): OrderInputDto[] {
+    if (!vehicles || vehicles.length === 0 || !orders || orders.length === 0) {
+      return orders;
+    }
+
+    const maxTruckWeight = Math.max(...vehicles.map(v => v.maxWeightKg || 500));
+    const maxTruckVolume = Math.max(...vehicles.map(v => v.maxVolumeCbm || 4));
+
+    const processedOrders: OrderInputDto[] = [];
+
+    for (const order of orders) {
+      const orderW = order.weightKg || 1;
+      const orderV = order.volumeCbm || 0.05;
+
+      if (orderW > maxTruckWeight || orderV > maxTruckVolume) {
+        this.logger.log(`[Order Splitting] Order ${order.orderCode || order.orderId} exceeds maximum truck capacity (${orderW}kg/${orderV}m³ > max truck ${maxTruckWeight}kg/${maxTruckVolume}m³). Splitting order into sub-orders...`);
+        const subOrders = this.splitLargeOrder(order, maxTruckWeight, maxTruckVolume);
+        this.logger.log(`[Order Splitting] Order ${order.orderCode || order.orderId} split into ${subOrders.length} parts.`);
+        processedOrders.push(...subOrders);
+      } else {
+        processedOrders.push(order);
+      }
+    }
+
+    return processedOrders;
   }
 }
