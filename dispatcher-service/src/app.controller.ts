@@ -31,4 +31,10 @@ export class AppController {
     console.log(`[Dispatcher] Received EnterpriseVerifiedEvent:`, data);
     await this.appService.handleEnterpriseVerified(data);
   }
+
+  @EventPattern('incident.reported')
+  async handleIncidentReported(@Payload() data: any, @Ctx() context: RmqContext) {
+    console.log(`[Dispatcher] Received IncidentReportedEvent:`, data);
+    await this.appService.handleIncidentReported(data);
+  }
 }

@@ -50,4 +50,9 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       this.logger.warn(`Driver ${driverId} is not connected to DispatchGateway`);
     }
   }
+
+  emitIncidentAlert(payload: any) {
+    this.logger.log(`Broadcasting incident alert to all clients`);
+    this.server.emit('incidentAlert', payload);
+  }
 }
