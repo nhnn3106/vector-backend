@@ -42,6 +42,9 @@ public class OrderHistory {
     @Column(name = "updated_by_user_id")
     private UUID updatedByUserId;
 
+    @Column(name = "evidence_image_url", columnDefinition = "TEXT")
+    private String evidenceImageUrl;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

@@ -18,5 +18,6 @@ public class OrderHistoryResponse {
     private UUID driverId;
     private String description;
     private UUID updatedByUserId;
+    private String evidenceImageUrl;
     private LocalDateTime createdAt;
 }
