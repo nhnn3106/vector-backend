@@ -49,5 +49,36 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     } else {
       this.logger.warn(`Driver ${driverId} is not connected to DispatchGateway`);
     }
+    // Also broadcast to admin monitoring
+    this.server.emit('manifest.created', payload);
+  }
+
+  emitManifestAccepted(driverId: string, payload: any) {
+    const socketId = this.driverSockets.get(driverId);
+    if (socketId) {
+      this.server.to(socketId).emit('manifest.accepted', payload);
+    }
+    this.server.emit('manifest.status_changed', { ...payload, status: 'ASSIGNED' });
+  }
+
+  emitManifestRejected(driverId: string, payload: any) {
+    const socketId = this.driverSockets.get(driverId);
+    if (socketId) {
+      this.server.to(socketId).emit('manifest.rejected', payload);
+    }
+    this.server.emit('manifest.status_changed', { ...payload, status: 'REJECTED' });
+  }
+
+  broadcastManualInterventionRequired(payload: { orderIds: string[]; reason: string; zoneId?: string }) {
+    this.logger.warn(`[DispatchGateway] Manual intervention required for orders: ${payload.orderIds.join(', ')}`);
+    this.server.emit('dispatcher.manual_intervention_required', {
+      ...payload,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  broadcastManifestUpdated(payload: any) {
+    this.server.emit('manifest.updated', payload);
   }
 }
+

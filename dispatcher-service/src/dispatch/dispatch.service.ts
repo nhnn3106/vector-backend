@@ -118,6 +118,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (!vrpResult || !vrpResult.manifests || vrpResult.manifests.length === 0) {
+      const pendingOrderIds = orders.map(o => o.orderId);
+      this.dispatchGateway.broadcastManualInterventionRequired({
+        orderIds: pendingOrderIds,
+        reason: `Không tìm thấy xe khả dụng sau khi mở rộng bán kính quét đến ${maxRadius}km (Đã loại trừ các xe từ chối: ${blacklistedVehicleIds.length} xe).`,
+        zoneId: request.zoneId || 'HCM-ALL',
+      });
       return {
         success: false,
         message: 'No vehicles could be assigned after expanding search radius to maximum limit.',
@@ -548,7 +554,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     manifest.status = 'ASSIGNED';
     await this.manifestRepo.save(manifest);
 
-    // Mock plan payload to pass to publishDispatchEvents
+    // 1. Emit socket notification to driver and admin
+    if (manifest.driverId) {
+      this.dispatchGateway.emitManifestAccepted(manifest.driverId, manifest);
+    }
+
+    // 2. Publish RMQ events
     const plan = {
       orderIds: manifest.stops.filter(s => s.stopType === 'PICKUP').map(s => s.orderId),
       stops: manifest.stops,
@@ -566,13 +577,41 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     manifest.status = 'REJECTED';
     await this.manifestRepo.save(manifest);
 
-    // Cancel all stops
+    // 1. Cancel all stops
     if (manifest.stops) {
       manifest.stops.forEach(s => s.status = 'CANCELED');
       await this.stopRepo.save(manifest.stops);
     }
 
-    // Trigger Re-dispatch for the canceled orders, blacklisting this vehicle
+    // 2. Emit socket notification to driver and admin
+    if (manifest.driverId) {
+      this.dispatchGateway.emitManifestRejected(manifest.driverId, manifest);
+    }
+
+    // 3. Publish RMQ event for rejection
+    if (this.channel) {
+      try {
+        const rejectEvent = {
+          manifestId: manifest.id,
+          manifestCode: manifest.manifestCode,
+          driverId: manifest.driverId,
+          vehicleId: manifest.vehicleId,
+          orderIds: manifest.stops ? manifest.stops.filter(s => s.stopType === 'PICKUP').map(s => s.orderId) : [],
+          rejectedAt: new Date().toISOString(),
+        };
+
+        this.channel.publish(
+          'vector.events',
+          'manifest.rejected',
+          Buffer.from(JSON.stringify(rejectEvent)),
+        );
+        this.logger.log(`[DispatchService] Published manifest.rejected RMQ event for ${manifest.manifestCode}`);
+      } catch (e: any) {
+        this.logger.warn(`Failed to publish manifest.rejected RMQ event: ${e.message}`);
+      }
+    }
+
+    // 4. Trigger Re-dispatch for the canceled orders, blacklisting this vehicle
     if (manifest.vehicleId) {
       const orderIds = manifest.stops.filter(s => s.stopType === 'PICKUP').map(s => s.orderId);
       const orders = await this.gatherCandidateOrders({ orders: [], zoneId: manifest.zoneId || 'HCM-ALL' });
@@ -580,7 +619,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       
       this.logger.log(`Manifest ${id} rejected. Re-dispatching ${targetOrders.length} orders. Blacklisting vehicle ${manifest.vehicleId}`);
       
-      // Fire and forget re-dispatch (in production, should be sent to a queue)
+      // Fire and forget re-dispatch
       this.planAutoDispatch({ orders: targetOrders, zoneId: manifest.zoneId || 'HCM-ALL' }, [manifest.vehicleId])
         .catch(err => this.logger.error(`Re-dispatch failed: ${err.message}`));
     }
