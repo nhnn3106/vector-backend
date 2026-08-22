@@ -27,8 +27,7 @@ async function bootstrap() {
   const host = process.env.RABBITMQ_HOST || 'localhost';
   const port = process.env.RABBITMQ_PORT || '5672';
   const user = process.env.RABBITMQ_USERNAME || 'admin';
-  const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
-  const rmqUrl = `amqp://${user}:${pass}@${host}:${port}`;
+  const rmqUrl = process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
 
   const createRmqMicroservice = (queueName: string, pattern: string) => {
     app.connectMicroservice<MicroserviceOptions>({
