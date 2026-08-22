@@ -76,9 +76,6 @@ public class DriversServiceImpl implements DriversService {
     @Override
     public DriverResponse updateStatus(UUID id, DriverStatusUpdateRequest request) {
         Drivers driver = getDriver(id);
-        if (driver.getCurrentVehicleId() != null && request.getStatus() != DriverStatus.BUSY) {
-            throw new BusinessRuleViolationException("Assigned driver must keep BUSY status until the vehicle is revoked");
-        }
         if (driver.getCurrentVehicleId() == null && request.getStatus() == DriverStatus.BUSY) {
             throw new BusinessRuleViolationException("Driver cannot be BUSY without an assigned vehicle");
         }
