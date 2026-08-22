@@ -34,7 +34,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 
 @Slf4j
 @Service
@@ -47,6 +49,7 @@ public class OrderServiceImpl implements OrderService {
     private final OrderHistoryMapper orderHistoryMapper;
     private final fit.iuh.se.orderservice.publisher.OrderEventPublisher orderEventPublisher;
     private final PricingQuoteService pricingQuoteService;
+    private final SimpMessagingTemplate messagingTemplate;
 
     @Override
     public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request) {
@@ -177,12 +180,26 @@ public class OrderServiceImpl implements OrderService {
                 .locationHubId(request.getLocationHubId())
                 .driverId(request.getDriverId())
                 .description(request.getDescription() != null ? request.getDescription() : "Status updated to " + newStatus)
+                .evidenceImageUrl(request.getEvidenceImageUrl())
                 .updatedByUserId(request.getUpdatedByUserId())
                 .build();
 
         order.addHistory(history);
 
         Order updatedOrder = orderRepository.save(order);
+
+        try {
+            messagingTemplate.convertAndSend(
+                "/topic/orders/" + id,
+                (Object) Map.of(
+                    "orderId", id.toString(),
+                    "status", newStatus.name(),
+                    "driverId", request.getDriverId() != null ? request.getDriverId().toString() : ""
+                )
+            );
+        } catch (Exception e) {
+            log.error("Failed to push WebSocket event for order {}: {}", id, e.getMessage(), e);
+        }
 
         if (newStatus == OrderStatus.ASSIGNED) {
             publishOrderAssignedEvent(updatedOrder, request.getDriverId());

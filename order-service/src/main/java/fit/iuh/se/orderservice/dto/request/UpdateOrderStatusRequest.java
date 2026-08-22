@@ -22,4 +22,6 @@ public class UpdateOrderStatusRequest {
     private String description;
 
     private UUID updatedByUserId;
+
+    private String evidenceImageUrl;
 }

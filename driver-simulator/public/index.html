@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Driver Simulator Web UI</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+</head>
+<body class="bg-gray-100 p-8 font-sans">
+    <div id="app" class="max-w-6xl mx-auto">
+        <h1 class="text-3xl font-bold mb-6 text-gray-800">Driver Simulator Panel</h1>
+        
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div v-for="driver in drivers" :key="driver.driverId" class="bg-white rounded-xl shadow-md p-6 border border-gray-200">
+                <div class="flex justify-between items-start mb-4">
+                    <div>
+                        <h2 class="text-lg font-bold text-gray-800" title="Driver ID">
+                            Driver {{ driver.driverId.split('-').pop() }}
+                        </h2>
+                        <p class="text-xs text-gray-500 font-mono">{{ driver.driverId }}</p>
+                    </div>
+                    
+                    <button 
+                        @click="toggleStatus(driver)"
+                        :class="driver.status === 'AVAILABLE' ? 'bg-green-100 text-green-700 hover:bg-green-200' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'"
+                        class="px-4 py-2 rounded-full text-sm font-semibold transition-colors duration-200">
+                        {{ driver.status === 'AVAILABLE' ? 'ONLINE' : 'OFFLINE' }}
+                    </button>
+                </div>
+                
+                <div class="bg-gray-50 rounded-lg p-3 mb-4">
+                    <p class="text-sm text-gray-600 mb-1">
+                        <span class="font-semibold">Lat:</span> {{ driver.lat.toFixed(5) }}
+                    </p>
+                    <p class="text-sm text-gray-600">
+                        <span class="font-semibold">Lng:</span> {{ driver.lng.toFixed(5) }}
+                    </p>
+                </div>
+
+                <!-- Active Manifest Section -->
+                <div v-if="driver.activeManifest" class="mt-4 border-t pt-4">
+                    <h3 class="text-sm font-bold text-indigo-600 mb-2 uppercase tracking-wide">
+                        Manifest: {{ driver.activeManifest.manifestCode }}
+                    </h3>
+                    <p class="text-sm text-gray-700 mb-3">
+                        <span class="font-semibold">Status:</span> 
+                        <span class="px-2 py-1 rounded text-xs bg-yellow-100 text-yellow-800">
+                            {{ driver.activeManifest.status }}
+                        </span>
+                    </p>
+                    
+                    <div v-if="driver.activeManifest.status === 'OFFERED'" class="flex gap-2">
+                        <button 
+                            @click="rejectManifest(driver)"
+                            class="flex-1 bg-white border border-red-500 text-red-500 hover:bg-red-50 py-2 rounded-lg text-sm font-bold transition-colors">
+                            Reject
+                        </button>
+                        <button 
+                            @click="acceptManifest(driver)"
+                            class="flex-1 bg-indigo-600 text-white hover:bg-indigo-700 py-2 rounded-lg text-sm font-bold transition-colors">
+                            Accept
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const { createApp } = Vue;
+
+        const API_GATEWAY_URL = 'http://localhost:8080/api/v1';
+        const DISPATCH_SOCKET_URL = 'http://localhost:8086';
+
+        createApp({
+            data() {
+                return {
+                    drivers: [],
+                    driverSockets: {}
+                }
+            },
+            mounted() {
+                this.fetchDrivers();
+                // Poll for location updates
+                setInterval(this.fetchDrivers, 3000);
+            },
+            methods: {
+                async fetchDrivers() {
+                    try {
+                        const res = await fetch('/api/drivers');
+                        const data = await res.json();
+                        
+                        // Merge active manifests and setup sockets
+                        data.forEach(newDriver => {
+                            const existing = this.drivers.find(d => d.driverId === newDriver.driverId);
+                            if (existing) {
+                                newDriver.activeManifest = existing.activeManifest;
+                            }
+                            
+                            // Setup dispatcher socket if not exists
+                            if (!this.driverSockets[newDriver.driverId]) {
+                                this.setupDriverSocket(newDriver);
+                            }
+                        });
+                        
+                        this.drivers = data;
+                    } catch (error) {
+                        console.error('Failed to fetch drivers:', error);
+                    }
+                },
+                setupDriverSocket(driver) {
+                    console.log(`Setting up dispatch socket for ${driver.driverId}`);
+                    const socket = io(DISPATCH_SOCKET_URL, {
+                        query: { driverId: driver.driverId }
+                    });
+
+                    socket.on('connect', () => {
+                        console.log(`Socket connected for driver ${driver.driverId}`);
+                    });
+
+                    socket.on('manifest.offered', (payload) => {
+                        console.log(`Received manifest.offered for ${driver.driverId}`, payload);
+                        // Find the driver in our local state and update
+                        const d = this.drivers.find(x => x.driverId === driver.driverId);
+                        if (d) {
+                            d.activeManifest = payload; // Assuming payload is the manifest object
+                            if (!d.activeManifest.status) d.activeManifest.status = 'OFFERED';
+                        }
+                    });
+
+                    this.driverSockets[driver.driverId] = socket;
+                },
+                async toggleStatus(driver) {
+                    const newStatus = driver.status === 'AVAILABLE' ? 'OFFLINE' : 'AVAILABLE';
+                    try {
+                        // Update fleet-service via API Gateway
+                        await fetch(`${API_GATEWAY_URL}/drivers/${driver.driverId}/status`, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ status: newStatus })
+                        });
+                        
+                        // Also update simulator's local state
+                        await fetch(`/api/drivers/${driver.driverId}/status`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ status: newStatus })
+                        });
+                        
+                        driver.status = newStatus;
+                    } catch (error) {
+                        console.error('Failed to toggle status', error);
+                        alert('Failed to toggle status. Is API Gateway running?');
+                    }
+                },
+                async acceptManifest(driver) {
+                    if (!driver.activeManifest) return;
+                    try {
+                        const res = await fetch(`${API_GATEWAY_URL}/manifests/${driver.activeManifest.id}/accept`, {
+                            method: 'POST'
+                        });
+                        if (!res.ok) throw new Error('API Error');
+                        driver.activeManifest.status = 'ASSIGNED';
+                    } catch (error) {
+                        console.error('Failed to accept manifest', error);
+                        alert('Failed to accept manifest');
+                    }
+                },
+                async rejectManifest(driver) {
+                    if (!driver.activeManifest) return;
+                    try {
+                        const res = await fetch(`${API_GATEWAY_URL}/manifests/${driver.activeManifest.id}/reject`, {
+                            method: 'POST'
+                        });
+                        if (!res.ok) throw new Error('API Error');
+                        driver.activeManifest = null; // Clear it so it can receive new ones
+                    } catch (error) {
+                        console.error('Failed to reject manifest', error);
+                        alert('Failed to reject manifest');
+                    }
+                }
+            }
+        }).mount('#app')
+    </script>
+</body>
+</html>
