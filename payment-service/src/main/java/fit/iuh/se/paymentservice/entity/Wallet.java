@@ -26,6 +26,18 @@ public class Wallet {
     @Column(name = "balance", nullable = false, precision = 19, scale = 2)
     private BigDecimal balance;
 
+    @Column(name = "cod_holding_balance", nullable = false, precision = 19, scale = 2)
+    @Builder.Default
+    private BigDecimal codHoldingBalance = BigDecimal.ZERO;
+
+    @Column(name = "cod_limit", nullable = false, precision = 19, scale = 2)
+    @Builder.Default
+    private BigDecimal codLimit = BigDecimal.valueOf(5000000); // 5,000,000 VND default limit
+
+    @Column(name = "is_cod_locked", nullable = false)
+    @Builder.Default
+    private Boolean isCodLocked = false;
+
     @Column(name = "currency", nullable = false, length = 10)
     @Builder.Default
     private String currency = "VND";
