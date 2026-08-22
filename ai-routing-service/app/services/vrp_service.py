@@ -9,6 +9,8 @@ from app.models.vrp_schemas import (
     OrderDispatchInput,
     VehicleDispatchInput,
 )
+from app.services.osrm_service import OsrmService
+from app.services.bin_packing_service import BinPackingService
 
 logger = logging.getLogger("vrp_service")
 
@@ -71,7 +73,7 @@ class VrpService:
             return max(calculated, vehicle.maxVolumeCbm or 5.0)
         return vehicle.maxVolumeCbm or 5.0
 
-    def optimize_routes(self, request: OptimizeVrpRequest) -> OptimizeVrpResponse:
+    async def optimize_routes(self, request: OptimizeVrpRequest) -> OptimizeVrpResponse:
         orders = list(request.orders)
         vehicles = list(request.vehicles)
 
@@ -86,7 +88,7 @@ class VrpService:
         # 1. Prefer Google OR-Tools if available
         if ORTOOLS_AVAILABLE and len(orders) > 0:
             try:
-                result = self._solve_with_ortools(orders, vehicles)
+                result = await self._solve_with_ortools(orders, vehicles)
                 if result is not None and result.totalManifests > 0:
                     logger.info(f"OR-Tools solver successfully optimized {result.totalManifests} manifests.")
                     return result
@@ -100,7 +102,7 @@ class VrpService:
     # =========================================================================
     # GOOGLE OR-TOOLS SOLVER (VRP-PDP with Dual-Capacity Constraints & En-route)
     # =========================================================================
-    def _solve_with_ortools(
+    async def _solve_with_ortools(
         self,
         orders: List[OrderDispatchInput],
         vehicles: List[VehicleDispatchInput]
@@ -196,20 +198,61 @@ class VrpService:
 
         num_nodes = len(node_locations)
 
-        # Distance Matrix
+        # Distance Matrix & Time Matrix
         distance_matrix: List[List[int]] = []
-        for i in range(num_nodes):
-            row = []
-            for j in range(num_nodes):
-                if i == j or j in ends:
-                    row.append(0)
-                else:
-                    dist_km = self.haversine_distance(
-                        node_locations[i][0], node_locations[i][1],
-                        node_locations[j][0], node_locations[j][1]
-                    )
-                    row.append(int(dist_km * 1000))
-            distance_matrix.append(row)
+        time_matrix: List[List[int]] = []
+        SERVICE_TIME_MIN = 5 # 5 mins per stop
+        
+        try:
+            # osrm_service expects (lon, lat)
+            osrm_coords = [(lon, lat) for lat, lon in node_locations]
+            osrm_client = OsrmService()
+            matrix_data = await osrm_client.get_distance_matrix(osrm_coords)
+            osrm_distances = matrix_data.get("distances_km", [])
+            osrm_durations = matrix_data.get("durations_min", [])
+            
+            for i in range(num_nodes):
+                dist_row = []
+                time_row = []
+                for j in range(num_nodes):
+                    if i == j or j in ends:
+                        dist_row.append(0)
+                        time_row.append(0)
+                    else:
+                        dist_km = osrm_distances[i][j]
+                        dur_min = osrm_durations[i][j] if i < len(osrm_durations) and j < len(osrm_durations[i]) else None
+                        
+                        if dist_km is None or dist_km >= 9999.0:
+                            dist_km = 9999.0 # large penalty
+                        if dur_min is None or dur_min >= 9999.0:
+                            dur_min = (dist_km / 30.0) * 60.0 # fallback: 30 km/h
+                            
+                        dist_row.append(int(dist_km * 1000))
+                        time_row.append(int(dur_min) + SERVICE_TIME_MIN)
+                distance_matrix.append(dist_row)
+                time_matrix.append(time_row)
+            logger.info("Successfully fetched OSRM distance and time matrix.")
+        except Exception as e:
+            logger.warning(f"OSRM distance matrix failed: {e}. Falling back to Haversine.")
+            distance_matrix = []
+            time_matrix = []
+            for i in range(num_nodes):
+                dist_row = []
+                time_row = []
+                for j in range(num_nodes):
+                    if i == j or j in ends:
+                        dist_row.append(0)
+                        time_row.append(0)
+                    else:
+                        dist_km = self.haversine_distance(
+                            node_locations[i][0], node_locations[i][1],
+                            node_locations[j][0], node_locations[j][1]
+                        )
+                        dur_min = (dist_km / 30.0) * 60.0
+                        dist_row.append(int(dist_km * 1000))
+                        time_row.append(int(dur_min) + SERVICE_TIME_MIN)
+                distance_matrix.append(dist_row)
+                time_matrix.append(time_row)
 
         vehicle_weight_capacities = [max(100, int(v.maxWeightKg - (v.currentWeightKg or 0))) for v in vehicles]
         vehicle_volume_capacities = [max(100, int((self.get_vehicle_max_volume(v) - (v.currentVolumeCbm or 0)) * 1000)) for v in vehicles]
@@ -233,6 +276,22 @@ class VrpService:
             "Distance"
         )
         distance_dimension = routing.GetDimensionOrDie("Distance")
+
+        # Time Dimension
+        def time_callback(from_index: int, to_index: int) -> int:
+            from_node = manager.IndexToNode(from_index)
+            to_node = manager.IndexToNode(to_index)
+            return time_matrix[from_node][to_node]
+
+        time_callback_index = routing.RegisterTransitCallback(time_callback)
+        routing.AddDimension(
+            time_callback_index,
+            1440, # allow waiting time up to 24 hours
+            1440, # maximum time per vehicle
+            False, # Don't force start cumul to zero
+            "Time"
+        )
+        time_dimension = routing.GetDimensionOrDie("Time")
 
         def weight_callback(from_index: int) -> int:
             from_node = manager.IndexToNode(from_index)
@@ -274,6 +333,22 @@ class VrpService:
             routing.solver().Add(
                 distance_dimension.CumulVar(pickup_index) <= distance_dimension.CumulVar(delivery_index)
             )
+            routing.solver().Add(
+                time_dimension.CumulVar(pickup_index) <= time_dimension.CumulVar(delivery_index)
+            )
+            # Time Windows for Orders
+            order = node_order_map[p_node]
+            if getattr(order, 'pickupTimeWindow', None):
+                time_dimension.CumulVar(pickup_index).SetRange(
+                    int(order.pickupTimeWindow.startMin),
+                    int(order.pickupTimeWindow.endMin)
+                )
+            if getattr(order, 'deliveryTimeWindow', None):
+                time_dimension.CumulVar(delivery_index).SetRange(
+                    int(order.deliveryTimeWindow.startMin),
+                    int(order.deliveryTimeWindow.endMin)
+                )
+
             # Both pickup and delivery share the same disjunction pair
             routing.AddDisjunction([pickup_index, delivery_index], penalty, 2)
 
@@ -290,6 +365,17 @@ class VrpService:
                     routing.solver().Add(
                         distance_dimension.CumulVar(node1_idx) <= distance_dimension.CumulVar(node2_idx)
                     )
+                    routing.solver().Add(
+                        time_dimension.CumulVar(node1_idx) <= time_dimension.CumulVar(node2_idx)
+                    )
+
+        # Vehicle Shift Time Windows Constraints
+        for v_idx, vehicle in enumerate(vehicles):
+            end_idx = routing.End(v_idx)
+            if getattr(vehicle, 'shiftTimeWindow', None):
+                time_dimension.CumulVar(end_idx).SetMax(
+                    int(vehicle.shiftTimeWindow.endMin)
+                )
 
         search_parameters = pywrapcp.DefaultRoutingSearchParameters()
         search_parameters.first_solution_strategy = (
@@ -371,6 +457,14 @@ class VrpService:
                 max_w = vehicle_info.maxWeightKg or 1500.0
                 max_v = self.get_vehicle_max_volume(vehicle_info)
                 
+                # Check 3D Bin Packing
+                assigned_orders = [node_order_map[node_id] for node_id in node_order_map if node_order_map[node_id].orderId in order_ids_in_route]
+                # Filter unique since order_ids_in_route is a set, but node_order_map has pickups and deliveries
+                unique_assigned_orders = {o.orderId: o for o in assigned_orders}.values()
+                
+                packing_eval = BinPackingService().evaluate_packing(list(unique_assigned_orders), vehicle_info)
+                warnings = packing_eval.get("warnings", [])
+
                 manifest = ManifestPlanResponse(
                     vehicleId=vehicle_info.vehicleId,
                     driverId=vehicle_info.driverId,
@@ -382,7 +476,8 @@ class VrpService:
                     totalDistanceKm=dist_km,
                     estimatedMinutes=est_min,
                     orderIds=list(order_ids_in_route),
-                    stops=vehicle_stops
+                    stops=vehicle_stops,
+                    packingWarnings=warnings
                 )
                 manifests.append(manifest)
 
@@ -485,6 +580,10 @@ class VrpService:
             total_dist_km = round(total_dist_km, 2)
             est_minutes = self.estimate_travel_minutes(total_dist_km, len(stops))
 
+            # Check 3D Bin Packing
+            packing_eval = BinPackingService().evaluate_packing(assigned_orders, v)
+            warnings = packing_eval.get("warnings", [])
+
             manifest = ManifestPlanResponse(
                 vehicleId=v.vehicleId,
                 driverId=v.driverId,
@@ -496,7 +595,8 @@ class VrpService:
                 totalDistanceKm=total_dist_km,
                 estimatedMinutes=est_minutes,
                 orderIds=[o.orderId for o in assigned_orders],
-                stops=stops
+                stops=stops,
+                packingWarnings=warnings
             )
             manifests.append(manifest)
 

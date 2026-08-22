@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
@@ -51,6 +52,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       if (this.connection) await (this.connection as any).close();
     } catch (e) {
       // ignore on shutdown
+    }
+  }
+
+  @Cron('0 */5 * * * *')
+  async recoverUnassignedOrders() {
+    this.logger.log('Running periodic recovery of unassigned orders...');
+    try {
+      const orders = await this.gatherCandidateOrders({ orders: [] });
+      if (orders && orders.length > 0) {
+        this.logger.log(`Found ${orders.length} unassigned CREATED orders. Triggering auto-dispatch.`);
+        await this.planAutoDispatch({ orders });
+      } else {
+        this.logger.log('No unassigned orders found for recovery.');
+      }
+    } catch (err: any) {
+      this.logger.error(`Periodic recovery failed: ${err.message}`);
     }
   }
 
@@ -246,7 +263,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const res = await fetch(`${this.orderServiceUrl}/api/v1/orders?status=CREATED`);
       if (res.ok) {
         const data = await res.json();
-        const rawOrders = Array.isArray(data) ? data : data.value || data.content || data.data || [];
+        let rawOrders = [];
+        if (Array.isArray(data)) {
+          rawOrders = data;
+        } else if (data.data && Array.isArray(data.data.content)) {
+          rawOrders = data.data.content;
+        } else if (data.data && Array.isArray(data.data)) {
+          rawOrders = data.data;
+        } else if (Array.isArray(data.content)) {
+          rawOrders = data.content;
+        } else if (Array.isArray(data.value)) {
+          rawOrders = data.value;
+        }
 
         return rawOrders.map((o: any) => ({
           orderId: o.id,

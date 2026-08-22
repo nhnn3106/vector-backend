@@ -12,6 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestTemplate;
 
 import java.util.Optional;
 
@@ -21,6 +22,8 @@ import java.util.Optional;
 public class FleetEventListener {
 
     private final OrderRepository orderRepository;
+    private final RestTemplate restTemplate;
+    private final String PAYMENT_SERVICE_URL = "http://localhost:8084/api/v1/payments";
 
     @RabbitListener(queues = RabbitMQConfig.TASK_STATUS_QUEUE)
     @Transactional
@@ -42,6 +45,24 @@ public class FleetEventListener {
         if (targetStatus != null && order.getStatus() != targetStatus) {
             log.info("Updating order {} status from {} to {}", order.getId(), order.getStatus(), targetStatus);
             order.setStatus(targetStatus);
+
+            if ("PREPAID".equals(order.getPaymentMethod())) {
+                Long userId = order.getCustomerId() != null ? Math.abs(order.getCustomerId().getMostSignificantBits()) : 1L;
+                
+                try {
+                    if (targetStatus == OrderStatus.DELIVERED && "HELD".equals(order.getPaymentStatus())) {
+                        String url = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=SETTLE";
+                        restTemplate.postForEntity(url, null, String.class);
+                        order.setPaymentStatus("PAID");
+                    } else if (targetStatus == OrderStatus.CANCELED && "HELD".equals(order.getPaymentStatus())) {
+                        String url = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
+                        restTemplate.postForEntity(url, null, String.class);
+                        order.setPaymentStatus("REFUNDED");
+                    }
+                } catch (Exception e) {
+                    log.error("Failed to process payment release for order {}: {}", order.getId(), e.getMessage());
+                }
+            }
 
             OrderHistory history = OrderHistory.builder()
                     .status(targetStatus)

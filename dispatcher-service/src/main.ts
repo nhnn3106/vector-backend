@@ -5,11 +5,14 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
+import { IoAdapter } from '@nestjs/platform-socket.io';
+
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
   // Enable HTTP CORS
   app.enableCors();
+  app.useWebSocketAdapter(new IoAdapter(app));
 
   // Configure Swagger OpenAPI Documentation
   const swaggerConfig = new DocumentBuilder()
@@ -27,6 +30,7 @@ async function bootstrap() {
   const host = process.env.RABBITMQ_HOST || 'localhost';
   const port = process.env.RABBITMQ_PORT || '5672';
   const user = process.env.RABBITMQ_USERNAME || 'admin';
+  const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
   const rmqUrl = process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
 
   const createRmqMicroservice = (queueName: string, pattern: string) => {

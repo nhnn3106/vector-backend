@@ -21,8 +21,11 @@ const dbPassword = process.env.DB_PASSWORD || 'npg_Ocum4YpVeP8o';
 const dbName = process.env.DB_NAME || 'vector-fleet';
 const isSsl = process.env.DB_SSL === 'true' || dbHost.includes('neon.tech');
 
+import { ScheduleModule } from '@nestjs/schedule';
+
 @Module({
   imports: [
+    ScheduleModule.forRoot(),
     TypeOrmModule.forRoot({
       type: 'postgres',
       host: dbHost,

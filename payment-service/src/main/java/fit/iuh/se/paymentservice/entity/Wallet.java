@@ -26,6 +26,10 @@ public class Wallet {
     @Column(name = "balance", nullable = false, precision = 19, scale = 2)
     private BigDecimal balance;
 
+    @Column(name = "hold_balance", nullable = false, precision = 19, scale = 2)
+    @Builder.Default
+    private BigDecimal holdBalance = BigDecimal.ZERO;
+
     @Column(name = "cod_holding_balance", nullable = false, precision = 19, scale = 2)
     @Builder.Default
     private BigDecimal codHoldingBalance = BigDecimal.ZERO;

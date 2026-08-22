@@ -24,6 +24,7 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
     public AiRoutingPricingQuoteService(
             @Value("${ai-routing-service.url:http://localhost:8087}") String aiRoutingServiceUrl) {
         this.restClient = RestClient.builder()
+                .requestFactory(new org.springframework.http.client.SimpleClientHttpRequestFactory())
                 .baseUrl(aiRoutingServiceUrl)
                 .build();
     }
@@ -31,12 +32,19 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
     @Override
     public PricingQuoteResponse getQuote(PricingQuoteRequest request) {
         try {
+            AiPricingQuoteRequest payload = new AiPricingQuoteRequest(
+                    List.of(toAiLocation(request.getPickup()), toAiLocation(request.getDropoff())),
+                    request.getServiceType().name());
+            
+            try {
+                com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                System.out.println("PAYLOAD: " + mapper.writeValueAsString(payload));
+            } catch (Exception e) {}
+
             AiPricingQuoteResponse response = restClient.post()
                     .uri("/api/v1/pricing/quote")
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(new AiPricingQuoteRequest(
-                            List.of(toAiLocation(request.getPickup()), toAiLocation(request.getDropoff())),
-                            request.getServiceType().name()))
+                    .body(payload)
                     .retrieve()
                     .body(AiPricingQuoteResponse.class);
 
@@ -72,6 +80,11 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
     private record AiPricingQuoteRequest(
             List<AiLocation> locations,
             @JsonProperty("service_type") String serviceType) {
+        @JsonProperty("service_type")
+        @Override
+        public String serviceType() {
+            return serviceType;
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

@@ -101,7 +101,7 @@ async def optimize_vrp(request: OptimizeVrpRequest):
     and sequences multi-stop routes with precedence constraints (Pickup before Delivery).
     """
     try:
-        return vrp_service.optimize_routes(request)
+        return await vrp_service.optimize_routes(request)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"VRP optimization failed: {str(e)}")
 

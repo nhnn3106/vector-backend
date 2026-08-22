@@ -45,6 +45,7 @@ public class WalletService {
                     Wallet newWallet = Wallet.builder()
                             .userId(userId)
                             .balance(BigDecimal.ZERO)
+                            .holdBalance(BigDecimal.ZERO)
                             .codHoldingBalance(BigDecimal.ZERO)
                             .codLimit(BigDecimal.valueOf(5000000))
                             .isCodLocked(false)
@@ -258,5 +259,54 @@ public class WalletService {
     public List<PaymentTransaction> getTransactionsByUserId(Long userId) {
         Wallet wallet = getOrCreateWallet(userId);
         return transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId());
+    }
+
+    @Transactional
+    public boolean holdFunds(Long userId, BigDecimal amount) {
+        Wallet wallet = getOrCreateWallet(userId);
+        
+        if (wallet.getBalance().compareTo(amount) < 0) {
+            throw new IllegalStateException("Insufficient balance. Available: " + wallet.getBalance());
+        }
+        
+        wallet.setBalance(wallet.getBalance().subtract(amount));
+        wallet.setHoldBalance(wallet.getHoldBalance().add(amount));
+        walletRepository.save(wallet);
+        
+        PaymentTransaction tx = PaymentTransaction.builder()
+                .wallet(wallet)
+                .amount(amount)
+                .transactionType(TransactionType.PAYMENT)
+                .status(TransactionStatus.PENDING)
+                .description("Funds held for order")
+                .build();
+        transactionRepository.save(tx);
+        return true;
+    }
+
+    @Transactional
+    public boolean releaseFunds(Long userId, BigDecimal amount, String action) {
+        Wallet wallet = getOrCreateWallet(userId);
+        
+        if (wallet.getHoldBalance().compareTo(amount) < 0) {
+            throw new IllegalStateException("Insufficient hold balance.");
+        }
+        
+        wallet.setHoldBalance(wallet.getHoldBalance().subtract(amount));
+        
+        if ("REFUND".equalsIgnoreCase(action)) {
+            wallet.setBalance(wallet.getBalance().add(amount));
+        }
+        walletRepository.save(wallet);
+        
+        PaymentTransaction tx = PaymentTransaction.builder()
+                .wallet(wallet)
+                .amount(amount)
+                .transactionType("REFUND".equalsIgnoreCase(action) ? TransactionType.REFUND : TransactionType.PAYMENT)
+                .status(TransactionStatus.SUCCESS)
+                .description("Funds " + action.toLowerCase())
+                .build();
+        transactionRepository.save(tx);
+        return true;
     }
 }

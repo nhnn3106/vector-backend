@@ -37,6 +37,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.web.client.RestTemplate;
+import org.springframework.http.ResponseEntity;
 
 @Slf4j
 @Service
@@ -50,6 +52,8 @@ public class OrderServiceImpl implements OrderService {
     private final fit.iuh.se.orderservice.publisher.OrderEventPublisher orderEventPublisher;
     private final PricingQuoteService pricingQuoteService;
     private final SimpMessagingTemplate messagingTemplate;
+    private final RestTemplate restTemplate;
+    private final String PAYMENT_SERVICE_URL = "http://localhost:8084/api/v1/payments";
 
     @Override
     public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request) {
@@ -93,6 +97,26 @@ public class OrderServiceImpl implements OrderService {
         }
         order.setTotalAmount(totalAmount);
         order.setFinalAmount(totalAmount.add(order.getShippingFee()));
+
+        if (request.getPaymentMethod() != null) {
+            order.setPaymentMethod(request.getPaymentMethod().toUpperCase());
+        }
+
+        if ("PREPAID".equals(order.getPaymentMethod())) {
+            try {
+                Long userId = order.getCustomerId() != null ? Math.abs(order.getCustomerId().getMostSignificantBits()) : 1L;
+                String holdUrl = PAYMENT_SERVICE_URL + "/hold?userId=" + userId + "&amount=" + order.getFinalAmount();
+                ResponseEntity<String> response = restTemplate.postForEntity(holdUrl, null, String.class);
+                
+                if (response.getStatusCode().is2xxSuccessful()) {
+                    order.setPaymentStatus("HELD");
+                } else {
+                    throw new BadRequestException("Insufficient wallet balance for PREPAID order.");
+                }
+            } catch (Exception e) {
+                throw new BadRequestException("Payment hold failed: " + e.getMessage());
+            }
+        }
 
         // Add Initial History
         OrderHistory initialHistory = OrderHistory.builder()
@@ -269,6 +293,17 @@ public class OrderServiceImpl implements OrderService {
                 .build();
 
         order.addHistory(history);
+
+        if ("PREPAID".equals(order.getPaymentMethod()) && "HELD".equals(order.getPaymentStatus())) {
+            try {
+                Long userId = order.getCustomerId() != null ? Math.abs(order.getCustomerId().getMostSignificantBits()) : 1L;
+                String refundUrl = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
+                restTemplate.postForEntity(refundUrl, null, String.class);
+                order.setPaymentStatus("REFUNDED");
+            } catch (Exception e) {
+                log.error("Failed to refund funds for manual cancellation of order {}: {}", id, e.getMessage());
+            }
+        }
 
         Order cancelledOrder = orderRepository.save(order);
         log.info("Order {} cancelled successfully", id);
