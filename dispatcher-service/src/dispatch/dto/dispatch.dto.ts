@@ -4,6 +4,17 @@ export interface LocationDto {
   address?: string;
 }
 
+export interface OrderItemDto {
+  itemId?: string;
+  name?: string;
+  weightKg: number;
+  volumeCbm?: number;
+  quantity?: number;
+  lengthCm?: number;
+  widthCm?: number;
+  heightCm?: number;
+}
+
 export interface OrderInputDto {
   orderId: string;
   orderCode?: string;
@@ -12,6 +23,11 @@ export interface OrderInputDto {
   lengthCm?: number;
   widthCm?: number;
   heightCm?: number;
+  items?: OrderItemDto[];
+  allowSplit?: boolean;
+  parentOrderId?: string;
+  partNumber?: number;
+  totalParts?: number;
   pickup: LocationDto;
   delivery: LocationDto;
 }

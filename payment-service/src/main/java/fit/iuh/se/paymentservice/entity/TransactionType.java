@@ -4,5 +4,8 @@ public enum TransactionType {
     DEPOSIT,
     WITHDRAWAL,
     PAYMENT,
-    REFUND
+    REFUND,
+    COD_COLLECTED,
+    COD_SETTLEMENT,
+    ADVANCE_T0_DISBURSEMENT
 }

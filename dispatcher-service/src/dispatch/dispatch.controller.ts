@@ -52,4 +52,28 @@ export class DispatchController {
       data: manifest,
     };
   }
+
+  @Post('manifests/:id/accept')
+  @ApiOperation({
+    summary: 'Driver accepts manifest',
+    description: 'Updates manifest status to ASSIGNED and triggers downstream events.',
+  })
+  @ApiParam({ name: 'id', description: 'Manifest UUID' })
+  @ApiResponse({ status: 200, description: 'Manifest accepted.' })
+  async acceptManifest(@Param('id') id: string) {
+    const manifest = await this.dispatchService.acceptManifest(id);
+    return { success: true, data: manifest };
+  }
+
+  @Post('manifests/:id/reject')
+  @ApiOperation({
+    summary: 'Driver rejects manifest',
+    description: 'Updates manifest status to REJECTED, cancels stops, and triggers re-dispatch for the next driver.',
+  })
+  @ApiParam({ name: 'id', description: 'Manifest UUID' })
+  @ApiResponse({ status: 200, description: 'Manifest rejected.' })
+  async rejectManifest(@Param('id') id: string) {
+    const manifest = await this.dispatchService.rejectManifest(id);
+    return { success: true, data: manifest };
+  }
 }

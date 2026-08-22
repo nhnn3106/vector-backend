@@ -8,6 +8,7 @@ import Redis from 'ioredis';
 export class LocationService {
   private readonly logger = new Logger(LocationService.name);
   private readonly DRIVERS_LOCATION_KEY = 'drivers:locations';
+  private readonly DRIVERS_LAST_SEEN_KEY = 'drivers:last_seen';
 
   constructor(
     @InjectModel(LocationHistory.name) private locationHistoryModel: Model<LocationHistory>,
@@ -18,6 +19,9 @@ export class LocationService {
     try {
       // 1. Update real-time location in Redis
       await this.redisClient.geoadd(this.DRIVERS_LOCATION_KEY, longitude, latitude, driverId);
+
+      // 1b. Update last_seen timestamp in Redis Hash
+      await this.redisClient.hset(this.DRIVERS_LAST_SEEN_KEY, driverId, Date.now().toString());
 
       // 2. Save history in MongoDB (can be optimized by batching later)
       const history = new this.locationHistoryModel({
@@ -61,5 +65,13 @@ export class LocationService {
       this.logger.error(`Failed to find nearest drivers`, error);
       throw error;
     }
+  }
+
+  async getAllDriversLastSeen(): Promise<Record<string, string>> {
+    return this.redisClient.hgetall(this.DRIVERS_LAST_SEEN_KEY);
+  }
+
+  async removeDriverLastSeen(driverId: string): Promise<void> {
+    await this.redisClient.hdel(this.DRIVERS_LAST_SEEN_KEY, driverId);
   }
 }

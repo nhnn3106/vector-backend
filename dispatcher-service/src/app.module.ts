@@ -10,6 +10,7 @@ import { Manifest } from './entities/manifest.entity';
 import { ManifestStop } from './entities/manifest-stop.entity';
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
+import { DispatchGateway } from './dispatch/dispatch.gateway';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
@@ -36,6 +37,6 @@ const isSsl = process.env.DB_SSL === 'true' || dbHost.includes('neon.tech');
     TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop]),
   ],
   controllers: [AppController, DispatchController],
-  providers: [AppService, DispatchService],
+  providers: [AppService, DispatchService, DispatchGateway],
 })
 export class AppModule {}

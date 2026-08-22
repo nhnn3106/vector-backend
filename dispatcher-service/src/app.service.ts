@@ -117,4 +117,23 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       console.error(`[Dispatcher] Error verifying merchant:`, error);
     }
   }
+
+  async handleIncidentReported(data: any) {
+    try {
+      console.log(`[Dispatcher] Processing IncidentReported:`, data);
+      
+      // We broadcast it to the Admin Web so they can show an alert immediately
+      const alertPayload = {
+        title: '⚠️ Báo Cáo Sự Cố',
+        message: `Tài xế ${data.driverId || 'N/A'} gặp sự cố: ${data.description || 'Không rõ'}`,
+        incidentId: data.incidentId,
+        severity: data.severity,
+        type: data.type,
+      };
+      
+      this.dispatchService['dispatchGateway'].emitIncidentAlert(alertPayload);
+    } catch (error) {
+      console.error(`[Dispatcher] Error handling incident reported:`, error);
+    }
+  }
 }

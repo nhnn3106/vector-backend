@@ -61,10 +61,16 @@ async function bootstrap() {
   createRmqMicroservice('dispatcher.enterprise_created.queue', 'enterprise.created');
   createRmqMicroservice('dispatcher.user_business_verified.queue', 'user.business.verified');
 
-  await app.startAllMicroservices();
   const serverPort = process.env.PORT ?? 8086;
   await app.listen(serverPort);
-  console.log(`[Dispatcher] Service started on port ${serverPort}`);
+  console.log(`[Dispatcher] HTTP Service started on port ${serverPort}`);
   console.log(`[Dispatcher] Swagger UI available at http://localhost:${serverPort}/swagger`);
+
+  try {
+    await app.startAllMicroservices();
+    console.log('[Dispatcher] Connected to RabbitMQ microservices');
+  } catch (rmqErr: any) {
+    console.warn(`[Dispatcher] RabbitMQ connection deferred: ${rmqErr.message}. HTTP service running.`);
+  }
 }
 bootstrap();
