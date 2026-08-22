@@ -189,14 +189,17 @@ public class OrderServiceImpl implements OrderService {
         Order updatedOrder = orderRepository.save(order);
 
         try {
-            messagingTemplate.convertAndSend(
-                "/topic/orders/" + id,
-                (Object) Map.of(
-                    "orderId", id.toString(),
-                    "status", newStatus.name(),
-                    "driverId", request.getDriverId() != null ? request.getDriverId().toString() : ""
-                )
+            Map<String, String> payload = Map.of(
+                "orderId", id.toString(),
+                "status", newStatus.name(),
+                "driverId", request.getDriverId() != null ? request.getDriverId().toString() : ""
             );
+            
+            messagingTemplate.convertAndSend("/topic/orders/" + id, (Object) payload);
+            
+            if (updatedOrder.getCustomerId() != null) {
+                messagingTemplate.convertAndSend("/topic/customers/" + updatedOrder.getCustomerId() + "/orders", (Object) payload);
+            }
         } catch (Exception e) {
             log.error("Failed to push WebSocket event for order {}: {}", id, e.getMessage(), e);
         }

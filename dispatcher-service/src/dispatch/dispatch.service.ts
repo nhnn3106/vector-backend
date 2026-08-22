@@ -601,4 +601,71 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       relations: { stops: true },
     });
   }
+
+  async updateStopStatus(stopId: string, status: string, notes?: string): Promise<ManifestStop> {
+    const stop = await this.stopRepo.findOne({ where: { id: stopId } });
+    if (!stop) {
+      throw new Error(`Stop with id ${stopId} not found`);
+    }
+
+    stop.status = status;
+    await this.stopRepo.save(stop);
+
+    // Also update the manifest status if all stops are completed
+    const manifest = await this.manifestRepo.findOne({
+      where: { id: stop.manifestId },
+      relations: { stops: true },
+    });
+
+    if (manifest && manifest.stops) {
+      const allDone = manifest.stops.every((s) => s.status === 'COMPLETED' || s.status === 'FAILED');
+      if (allDone && manifest.status !== 'COMPLETED') {
+        manifest.status = 'COMPLETED';
+        await this.manifestRepo.save(manifest);
+
+        // Publish manifest.completed event
+        if (this.channel) {
+          try {
+            this.channel.publish(
+              'vector.events',
+              'manifest.completed',
+              Buffer.from(JSON.stringify({ manifestId: manifest.id, vehicleId: manifest.vehicleId, driverId: manifest.driverId }))
+            );
+          } catch (e: any) {
+            this.logger.error(`Failed to publish manifest.completed event: ${e.message}`);
+          }
+        }
+      } else if (!allDone && manifest.status === 'ASSIGNED') {
+        // If manifest was just ASSIGNED, update to IN_PROGRESS upon first stop activity
+        manifest.status = 'IN_PROGRESS';
+        await this.manifestRepo.save(manifest);
+      }
+    }
+
+    // Publish task.status.changed event for order-service to update order status
+    if (this.channel && manifest) {
+      try {
+        const taskEvent = {
+          taskId: stop.id,
+          orderId: stop.orderId,
+          manifestId: manifest.id,
+          driverId: manifest.driverId,
+          taskType: stop.stopType, // "PICKUP" or "DELIVERY"
+          previousStatus: "PENDING", // Simplification
+          newStatus: status, // e.g. "COMPLETED", "IN_PROGRESS", "FAILED"
+          timestamp: new Date().toISOString()
+        };
+        this.channel.publish(
+          'vector.events',
+          'task.status.changed',
+          Buffer.from(JSON.stringify(taskEvent))
+        );
+        this.logger.log(`Published task.status.changed for order ${stop.orderId} (Status: ${status})`);
+      } catch (e: any) {
+        this.logger.error(`Failed to publish task.status.changed event: ${e.message}`);
+      }
+    }
+
+    return stop;
+  }
 }
