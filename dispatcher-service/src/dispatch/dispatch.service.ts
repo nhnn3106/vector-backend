@@ -7,6 +7,7 @@ import { DispatcherOrder } from '../entities/dispatcher-order.entity';
 import { AutoDispatchPlanRequest, OrderInputDto, VehicleInputDto, ManifestStopInputDto } from './dto/dispatch.dto';
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
+import { DispatchGateway } from './dispatch.gateway';
 
 @Injectable()
 export class DispatchService implements OnModuleInit, OnModuleDestroy {
@@ -25,6 +26,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly stopRepo: Repository<ManifestStop>,
     @InjectRepository(DispatcherOrder)
     private readonly orderRepo: Repository<DispatcherOrder>,
+    private readonly dispatchGateway: DispatchGateway,
   ) {}
 
   async onModuleInit() {
@@ -66,7 +68,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   /**
    * Main Auto-Dispatch Optimization Endpoint Logic
    */
-  async planAutoDispatch(request: AutoDispatchPlanRequest) {
+  async planAutoDispatch(request: AutoDispatchPlanRequest, blacklistedVehicleIds: string[] = []) {
     this.logger.log('Starting Auto-Dispatch Optimization process...');
 
     // 1. Gather Candidate Orders
@@ -94,7 +96,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // 2 & 3. Auto-expanding radius loop
     while (currentRadius <= maxRadius) {
       this.logger.log(`Searching for vehicles within ${currentRadius}km radius...`);
-      vehicles = await this.gatherAvailableVehicles(request, centerLng, centerLat, currentRadius);
+      vehicles = await this.gatherAvailableVehicles(request, centerLng, centerLat, currentRadius, blacklistedVehicleIds);
 
       if (vehicles && vehicles.length > 0) {
         try {
@@ -155,7 +157,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           driverId: plan.driverId,
           vehicleId: plan.vehicleId,
           zoneId: request.zoneId || 'HCM-ALL',
-          status: 'ASSIGNED',
+          status: 'OFFERED',
           totalOrders: plan.orderIds.length,
           totalWeight: plan.totalWeightKg,
           totalVolume: plan.totalVolumeCbm,
@@ -205,8 +207,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       savedManifest.stops = stopsToSave;
       savedManifests.push(savedManifest);
 
-      // 5. Publish RabbitMQ Events for Orders and Fleet
-      await this.publishDispatchEvents(savedManifest, plan);
+      // 5. Emit Socket Event to Driver and publish RabbitMQ
+      if (savedManifest.driverId) {
+        this.dispatchGateway.emitManifestOffered(savedManifest.driverId, savedManifest);
+      }
+      
+      // Delay RMQ events until accepted? Actually we can publish manifest.offered to RMQ if needed.
+      // For now, let's wait until accepted to publish driver.assigned.
     }
 
     return {
@@ -282,7 +289,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     request: AutoDispatchPlanRequest,
     centerLng: number = 106.68,
     centerLat: number = 10.8,
-    radius: number = 1000
+    radius: number = 1000,
+    blacklistedVehicleIds: string[] = []
   ): Promise<VehicleInputDto[]> {
     if (request.vehicles && request.vehicles.length > 0) {
       return request.vehicles;
@@ -328,7 +336,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
           const mappedVehicles = list.map((v: any) => {
             const driverId = v.currentDriverId;
-            if (!driverId || !locationMap.has(driverId)) return null;
+            if (!driverId || !locationMap.has(driverId) || blacklistedVehicleIds.includes(v.id)) return null;
 
             const realLoc = locationMap.get(driverId);
             const maxW = v.maxWeight || 500.0;
@@ -530,6 +538,54 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     } catch (e: any) {
       this.logger.error(`Failed to publish RMQ events for manifest ${manifest.manifestCode}: ${e.message}`);
     }
+  }
+
+  async acceptManifest(id: string) {
+    const manifest = await this.manifestRepo.findOne({ where: { id }, relations: { stops: true } });
+    if (!manifest) throw new Error('Manifest not found');
+    if (manifest.status !== 'OFFERED') throw new Error('Manifest is not in OFFERED status');
+
+    manifest.status = 'ASSIGNED';
+    await this.manifestRepo.save(manifest);
+
+    // Mock plan payload to pass to publishDispatchEvents
+    const plan = {
+      orderIds: manifest.stops.filter(s => s.stopType === 'PICKUP').map(s => s.orderId),
+      stops: manifest.stops,
+    };
+    await this.publishDispatchEvents(manifest, plan);
+
+    return manifest;
+  }
+
+  async rejectManifest(id: string) {
+    const manifest = await this.manifestRepo.findOne({ where: { id }, relations: { stops: true } });
+    if (!manifest) throw new Error('Manifest not found');
+    if (manifest.status !== 'OFFERED') throw new Error('Manifest is not in OFFERED status');
+
+    manifest.status = 'REJECTED';
+    await this.manifestRepo.save(manifest);
+
+    // Cancel all stops
+    if (manifest.stops) {
+      manifest.stops.forEach(s => s.status = 'CANCELED');
+      await this.stopRepo.save(manifest.stops);
+    }
+
+    // Trigger Re-dispatch for the canceled orders, blacklisting this vehicle
+    if (manifest.vehicleId) {
+      const orderIds = manifest.stops.filter(s => s.stopType === 'PICKUP').map(s => s.orderId);
+      const orders = await this.gatherCandidateOrders({ orders: [], zoneId: manifest.zoneId || 'HCM-ALL' });
+      const targetOrders = orders.filter(o => orderIds.includes(o.orderId));
+      
+      this.logger.log(`Manifest ${id} rejected. Re-dispatching ${targetOrders.length} orders. Blacklisting vehicle ${manifest.vehicleId}`);
+      
+      // Fire and forget re-dispatch (in production, should be sent to a queue)
+      this.planAutoDispatch({ orders: targetOrders, zoneId: manifest.zoneId || 'HCM-ALL' }, [manifest.vehicleId])
+        .catch(err => this.logger.error(`Re-dispatch failed: ${err.message}`));
+    }
+
+    return manifest;
   }
 
   async getAllManifests(): Promise<Manifest[]> {

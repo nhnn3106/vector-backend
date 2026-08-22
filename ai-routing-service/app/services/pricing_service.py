@@ -19,7 +19,7 @@ class PricingEstimate:
 class PricingService:
     """Calculates the server-authoritative delivery quote and its surcharge."""
 
-    RATE_PER_KM = Decimal("5000")
+    RATE_PER_KM = Decimal("2000")
     EXPRESS_MULTIPLIER = Decimal("1.5")
     PEAK_HOUR_MULTIPLIER = Decimal("1.5")
     # Vietnam is UTC+7 all year, so a fixed offset avoids depending on host tzdata.
