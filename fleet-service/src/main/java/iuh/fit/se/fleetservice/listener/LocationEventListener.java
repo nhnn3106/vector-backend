@@ -1,0 +1,90 @@
+package iuh.fit.se.fleetservice.listener;
+
+import iuh.fit.se.fleetservice.config.RabbitMQConfig;
+import iuh.fit.se.fleetservice.dto.event.DriverConnectionLostEvent;
+import iuh.fit.se.fleetservice.dto.event.IncidentReportedEvent;
+import iuh.fit.se.fleetservice.entity.Drivers;
+import iuh.fit.se.fleetservice.entity.Incidents;
+import iuh.fit.se.fleetservice.enums.DriverStatus;
+import iuh.fit.se.fleetservice.enums.IncidentStatus;
+import iuh.fit.se.fleetservice.enums.IncidentType;
+import iuh.fit.se.fleetservice.enums.Severity;
+import iuh.fit.se.fleetservice.repository.DriversRepository;
+import iuh.fit.se.fleetservice.repository.IncidentsRepository;
+import iuh.fit.se.fleetservice.publisher.FleetEventPublisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Optional;
+import java.util.UUID;
+
+@Component
+public class LocationEventListener {
+    private static final Logger logger = LoggerFactory.getLogger(LocationEventListener.class);
+
+    private final DriversRepository driversRepository;
+    private final IncidentsRepository incidentsRepository;
+    private final FleetEventPublisher eventPublisher;
+
+    public LocationEventListener(DriversRepository driversRepository, IncidentsRepository incidentsRepository, FleetEventPublisher eventPublisher) {
+        this.driversRepository = driversRepository;
+        this.incidentsRepository = incidentsRepository;
+        this.eventPublisher = eventPublisher;
+    }
+
+    @RabbitListener(queues = RabbitMQConfig.LOCATION_DRIVER_LOST_QUEUE)
+    @Transactional
+    public void handleDriverConnectionLost(DriverConnectionLostEvent event) {
+        logger.warn("Received driver.connection.lost for driverId: {}", event.getDriverId());
+        
+        UUID driverUuid = UUID.fromString(event.getDriverId());
+        Optional<Drivers> driverOpt = driversRepository.findByUserId(driverUuid);
+        if (driverOpt.isEmpty()) {
+            driverOpt = driversRepository.findById(driverUuid);
+        }
+
+        if (driverOpt.isPresent()) {
+            Drivers driver = driverOpt.get();
+            
+            // Only create an incident if the driver was BUSY (delivering)
+            if (driver.getStatus() == DriverStatus.BUSY) {
+                logger.warn("Driver {} lost connection while BUSY. Creating network incident.", driver.getId());
+                
+                Incidents incident = new Incidents();
+                incident.setDriver(driver);
+                // incident.setVehicle(vehicle); // Omit for now or fetch vehicle if needed
+                incident.setIncidentType(IncidentType.NETWORK_ISSUE);
+                incident.setSeverity(Severity.HIGH);
+                incident.setStatus(IncidentStatus.REPORTED);
+                incident.setDescription("Tài xế mất kết nối mạng quá thời gian cho phép trong lúc đang giao hàng.");
+                
+                Incidents savedIncident = incidentsRepository.save(incident);
+                
+                // Publish incident reported event
+                IncidentReportedEvent incidentEvent = new IncidentReportedEvent();
+                incidentEvent.setIncidentId(savedIncident.getId());
+                incidentEvent.setDriverId(savedIncident.getDriver().getId());
+                incidentEvent.setTaskId(null);
+                incidentEvent.setOrderId(null);
+                incidentEvent.setIncidentType(savedIncident.getIncidentType().name());
+                incidentEvent.setSeverity(savedIncident.getSeverity().name());
+                incidentEvent.setDescription(savedIncident.getDescription());
+                incidentEvent.setTimestamp(java.time.LocalDateTime.now());
+                
+                eventPublisher.publishIncidentReported(incidentEvent);
+            } else {
+                logger.info("Driver {} lost connection but is not BUSY (status: {}). Ignoring incident.", driver.getId(), driver.getStatus());
+                // Optionally update status to OFFLINE if AVAILABLE
+                if (driver.getStatus() == DriverStatus.AVAILABLE) {
+                    driver.setStatus(DriverStatus.OFFLINE);
+                    driversRepository.save(driver);
+                }
+            }
+        } else {
+            logger.error("Driver not found for connection lost event: {}", event.getDriverId());
+        }
+    }
+}

@@ -44,7 +44,7 @@ public class Incidents {
     private Vehicles vehicle;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "task_id", nullable = false)
+    @JoinColumn(name = "task_id")
     private Tasks task;
 
     @Enumerated(EnumType.STRING)

@@ -145,7 +145,7 @@ async function seedIam(client, passwordHash) {
     roleIds.set(roleName, result.rows[0].id);
   }
 
-  for (let index = 0; index < 10; index += 1) {
+  for (let index = 0; index < 12; index += 1) {
     const userId = seedUserId(index);
     const number = String(index).padStart(2, '0');
     const roleName = index < 5 ? 'BUSINESS' : 'DRIVER';
@@ -326,7 +326,7 @@ async function seedFleet(client) {
     );
   }
 
-  for (let index = 5; index < 10; index += 1) {
+  for (let index = 5; index < 12; index += 1) {
     const number = String(index).padStart(2, '0');
     const userId = seedUserId(index);
     const driverId = deterministicUuid('40000000', index + 1);
@@ -445,10 +445,10 @@ async function validateSeed(iamClient, fleetClient) {
   const iamIds = iamDriverIds.rows.map((row) => row.user_id);
   const fleetIds = fleetDriverIds.rows.map((row) => row.user_id);
 
-  if (iamCounts.users !== 10 || iamCounts.enterprises !== 5 || iamCounts.drivers !== 5 || iamCounts.roles !== 4) {
+  if (iamCounts.users !== 12 || iamCounts.enterprises !== 5 || iamCounts.drivers !== 7 || iamCounts.roles !== 4) {
     throw new Error(`Unexpected IAM seed counts: ${JSON.stringify(iamCounts)}`);
   }
-  if (fleetCounts.drivers !== 5 || fleetCounts.vehicles !== 5 || fleetCounts.categories !== 2) {
+  if (fleetCounts.drivers !== 7 || fleetCounts.vehicles !== 7 || fleetCounts.categories !== 2) {
     throw new Error(`Unexpected Fleet seed counts: ${JSON.stringify(fleetCounts)}`);
   }
   if (JSON.stringify(iamIds) !== JSON.stringify(fleetIds)) {

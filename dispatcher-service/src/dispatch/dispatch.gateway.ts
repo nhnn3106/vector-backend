@@ -80,5 +80,10 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   broadcastManifestUpdated(payload: any) {
     this.server.emit('manifest.updated', payload);
   }
+
+  emitIncidentAlert(payload: any) {
+    this.logger.log(`Broadcasting incident alert to all clients`);
+    this.server.emit('incidentAlert', payload);
+  }
 }
 
