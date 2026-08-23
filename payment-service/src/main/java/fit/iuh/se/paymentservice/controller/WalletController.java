@@ -27,7 +27,7 @@ public class WalletController {
     private final CashflowAllocationService cashflowAllocationService;
 
     @GetMapping("/user/{userId}")
-    public ResponseEntity<Wallet> getWalletByUserId(@PathVariable Long userId) {
+    public ResponseEntity<Wallet> getWalletByUserId(@PathVariable String userId) {
         Wallet wallet = walletService.getOrCreateWallet(userId);
         return ResponseEntity.ok(wallet);
     }
@@ -39,7 +39,7 @@ public class WalletController {
     }
 
     @GetMapping("/cod/qr/{driverId}")
-    public ResponseEntity<CodSettlementQrDto> getCodSettlementQr(@PathVariable Long driverId) {
+    public ResponseEntity<CodSettlementQrDto> getCodSettlementQr(@PathVariable String driverId) {
         CodSettlementQrDto qrDto = walletService.generateCodSettlementQr(driverId);
         return ResponseEntity.ok(qrDto);
     }
@@ -51,13 +51,13 @@ public class WalletController {
     }
 
     @GetMapping("/advance-t0/history/{driverId}")
-    public ResponseEntity<List<DriverAdvanceT0>> getAdvancesByDriverId(@PathVariable Long driverId) {
+    public ResponseEntity<List<DriverAdvanceT0>> getAdvancesByDriverId(@PathVariable String driverId) {
         List<DriverAdvanceT0> list = walletService.getAdvancesByDriverId(driverId);
         return ResponseEntity.ok(list);
     }
 
     @GetMapping("/transactions/{userId}")
-    public ResponseEntity<List<PaymentTransaction>> getTransactionsByUserId(@PathVariable Long userId) {
+    public ResponseEntity<List<PaymentTransaction>> getTransactionsByUserId(@PathVariable String userId) {
         List<PaymentTransaction> list = walletService.getTransactionsByUserId(userId);
         return ResponseEntity.ok(list);
     }
@@ -66,7 +66,7 @@ public class WalletController {
 
     @PostMapping("/margin-loan/request")
     public ResponseEntity<String> requestMarginLoan(@RequestBody Map<String, Object> payload) {
-        Long driverId = Long.valueOf(payload.get("driverId").toString());
+        String driverId = payload.get("driverId").toString();
         BigDecimal amount = new BigDecimal(payload.get("amount").toString());
         try {
             marginLoanService.requestMarginLoan(driverId, amount);
@@ -78,7 +78,7 @@ public class WalletController {
 
     @PostMapping("/waterfall/test-trip-earnings")
     public ResponseEntity<String> testTripEarningsWaterfall(@RequestBody Map<String, Object> payload) {
-        Long driverId = Long.valueOf(payload.get("driverId").toString());
+        String driverId = payload.get("driverId").toString();
         String tripId = payload.get("tripId").toString();
         BigDecimal grossEarnings = new BigDecimal(payload.get("grossEarnings").toString());
         BigDecimal platformFeeRate = new BigDecimal(payload.get("platformFeeRate").toString());
@@ -91,7 +91,7 @@ public class WalletController {
     }
 
     @PostMapping("/user/{userId}/setup-mock")
-    public ResponseEntity<Wallet> setupMockWallet(@PathVariable Long userId, @RequestBody Map<String, Object> payload) {
+    public ResponseEntity<Wallet> setupMockWallet(@PathVariable String userId, @RequestBody Map<String, Object> payload) {
         Wallet wallet = walletService.getOrCreateWallet(userId);
         if (payload.containsKey("creditLimit")) {
             wallet.setCreditLimit(new BigDecimal(payload.get("creditLimit").toString()));
@@ -102,9 +102,6 @@ public class WalletController {
         if (payload.containsKey("isCodLocked")) {
             wallet.setIsCodLocked((Boolean) payload.get("isCodLocked"));
         }
-        // Assuming walletService has a method to save or we can just use walletRepository. 
-        // For simplicity, let's call a method in walletService if it exists, but it doesn't.
-        // We will just return it as a hint for now. To make it persist, you should use walletRepository.save(wallet);
         return ResponseEntity.ok(wallet);
     }
 }

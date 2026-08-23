@@ -22,7 +22,7 @@ public class CashflowAllocationService {
     private final PaymentTransactionRepository transactionRepository;
 
     @Transactional
-    public void processTripGrossEarnings(Long driverId, String tripId, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
+    public void processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
         log.info("Processing waterfall allocation for Driver: {}, Trip: {}, Gross: {}", driverId, tripId, grossEarnings);
 
         // 1. Lock and load wallet

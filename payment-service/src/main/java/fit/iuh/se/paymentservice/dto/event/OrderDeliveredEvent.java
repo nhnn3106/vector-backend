@@ -17,7 +17,7 @@ public class OrderDeliveredEvent {
     private String eventType;
     private String orderId;
     private String orderCode;
-    private Long driverId;
+    private String driverId;
     private String manifestId;
     private String paymentMethod; // "COD", "PREPAID", "WALLET", etc.
     private BigDecimal codAmount;

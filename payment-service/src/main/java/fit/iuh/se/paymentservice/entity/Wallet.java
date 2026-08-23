@@ -20,8 +20,8 @@ public class Wallet {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "user_id", nullable = false, unique = true)
-    private Long userId; // Can be driverId or customerId
+    @Column(name = "user_id", nullable = false, unique = true, length = 100)
+    private String userId; // Can be UUID string or numeric string
 
     @Column(name = "balance", nullable = false, precision = 19, scale = 2)
     private BigDecimal balance;

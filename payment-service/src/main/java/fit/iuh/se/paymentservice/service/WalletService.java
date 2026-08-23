@@ -42,7 +42,7 @@ public class WalletService {
     private static final BigDecimal DEFAULT_ADVANCE_FEE_RATE = BigDecimal.valueOf(0.015); // 1.5% instant T+0 fee
 
     @Transactional
-    public Wallet getOrCreateWallet(Long userId) {
+    public Wallet getOrCreateWallet(String userId) {
         return walletRepository.findByUserId(userId)
                 .orElseGet(() -> {
                     Wallet newWallet = Wallet.builder()
@@ -62,7 +62,7 @@ public class WalletService {
      * Enterprise / Driver deposits money into Prepaid Wallet via VietQR & Sepay Webhook
      */
     @Transactional
-    public void processSepayDeposit(Long userId, BigDecimal amount, String referenceCode, String description) {
+    public void processSepayDeposit(String userId, BigDecimal amount, String referenceCode, String description) {
         log.info("Processing deposit for user {} amount {}", userId, amount);
         
         if (transactionRepository.findByReferenceCode(referenceCode).isPresent()) {
@@ -123,7 +123,7 @@ public class WalletService {
      * Settle COD liability when driver transfers money back to company account (via Sepay Webhook)
      */
     @Transactional
-    public void processCodSettlement(Long driverId, BigDecimal amount, String referenceCode, String description) {
+    public void processCodSettlement(String driverId, BigDecimal amount, String referenceCode, String description) {
         log.info("Processing COD settlement for driver {} amount {}", driverId, amount);
 
         if (transactionRepository.findByReferenceCode(referenceCode).isPresent()) {
@@ -165,16 +165,27 @@ public class WalletService {
     }
 
     /**
-     * Generate dynamic VietQR code information for COD settlement with strict syntax: VEC COD <driverId> SET<hash>
+     * Generate dynamic VietQR code information for COD settlement with short session code: VEC COD S<codeHash>
      */
-    public CodSettlementQrDto generateCodSettlementQr(Long driverId) {
+    public CodSettlementQrDto generateCodSettlementQr(String driverId) {
         Wallet wallet = getOrCreateWallet(driverId);
         BigDecimal amountToSettle = wallet.getCodHoldingBalance();
 
         String bankId = "MB"; // MBBank
         String accountNo = "0987654321";
         String accountName = "CONG TY CP VECTOR LOGISTICS";
-        String content = "VEC COD " + driverId + " SET" + (System.currentTimeMillis() % 100000);
+        
+        // Generate short 6-digit session code (e.g., S849201) - Total transfer content length: 15 chars
+        String sessionCode = "S" + ((System.currentTimeMillis() % 900000) + 100000);
+        String content = "VEC COD " + sessionCode;
+
+        // Map sessionCode -> driverId in Redis with TTL 24 hours
+        try {
+            stringRedisTemplate.opsForValue().set("settlement:code:" + sessionCode, driverId, Duration.ofHours(24));
+            log.info("Registered COD settlement session {} for driver {}", sessionCode, driverId);
+        } catch (Exception e) {
+            log.warn("Could not cache settlement session to Redis: {}", e.getMessage());
+        }
 
         String encodedContent = URLEncoder.encode(content, StandardCharsets.UTF_8);
         String encodedAccountName = URLEncoder.encode(accountName, StandardCharsets.UTF_8);
@@ -269,17 +280,17 @@ public class WalletService {
         }
     }
 
-    public List<DriverAdvanceT0> getAdvancesByDriverId(Long driverId) {
+    public List<DriverAdvanceT0> getAdvancesByDriverId(String driverId) {
         return driverAdvanceT0Repository.findByDriverIdOrderByDisbursedAtDesc(driverId);
     }
 
-    public List<PaymentTransaction> getTransactionsByUserId(Long userId) {
+    public List<PaymentTransaction> getTransactionsByUserId(String userId) {
         Wallet wallet = getOrCreateWallet(userId);
         return transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId());
     }
 
     @Transactional
-    public boolean holdFunds(Long userId, BigDecimal amount) {
+    public boolean holdFunds(String userId, BigDecimal amount) {
         Wallet wallet = getOrCreateWallet(userId);
         
         if (wallet.getBalance().compareTo(amount) < 0) {
@@ -302,7 +313,7 @@ public class WalletService {
     }
 
     @Transactional
-    public boolean releaseFunds(Long userId, BigDecimal amount, String action) {
+    public boolean releaseFunds(String userId, BigDecimal amount, String action) {
         Wallet wallet = getOrCreateWallet(userId);
         
         if (wallet.getHoldBalance().compareTo(amount) < 0) {

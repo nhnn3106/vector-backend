@@ -21,7 +21,7 @@ public class MarginLoanService {
     private final PaymentTransactionRepository transactionRepository;
 
     @Transactional
-    public void requestMarginLoan(Long driverId, BigDecimal requestedAmount) {
+    public void requestMarginLoan(String driverId, BigDecimal requestedAmount) {
         log.info("Driver {} requesting margin loan of {}", driverId, requestedAmount);
 
         // 1. Mock Fetch driver statistics via FeignClient
@@ -65,7 +65,7 @@ public class MarginLoanService {
         log.info("Margin loan disbursed. Driver: {}, Amount: {}, New Margin Debt: {}", driverId, requestedAmount, wallet.getMarginLoanBalance());
     }
 
-    private boolean checkDriverTierEligibilityMock(Long driverId) {
+    private boolean checkDriverTierEligibilityMock(String driverId) {
         // Mocking: Assume eligible for demonstration
         int mockDaysActive = 35; 
         int mockCompletedOrders = 60;

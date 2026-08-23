@@ -5,6 +5,7 @@ import fit.iuh.se.paymentservice.service.WalletService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -20,22 +21,23 @@ import java.util.regex.Pattern;
 public class SepayWebhookController {
 
     private final WalletService walletService;
+    private final StringRedisTemplate stringRedisTemplate;
 
     @Value("${sepay.webhook.api-key:sepay-secret-key-123}")
     private String sepayApiKey;
 
     private static final Pattern STRICT_COD_PATTERN = Pattern.compile(
-            "^.*VEC\\s+COD\\s+(\\d+)(?:\\s+([A-Z0-9]+))?.*$",
+            "^.*VEC\\s+COD\\s+([A-Z0-9_-]+).*$",
             Pattern.CASE_INSENSITIVE
     );
 
     private static final Pattern LEGACY_COD_PATTERN = Pattern.compile(
-            "^.*COD\\s+(\\d+).*$",
+            "^.*COD\\s+([A-Z0-9_-]+).*$",
             Pattern.CASE_INSENSITIVE
     );
 
     private static final Pattern NAP_PATTERN = Pattern.compile(
-            "^.*(?:VEC\\s+)?NAP\\s+(\\d+).*$",
+            "^.*(?:VEC\\s+)?NAP\\s+([A-Z0-9_-]+).*$",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -68,29 +70,52 @@ public class SepayWebhookController {
             String content = payload.getContent();
             BigDecimal amount = BigDecimal.valueOf(payload.getTransferAmount());
 
-            // 1. Strict format check for COD Settlement: "VEC COD [DRIVER_ID] [SETTLEMENT_CODE]"
+            // 1. Format check for COD Settlement: "VEC COD [SESSION_CODE_OR_DRIVER_ID]" (e.g. "VEC COD S849201")
             Matcher strictMatcher = STRICT_COD_PATTERN.matcher(content);
             if (strictMatcher.find()) {
-                Long driverId = Long.parseLong(strictMatcher.group(1));
-                String settlementCode = strictMatcher.group(2) != null ? strictMatcher.group(2) : "AUTO";
+                String code = strictMatcher.group(1).toUpperCase();
+                String driverId = code;
+
+                // Look up in Redis session cache (e.g., S849201 -> driverId)
+                try {
+                    String cachedDriverId = stringRedisTemplate.opsForValue().get("settlement:code:" + code);
+                    if (cachedDriverId != null && !cachedDriverId.trim().isEmpty()) {
+                        driverId = cachedDriverId;
+                        log.info("Resolved session code {} to driverId {}", code, driverId);
+                    }
+                } catch (Exception e) {
+                    log.warn("Redis error resolving session code {}: {}", code, e.getMessage());
+                }
+
                 walletService.processCodSettlement(
                         driverId,
                         amount,
                         payload.getId(),
-                        "Nộp tiền COD qua VietQR/Sepay (" + settlementCode + ") - " + payload.getGateway()
+                        "Nộp tiền COD (" + code + ") - " + payload.getGateway()
                 );
                 return ResponseEntity.ok("COD Settlement Processed");
             }
 
-            // 2. Legacy fallback format check: "COD [DRIVER_ID]"
+            // 2. Legacy fallback format check: "COD [SESSION_CODE_OR_DRIVER_ID]"
             Matcher legacyMatcher = LEGACY_COD_PATTERN.matcher(content);
             if (legacyMatcher.find()) {
-                Long driverId = Long.parseLong(legacyMatcher.group(1));
+                String code = legacyMatcher.group(1).toUpperCase();
+                String driverId = code;
+
+                try {
+                    String cachedDriverId = stringRedisTemplate.opsForValue().get("settlement:code:" + code);
+                    if (cachedDriverId != null && !cachedDriverId.trim().isEmpty()) {
+                        driverId = cachedDriverId;
+                    }
+                } catch (Exception e) {
+                    log.warn("Redis error resolving legacy code {}: {}", code, e.getMessage());
+                }
+
                 walletService.processCodSettlement(
                         driverId,
                         amount,
                         payload.getId(),
-                        "Nộp tiền COD qua VietQR/Sepay (Legacy) - " + payload.getGateway()
+                        "Nộp tiền COD (Legacy " + code + ") - " + payload.getGateway()
                 );
                 return ResponseEntity.ok("COD Settlement Processed");
             }
@@ -98,7 +123,7 @@ public class SepayWebhookController {
             // 3. Check for Wallet Deposit format: "VEC NAP [USER_ID]" or "NAP [USER_ID]"
             Matcher napMatcher = NAP_PATTERN.matcher(content);
             if (napMatcher.find()) {
-                Long userId = Long.parseLong(napMatcher.group(1));
+                String userId = napMatcher.group(1);
                 walletService.processSepayDeposit(
                         userId,
                         amount,
