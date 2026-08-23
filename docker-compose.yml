@@ -122,6 +122,7 @@ services:
       - DB_USERNAME=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
       - SPRING_DATASOURCE_URL=${ORDER_SPRING_DATASOURCE_URL}
+      - SPRING_DATA_MONGODB_URI=${ORDER_MONGO_URI}
       - SPRING_DATASOURCE_USERNAME=${DB_USER}
       - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
@@ -145,10 +146,9 @@ services:
     environment:
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT}
-      - DB_NAME=neondb
+      - DB_NAME=${PAYMENT_DB_NAME}
       - DB_USER=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
-      - DB_PARAMS=?sslmode=require
       - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_PASSWORD=${REDIS_PASSWORD}
