@@ -20,14 +20,36 @@ const LAT_MAX = 10.85;
 const LNG_MIN = 106.6;
 const LNG_MAX = 106.75;
 
-// Mock UUIDs from fleet-service
-const drivers = [
-  { driverId: '40000000-0000-0000-0000-000000000006', lat: 10.8225, lng: 106.6881, status: 'OFFLINE' },
-  { driverId: '40000000-0000-0000-0000-000000000007', lat: 10.7769, lng: 106.6953, status: 'OFFLINE' },
-  { driverId: '40000000-0000-0000-0000-000000000008', lat: 10.8010, lng: 106.7110, status: 'OFFLINE' },
-  { driverId: '40000000-0000-0000-0000-000000000009', lat: 10.7626, lng: 106.6601, status: 'OFFLINE' },
-  { driverId: '40000000-0000-0000-0000-000000000010', lat: 10.8400, lng: 106.6500, status: 'OFFLINE' }
-];
+// Dynamic drivers array fetched from fleet-service
+let drivers = [];
+
+async function fetchDrivers() {
+  try {
+    const res = await fetch('http://localhost:8082/api/v1/drivers');
+    if (res.ok) {
+      const data = await res.json();
+      const driverList = Array.isArray(data) ? data : (data.data || []);
+      
+      // Exclude the driver used for mobile testing so simulator doesn't interfere
+      const EXCLUDE_DRIVER_ID = '40000000-0000-0000-0000-000000000012';
+
+      drivers = driverList
+        .filter(d => d.id !== EXCLUDE_DRIVER_ID)
+        .map(d => ({
+          driverId: d.id,
+          lat: LAT_MIN + Math.random() * (LAT_MAX - LAT_MIN),
+          lng: LNG_MIN + Math.random() * (LNG_MAX - LNG_MIN),
+          status: 'OFFLINE'
+        }));
+      console.log(`Fetched ${drivers.length} drivers from fleet-service (excluded test driver)`);
+    } else {
+      console.error('Failed to fetch drivers from fleet-service, status:', res.status);
+    }
+  } catch (err) {
+    console.error('Error fetching drivers from fleet-service:', err.message);
+  }
+}
+fetchDrivers();
 
 app.get('/api/drivers', (req, res) => {
   res.json(drivers);

@@ -246,7 +246,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               m.status = 'REJECTED';
               await this.manifestRepo.save(m);
               this.logger.log(`Manifest ${m.manifestCode} expired after 60s. Marked as REJECTED.`);
-              this.dispatchGateway.emitManifestRejected(m.driverId, m);
+              if (m.driverId) {
+                this.dispatchGateway.emitManifestRejected(m.driverId, m);
+              }
             }
           } catch (err) {
             this.logger.error(`Error in manifest timeout: ${err}`);
@@ -335,26 +337,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Could not fetch live orders from ${this.orderServiceUrl}: ${e.message}`);
     }
 
-    return [
-      {
-        orderId: uuidv4(),
-        orderCode: 'ORD-DEMO-001',
-        weightKg: 15.0,
-        volumeCbm: 0.1,
-        lengthCm: 30, widthCm: 30, heightCm: 30,
-        pickup: { lat: 10.8225, lng: 106.6881, address: '12 Nguyen Van Bao, Go Vap' },
-        delivery: { lat: 10.7769, lng: 106.6953, address: '135 Nam Ky Khoi Nghia, Q1' },
-      },
-      {
-        orderId: uuidv4(),
-        orderCode: 'ORD-DEMO-002',
-        weightKg: 20.0,
-        volumeCbm: 0.15,
-        lengthCm: 40, widthCm: 30, heightCm: 30,
-        pickup: { lat: 10.824, lng: 106.689, address: '18 Nguyen Van Bao, Go Vap' },
-        delivery: { lat: 10.801, lng: 106.711, address: '45 D2, Binh Thanh' },
-      },
-    ];
+    return [];
   }
 
   /**
@@ -541,37 +524,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Could not fetch live vehicles from ${this.fleetServiceUrl}: ${e.message}`);
     }
 
-    // Default fallback vehicles for resilient demo & testing
-    return [
-      {
-        vehicleId: 'veh-001',
-        driverId: 'drv-001',
-        plateNumber: '51K-888.88 (Xe Tải 1.5 Tấn)',
-        maxWeightKg: 1500.0,
-        maxVolumeCbm: 6.0,
-        boxLengthM: 3.2,
-        boxWidthM: 1.7,
-        boxHeightM: 1.8,
-        currentLocation: { lat: centerLat, lng: centerLng, address: 'Bãi Xe Trung Tâm TP.HCM' },
-        currentWeightKg: 0,
-        currentVolumeCbm: 0,
-        pendingStops: [],
-      },
-      {
-        vehicleId: 'veh-002',
-        driverId: 'drv-002',
-        plateNumber: '51D-999.99 (Xe Tải 2.5 Tấn)',
-        maxWeightKg: 2500.0,
-        maxVolumeCbm: 10.0,
-        boxLengthM: 4.3,
-        boxWidthM: 1.9,
-        boxHeightM: 2.0,
-        currentLocation: { lat: centerLat + 0.01, lng: centerLng + 0.01, address: 'Bãi Xe Phía Bắc TP.HCM' },
-        currentWeightKg: 0,
-        currentVolumeCbm: 0,
-        pendingStops: [],
-      },
-    ].filter((v: any) => !blacklistedVehicleIds.includes(v.vehicleId));
+    // Return empty array if fleet service fails or no vehicles available
+    return [];
   }
 
   /**
