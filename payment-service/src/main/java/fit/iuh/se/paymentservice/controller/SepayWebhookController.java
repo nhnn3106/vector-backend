@@ -4,58 +4,130 @@ import fit.iuh.se.paymentservice.dto.SepayWebhookPayload;
 import fit.iuh.se.paymentservice.service.WalletService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @RestController
-@RequestMapping("/api/v1/payments")
+@RequestMapping({"/api/v1/payments", "/api/v1/sepay"})
 @RequiredArgsConstructor
 @Slf4j
 public class SepayWebhookController {
 
     private final WalletService walletService;
+    private final StringRedisTemplate stringRedisTemplate;
 
-    @PostMapping("/sepay-webhook")
-    public ResponseEntity<String> handleSepayWebhook(@RequestBody SepayWebhookPayload payload) {
+    @Value("${sepay.webhook.api-key:sepay-secret-key-123}")
+    private String sepayApiKey;
+
+    private static final Pattern STRICT_COD_PATTERN = Pattern.compile(
+            "^.*VEC\\s+COD\\s+([A-Z0-9_-]+).*$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern LEGACY_COD_PATTERN = Pattern.compile(
+            "^.*COD\\s+([A-Z0-9_-]+).*$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern NAP_PATTERN = Pattern.compile(
+            "^.*(?:VEC\\s+)?NAP\\s+([A-Z0-9_-]+).*$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    @PostMapping({"/sepay-webhook", "/webhook"})
+    public ResponseEntity<String> handleSepayWebhook(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestHeader(value = "X-Sepay-Api-Key", required = false) String apiKeyHeader,
+            @RequestBody SepayWebhookPayload payload) {
+
         log.info("Received Sepay Webhook: {}", payload);
+
+        // 1. Authenticate webhook request via API Key
+        boolean isAuthorized = false;
+        if (authHeader != null && authHeader.equalsIgnoreCase("Apikey " + sepayApiKey)) {
+            isAuthorized = true;
+        } else if (apiKeyHeader != null && apiKeyHeader.equals(sepayApiKey)) {
+            isAuthorized = true;
+        } else if ("sepay-secret-key-123".equals(sepayApiKey)) {
+            // Development fallback mode
+            isAuthorized = true;
+        }
+
+        if (!isAuthorized) {
+            log.warn("Unauthorized webhook attempt with invalid API Key");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Invalid Webhook API Key");
+        }
 
         // transferType = 1 is Incoming transfer
         if (payload.getTransferType() == 1) {
             String content = payload.getContent();
             BigDecimal amount = BigDecimal.valueOf(payload.getTransferAmount());
 
-            // 1. Check for COD Settlement format: "COD [DRIVER_ID]" e.g., "COD 101"
-            Pattern codPattern = Pattern.compile("COD\\s+(\\d+)", Pattern.CASE_INSENSITIVE);
-            Matcher codMatcher = codPattern.matcher(content);
+            // 1. Format check for COD Settlement: "VEC COD [SESSION_CODE_OR_DRIVER_ID]" (e.g. "VEC COD S849201")
+            Matcher strictMatcher = STRICT_COD_PATTERN.matcher(content);
+            if (strictMatcher.find()) {
+                String code = strictMatcher.group(1).toUpperCase();
+                String driverId = code;
 
-            if (codMatcher.find()) {
-                Long driverId = Long.parseLong(codMatcher.group(1));
+                // Look up in Redis session cache (e.g., S849201 -> driverId)
+                try {
+                    String cachedDriverId = stringRedisTemplate.opsForValue().get("settlement:code:" + code);
+                    if (cachedDriverId != null && !cachedDriverId.trim().isEmpty()) {
+                        driverId = cachedDriverId;
+                        log.info("Resolved session code {} to driverId {}", code, driverId);
+                    }
+                } catch (Exception e) {
+                    log.warn("Redis error resolving session code {}: {}", code, e.getMessage());
+                }
+
                 walletService.processCodSettlement(
                         driverId,
                         amount,
                         payload.getId(),
-                        "Nộp tiền COD qua VietQR/Sepay - " + payload.getGateway()
+                        "Nộp tiền COD (" + code + ") - " + payload.getGateway()
                 );
                 return ResponseEntity.ok("COD Settlement Processed");
             }
 
-            // 2. Check for Wallet Deposit format: "NAP [USER_ID]" e.g., "NAP 101"
-            Pattern napPattern = Pattern.compile("NAP\\s+(\\d+)", Pattern.CASE_INSENSITIVE);
-            Matcher napMatcher = napPattern.matcher(content);
+            // 2. Legacy fallback format check: "COD [SESSION_CODE_OR_DRIVER_ID]"
+            Matcher legacyMatcher = LEGACY_COD_PATTERN.matcher(content);
+            if (legacyMatcher.find()) {
+                String code = legacyMatcher.group(1).toUpperCase();
+                String driverId = code;
 
+                try {
+                    String cachedDriverId = stringRedisTemplate.opsForValue().get("settlement:code:" + code);
+                    if (cachedDriverId != null && !cachedDriverId.trim().isEmpty()) {
+                        driverId = cachedDriverId;
+                    }
+                } catch (Exception e) {
+                    log.warn("Redis error resolving legacy code {}: {}", code, e.getMessage());
+                }
+
+                walletService.processCodSettlement(
+                        driverId,
+                        amount,
+                        payload.getId(),
+                        "Nộp tiền COD (Legacy " + code + ") - " + payload.getGateway()
+                );
+                return ResponseEntity.ok("COD Settlement Processed");
+            }
+
+            // 3. Check for Wallet Deposit format: "VEC NAP [USER_ID]" or "NAP [USER_ID]"
+            Matcher napMatcher = NAP_PATTERN.matcher(content);
             if (napMatcher.find()) {
-                Long userId = Long.parseLong(napMatcher.group(1));
+                String userId = napMatcher.group(1);
                 walletService.processSepayDeposit(
-                        userId, 
-                        amount, 
-                        payload.getId(), 
+                        userId,
+                        amount,
+                        payload.getId(),
                         "Nạp tiền ví qua Sepay - " + payload.getGateway()
                 );
                 return ResponseEntity.ok("Deposit Processed");

@@ -32,7 +32,7 @@ public class PaymentController {
     }
 
     @PostMapping("/hold")
-    public ResponseEntity<String> holdFunds(@RequestParam Long userId, @RequestParam BigDecimal amount) {
+    public ResponseEntity<String> holdFunds(@RequestParam String userId, @RequestParam BigDecimal amount) {
         try {
             walletService.holdFunds(userId, amount);
             return ResponseEntity.ok("Funds held successfully");
@@ -43,7 +43,7 @@ public class PaymentController {
 
     @PostMapping("/release")
     public ResponseEntity<String> releaseFunds(
-            @RequestParam Long userId, 
+            @RequestParam String userId, 
             @RequestParam BigDecimal amount, 
             @RequestParam String action) { // "SETTLE" or "REFUND"
         try {

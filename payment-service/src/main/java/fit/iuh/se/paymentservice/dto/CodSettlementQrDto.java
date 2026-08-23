@@ -12,7 +12,7 @@ import java.math.BigDecimal;
 @AllArgsConstructor
 @Builder
 public class CodSettlementQrDto {
-    private Long driverId;
+    private String driverId;
     private BigDecimal amountToSettle;
     private String bankName;
     private String accountNumber;

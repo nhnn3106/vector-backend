@@ -17,6 +17,9 @@ public class RabbitMQConfig {
     public static final String PAYMENT_EXCHANGE = "payment.exchange";
     public static final String PAYMENT_COMPLETED_QUEUE = "payment.completed.queue";
     public static final String PAYMENT_COMPLETED_ROUTING_KEY = "payment.order.completed";
+
+    public static final String ORDER_DELIVERED_QUEUE = "payment.order-delivered.queue";
+    public static final String ORDER_DELIVERED_ROUTING_KEY = "order.delivered";
     
     // Global Event Exchange
     @Bean
@@ -35,8 +38,18 @@ public class RabbitMQConfig {
     }
 
     @Bean
+    public Queue orderDeliveredQueue() {
+        return new Queue(ORDER_DELIVERED_QUEUE, true);
+    }
+
+    @Bean
     public Binding paymentCompletedBinding(Queue paymentCompletedQueue, TopicExchange paymentExchange) {
         return BindingBuilder.bind(paymentCompletedQueue).to(paymentExchange).with(PAYMENT_COMPLETED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Binding orderDeliveredBinding(Queue orderDeliveredQueue, TopicExchange vectorEventsExchange) {
+        return BindingBuilder.bind(orderDeliveredQueue).to(vectorEventsExchange).with(ORDER_DELIVERED_ROUTING_KEY);
     }
 
     @Bean

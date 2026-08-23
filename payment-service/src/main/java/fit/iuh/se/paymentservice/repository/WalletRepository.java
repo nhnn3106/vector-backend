@@ -12,9 +12,9 @@ import java.util.Optional;
 
 @Repository
 public interface WalletRepository extends JpaRepository<Wallet, Long> {
-    Optional<Wallet> findByUserId(Long userId);
+    Optional<Wallet> findByUserId(String userId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT w FROM Wallet w WHERE w.userId = :userId")
-    Optional<Wallet> findByUserIdWithLock(@Param("userId") Long userId);
+    Optional<Wallet> findByUserIdWithLock(@Param("userId") String userId);
 }

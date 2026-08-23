@@ -11,6 +11,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly locationServiceUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
   private readonly dispatcherServiceUrl = process.env.DISPATCHER_SERVICE_URL || 'http://localhost:8086';
   private readonly aiRoutingServiceUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
+  private readonly paymentServiceUrl = process.env.PAYMENT_SERVICE_URL || 'http://localhost:8084';
 
   private readonly iamProxy = createProxyMiddleware({
     target: this.iamServiceUrl,
@@ -51,6 +52,11 @@ export class ProxyMiddleware implements NestMiddleware {
     changeOrigin: true,
   });
 
+  private readonly paymentProxy = createProxyMiddleware({
+    target: this.paymentServiceUrl,
+    changeOrigin: true,
+  });
+
   use(req: Request, res: Response, next: NextFunction) {
     console.log(`[API Gateway] Incoming: ${req.method} ${req.originalUrl} (url: ${req.url})`);
     
@@ -81,6 +87,14 @@ export class ProxyMiddleware implements NestMiddleware {
     if (req.originalUrl.includes('/auth') || req.originalUrl.includes('/admin/kyc')) {
       console.log(`[API Gateway] Routing to IAM Service: ${this.iamServiceUrl}`);
       return this.iamProxy(req, res, next);
+    }
+    if (
+      req.originalUrl.includes('/wallets') ||
+      req.originalUrl.includes('/payments') ||
+      req.originalUrl.includes('/sepay')
+    ) {
+      console.log(`[API Gateway] Routing to Payment Service: ${this.paymentServiceUrl}`);
+      return this.paymentProxy(req, res, next);
     }
     if (req.originalUrl.startsWith('/api') || req.originalUrl.startsWith('/v1')) {
       console.log(`[API Gateway] Routing to Fleet Service: ${this.fleetServiceUrl}`);

@@ -12,7 +12,7 @@ import java.math.BigDecimal;
 @AllArgsConstructor
 @Builder
 public class CodCollectionRequestDto {
-    private Long driverId;
+    private String driverId;
     private String orderId;
     private String orderCode;
     private BigDecimal amount;

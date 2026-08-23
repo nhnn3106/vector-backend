@@ -9,7 +9,7 @@ import java.util.Optional;
 
 @Repository
 public interface DriverAdvanceT0Repository extends JpaRepository<DriverAdvanceT0, Long> {
-    List<DriverAdvanceT0> findByDriverIdOrderByDisbursedAtDesc(Long driverId);
+    List<DriverAdvanceT0> findByDriverIdOrderByDisbursedAtDesc(String driverId);
     Optional<DriverAdvanceT0> findByManifestId(String manifestId);
     Optional<DriverAdvanceT0> findByAdvanceCode(String advanceCode);
 }
