@@ -12,7 +12,7 @@ import org.mapstruct.ReportingPolicy;
 
 @Mapper(
         componentModel = "spring",
-        uses = {OrderContactMapper.class, OrderItemMapper.class},
+        uses = {OrderContactMapper.class, OrderItemMapper.class, OrderHistoryMapper.class, ShipmentUnitMapper.class},
         nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE,
         unmappedTargetPolicy = ReportingPolicy.IGNORE
 )
@@ -31,6 +31,12 @@ public interface OrderMapper {
         }
         if (order.getContact() != null) {
             order.getContact().setOrder(order);
+        }
+        if (order.getHistories() != null) {
+            order.getHistories().forEach(history -> history.setOrder(order));
+        }
+        if (order.getShipmentUnits() != null) {
+            order.getShipmentUnits().forEach(shipmentUnit -> shipmentUnit.setOrder(order));
         }
     }
 }

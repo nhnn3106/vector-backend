@@ -5,8 +5,11 @@ import fit.iuh.se.orderservice.dto.event.IncidentReportedEvent;
 import fit.iuh.se.orderservice.dto.event.TaskStatusChangedEvent;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
+import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -17,6 +20,8 @@ import org.springframework.web.client.RestTemplate;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.List;
+import java.util.UUID;
 
 @Slf4j
 @Component
@@ -24,7 +29,7 @@ import java.util.Optional;
 public class FleetEventListener {
 
     private final OrderRepository orderRepository;
-    private final fit.iuh.se.orderservice.repositories.OrderHistoryRepository orderHistoryRepository;
+    private final ShipmentUnitRepository shipmentUnitRepository;
     private final RestTemplate restTemplate;
     private final String PAYMENT_SERVICE_URL = "http://localhost:8084/api/v1/payments";
     private final SimpMessagingTemplate messagingTemplate;
@@ -44,56 +49,159 @@ public class FleetEventListener {
         }
 
         Order order = orderOpt.get();
-        OrderStatus targetStatus = mapTaskStatusToOrderStatus(event.getTaskType(), event.getNewStatus());
-        
-        if (targetStatus != null && order.getStatus() != targetStatus) {
-            log.info("Updating order {} status from {} to {}", order.getId(), order.getStatus(), targetStatus);
-            order.setStatus(targetStatus);
+        OrderStatus taskStatus = mapTaskStatusToOrderStatus(event.getTaskType(), event.getNewStatus());
+        if (taskStatus == null) {
+            return;
+        }
 
-            if ("PREPAID".equals(order.getPaymentMethod())) {
-                Long userId = order.getCustomerId() != null ? Math.abs(order.getCustomerId().getMostSignificantBits()) : 1L;
-                
-                try {
-                    if (targetStatus == OrderStatus.DELIVERED && "HELD".equals(order.getPaymentStatus())) {
-                        String url = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=SETTLE";
-                        restTemplate.postForEntity(url, null, String.class);
-                        order.setPaymentStatus("PAID");
-                    } else if (targetStatus == OrderStatus.CANCELED && "HELD".equals(order.getPaymentStatus())) {
-                        String url = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
-                        restTemplate.postForEntity(url, null, String.class);
-                        order.setPaymentStatus("REFUNDED");
-                    }
-                } catch (Exception e) {
-                    log.error("Failed to process payment release for order {}: {}", order.getId(), e.getMessage());
-                }
+        // New manifests identify every physical unit.  Aggregate their states
+        // into the parent order, so a unit on another vehicle cannot make the
+        // entire order look delivered early.  Empty ids keep old manifests
+        // readable during the migration.
+        if (event.getShipmentUnitIds() != null && !event.getShipmentUnitIds().isEmpty()) {
+            handleShipmentUnitTransition(order, event, taskStatus);
+            return;
+        }
+
+        handleLegacyOrderTransition(order, event, taskStatus);
+    }
+
+    private void handleShipmentUnitTransition(Order order, TaskStatusChangedEvent event, OrderStatus taskStatus) {
+        ShipmentUnitStatus targetUnitStatus = ShipmentUnitStatus.valueOf(taskStatus.name());
+        List<ShipmentUnit> units = shipmentUnitRepository.findByIdIn(event.getShipmentUnitIds()).stream()
+                .filter(unit -> unit.getOrder().getId().equals(order.getId()))
+                .toList();
+        if (units.isEmpty()) {
+            log.warn("No shipment units from task {} belong to order {}", event.getTaskId(), order.getId());
+            return;
+        }
+
+        boolean changed = false;
+        for (ShipmentUnit unit : units) {
+            if (unit.getStatus() == targetUnitStatus
+                    || unit.getStatus().isTerminal()
+                    || targetUnitStatus.isLifecycleRegressionFrom(unit.getStatus())) {
+                continue;
             }
-
-            OrderHistory history = OrderHistory.builder()
-                    .orderId(order.getId())
-                    .status(targetStatus)
+            unit.setStatus(targetUnitStatus);
+            changed = true;
+            order.addHistory(OrderHistory.builder()
+                    .status(taskStatus)
+                    .shipmentUnitId(unit.getId())
                     .driverId(event.getDriverId())
-                    .description("Task " + event.getTaskId() + " status changed to " + event.getNewStatus())
+                    .description(event.getNotes() != null && !event.getNotes().isBlank()
+                            ? event.getNotes()
+                            : "Shipment unit " + unit.getUnitCode() + " status changed to " + event.getNewStatus())
+                    .evidenceImageUrl(event.getEvidenceImageUrl())
                     .updatedByUserId(event.getDriverId())
-                    .build();
+                    .build());
+        }
 
-            orderHistoryRepository.save(history);
-            orderRepository.save(order);
+        if (!changed) {
+            log.info("Ignoring duplicate or stale shipment-unit transition for order {}", order.getId());
+            return;
+        }
 
-            // Push WS event
-            try {
-                Map<String, String> payload = Map.of(
-                    "orderId", order.getId().toString(),
-                    "status", targetStatus.name(),
-                    "driverId", event.getDriverId() != null ? event.getDriverId().toString() : ""
-                );
-                
-                messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), (Object) payload);
-                if (order.getCustomerId() != null) {
-                    messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", (Object) payload);
-                }
-            } catch (Exception e) {
-                log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
+        shipmentUnitRepository.saveAll(units);
+        OrderStatus derivedStatus = deriveOrderStatus(shipmentUnitRepository.findByOrderId(order.getId()));
+        if (!order.getStatus().isTerminal()) {
+            order.setStatus(derivedStatus);
+        }
+        settlePrepaidIfApplicable(order, derivedStatus);
+        orderRepository.save(order);
+        pushOrderStatus(order, derivedStatus, event.getDriverId());
+    }
+
+    private void handleLegacyOrderTransition(Order order, TaskStatusChangedEvent event, OrderStatus targetStatus) {
+        if (order.getStatus() == targetStatus
+                || order.getStatus().isTerminal()
+                || targetStatus.isLifecycleRegressionFrom(order.getStatus())) {
+            log.info("Ignoring duplicate or stale task transition for order {}: {} -> {}",
+                    order.getId(), order.getStatus(), targetStatus);
+            return;
+        }
+
+        order.setStatus(targetStatus);
+        settlePrepaidIfApplicable(order, targetStatus);
+        order.addHistory(OrderHistory.builder()
+                .status(targetStatus)
+                .driverId(event.getDriverId())
+                .description(event.getNotes() != null && !event.getNotes().isBlank()
+                        ? event.getNotes()
+                        : "Task " + event.getTaskId() + " status changed to " + event.getNewStatus())
+                .evidenceImageUrl(event.getEvidenceImageUrl())
+                .updatedByUserId(event.getDriverId())
+                .build());
+        orderRepository.save(order);
+        pushOrderStatus(order, targetStatus, event.getDriverId());
+    }
+
+    private OrderStatus deriveOrderStatus(List<ShipmentUnit> units) {
+        if (units.isEmpty()) return OrderStatus.CREATED;
+        if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.DELIVERED;
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.PARTIALLY_DELIVERED;
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELAYED)) return OrderStatus.DELAYED;
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.IN_TRANSIT)) {
+            return allAtLeast(units, ShipmentUnitStatus.IN_TRANSIT) ? OrderStatus.IN_TRANSIT : OrderStatus.PARTIALLY_IN_TRANSIT;
+        }
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.PICKED_UP)) {
+            return allAtLeast(units, ShipmentUnitStatus.PICKED_UP) ? OrderStatus.PICKED_UP : OrderStatus.PARTIALLY_PICKED_UP;
+        }
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.PICKING_UP)) return OrderStatus.PICKING_UP;
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.ASSIGNED)) {
+            return allAtLeast(units, ShipmentUnitStatus.ASSIGNED) ? OrderStatus.ASSIGNED : OrderStatus.PARTIALLY_ASSIGNED;
+        }
+        return OrderStatus.CREATED;
+    }
+
+    private boolean allAtLeast(List<ShipmentUnit> units, ShipmentUnitStatus minimum) {
+        return units.stream().allMatch(unit -> unitRank(unit.getStatus()) >= unitRank(minimum));
+    }
+
+    private int unitRank(ShipmentUnitStatus status) {
+        return switch (status) {
+            case CREATED -> 0;
+            case ASSIGNED -> 1;
+            case PICKING_UP -> 2;
+            case PICKED_UP -> 3;
+            case IN_TRANSIT -> 4;
+            case DELIVERED -> 5;
+            default -> -1;
+        };
+    }
+
+    private void settlePrepaidIfApplicable(Order order, OrderStatus targetStatus) {
+        if (!"PREPAID".equals(order.getPaymentMethod())) {
+            return;
+        }
+        Long userId = order.getCustomerId() != null ? Math.abs(order.getCustomerId().getMostSignificantBits()) : 1L;
+        try {
+            if (targetStatus == OrderStatus.DELIVERED && "HELD".equals(order.getPaymentStatus())) {
+                String url = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=SETTLE";
+                restTemplate.postForEntity(url, null, String.class);
+                order.setPaymentStatus("PAID");
+            } else if (targetStatus == OrderStatus.CANCELED && "HELD".equals(order.getPaymentStatus())) {
+                String url = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
+                restTemplate.postForEntity(url, null, String.class);
+                order.setPaymentStatus("REFUNDED");
             }
+        } catch (Exception e) {
+            log.error("Failed to process payment release for order {}: {}", order.getId(), e.getMessage());
+        }
+    }
+
+    private void pushOrderStatus(Order order, OrderStatus status, UUID driverId) {
+        try {
+            Map<String, String> payload = Map.of(
+                    "orderId", order.getId().toString(),
+                    "status", status.name(),
+                    "driverId", driverId != null ? driverId.toString() : "");
+            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), payload);
+            if (order.getCustomerId() != null) {
+                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", payload);
+            }
+        } catch (Exception e) {
+            log.error("Failed to push WebSocket event for order {}: {}", order.getId(), e.getMessage());
         }
     }
 

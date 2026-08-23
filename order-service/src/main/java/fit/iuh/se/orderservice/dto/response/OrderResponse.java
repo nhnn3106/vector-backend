@@ -19,6 +19,7 @@ public class OrderResponse {
     private UUID id;
     private String orderCode;
     private UUID customerId;
+    private UUID enterpriseId;
     private BigDecimal totalAmount;
     private BigDecimal shippingFee;
     private BigDecimal finalAmount;
@@ -34,5 +35,6 @@ public class OrderResponse {
 
     private OrderContactResponse contact;
     private List<OrderItemResponse> items;
+    private List<ShipmentUnitResponse> shipmentUnits;
     private List<OrderHistoryResponse> histories;
 }

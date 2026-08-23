@@ -10,6 +10,7 @@ import lombok.NoArgsConstructor;
 import java.io.Serializable;
 import java.time.LocalDateTime;
 import java.util.UUID;
+import java.util.List;
 
 @Data
 @Builder
@@ -19,6 +20,7 @@ public class OrderCreatedEvent implements Serializable {
     private UUID orderId;
     private String orderCode;
     private UUID customerId;
+    private UUID enterpriseId;
     
     private String senderAddress;
     private Double senderLat;
@@ -31,6 +33,7 @@ public class OrderCreatedEvent implements Serializable {
     private ServiceType serviceType;
     private PriorityType priorityType;
     private Double totalWeight;
+    private List<ShipmentUnitDispatchDto> shipmentUnits;
     
     private LocalDateTime timestamp;
 }

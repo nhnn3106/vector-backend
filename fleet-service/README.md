@@ -56,7 +56,7 @@
 - **GPS Tracking:** Provides endpoints for mobile devices to push real-time GPS coordinates, heading, and speed during active delivery tasks (`POST /location`) and query cached positions (`GET /{driverId}/location`).
 
 ### 8. Event-Driven Integration (RabbitMQ)
-- **Inbound Event (`order.assigned`)**: `OrderEventListener` consumes from `fleet.order-assigned.queue` and auto-creates a `PICKUP` task for newly assigned orders.
+- **Inbound Event (`manifest.created`)**: `ManifestEventListener` is the only task-creation consumer. It creates the complete pickup and delivery task set from the Dispatcher manifest snapshot.
 - **Outbound Event (`task.status.changed`)**: `FleetEventPublisher` broadcasts task updates to routing key `task.status.changed`.
 - **Outbound Event (`incident.reported`)**: `FleetEventPublisher` broadcasts incident reports to routing key `incident.reported`.
 
@@ -116,10 +116,18 @@ When the service is running, you can access the interactive Swagger UI to inspec
 | `RABBITMQ_PORT` | `5672` | RabbitMQ AMQP port |
 | `RABBITMQ_USER` | `admin` | RabbitMQ username |
 | `RABBITMQ_PASSWORD` | `rabbit123` | RabbitMQ password |
+| `SEED_DEMO_DATA` | `false` | When `true`, Fleet creates 2 demo vehicle categories and assigns 5 demo vehicles only after receiving IAM's `driver01`–`driver05@vector.test` events. Development only. |
 
 ---
 
 ## 🛠️ Getting Started
+
+### Browser origins for local tools
+
+The Fleet API permits browser calls only from the admin web UI
+(`http://localhost:3000`) and driver simulator (`http://localhost:8089`).
+The explicit allow-list lets the simulator update a driver's availability
+without exposing Fleet endpoints to arbitrary browser origins.
 
 ### Prerequisites
 - **Java JDK 21** or later

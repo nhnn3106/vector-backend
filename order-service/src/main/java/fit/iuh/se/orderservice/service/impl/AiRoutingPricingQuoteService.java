@@ -3,6 +3,7 @@ package fit.iuh.se.orderservice.service.impl;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
+import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.exception.PricingUnavailableException;
@@ -53,6 +54,13 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
             }
 
             AiPricingQuoteData quote = response.data();
+            int packageCount = request.getPackages().stream().mapToInt(PricingPackageRequest::getQuantity).sum();
+            double totalWeightKg = request.getPackages().stream()
+                    .mapToDouble(item -> item.getWeight() * item.getQuantity())
+                    .sum();
+            double totalVolumeCbm = request.getPackages().stream()
+                    .mapToDouble(item -> (item.getLength() * item.getWidth() * item.getHeight() / 1_000_000D) * item.getQuantity())
+                    .sum();
             return PricingQuoteResponse.builder()
                     .shippingFee(quote.shippingFee())
                     .currency(quote.currency())
@@ -64,6 +72,9 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
                     .surgeMultiplier(quote.surgeMultiplier())
                     .surgeFee(quote.surgeFee())
                     .peakTime(quote.isPeakTime())
+                    .packageCount(packageCount)
+                    .totalWeightKg(totalWeightKg)
+                    .totalVolumeCbm(totalVolumeCbm)
                     .build();
         } catch (RestClientException exception) {
             throw new PricingUnavailableException("Pricing service is temporarily unavailable", exception);

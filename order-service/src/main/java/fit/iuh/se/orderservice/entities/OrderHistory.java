@@ -27,6 +27,10 @@ public class OrderHistory {
 
     private UUID driverId;
 
+    @Column(name = "shipment_unit_id")
+    private UUID shipmentUnitId;
+
+    @Column(name = "description", columnDefinition = "TEXT")
     private String description;
 
     private UUID updatedByUserId;

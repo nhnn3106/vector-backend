@@ -5,6 +5,7 @@ export type ManifestAddonOfferStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EX
 
 export interface AddonOfferStopSnapshot {
   orderId: string;
+  shipmentUnitIds?: string[];
   orderCode?: string;
   sequence: number;
   type: 'PICKUP' | 'DELIVERY';

@@ -41,7 +41,8 @@ export class LocationService {
 
   async findNearestDrivers(longitude: number, latitude: number, radiusKm: number, count: number = 5): Promise<any[]> {
     try {
-      // Return driver IDs and their coordinates
+      // Redis GEO is the source of the current candidate set. A coordinate
+      // without a recent heartbeat must never be returned as dispatchable.
       const results = await this.redisClient.georadius(
         this.DRIVERS_LOCATION_KEY,
         longitude,
@@ -55,12 +56,33 @@ export class LocationService {
         count
       );
 
-      return results.map((result: any) => ({
-        driverId: result[0],
-        distanceKm: parseFloat(result[1]),
-        longitude: parseFloat(result[2][0]),
-        latitude: parseFloat(result[2][1]),
-      }));
+      const now = Date.now();
+      const freshnessWindowMs = 60 * 1000;
+      const nearestDrivers = [];
+
+      for (const result of results as any[]) {
+        const driverId = result[0] as string;
+        const lastSeenRaw = await this.redisClient.hget(this.DRIVERS_LAST_SEEN_KEY, driverId);
+        const lastSeenAt = lastSeenRaw ? Number.parseInt(lastSeenRaw, 10) : Number.NaN;
+
+        if (!Number.isFinite(lastSeenAt) || now - lastSeenAt > freshnessWindowMs) {
+          // A stale GEO member would otherwise look close forever after the
+          // device disconnects. Remove both pieces of the transient state.
+          await this.removeDriverCurrentLocation(driverId);
+          continue;
+        }
+
+        nearestDrivers.push({
+          driverId,
+          distanceKm: parseFloat(result[1]),
+          longitude: parseFloat(result[2][0]),
+          latitude: parseFloat(result[2][1]),
+          lastSeenAt: new Date(lastSeenAt).toISOString(),
+          ageSeconds: Math.floor((now - lastSeenAt) / 1000),
+        });
+      }
+
+      return nearestDrivers;
     } catch (error) {
       this.logger.error(`Failed to find nearest drivers`, error);
       throw error;
@@ -71,7 +93,10 @@ export class LocationService {
     return this.redisClient.hgetall(this.DRIVERS_LAST_SEEN_KEY);
   }
 
-  async removeDriverLastSeen(driverId: string): Promise<void> {
-    await this.redisClient.hdel(this.DRIVERS_LAST_SEEN_KEY, driverId);
+  async removeDriverCurrentLocation(driverId: string): Promise<void> {
+    const pipeline = this.redisClient.multi();
+    pipeline.zrem(this.DRIVERS_LOCATION_KEY, driverId);
+    pipeline.hdel(this.DRIVERS_LAST_SEEN_KEY, driverId);
+    await pipeline.exec();
   }
 }

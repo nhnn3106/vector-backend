@@ -52,8 +52,8 @@ public class UserEventPublisherServiceImpl implements UserEventPublisherService 
     public void publishEnterpriseVerified(fit.iuh.se.iamservice.dto.event.EnterpriseVerifiedEvent event) {
         log.info("Publishing EnterpriseVerifiedEvent for userId: {}", event.getUserId());
         rabbitTemplate.convertAndSend(
-                RabbitMQConfig.USER_EXCHANGE,
-                "user.business.verified",
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.USER_BUSINESS_VERIFIED_ROUTING_KEY,
                 event
         );
     }

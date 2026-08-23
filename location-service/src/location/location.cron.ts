@@ -32,8 +32,9 @@ export class LocationCron {
             timestamp: new Date().toISOString(),
           });
 
-          // Remove from tracking so we don't spam events
-          await this.locationService.removeDriverLastSeen(driverId);
+          // Remove both the heartbeat and GEO point. Keeping only the GEO
+          // member would make an offline driver appear dispatchable forever.
+          await this.locationService.removeDriverCurrentLocation(driverId);
         }
       }
     } catch (error) {

@@ -74,6 +74,13 @@ public class DriversServiceImpl implements DriversService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public DriverResponse findByUserId(UUID userId) {
+        return toResponse(driversRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Driver not found for user: " + userId)));
+    }
+
+    @Override
     public DriverResponse updateStatus(UUID id, DriverStatusUpdateRequest request) {
         Drivers driver = getDriver(id);
         if (driver.getCurrentVehicleId() == null && request.getStatus() == DriverStatus.BUSY) {

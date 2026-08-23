@@ -16,8 +16,6 @@ public class RabbitMQConfig {
     public static final String EXCHANGE_NAME = "vector.events";
     
     public static final String ORDER_CREATED_ROUTING_KEY = "order.created";
-    public static final String ORDER_ASSIGNED_ROUTING_KEY = "order.assigned";
-    
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String TASK_STATUS_QUEUE = "order.task-status.queue";
     

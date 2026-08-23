@@ -11,6 +11,20 @@ import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway } from './dispatch.gateway';
 
+type DispatchRetryContext = {
+  attempt: number;
+  excludedVehicleIds: string[];
+  excludedDriverIds: string[];
+};
+
+type PickupCluster = {
+  centerLat: number;
+  centerLng: number;
+  orders: OrderInputDto[];
+};
+
+type ManifestOfferResolution = Exclude<Manifest['offerResolution'], null>;
+
 @Injectable()
 export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DispatchService.name);
@@ -20,6 +34,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
   private readonly fleetServiceUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
   private readonly aiRoutingUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
+  private readonly manifestOfferTimeoutSeconds = this.readPositiveIntegerEnv('MANIFEST_OFFER_TIMEOUT_SECONDS', 60);
+  private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv('MANIFEST_MAX_REDISPATCH_ATTEMPTS', 3);
+  private readonly pickupClusterRadiusKm = this.readPositiveNumberEnv('DISPATCH_PICKUP_CLUSTER_RADIUS_KM', 3);
 
   constructor(
     @InjectRepository(Manifest)
@@ -58,6 +75,73 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private readPositiveIntegerEnv(name: string, fallback: number): number {
+    const parsed = Number.parseInt(process.env[name] || '', 10);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  }
+
+  private readPositiveNumberEnv(name: string, fallback: number): number {
+    const parsed = Number.parseFloat(process.env[name] || '');
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  }
+
+  private uniqueIds(ids: Array<string | null | undefined>): string[] {
+    return [...new Set(ids.filter((id): id is string => Boolean(id)))];
+  }
+
+  private async assertFleetDriverCanAccept(manifest: Manifest): Promise<void> {
+    if (!manifest.driverId || !manifest.vehicleId) {
+      throw new ConflictException('Manifest is missing its Fleet driver or vehicle.');
+    }
+
+    try {
+      const response = await fetch(`${this.fleetServiceUrl}/api/v1/drivers/${manifest.driverId}`);
+      if (!response.ok) {
+        throw new Error(`Fleet returned HTTP ${response.status}`);
+      }
+      const driver = await response.json();
+      if (driver.status !== 'AVAILABLE' || driver.currentVehicleId !== manifest.vehicleId) {
+        throw new ConflictException('Driver is no longer available for this manifest.');
+      }
+    } catch (error: any) {
+      if (error instanceof ConflictException) throw error;
+      this.logger.warn(`Cannot validate Fleet availability for manifest ${manifest.manifestCode}: ${error.message}`);
+      throw new ConflictException('Fleet availability cannot be confirmed; the offer remains open.');
+    }
+  }
+
+  private async synchronizeFleetDriverStatus(
+    driverId: string | null,
+    status: 'AVAILABLE' | 'BUSY',
+    reason: string,
+  ): Promise<void> {
+    if (!driverId) return;
+
+    const response = await fetch(`${this.fleetServiceUrl}/api/v1/drivers/${driverId}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    });
+    if (!response.ok) {
+      throw new Error(`Fleet status update returned HTTP ${response.status}`);
+    }
+    this.logger.log(`Fleet driver ${driverId} set to ${status} (${reason}).`);
+  }
+
+  private resolveRetryContext(
+    blacklistedVehicleIds: string[] = [],
+    retryContext?: Partial<DispatchRetryContext>,
+  ): DispatchRetryContext {
+    return {
+      attempt: Math.max(1, retryContext?.attempt || 1),
+      excludedVehicleIds: this.uniqueIds([
+        ...blacklistedVehicleIds,
+        ...(retryContext?.excludedVehicleIds || []),
+      ]),
+      excludedDriverIds: this.uniqueIds(retryContext?.excludedDriverIds || []),
+    };
+  }
+
   @Cron('0 */5 * * * *')
   async recoverUnassignedOrders() {
     this.logger.log('Running periodic recovery of unassigned orders...');
@@ -74,6 +158,25 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Durable timeout recovery for initial manifest offers. Unlike setTimeout,
+   * this also processes offers that were created before a Dispatcher restart.
+   */
+  @Cron('*/5 * * * * *')
+  async expireOfferedManifests() {
+    const expiredOffers = await this.manifestRepo.find({
+      where: {
+        status: 'OFFERED',
+        offerExpiresAt: LessThanOrEqual(new Date()),
+      },
+      select: { id: true },
+    });
+
+    for (const manifest of expiredOffers) {
+      await this.expireManifestOffer(manifest.id);
+    }
+  }
+
   private haversineDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
     const R = 6371; // km
     const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -86,10 +189,66 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Groups nearby pickup points before searching for drivers. This is a
+   * deterministic geographic cluster, not a persistent zone: the current
+   * batch is clustered by pickup proximity and each cluster gets its own
+   * Redis GEO radius search around the cluster centroid.
+   */
+  private clusterOrdersByPickup(orders: OrderInputDto[]): PickupCluster[] {
+    const clusters: PickupCluster[] = [];
+    const orderedInputs = [...orders].sort((left, right) => {
+      const latDiff = left.pickup.lat - right.pickup.lat;
+      if (latDiff !== 0) return latDiff;
+      const lngDiff = left.pickup.lng - right.pickup.lng;
+      if (lngDiff !== 0) return lngDiff;
+      return left.orderId.localeCompare(right.orderId);
+    });
+
+    for (const order of orderedInputs) {
+      let nearestCluster: PickupCluster | null = null;
+      let nearestDistanceKm = Number.POSITIVE_INFINITY;
+
+      for (const cluster of clusters) {
+        const distanceKm = this.haversineDistance(
+          order.pickup.lat,
+          order.pickup.lng,
+          cluster.centerLat,
+          cluster.centerLng,
+        );
+        if (distanceKm <= this.pickupClusterRadiusKm && distanceKm < nearestDistanceKm) {
+          nearestCluster = cluster;
+          nearestDistanceKm = distanceKm;
+        }
+      }
+
+      if (!nearestCluster) {
+        clusters.push({
+          centerLat: order.pickup.lat,
+          centerLng: order.pickup.lng,
+          orders: [order],
+        });
+        continue;
+      }
+
+      nearestCluster.orders.push(order);
+      nearestCluster.centerLat = nearestCluster.orders.reduce((sum, item) => sum + item.pickup.lat, 0) / nearestCluster.orders.length;
+      nearestCluster.centerLng = nearestCluster.orders.reduce((sum, item) => sum + item.pickup.lng, 0) / nearestCluster.orders.length;
+    }
+
+    return clusters;
+  }
+
+  /**
    * Main Auto-Dispatch Optimization Endpoint Logic
    */
-  async planAutoDispatch(request: AutoDispatchPlanRequest, blacklistedVehicleIds: string[] = []) {
+  async planAutoDispatch(
+    request: AutoDispatchPlanRequest,
+    blacklistedVehicleIds: string[] = [],
+    retryContext?: Partial<DispatchRetryContext>,
+    skipPickupClustering = false,
+  ) {
     request = request || ({} as any);
+    const resolvedRetryContext = this.resolveRetryContext(blacklistedVehicleIds, retryContext);
     this.logger.log('Starting Auto-Dispatch Optimization process...');
 
     // 1. Gather Candidate Orders
@@ -105,6 +264,42 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    if (!skipPickupClustering) {
+      const pickupClusters = this.clusterOrdersByPickup(orders);
+      if (pickupClusters.length > 1) {
+        this.logger.log(
+          `Split ${orders.length} order unit(s) into ${pickupClusters.length} pickup clusters at ${this.pickupClusterRadiusKm}km.`,
+        );
+        const clusterResults: any[] = [];
+
+        // Process clusters serially. A manifest offered to the first cluster is
+        // already a durable resource lock when the next cluster is evaluated.
+        for (const [index, cluster] of pickupClusters.entries()) {
+          this.logger.log(
+            `Planning pickup cluster ${index + 1}/${pickupClusters.length} (${cluster.orders.length} order unit(s), center ${cluster.centerLat.toFixed(5)},${cluster.centerLng.toFixed(5)}).`,
+          );
+          clusterResults.push(await this.planAutoDispatch(
+            { ...request, orders: cluster.orders },
+            blacklistedVehicleIds,
+            retryContext,
+            true,
+          ));
+        }
+
+        const manifests = clusterResults.flatMap((result) => result.manifests || []);
+        const addonOffers = clusterResults.flatMap((result) => result.addonOffers || []);
+        const unassignedOrderIds = [...new Set(clusterResults.flatMap((result) => result.unassignedOrderIds || []))];
+        return {
+          success: clusterResults.every((result) => result.success),
+          message: `Planned ${manifests.length} manifest(s) across ${pickupClusters.length} pickup clusters.`,
+          totalOrdersDispatched: clusterResults.reduce((total, result) => total + (result.totalOrdersDispatched || 0), 0),
+          unassignedOrderIds,
+          manifests,
+          addonOffers,
+        };
+      }
+    }
+
     const centerLng = orders[0]?.pickup?.lng || 106.6881;
     const centerLat = orders[0]?.pickup?.lat || 10.8225;
 
@@ -117,7 +312,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // 2 & 3. Auto-expanding radius loop
     while (currentRadius <= maxRadius) {
       this.logger.log(`Searching for vehicles within ${currentRadius}km radius...`);
-      vehicles = await this.gatherAvailableVehicles(request, centerLng, centerLat, currentRadius, blacklistedVehicleIds);
+      vehicles = await this.gatherAvailableVehicles(
+        request,
+        centerLng,
+        centerLat,
+        currentRadius,
+        resolvedRetryContext.excludedVehicleIds,
+        resolvedRetryContext.excludedDriverIds,
+      );
 
       if (vehicles && vehicles.length > 0) {
         try {
@@ -151,7 +353,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         success: false,
         message: 'No vehicles could be assigned after expanding search radius to maximum limit.',
         totalManifests: 0,
+        totalOrdersDispatched: 0,
+        unassignedOrderIds: pendingOrderIds,
         manifests: [],
+        addonOffers: [],
       };
     }
 
@@ -216,14 +421,31 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
 
+      const pendingResourceOffer = await this.manifestRepo.findOne({
+        where: [
+          { driverId: plan.driverId, status: 'OFFERED' },
+          { vehicleId: plan.vehicleId, status: 'OFFERED' },
+        ],
+      });
+      if (pendingResourceOffer) {
+        this.logger.warn(`Skipping manifest plan for driver ${plan.driverId}: resource is already reserved by ${pendingResourceOffer.manifestCode}.`);
+        continue;
+      }
+
       const manifestCode = `MNF-${Date.now().toString().slice(-6)}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+      const stopSnapshots = this.buildStopSnapshots(plan, orders, vehicles);
       const manifest = this.manifestRepo.create({
         manifestCode,
         driverId: plan.driverId,
         vehicleId: plan.vehicleId,
         zoneId: request.zoneId || 'HCM-ALL',
         status: 'OFFERED',
-        totalOrders: plan.orderIds.length,
+        offerExpiresAt: new Date(Date.now() + (this.manifestOfferTimeoutSeconds * 1_000)),
+        offerAttempt: resolvedRetryContext.attempt,
+        excludedVehicleIds: resolvedRetryContext.excludedVehicleIds,
+        excludedDriverIds: resolvedRetryContext.excludedDriverIds,
+        offerResolution: null,
+        totalOrders: new Set(stopSnapshots.map((stop) => stop.orderId)).size,
         totalWeight: plan.totalWeightKg,
         totalVolume: plan.totalVolumeCbm,
         totalDistanceKm: plan.totalDistanceKm,
@@ -231,10 +453,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         weightUtilizationPercent: plan.weightUtilizationPercent,
         volumeUtilizationPercent: plan.volumeUtilizationPercent,
       });
-      const savedManifest = await this.manifestRepo.save(manifest);
-      const stopsToSave = this.buildStopSnapshots(plan, orders, vehicles).map((stop) => this.stopRepo.create({
+      let savedManifest: Manifest;
+      try {
+        savedManifest = await this.manifestRepo.save(manifest);
+      } catch (error: any) {
+        // Partial unique indexes make OFFERED/ASSIGNED/IN_PROGRESS a durable
+        // lock even if two dispatch workers race after candidate selection.
+        if (error?.code === '23505') {
+          this.logger.warn(`Skipping manifest plan for driver ${plan.driverId}: Fleet resource was locked concurrently.`);
+          continue;
+        }
+        throw error;
+      }
+      const stopsToSave = stopSnapshots.map((stop) => this.stopRepo.create({
         manifestId: savedManifest.id,
         orderId: stop.orderId,
+        shipmentUnitIds: stop.shipmentUnitIds || null,
         orderCode: stop.orderCode || null,
         sequenceOrder: stop.sequence,
         stopType: stop.type,
@@ -252,26 +486,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
       // 5. Emit Socket Event to Driver and publish RabbitMQ
       if (savedManifest.driverId) {
-        // It is a completely new manifest, so wait for the freelancer's acceptance.
         this.dispatchGateway.emitManifestOffered(savedManifest.driverId, savedManifest);
-        
-        // Existing manifest offers retain their legacy expiry behavior. Add-on offers
-        // use the durable expiry cron below because their route must never be lost.
-        setTimeout(async () => {
-          try {
-            const m = await this.manifestRepo.findOne({ where: { id: savedManifest.id } });
-            if (m && m.status === 'OFFERED') {
-              m.status = 'REJECTED';
-              await this.manifestRepo.save(m);
-              this.logger.log(`Manifest ${m.manifestCode} expired after 60s. Marked as REJECTED.`);
-              if (m.driverId) {
-                this.dispatchGateway.emitManifestRejected(m.driverId, m);
-              }
-            }
-          } catch (err) {
-            this.logger.error(`Error in manifest timeout: ${err}`);
-          }
-        }, 60000);
       }
       
       // Delay RMQ events until accepted? Actually we can publish manifest.offered to RMQ if needed.
@@ -304,13 +519,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const effectiveOrders = this.preprocessOrdersForSplitting(orders, vehicles);
     const vehicle = vehicles.find((item) => item.vehicleId === plan.vehicleId);
 
-    return plan.stops.map((stop: any) => {
+    const snapshots = plan.stops.map((stop: any) => {
       const order = effectiveOrders.find((item) => item.orderId === stop.orderId)
         || orders.find((item) => item.orderId === stop.orderId);
       const pendingStop = vehicle?.pendingStops?.find((item) => item.orderId === stop.orderId);
 
       return {
-        orderId: stop.orderId,
+        // AI routes by a shipment-unit UUID. Persist the parent order UUID
+        // and keep the physical IDs separately so cross-service UUID fields
+        // never receive synthetic split identifiers.
+        orderId: order?.parentOrderId || stop.orderId,
+        shipmentUnitIds: order?.shipmentUnitId ? [order.shipmentUnitId] : [],
         orderCode: order?.orderCode || pendingStop?.orderCode || stop.orderCode,
         sequence: stop.sequence,
         type: stop.type,
@@ -321,6 +540,27 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         volumeCbm: order?.volumeCbm || pendingStop?.volumeCbm || 0,
       };
     });
+
+    // A driver performs one pickup/delivery action for all parcels of the
+    // same order that were placed on this manifest. The stop retains all
+    // physical IDs so status/POD events update each parcel exactly once.
+    const grouped = new Map<string, AddonOfferStopSnapshot>();
+    for (const snapshot of snapshots) {
+      const key = `${snapshot.orderId}:${snapshot.type}`;
+      const existing = grouped.get(key);
+      if (!existing) {
+        grouped.set(key, { ...snapshot, shipmentUnitIds: [...(snapshot.shipmentUnitIds || [])] });
+        continue;
+      }
+      existing.sequence = Math.min(existing.sequence, snapshot.sequence);
+      existing.weightKg = (existing.weightKg || 0) + (snapshot.weightKg || 0);
+      existing.volumeCbm = (existing.volumeCbm || 0) + (snapshot.volumeCbm || 0);
+      existing.shipmentUnitIds = Array.from(new Set([
+        ...(existing.shipmentUnitIds || []),
+        ...(snapshot.shipmentUnitIds || []),
+      ]));
+    }
+    return Array.from(grouped.values()).sort((left, right) => left.sequence - right.sequence);
   }
 
   private buildAddonOfferMetrics(plan: any, manifest: Manifest): AddonOfferMetrics {
@@ -362,22 +602,47 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           rawOrders = data.value;
         }
 
-        const mappedOrders = rawOrders.map((o: any) => ({
-          orderId: o.id,
-          orderCode: o.orderCode,
-          weightKg: o.totalWeight || (o.items ? o.items.reduce((sum: number, i: any) => sum + (i.weightKg || 1), 0) : 1),
-          volumeCbm: 0.05,
-          pickup: {
-            lat: o.contact?.senderLat || 10.8225,
-            lng: o.contact?.senderLng || 106.6881,
-            address: o.contact?.senderAddress || 'Pickup Address',
-          },
-          delivery: {
-            lat: o.contact?.receiverLat || 10.7769,
-            lng: o.contact?.receiverLng || 106.6953,
-            address: o.contact?.receiverAddress || 'Delivery Address',
-          },
-        }));
+        const mappedOrders = rawOrders.flatMap((o: any) => {
+          const base = {
+            orderCode: o.orderCode,
+            pickup: {
+              lat: o.contact?.senderLat || 10.8225,
+              lng: o.contact?.senderLng || 106.6881,
+              address: o.contact?.senderAddress || 'Pickup Address',
+            },
+            delivery: {
+              lat: o.contact?.receiverLat || 10.7769,
+              lng: o.contact?.receiverLng || 106.6953,
+              address: o.contact?.receiverAddress || 'Delivery Address',
+            },
+          };
+          const itemById = new Map((o.items || []).map((item: any) => [item.id, item]));
+          if (Array.isArray(o.shipmentUnits) && o.shipmentUnits.length > 0) {
+            return o.shipmentUnits
+              .filter((unit: any) => unit.status === 'CREATED')
+              .map((unit: any) => {
+                const item: any = itemById.get(unit.orderItemId) || {};
+                const lengthCm = item.length || 0;
+                const widthCm = item.width || 0;
+                const heightCm = item.height || 0;
+                return {
+                  ...base,
+                  orderId: unit.id,
+                  parentOrderId: o.id,
+                  shipmentUnitId: unit.id,
+                  orderCode: unit.unitCode || o.orderCode,
+                  weightKg: item.weight || 0,
+                  volumeCbm: (lengthCm * widthCm * heightCm) / 1_000_000,
+                };
+              });
+          }
+          return [{
+            ...base,
+            orderId: o.id,
+            weightKg: o.items ? o.items.reduce((sum: number, item: any) => sum + ((item.weight || 0) * (item.quantity || 0)), 0) : 0,
+            volumeCbm: 0,
+          }];
+        });
 
         // Filter out orders that are already active in dispatcher
         const activeManifests = await this.manifestRepo.find({
@@ -389,12 +654,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           ],
           relations: { stops: true }
         });
+        const exhaustedManifests = await this.manifestRepo.find({
+          where: { offerResolution: 'RETRY_EXHAUSTED' },
+          relations: { stops: true },
+        });
 
         const activeOrderIds = new Set<string>();
-        for (const m of activeManifests) {
+        for (const m of [...activeManifests, ...exhaustedManifests]) {
           for (const stop of m.stops || []) {
             if (stop.status !== 'FAILED') {
-              activeOrderIds.add(stop.orderId);
+              for (const unitId of stop.shipmentUnitIds || [stop.orderId]) {
+                activeOrderIds.add(unitId);
+              }
             }
           }
         }
@@ -430,183 +701,186 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     centerLng: number = 106.68,
     centerLat: number = 10.8,
     radius: number = 1000,
-    blacklistedVehicleIds: string[] = []
+    blacklistedVehicleIds: string[] = [],
+    blacklistedDriverIds: string[] = [],
   ): Promise<VehicleInputDto[]> {
-    if (request.vehicles && request.vehicles.length > 0) {
-      return request.vehicles;
-    }
-
     try {
-      const res = await fetch(`${this.fleetServiceUrl}/api/v1/vehicles`);
-      if (res.ok) {
-        const rawVehicles = await res.json();
-        const list = Array.isArray(rawVehicles) ? rawVehicles : rawVehicles.value || rawVehicles.data || [];
+      const [vehicleResponse, driverResponse] = await Promise.all([
+        fetch(`${this.fleetServiceUrl}/api/v1/vehicles`),
+        fetch(`${this.fleetServiceUrl}/api/v1/drivers`),
+      ]);
+      if (!vehicleResponse.ok || !driverResponse.ok) {
+        this.logger.warn(`Could not fetch Fleet dispatch snapshot (vehicles=${vehicleResponse.status}, drivers=${driverResponse.status}).`);
+        return [];
+      }
 
-        if (list.length > 0) {
-          // Fetch real-time locations
-          let locationMap = new Map();
-          try {
-            const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
-            const locationRes = await fetch(`${locationUrl}/api/v1/locations/nearest?longitude=${centerLng}&latitude=${centerLat}&radius=${radius}&limit=100`);
-            if (locationRes.ok) {
-              const locData = await locationRes.json();
-              if (locData && locData.data) {
-                locData.data.forEach((d: any) => {
-                  locationMap.set(d.driverId, d);
-                });
+      const rawVehicles = await vehicleResponse.json();
+      const rawDrivers = await driverResponse.json();
+      const vehicles = Array.isArray(rawVehicles) ? rawVehicles : rawVehicles.value || rawVehicles.data || [];
+      const drivers = Array.isArray(rawDrivers) ? rawDrivers : rawDrivers.value || rawDrivers.data || [];
+      if (!vehicles.length || !drivers.length) {
+        return [];
+      }
+
+      const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
+      const locationResponse = await fetch(
+        `${locationUrl}/api/v1/locations/nearest?longitude=${centerLng}&latitude=${centerLat}&radius=${radius}&limit=100`,
+      );
+      if (!locationResponse.ok) {
+        this.logger.warn(`Could not fetch fresh Redis GEO candidates (HTTP ${locationResponse.status}).`);
+        return [];
+      }
+      const locationPayload = await locationResponse.json();
+      const locationMap = new Map<string, any>(
+        Array.isArray(locationPayload?.data)
+          ? locationPayload.data.map((location: any) => [location.driverId, location])
+          : [],
+      );
+      const driverById = new Map<string, any>(drivers.map((driver: any) => [driver.id, driver]));
+
+      // OFFERED is a durable resource reservation. ASSIGNED/IN_PROGRESS are
+      // active routes; a BUSY driver may only be considered for an explicit
+      // add-on proposal against that same active manifest.
+      const lockedManifests = await this.manifestRepo.find({
+        where: [
+          { status: 'OFFERED' },
+          { status: 'ASSIGNED' },
+          { status: 'IN_PROGRESS' },
+        ],
+        relations: { stops: true },
+      });
+      const offeredDriverIds = new Set(
+        lockedManifests.filter((manifest) => manifest.status === 'OFFERED').map((manifest) => manifest.driverId).filter(Boolean),
+      );
+      const offeredVehicleIds = new Set(
+        lockedManifests.filter((manifest) => manifest.status === 'OFFERED').map((manifest) => manifest.vehicleId).filter(Boolean),
+      );
+      const activeManifestByDriverId = new Map<string, Manifest>();
+      lockedManifests
+        .filter((manifest) => ['ASSIGNED', 'IN_PROGRESS'].includes(manifest.status) && manifest.driverId)
+        .forEach((manifest) => activeManifestByDriverId.set(manifest.driverId!, manifest));
+
+      const candidates: Array<{ distanceKm: number; vehicle: VehicleInputDto }> = vehicles.map((vehicle: any) => {
+        const driverId = vehicle.currentDriverId as string | null;
+        if (!driverId || vehicle.status !== 'ACTIVE') return null;
+        if (blacklistedVehicleIds.includes(vehicle.id) || blacklistedDriverIds.includes(driverId)) return null;
+        if (offeredVehicleIds.has(vehicle.id) || offeredDriverIds.has(driverId)) return null;
+
+        const driver = driverById.get(driverId);
+        const location = locationMap.get(driverId);
+        if (!driver || driver.currentVehicleId !== vehicle.id || !location) {
+          return null;
+        }
+
+        const activeManifest = activeManifestByDriverId.get(driverId);
+        if (activeManifest ? driver.status !== 'BUSY' : driver.status !== 'AVAILABLE') {
+          return null;
+        }
+
+        const maxWeightKg = Number(vehicle.maxWeight);
+        const boxLengthCm = Number(vehicle.boxLength);
+        const boxWidthCm = Number(vehicle.boxWidth);
+        const boxHeightCm = Number(vehicle.boxHeight);
+        if (![maxWeightKg, boxLengthCm, boxWidthCm, boxHeightCm].every((value) => Number.isFinite(value) && value > 0)) {
+          this.logger.warn(`Skipping vehicle ${vehicle.id}: Fleet capacity dimensions must be positive kg/cm values.`);
+          return null;
+        }
+
+        // Fleet stores cargo-box dimensions in centimetres. Convert exactly
+        // once at the boundary to AI Routing's metre/cubic-metre contract.
+        const maxVolumeCbm = (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000;
+        let currentWeightKg = 0;
+        let currentVolumeCbm = 0;
+        const pendingStops: ManifestStopInputDto[] = [];
+
+        if (activeManifest?.stops) {
+          const sortedStops = [...activeManifest.stops].sort((left, right) => left.sequenceOrder - right.sequenceOrder);
+          for (const stop of sortedStops) {
+            if (['SUCCESS', 'COMPLETED'].includes(stop.status)) {
+              if (stop.stopType === 'PICKUP') {
+                currentWeightKg += stop.weightKg;
+                currentVolumeCbm += stop.volumeCbm;
+              } else if (stop.stopType === 'DELIVERY') {
+                currentWeightKg -= stop.weightKg;
+                currentVolumeCbm -= stop.volumeCbm;
               }
-            }
-          } catch (locErr: any) {
-            this.logger.warn(`Could not fetch locations: ${locErr.message}`);
-          }
-
-          // Query IN_PROGRESS manifests from local DB
-          const activeManifests = await this.manifestRepo.find({
-            where: [
-              { status: 'IN_PROGRESS' },
-              { status: 'ASSIGNED' }
-            ],
-            relations: { stops: true }
-          });
-          
-          const activeManifestMap = new Map<string, Manifest>();
-          activeManifests.forEach(m => {
-            if (m.driverId) activeManifestMap.set(m.driverId, m);
-          });
-
-          const mappedVehicles = list.map((v: any) => {
-            const driverId = v.currentDriverId || v.id || 'drv-default';
-            if (blacklistedVehicleIds.includes(v.id)) return null;
-
-            const realLoc = locationMap.get(driverId) || {
-              latitude: v.currentLocation?.lat || centerLat,
-              longitude: v.currentLocation?.lng || centerLng,
-            };
-            const maxW = v.maxWeight || 1500.0;
-            const maxV = (v.boxLength && v.boxWidth && v.boxHeight) 
-                ? (v.boxLength * v.boxWidth * v.boxHeight) 
-                : 6.0;
-                
-            let currentWeightKg = 0;
-            let currentVolumeCbm = 0;
-            let pendingStops: ManifestStopInputDto[] = [];
-            
-            const manifest = activeManifestMap.get(driverId);
-            if (manifest && manifest.stops) {
-              const sortedStops = manifest.stops.sort((a, b) => a.sequenceOrder - b.sequenceOrder);
-              
-              let onTruckWeight = 0;
-              let onTruckVolume = 0;
-              
-              sortedStops.forEach(stop => {
-                if (stop.status === 'COMPLETED') {
-                   if (stop.stopType === 'PICKUP') {
-                     onTruckWeight += stop.weightKg;
-                     onTruckVolume += stop.volumeCbm;
-                   } else if (stop.stopType === 'DELIVERY') {
-                     onTruckWeight -= stop.weightKg;
-                     onTruckVolume -= stop.volumeCbm;
-                   }
-                } else if (stop.status === 'PENDING') {
-                   pendingStops.push({
-                     sequence: stop.sequenceOrder,
-                     orderId: stop.orderId,
-                     orderCode: stop.orderCode || '',
-                     type: stop.stopType as 'PICKUP'|'DELIVERY',
-                     address: stop.address || '',
-                     lat: stop.lat || 0,
-                     lng: stop.lng || 0,
-                     weightKg: stop.weightKg,
-                     volumeCbm: stop.volumeCbm
-                   });
-                }
+            } else if (stop.status === 'PENDING') {
+              pendingStops.push({
+                sequence: stop.sequenceOrder,
+                orderId: stop.orderId,
+                orderCode: stop.orderCode || '',
+                type: stop.stopType as 'PICKUP' | 'DELIVERY',
+                address: stop.address || '',
+                lat: stop.lat || 0,
+                lng: stop.lng || 0,
+                weightKg: stop.weightKg,
+                volumeCbm: stop.volumeCbm,
               });
-              currentWeightKg = onTruckWeight;
-              currentVolumeCbm = onTruckVolume;
             }
-
-            // ----------------------------------------------------
-            // Step 1 & 2 Filtering: Capacity, Dimension, Distance
-            // ----------------------------------------------------
-            let canFitAnyOrder = false;
-            for (const order of (request.orders || [])) {
-              const availWeight = maxW - currentWeightKg;
-              const availVol = maxV - currentVolumeCbm;
-              
-              const orderW = order.weightKg || 1;
-              const orderV = order.volumeCbm || 0.05;
-              
-              // 1. Dual Capacity Filter
-              if (availWeight >= orderW && availVol >= orderV) {
-                
-                // 2. 3D Bounding Box Check (L, W, H)
-                const oL = order.lengthCm || 10;
-                const oW = order.widthCm || 10;
-                const oH = order.heightCm || 10;
-                
-                const bL = (v.boxLength || 2.0) * 100;
-                const bW = (v.boxWidth || 1.5) * 100;
-                const bH = (v.boxHeight || 1.5) * 100;
-                
-                const orderDims = [oL, oW, oH].sort((a,b) => b - a);
-                const boxDims = [bL, bW, bH].sort((a,b) => b - a);
-                
-                if (orderDims[0] <= boxDims[0] && orderDims[1] <= boxDims[1] && orderDims[2] <= boxDims[2]) {
-                   
-                   // 3. Proximity Filter (En-route only)
-                   if (pendingStops.length > 0) {
-                     const pickupDist = this.haversineDistance(realLoc.latitude, realLoc.longitude, order.pickup.lat, order.pickup.lng);
-                     if (pickupDist <= 5.0) { // Pickup <= 5km
-                        let deliveryDistOk = false;
-                        for (const ps of pendingStops) {
-                          if (ps.type === 'DELIVERY') {
-                            const dDist = this.haversineDistance(order.delivery.lat, order.delivery.lng, ps.lat, ps.lng);
-                            if (dDist <= 5.0) { // Delivery <= 5km from a pending delivery
-                               deliveryDistOk = true;
-                               break;
-                            }
-                          }
-                        }
-                        if (deliveryDistOk) canFitAnyOrder = true;
-                     }
-                   } else {
-                     canFitAnyOrder = true; // Empty vehicle, already filtered by radius initially
-                   }
-                }
-              }
-              if (canFitAnyOrder) break;
-            }
-
-            if (!canFitAnyOrder && (request.orders || []).length > 0) {
-               return null; // Skip vehicle entirely
-            }
-
-            return {
-              vehicleId: v.id,
-              driverId: driverId,
-              plateNumber: v.plateNumber || '51K-DEFAULT',
-              maxWeightKg: maxW,
-              maxVolumeCbm: maxV,
-              boxLengthM: v.boxLength || 2.0,
-              boxWidthM: v.boxWidth || 1.5,
-              boxHeightM: v.boxHeight || 1.5,
-              currentLocation: { lat: realLoc.latitude, lng: realLoc.longitude, address: 'Real-time Location' },
-              currentWeightKg: currentWeightKg,
-              currentVolumeCbm: currentVolumeCbm,
-              pendingStops: pendingStops
-            };
-          }).filter((v: any) => v !== null);
-
-          if (mappedVehicles.length > 0) {
-            return mappedVehicles;
           }
         }
-      }
+
+        let canFitAnyOrder = false;
+        for (const order of request.orders || []) {
+          const orderWeightKg = order.weightKg || 1;
+          const orderVolumeCbm = order.volumeCbm || 0.05;
+          if (maxWeightKg - currentWeightKg < orderWeightKg || maxVolumeCbm - currentVolumeCbm < orderVolumeCbm) {
+            continue;
+          }
+
+          const orderDimensionsCm = [order.lengthCm || 10, order.widthCm || 10, order.heightCm || 10]
+            .sort((left, right) => right - left);
+          const boxDimensionsCm = [boxLengthCm, boxWidthCm, boxHeightCm]
+            .sort((left, right) => right - left);
+          if (orderDimensionsCm.some((dimension, index) => dimension > boxDimensionsCm[index])) {
+            continue;
+          }
+
+          if (!pendingStops.length) {
+            canFitAnyOrder = true;
+            break;
+          }
+
+          const pickupDistanceKm = this.haversineDistance(location.latitude, location.longitude, order.pickup.lat, order.pickup.lng);
+          const deliveryIsNearActiveRoute = pendingStops
+            .filter((stop) => stop.type === 'DELIVERY')
+            .some((stop) => this.haversineDistance(order.delivery.lat, order.delivery.lng, stop.lat, stop.lng) <= 5);
+          if (pickupDistanceKm <= 5 && deliveryIsNearActiveRoute) {
+            canFitAnyOrder = true;
+            break;
+          }
+        }
+
+        if (!canFitAnyOrder && (request.orders || []).length > 0) {
+          return null;
+        }
+
+        return {
+          distanceKm: Number(location.distanceKm),
+          vehicle: {
+            vehicleId: vehicle.id,
+            driverId,
+            plateNumber: vehicle.plateNumber,
+            maxWeightKg,
+            maxVolumeCbm,
+            boxLengthM: boxLengthCm / 100,
+            boxWidthM: boxWidthCm / 100,
+            boxHeightM: boxHeightCm / 100,
+            currentLocation: { lat: location.latitude, lng: location.longitude, address: 'Fresh Redis GEO location' },
+            currentWeightKg: Math.max(0, currentWeightKg),
+            currentVolumeCbm: Math.max(0, currentVolumeCbm),
+            pendingStops,
+          } as VehicleInputDto,
+        };
+      }).filter((candidate: { distanceKm: number; vehicle: VehicleInputDto } | null): candidate is { distanceKm: number; vehicle: VehicleInputDto } => candidate !== null);
+
+      const sortedCandidates = candidates.sort((left, right) => left.distanceKm - right.distanceKm);
+      this.logger.log(`Eligible Fleet + fresh Redis GEO candidates: ${sortedCandidates.length}/${vehicles.length} within ${radius}km.`);
+      return sortedCandidates.map((candidate) => candidate.vehicle);
     } catch (e: any) {
-      this.logger.warn(`Could not fetch live vehicles from ${this.fleetServiceUrl}: ${e.message}`);
+      this.logger.warn(`Could not gather Fleet + Location dispatch candidates: ${e.message}`);
     }
 
-    // Return empty array if fleet service fails or no vehicles available
     return [];
   }
 
@@ -759,11 +1033,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           Buffer.from(JSON.stringify(orderEvent)),
         );
 
-        this.channel.publish(
-          'vector.events',
-          'order.assigned',
-          Buffer.from(JSON.stringify(orderEvent)),
-        );
       }
 
       if (options.publishManifestCreated !== false) {
@@ -796,81 +1065,178 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const manifest = await this.manifestRepo.findOne({ where: { id }, relations: { stops: true } });
     if (!manifest) throw new Error('Manifest not found');
     if (manifest.status !== 'OFFERED') throw new Error('Manifest is not in OFFERED status');
-
-    manifest.status = 'ASSIGNED';
-    await this.manifestRepo.save(manifest);
-
-    // 1. Emit socket notification to driver and admin
-    if (manifest.driverId) {
-      this.dispatchGateway.emitManifestAccepted(manifest.driverId, manifest);
+    if (manifest.offerExpiresAt && manifest.offerExpiresAt.getTime() <= Date.now()) {
+      await this.expireManifestOffer(id);
+      throw new ConflictException('Manifest offer has expired');
     }
+    await this.assertFleetDriverCanAccept(manifest);
 
-    // 2. Publish RMQ events
+    const accepted = await this.manifestRepo.createQueryBuilder()
+      .update(Manifest)
+      .set({ status: 'ASSIGNED' })
+      .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
+      .execute();
+    if (!accepted.affected) {
+      throw new ConflictException('Manifest offer is no longer available');
+    }
+    manifest.status = 'ASSIGNED';
+    await this.synchronizeFleetDriverStatus(manifest.driverId, 'BUSY', `accepted ${manifest.manifestCode}`)
+      .catch((error: Error) => this.logger.error(`Manifest ${manifest.manifestCode} accepted but Fleet BUSY sync failed: ${error.message}`));
+
+    // Publish assignment before operational stop transitions. Assignment and
+    // stop events use separate queues, so this gives Order Service the
+    // intended lifecycle ordering even when consumers run concurrently.
     const plan = {
       orderIds: manifest.stops.filter(s => s.stopType === 'PICKUP').map(s => s.orderId),
       stops: manifest.stops,
     };
     await this.publishDispatchEvents(manifest, plan);
 
-    return manifest;
+    // Once the driver accepts, every pickup of this manifest is underway.
+    // Each transition publishes task.status.changed so Order becomes PICKING_UP.
+    const activeManifest = await this.startPickupStops(manifest);
+
+    // 1. Emit socket notification to driver and admin
+    if (activeManifest.driverId) {
+      this.dispatchGateway.emitManifestAccepted(activeManifest.driverId, activeManifest);
+    }
+
+    return activeManifest;
   }
 
   async rejectManifest(id: string) {
+    const manifest = await this.closeOfferedManifest(id, 'DRIVER_REJECTED');
+    if (!manifest) {
+      throw new ConflictException('Manifest is not in OFFERED status');
+    }
+    await this.handleClosedManifestOffer(manifest);
+    return manifest;
+  }
+
+  private async expireManifestOffer(id: string): Promise<void> {
+    const manifest = await this.closeOfferedManifest(id, 'OFFER_TIMEOUT');
+    if (!manifest) {
+      return;
+    }
+    this.logger.log(`Manifest ${manifest.manifestCode} expired without a driver response.`);
+    await this.handleClosedManifestOffer(manifest);
+  }
+
+  /**
+   * Atomically wins the OFFERED -> REJECTED transition. An accept or another
+   * timeout worker that already changed the status makes this a no-op.
+   */
+  private async closeOfferedManifest(
+    id: string,
+    resolution: Exclude<ManifestOfferResolution, 'RETRY_EXHAUSTED'>,
+  ): Promise<Manifest | null> {
     const manifest = await this.manifestRepo.findOne({ where: { id }, relations: { stops: true } });
-    if (!manifest) throw new Error('Manifest not found');
-    if (manifest.status !== 'OFFERED') throw new Error('Manifest is not in OFFERED status');
-
-    manifest.status = 'REJECTED';
-    await this.manifestRepo.save(manifest);
-
-    // 1. Cancel all stops
-    if (manifest.stops) {
-      manifest.stops.forEach(s => s.status = 'CANCELED');
-      await this.stopRepo.save(manifest.stops);
+    if (!manifest) {
+      throw new NotFoundException('Manifest not found');
     }
 
-    // 2. Emit socket notification to driver and admin
+    const result = await this.manifestRepo.createQueryBuilder()
+      .update(Manifest)
+      .set({ status: 'REJECTED', offerResolution: resolution })
+      .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
+      .execute();
+    if (!result.affected) {
+      return null;
+    }
+
+    await this.stopRepo.createQueryBuilder()
+      .update(ManifestStop)
+      .set({ status: 'CANCELED' })
+      .where('manifest_id = :manifestId AND status = :pending', { manifestId: id, pending: 'PENDING' })
+      .execute();
+    manifest.status = 'REJECTED';
+    manifest.offerResolution = resolution;
+    manifest.stops.forEach((stop) => {
+      if (stop.status === 'PENDING') {
+        stop.status = 'CANCELED';
+      }
+    });
+    return manifest;
+  }
+
+  private async handleClosedManifestOffer(manifest: Manifest): Promise<void> {
     if (manifest.driverId) {
       this.dispatchGateway.emitManifestRejected(manifest.driverId, manifest);
     }
+    await this.publishManifestRejectedEvent(manifest);
+    void this.redispatchClosedManifestOffer(manifest)
+      .catch((error: Error) => this.logger.error(`Manifest offer re-dispatch failed: ${error.message}`));
+  }
 
-    // 3. Publish RMQ event for rejection
-    if (this.channel) {
-      try {
-        const rejectEvent = {
-          manifestId: manifest.id,
-          manifestCode: manifest.manifestCode,
-          driverId: manifest.driverId,
-          vehicleId: manifest.vehicleId,
-          orderIds: manifest.stops ? manifest.stops.filter(s => s.stopType === 'PICKUP').map(s => s.orderId) : [],
-          rejectedAt: new Date().toISOString(),
-        };
-
-        this.channel.publish(
-          'vector.events',
-          'manifest.rejected',
-          Buffer.from(JSON.stringify(rejectEvent)),
-        );
-        this.logger.log(`[DispatchService] Published manifest.rejected RMQ event for ${manifest.manifestCode}`);
-      } catch (e: any) {
-        this.logger.warn(`Failed to publish manifest.rejected RMQ event: ${e.message}`);
-      }
+  private async publishManifestRejectedEvent(manifest: Manifest): Promise<void> {
+    if (!this.channel) {
+      return;
     }
 
-    // 4. Trigger Re-dispatch for the canceled orders, blacklisting this vehicle
-    if (manifest.vehicleId) {
-      const orderIds = manifest.stops.filter(s => s.stopType === 'PICKUP').map(s => s.orderId);
-      const orders = await this.gatherCandidateOrders({ orders: [], zoneId: manifest.zoneId || 'HCM-ALL' });
-      const targetOrders = orders.filter(o => orderIds.includes(o.orderId));
-      
-      this.logger.log(`Manifest ${id} rejected. Re-dispatching ${targetOrders.length} orders. Blacklisting vehicle ${manifest.vehicleId}`);
-      
-      // Fire and forget re-dispatch
-      this.planAutoDispatch({ orders: targetOrders, zoneId: manifest.zoneId || 'HCM-ALL' }, [manifest.vehicleId])
-        .catch(err => this.logger.error(`Re-dispatch failed: ${err.message}`));
+    try {
+      const rejectEvent = {
+        manifestId: manifest.id,
+        manifestCode: manifest.manifestCode,
+        driverId: manifest.driverId,
+        vehicleId: manifest.vehicleId,
+        orderIds: manifest.stops.filter((stop) => stop.stopType === 'PICKUP').map((stop) => stop.orderId),
+        rejectedAt: new Date().toISOString(),
+      };
+      this.channel.publish(
+        'vector.events',
+        'manifest.rejected',
+        Buffer.from(JSON.stringify(rejectEvent)),
+      );
+      this.logger.log(`[DispatchService] Published manifest.rejected RMQ event for ${manifest.manifestCode}`);
+    } catch (error: any) {
+      this.logger.warn(`Failed to publish manifest.rejected RMQ event: ${error.message}`);
+    }
+  }
+
+  private async redispatchClosedManifestOffer(manifest: Manifest): Promise<void> {
+    const nextAttempt = (manifest.offerAttempt || 1) + 1;
+    const maxOfferAttempt = this.maxManifestRedispatchAttempts + 1;
+    if (nextAttempt > maxOfferAttempt) {
+      await this.manifestRepo.update(manifest.id, { offerResolution: 'RETRY_EXHAUSTED' });
+      manifest.offerResolution = 'RETRY_EXHAUSTED';
+      const orderIds = manifest.stops
+        .filter((stop) => stop.stopType === 'PICKUP')
+        .flatMap((stop) => stop.shipmentUnitIds || [stop.orderId]);
+      this.dispatchGateway.broadcastManualInterventionRequired({
+        orderIds,
+        zoneId: manifest.zoneId || 'HCM-ALL',
+        reason: `Manifest ${manifest.manifestCode} reached the maximum of ${this.maxManifestRedispatchAttempts} re-dispatch attempts.`,
+      });
+      return;
     }
 
-    return manifest;
+    const orderIds = new Set(manifest.stops
+      .filter((stop) => stop.stopType === 'PICKUP')
+      .flatMap((stop) => stop.shipmentUnitIds || [stop.orderId]));
+    const availableOrders = await this.gatherCandidateOrders({ orders: [], zoneId: manifest.zoneId || 'HCM-ALL' });
+    const targetOrders = availableOrders.filter((order) => orderIds.has(order.orderId));
+    if (!targetOrders.length) {
+      this.dispatchGateway.broadcastManualInterventionRequired({
+        orderIds: [...orderIds],
+        zoneId: manifest.zoneId || 'HCM-ALL',
+        reason: `Orders from manifest ${manifest.manifestCode} cannot be re-dispatched because they are no longer eligible.`,
+      });
+      return;
+    }
+
+    const retryContext: DispatchRetryContext = {
+      attempt: nextAttempt,
+      excludedVehicleIds: this.uniqueIds([...(manifest.excludedVehicleIds || []), manifest.vehicleId]),
+      excludedDriverIds: this.uniqueIds([...(manifest.excludedDriverIds || []), manifest.driverId]),
+    };
+    this.logger.log(
+      `Re-dispatching ${targetOrders.length} order unit(s) after ${manifest.offerResolution}; offer ${nextAttempt}/${maxOfferAttempt}.`,
+    );
+    await this.planAutoDispatch(
+      { orders: targetOrders, zoneId: manifest.zoneId || 'HCM-ALL' },
+      retryContext.excludedVehicleIds,
+      retryContext,
+    );
   }
 
   @Cron('*/10 * * * * *')
@@ -943,10 +1309,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         return { offer, expired: false, superseded: true, manifest: null as Manifest | null };
       }
 
+      const stopSnapshotKey = (orderId: string, stopType: string, shipmentUnitIds?: string[] | null) => {
+        const unitKey = (shipmentUnitIds || []).slice().sort().join(',');
+        return `${orderId}:${stopType}:${unitKey || 'legacy'}`;
+      };
       const preservedStops = existingStops.filter((stop) => stop.status !== 'PENDING');
-      const preservedStopKeys = new Set(preservedStops.map((stop) => `${stop.orderId}:${stop.stopType}`));
+      const preservedStopKeys = new Set(preservedStops.map((stop) =>
+        stopSnapshotKey(stop.orderId, stop.stopType, stop.shipmentUnitIds),
+      ));
       const replacementSnapshots = offer.proposedStops
-        .filter((stop) => !preservedStopKeys.has(`${stop.orderId}:${stop.type}`))
+        .filter((stop) => !preservedStopKeys.has(stopSnapshotKey(stop.orderId, stop.type, stop.shipmentUnitIds)))
         .sort((left, right) => left.sequence - right.sequence);
       const sequenceOffset = Math.max(0, ...preservedStops.map((stop) => stop.sequenceOrder));
 
@@ -954,6 +1326,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const replacementStops = replacementSnapshots.map((stop, index) => stopRepository.create({
         manifestId: manifest.id,
         orderId: stop.orderId,
+        shipmentUnitIds: stop.shipmentUnitIds || null,
         orderCode: stop.orderCode || null,
         sequenceOrder: sequenceOffset + index + 1,
         stopType: stop.type,
@@ -991,17 +1364,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException(result.expired ? 'Add-on offer has expired' : 'The active route changed; a new offer is required');
     }
 
-    this.dispatchGateway.emitManifestAddonResolved(result.offer.driverId, 'manifest.addon.accepted', {
-      offerId: result.offer.id,
-      manifest: result.manifest,
-    });
-    this.dispatchGateway.emitManifestUpdated(result.offer.driverId, result.manifest);
     await this.publishDispatchEvents(result.manifest, {
       orderIds: result.offer.newOrderIds,
       stops: result.manifest.stops,
-    }, { publishManifestCreated: false });
+    });
 
-    return result.manifest;
+    const activeManifest = await this.startPickupStops(result.manifest, result.offer.newOrderIds);
+
+    this.dispatchGateway.emitManifestAddonResolved(result.offer.driverId, 'manifest.addon.accepted', {
+      offerId: result.offer.id,
+      manifest: activeManifest,
+    });
+    this.dispatchGateway.emitManifestUpdated(result.offer.driverId, activeManifest);
+    return activeManifest;
   }
 
   async rejectAddonOffer(id: string, driverId: string): Promise<ManifestAddonOffer> {
@@ -1081,6 +1456,27 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       where: { id },
       relations: { stops: true },
     });
+  }
+
+  private async startPickupStops(manifest: Manifest, orderIds?: string[]): Promise<Manifest> {
+    const acceptedOrderIds = orderIds ? new Set(orderIds) : null;
+    const pendingPickupStops = manifest.stops.filter((stop) =>
+      stop.stopType === 'PICKUP'
+      && stop.status === 'PENDING'
+      && (!acceptedOrderIds
+        || acceptedOrderIds.has(stop.orderId)
+        || (stop.shipmentUnitIds || []).some((unitId) => acceptedOrderIds.has(unitId))),
+    );
+
+    for (const stop of pendingPickupStops) {
+      await this.updateStopStatus(stop.id, 'IN_PROGRESS', 'Driver accepted the assigned delivery route.');
+    }
+
+    const activeManifest = await this.getManifestById(manifest.id);
+    if (!activeManifest) {
+      throw new NotFoundException(`Manifest ${manifest.id} no longer exists.`);
+    }
+    return activeManifest;
   }
 
 
@@ -1185,7 +1581,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const orderW = order.weightKg || 1;
       const orderV = order.volumeCbm || 0.05;
 
-      if (orderW > maxTruckWeight || orderV > maxTruckVolume) {
+      if (!order.shipmentUnitId && (orderW > maxTruckWeight || orderV > maxTruckVolume)) {
         this.logger.log(`[Order Splitting] Order ${order.orderCode || order.orderId} exceeds maximum truck capacity (${orderW}kg/${orderV}m³ > max truck ${maxTruckWeight}kg/${maxTruckVolume}m³). Splitting order into sub-orders...`);
         const subOrders = this.splitLargeOrder(order, maxTruckWeight, maxTruckVolume);
         this.logger.log(`[Order Splitting] Order ${order.orderCode || order.orderId} split into ${subOrders.length} parts.`);
@@ -1198,13 +1594,42 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return processedOrders;
   }
 
-  async updateStopStatus(stopId: string, status: string, notes?: string): Promise<ManifestStop> {
+  async assertManifestOwner(manifestId: string, driverId: string): Promise<void> {
+    const manifest = await this.manifestRepo.findOne({ where: { id: manifestId } });
+    if (!manifest) throw new NotFoundException('Manifest not found');
+    if (manifest.driverId !== driverId) throw new ForbiddenException('This manifest belongs to another driver.');
+  }
+
+  async assertStopOwner(stopId: string, driverId: string): Promise<void> {
+    const stop = await this.stopRepo.findOne({ where: { id: stopId } });
+    if (!stop) throw new NotFoundException('Manifest stop not found');
+    await this.assertManifestOwner(stop.manifestId, driverId);
+  }
+
+  async updateStopStatus(
+    stopId: string,
+    status: string,
+    details?: { notes?: string; evidenceImageUrl?: string } | string,
+  ): Promise<ManifestStop> {
     const stop = await this.stopRepo.findOne({ where: { id: stopId } });
     if (!stop) {
       throw new Error(`Stop with id ${stopId} not found`);
     }
 
-    stop.status = status;
+    const previousStatus = stop.status.toUpperCase();
+    const nextStatus = status.toUpperCase();
+    this.assertStopStatusTransition(previousStatus, nextStatus);
+
+    // A retried request must not publish a duplicate operational event.
+    if (previousStatus === nextStatus) {
+      return stop;
+    }
+
+    const notes = typeof details === 'string' ? details : details?.notes;
+    const evidenceImageUrl = typeof details === 'string' ? undefined : details?.evidenceImageUrl;
+    stop.status = nextStatus;
+    if (notes !== undefined) stop.completionNotes = notes.trim() || null;
+    if (evidenceImageUrl !== undefined) stop.evidenceImageUrl = evidenceImageUrl.trim() || null;
     await this.stopRepo.save(stop);
 
     // Also update the manifest status if all stops are completed
@@ -1214,10 +1639,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (manifest && manifest.stops) {
-      const allDone = manifest.stops.every((s) => s.status === 'COMPLETED' || s.status === 'FAILED');
+      const allDone = manifest.stops.every((s) => ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(s.status));
       if (allDone && manifest.status !== 'COMPLETED') {
         manifest.status = 'COMPLETED';
         await this.manifestRepo.save(manifest);
+        await this.synchronizeFleetDriverStatus(manifest.driverId, 'AVAILABLE', `completed ${manifest.manifestCode}`)
+          .catch((error: Error) => this.logger.error(`Manifest ${manifest.manifestCode} completed but Fleet AVAILABLE sync failed: ${error.message}`));
 
         // Publish manifest.completed event
         if (this.channel) {
@@ -1247,12 +1674,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       try {
         const taskEvent = {
           taskId: stop.id,
-          orderId: stop.orderId,
+        orderId: stop.orderId,
+        shipmentUnitIds: stop.shipmentUnitIds || [],
           manifestId: manifest.id,
           driverId: manifest.driverId,
           taskType: stop.stopType, // "PICKUP" or "DELIVERY"
-          previousStatus: "PENDING", // Simplification
-          newStatus: status, // e.g. "COMPLETED", "IN_PROGRESS", "FAILED"
+          previousStatus,
+          newStatus: nextStatus,
+          evidenceImageUrl: stop.evidenceImageUrl,
+          notes: stop.completionNotes,
           timestamp: new Date().toISOString()
         };
         this.channel.publish(
@@ -1260,7 +1690,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           'task.status.changed',
           Buffer.from(JSON.stringify(taskEvent))
         );
-        this.logger.log(`Published task.status.changed for order ${stop.orderId} (Status: ${status})`);
+        this.logger.log(`Published task.status.changed for order ${stop.orderId} (Status: ${nextStatus})`);
       } catch (e: any) {
         this.logger.error(`Failed to publish task.status.changed event: ${e.message}`);
       }
@@ -1268,5 +1698,24 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     return stop;
 
+  }
+
+  private assertStopStatusTransition(previousStatus: string, nextStatus: string): void {
+    const allowedTransitions: Record<string, string[]> = {
+      PENDING: ['IN_PROGRESS', 'COMPLETED', 'FAILED', 'CANCELED'],
+      IN_PROGRESS: ['ARRIVED', 'COMPLETED', 'FAILED', 'CANCELED'],
+      ARRIVED: ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'],
+    };
+    const terminalStatuses = ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'];
+
+    if (previousStatus === nextStatus) {
+      return;
+    }
+    if (terminalStatuses.includes(previousStatus)) {
+      throw new ConflictException(`Stop in ${previousStatus} status cannot be changed.`);
+    }
+    if (!allowedTransitions[previousStatus]?.includes(nextStatus)) {
+      throw new ConflictException(`Invalid stop status transition: ${previousStatus} -> ${nextStatus}.`);
+    }
   }
 }
