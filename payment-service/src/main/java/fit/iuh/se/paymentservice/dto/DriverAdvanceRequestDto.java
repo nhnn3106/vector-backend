@@ -12,7 +12,7 @@ import java.math.BigDecimal;
 @AllArgsConstructor
 @Builder
 public class DriverAdvanceRequestDto {
-    private Long driverId;
+    private String driverId;
     private String manifestId;
     private String manifestCode;
     private BigDecimal tripEarnings; // Gross trip earnings

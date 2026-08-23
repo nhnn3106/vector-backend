@@ -1,9 +1,10 @@
 package fit.iuh.se.orderservice.entities;
 
 import fit.iuh.se.orderservice.enums.OrderStatus;
-import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
+import org.springframework.data.annotation.CreatedDate;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -13,27 +14,17 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-@Entity
-@Table(name = "order_histories")
+@Document(collection = "order_histories")
 public class OrderHistory {
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "order_id", nullable = false)
-    @ToString.Exclude
-    @EqualsAndHashCode.Exclude
-    private Order order;
+    private UUID orderId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false)
     private OrderStatus status;
 
-    @Column(name = "location_hub_id")
     private Integer locationHubId;
 
-    @Column(name = "driver_id")
     private UUID driverId;
 
     @Column(name = "shipment_unit_id")
@@ -42,13 +33,10 @@ public class OrderHistory {
     @Column(name = "description", columnDefinition = "TEXT")
     private String description;
 
-    @Column(name = "updated_by_user_id")
     private UUID updatedByUserId;
 
-    @Column(name = "evidence_image_url", columnDefinition = "TEXT")
     private String evidenceImageUrl;
 
-    @CreationTimestamp
-    @Column(name = "created_at", updatable = false)
+    @CreatedDate
     private LocalDateTime createdAt;
 }

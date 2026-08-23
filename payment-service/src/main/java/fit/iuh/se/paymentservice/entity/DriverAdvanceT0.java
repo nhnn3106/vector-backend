@@ -22,8 +22,8 @@ public class DriverAdvanceT0 {
     @Column(name = "advance_code", nullable = false, unique = true, length = 50)
     private String advanceCode; // e.g. ADV-1700012345
 
-    @Column(name = "driver_id", nullable = false)
-    private Long driverId;
+    @Column(name = "driver_id", nullable = false, length = 100)
+    private String driverId;
 
     @Column(name = "manifest_id", nullable = false, length = 100)
     private String manifestId;

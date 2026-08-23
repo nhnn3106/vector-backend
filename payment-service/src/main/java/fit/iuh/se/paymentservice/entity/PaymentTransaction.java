@@ -27,8 +27,22 @@ public class PaymentTransaction {
     @Column(name = "amount", nullable = false, precision = 19, scale = 2)
     private BigDecimal amount;
 
+    // --- DOUBLE-ENTRY LEDGER FIELDS ---
+    @Column(name = "balance_before", precision = 19, scale = 2)
+    private BigDecimal balanceBefore;
+
+    @Column(name = "balance_after", precision = 19, scale = 2)
+    private BigDecimal balanceAfter;
+
+    @Column(name = "reference_id", length = 100)
+    private String referenceId;
+
+    @Column(name = "reference_type", length = 50)
+    private String referenceType; // e.g. TRIP, MARGIN_LOAN, COD_SETTLEMENT, WITHDRAWAL
+    // -----------------------------------
+
     @Enumerated(EnumType.STRING)
-    @Column(name = "transaction_type", nullable = false, length = 20)
+    @Column(name = "transaction_type", nullable = false, length = 50)
     private TransactionType transactionType;
 
     @Enumerated(EnumType.STRING)

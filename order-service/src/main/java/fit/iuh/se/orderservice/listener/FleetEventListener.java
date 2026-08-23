@@ -227,13 +227,14 @@ public class FleetEventListener {
                 event.getSeverity(), event.getIncidentType(), event.getDescription());
 
         OrderHistory history = OrderHistory.builder()
+                .orderId(order.getId())
                 .status(OrderStatus.DELAYED)
                 .driverId(event.getDriverId())
                 .description(historyDesc)
                 .updatedByUserId(event.getDriverId())
                 .build();
 
-        order.addHistory(history);
+        orderHistoryRepository.save(history);
         orderRepository.save(order);
 
         // Push WS event
