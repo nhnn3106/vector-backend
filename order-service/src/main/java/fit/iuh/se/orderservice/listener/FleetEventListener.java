@@ -24,6 +24,7 @@ import java.util.Optional;
 public class FleetEventListener {
 
     private final OrderRepository orderRepository;
+    private final fit.iuh.se.orderservice.repositories.OrderHistoryRepository orderHistoryRepository;
     private final RestTemplate restTemplate;
     private final String PAYMENT_SERVICE_URL = "http://localhost:8084/api/v1/payments";
     private final SimpMessagingTemplate messagingTemplate;
@@ -68,13 +69,14 @@ public class FleetEventListener {
             }
 
             OrderHistory history = OrderHistory.builder()
+                    .orderId(order.getId())
                     .status(targetStatus)
                     .driverId(event.getDriverId())
                     .description("Task " + event.getTaskId() + " status changed to " + event.getNewStatus())
                     .updatedByUserId(event.getDriverId())
                     .build();
 
-            order.addHistory(history);
+            orderHistoryRepository.save(history);
             orderRepository.save(order);
 
             // Push WS event
@@ -117,13 +119,14 @@ public class FleetEventListener {
                 event.getSeverity(), event.getIncidentType(), event.getDescription());
 
         OrderHistory history = OrderHistory.builder()
+                .orderId(order.getId())
                 .status(OrderStatus.DELAYED)
                 .driverId(event.getDriverId())
                 .description(historyDesc)
                 .updatedByUserId(event.getDriverId())
                 .build();
 
-        order.addHistory(history);
+        orderHistoryRepository.save(history);
         orderRepository.save(order);
 
         // Push WS event

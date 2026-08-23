@@ -118,20 +118,23 @@ public class OrderServiceImpl implements OrderService {
             }
         }
 
+        Order savedOrder = orderRepository.save(order);
+
         // Add Initial History
         OrderHistory initialHistory = OrderHistory.builder()
+                .orderId(savedOrder.getId())
                 .status(OrderStatus.CREATED)
                 .description("Order created successfully")
                 .updatedByUserId(request.getCustomerId())
                 .build();
-        order.addHistory(initialHistory);
-
-        Order savedOrder = orderRepository.save(order);
+        orderHistoryRepository.save(initialHistory);
         
         publishOrderCreatedEvent(savedOrder);
         
         log.info("Order created successfully with ID: {} and code: {}", savedOrder.getId(), savedOrder.getOrderCode());
-        return orderMapper.toResponse(savedOrder);
+        OrderResponse response = orderMapper.toResponse(savedOrder);
+        response.setHistories(List.of(orderHistoryMapper.toResponse(initialHistory)));
+        return response;
     }
 
     @Override
@@ -139,7 +142,9 @@ public class OrderServiceImpl implements OrderService {
     public OrderResponse getOrderById(UUID id) {
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
-        return orderMapper.toResponse(order);
+        OrderResponse response = orderMapper.toResponse(order);
+        response.setHistories(getOrderHistories(id));
+        return response;
     }
 
     @Override
@@ -147,7 +152,9 @@ public class OrderServiceImpl implements OrderService {
     public OrderResponse getOrderByCode(String orderCode) {
         Order order = orderRepository.findByOrderCode(orderCode)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with code: " + orderCode));
-        return orderMapper.toResponse(order);
+        OrderResponse response = orderMapper.toResponse(order);
+        response.setHistories(getOrderHistories(order.getId()));
+        return response;
     }
 
     @Override
@@ -199,7 +206,10 @@ public class OrderServiceImpl implements OrderService {
 
         order.setStatus(newStatus);
 
+        Order updatedOrder = orderRepository.save(order);
+
         OrderHistory history = OrderHistory.builder()
+                .orderId(id)
                 .status(newStatus)
                 .locationHubId(request.getLocationHubId())
                 .driverId(request.getDriverId())
@@ -208,9 +218,7 @@ public class OrderServiceImpl implements OrderService {
                 .updatedByUserId(request.getUpdatedByUserId())
                 .build();
 
-        order.addHistory(history);
-
-        Order updatedOrder = orderRepository.save(order);
+        orderHistoryRepository.save(history);
 
         try {
             Map<String, String> payload = Map.of(
@@ -289,13 +297,16 @@ public class OrderServiceImpl implements OrderService {
 
         order.setStatus(OrderStatus.CANCELED);
 
+        Order cancelledOrder = orderRepository.save(order);
+        
         OrderHistory history = OrderHistory.builder()
+                .orderId(id)
                 .status(OrderStatus.CANCELED)
                 .description(reason != null ? "Cancelled: " + reason : "Order cancelled")
                 .updatedByUserId(cancelledByUserId)
                 .build();
 
-        order.addHistory(history);
+        orderHistoryRepository.save(history);
 
         if ("PREPAID".equals(order.getPaymentMethod()) && "HELD".equals(order.getPaymentStatus())) {
             try {
@@ -303,12 +314,12 @@ public class OrderServiceImpl implements OrderService {
                 String refundUrl = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
                 restTemplate.postForEntity(refundUrl, null, String.class);
                 order.setPaymentStatus("REFUNDED");
+                cancelledOrder = orderRepository.save(order);
             } catch (Exception e) {
                 log.error("Failed to refund funds for manual cancellation of order {}: {}", id, e.getMessage());
             }
         }
 
-        Order cancelledOrder = orderRepository.save(order);
         log.info("Order {} cancelled successfully", id);
         return orderMapper.toResponse(cancelledOrder);
     }
