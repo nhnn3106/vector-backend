@@ -1,0 +1,27 @@
+package fit.iuh.se.paymentservice.dto.event;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class OrderDeliveredEvent {
+    private String eventId;
+    private String eventType;
+    private String orderId;
+    private String orderCode;
+    private Long driverId;
+    private String manifestId;
+    private String paymentMethod; // "COD", "PREPAID", "WALLET", etc.
+    private BigDecimal codAmount;
+    private BigDecimal deliveryFee;
+    private String currency;
+    private LocalDateTime deliveredAt;
+}
