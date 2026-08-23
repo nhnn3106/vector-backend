@@ -12,8 +12,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.client.RestTemplate;
 
+import java.util.Map;
 import java.util.Optional;
 
 @Slf4j
@@ -24,6 +26,7 @@ public class FleetEventListener {
     private final OrderRepository orderRepository;
     private final RestTemplate restTemplate;
     private final String PAYMENT_SERVICE_URL = "http://localhost:8084/api/v1/payments";
+    private final SimpMessagingTemplate messagingTemplate;
 
     @RabbitListener(queues = RabbitMQConfig.TASK_STATUS_QUEUE)
     @Transactional
@@ -73,6 +76,22 @@ public class FleetEventListener {
 
             order.addHistory(history);
             orderRepository.save(order);
+
+            // Push WS event
+            try {
+                Map<String, String> payload = Map.of(
+                    "orderId", order.getId().toString(),
+                    "status", targetStatus.name(),
+                    "driverId", event.getDriverId() != null ? event.getDriverId().toString() : ""
+                );
+                
+                messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), (Object) payload);
+                if (order.getCustomerId() != null) {
+                    messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", (Object) payload);
+                }
+            } catch (Exception e) {
+                log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
+            }
         }
     }
 
@@ -106,17 +125,33 @@ public class FleetEventListener {
 
         order.addHistory(history);
         orderRepository.save(order);
+
+        // Push WS event
+        try {
+            Map<String, String> payload = Map.of(
+                "orderId", order.getId().toString(),
+                "status", OrderStatus.DELAYED.name(),
+                "driverId", event.getDriverId() != null ? event.getDriverId().toString() : ""
+            );
+            
+            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), (Object) payload);
+            if (order.getCustomerId() != null) {
+                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", (Object) payload);
+            }
+        } catch (Exception e) {
+            log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
+        }
     }
 
     private OrderStatus mapTaskStatusToOrderStatus(String taskType, String taskStatus) {
         if (taskStatus == null) return null;
         
         return switch (taskStatus.toUpperCase()) {
-            case "EN_ROUTE" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
+            case "EN_ROUTE", "IN_PROGRESS" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
             case "ARRIVED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKED_UP : OrderStatus.IN_TRANSIT;
-            case "SUCCESS" -> OrderStatus.DELIVERED;
+            case "SUCCESS", "COMPLETED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.IN_TRANSIT : OrderStatus.DELIVERED;
             case "FAILED" -> OrderStatus.DELAYED;
-            case "CANCELLED" -> OrderStatus.CANCELED;
+            case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
             default -> null;
         };
     }

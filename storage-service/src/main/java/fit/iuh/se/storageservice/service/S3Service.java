@@ -11,9 +11,13 @@ import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignReques
 import java.time.Duration;
 import java.util.UUID;
 
-@Slf4j
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 @Service
 public class S3Service {
+
+    private static final Logger log = LoggerFactory.getLogger(S3Service.class);
 
     private final S3Presigner s3Presigner;
 
@@ -31,15 +35,23 @@ public class S3Service {
      * Sinh ra một Presigned URL cho phép Frontend upload trực tiếp lên S3.
      * @param fileName Tên file gốc (để trích xuất extension)
      * @param contentType Loại MIME của file (ví dụ: application/pdf)
+     * @param folderPrefix Tiền tố thư mục (ví dụ: business-licenses, driver-licenses)
+     * @param userId (Tùy chọn) ID của user/driver để phân loại thư mục
      * @return URL có thể dùng để PUT file lên
      */
-    public PresignedUrlResponse generatePresignedUrl(String fileName, String contentType) {
+    public PresignedUrlResponse generatePresignedUrl(String fileName, String contentType, String folderPrefix, String userId) {
         // Sinh tên file duy nhất tránh trùng lặp
         String extension = "";
         if (fileName != null && fileName.contains(".")) {
             extension = fileName.substring(fileName.lastIndexOf("."));
         }
-        String uniqueFileName = "business-licenses/" + UUID.randomUUID() + extension;
+        
+        String pathPrefix = folderPrefix;
+        if (userId != null && !userId.trim().isEmpty()) {
+            pathPrefix = folderPrefix + "/" + userId;
+        }
+        
+        String uniqueFileName = pathPrefix + "/" + UUID.randomUUID() + extension;
 
         try {
             PutObjectRequest objectRequest = PutObjectRequest.builder()

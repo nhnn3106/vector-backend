@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Param, NotFoundException } from '@nestjs/common';
+import { Controller, Post, Get, Patch, Body, Param, NotFoundException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
 import { DispatchService } from './dispatch.service';
 import { AutoDispatchPlanRequest } from './dto/dispatch.dto';
@@ -74,6 +74,21 @@ export class DispatchController {
   @ApiResponse({ status: 200, description: 'Manifest rejected.' })
   async rejectManifest(@Param('id') id: string) {
     const manifest = await this.dispatchService.rejectManifest(id);
+    return { success: true, data: manifest };
+  }
+
+  @Patch('manifests/stops/:stopId/status')
+  @ApiOperation({
+    summary: 'Update manifest stop status',
+    description: 'Updates the status of a specific stop in a manifest (e.g. COMPLETED or FAILED)',
+  })
+  @ApiParam({ name: 'stopId', description: 'Manifest Stop UUID' })
+  @ApiResponse({ status: 200, description: 'Stop status updated.' })
+  async updateStopStatus(
+    @Param('stopId') stopId: string,
+    @Body() body: { status: 'IN_PROGRESS' | 'COMPLETED' | 'FAILED', notes?: string }
+  ) {
+    const manifest = await this.dispatchService.updateStopStatus(stopId, body.status, body.notes);
     return { success: true, data: manifest };
   }
 }
