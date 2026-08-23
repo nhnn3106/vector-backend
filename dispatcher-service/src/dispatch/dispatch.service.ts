@@ -86,6 +86,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * Main Auto-Dispatch Optimization Endpoint Logic
    */
   async planAutoDispatch(request: AutoDispatchPlanRequest, blacklistedVehicleIds: string[] = []) {
+    request = request || ({} as any);
     this.logger.log('Starting Auto-Dispatch Optimization process...');
 
     // 1. Gather Candidate Orders
@@ -236,6 +237,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // 5. Emit Socket Event to Driver and publish RabbitMQ
       if (savedManifest.driverId) {
         this.dispatchGateway.emitManifestOffered(savedManifest.driverId, savedManifest);
+        
+        // Timeout mechanism: if driver doesn't accept in 60s, mark as REJECTED
+        setTimeout(async () => {
+          try {
+            const m = await this.manifestRepo.findOne({ where: { id: savedManifest.id } });
+            if (m && m.status === 'OFFERED') {
+              m.status = 'REJECTED';
+              await this.manifestRepo.save(m);
+              this.logger.log(`Manifest ${m.manifestCode} expired after 60s. Marked as REJECTED.`);
+              this.dispatchGateway.emitManifestRejected(m.driverId, m);
+            }
+          } catch (err) {
+            this.logger.error(`Error in manifest timeout: ${err}`);
+          }
+        }, 60000);
       }
       
       // Delay RMQ events until accepted? Actually we can publish manifest.offered to RMQ if needed.
@@ -255,7 +271,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * Fetch orders from order-service or fallback
    */
   private async gatherCandidateOrders(request: AutoDispatchPlanRequest): Promise<OrderInputDto[]> {
-    if (request.orders && request.orders.length > 0) {
+    if (request && request.orders && request.orders.length > 0) {
       return request.orders;
     }
 
@@ -276,7 +292,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           rawOrders = data.value;
         }
 
-        return rawOrders.map((o: any) => ({
+        const mappedOrders = rawOrders.map((o: any) => ({
           orderId: o.id,
           orderCode: o.orderCode,
           weightKg: o.totalWeight || (o.items ? o.items.reduce((sum: number, i: any) => sum + (i.weightKg || 1), 0) : 1),
@@ -292,6 +308,28 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             address: o.contact?.receiverAddress || 'Delivery Address',
           },
         }));
+
+        // Filter out orders that are already active in dispatcher
+        const activeManifests = await this.manifestRepo.find({
+          where: [
+            { status: 'OFFERED' },
+            { status: 'ASSIGNED' },
+            { status: 'IN_PROGRESS' },
+            { status: 'COMPLETED' }
+          ],
+          relations: { stops: true }
+        });
+
+        const activeOrderIds = new Set<string>();
+        for (const m of activeManifests) {
+          for (const stop of m.stops || []) {
+            if (stop.status !== 'FAILED') {
+              activeOrderIds.add(stop.orderId);
+            }
+          }
+        }
+
+        return mappedOrders.filter((o: any) => !activeOrderIds.has(o.orderId));
       }
     } catch (e: any) {
       this.logger.warn(`Could not fetch live orders from ${this.orderServiceUrl}: ${e.message}`);

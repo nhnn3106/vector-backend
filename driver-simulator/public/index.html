@@ -94,8 +94,9 @@
                         
                         // Merge active manifests and setup sockets
                         data.forEach(newDriver => {
+                            newDriver.activeManifest = null; // Ensure reactivity
                             const existing = this.drivers.find(d => d.driverId === newDriver.driverId);
-                            if (existing) {
+                            if (existing && existing.activeManifest) {
                                 newDriver.activeManifest = existing.activeManifest;
                             }
                             

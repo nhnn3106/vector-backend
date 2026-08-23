@@ -51,6 +51,9 @@ services:
       - JWT_EXPIRATION_MS=${JWT_EXPIRATION_MS}
       - JWT_REFRESH_EXPIRATION_MS=${JWT_REFRESH_EXPIRATION_MS}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
+      - ZALO_ZNS_ACCESS_TOKEN=${ZALO_ZNS_ACCESS_TOKEN}
+      - ZALO_ZNS_TEMPLATE_ID=${ZALO_ZNS_TEMPLATE_ID}
+      - RESEND_API_KEY=${RESEND_API_KEY}
       - JAVA_OPTS=-Xmx256m -Xms128m -XX:+UseSerialGC
     depends_on:
       - redis
@@ -101,6 +104,7 @@ services:
       - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
       - LOCATION_SERVICE_URL=http://location-service:8085
+      - JWT_SECRET=${JWT_SECRET}
     depends_on:
       - iam-service
       - fleet-service
@@ -145,9 +149,12 @@ services:
     environment:
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT}
-      - DB_NAME=neondb
+      - DB_NAME=${PAYMENT_DB_NAME}
       - DB_USER=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
+      - SPRING_DATASOURCE_URL=${PAYMENT_SPRING_DATASOURCE_URL}
+      - SPRING_DATASOURCE_USERNAME=${DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
       - DB_PARAMS=?sslmode=require
       - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
@@ -173,7 +180,11 @@ services:
     environment:
       - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
+      - MONGODB_HOST=${MONGODB_HOST}
+      - MONGODB_PORT=${MONGODB_PORT}
       - MONGODB_NAME=${MONGODB_NAME:-vector-location}
+      - MONGODB_USER=${MONGODB_USER}
+      - MONGODB_PASSWORD=${MONGODB_PASSWORD}
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
     depends_on:
       - redis
@@ -199,6 +210,7 @@ services:
       - ORDER_SERVICE_URL=http://order-service:8083
       - FLEET_SERVICE_URL=http://fleet-service:8082
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
+      - LOCATION_SERVICE_URL=http://location-service:8085
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
       - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
       - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
@@ -240,6 +252,11 @@ services:
       - "8088:8088"
     env_file:
       - ./storage-service/.env
+    environment:
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - AWS_REGION=${AWS_REGION}
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME}
     restart: unless-stopped
 
 volumes:
