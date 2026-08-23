@@ -104,10 +104,12 @@ services:
       - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
       - LOCATION_SERVICE_URL=http://location-service:8085
+      - PAYMENT_SERVICE_URL=http://payment-service:8084
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
       - iam-service
       - fleet-service
+      - payment-service
     restart: unless-stopped
 
   order-service:
