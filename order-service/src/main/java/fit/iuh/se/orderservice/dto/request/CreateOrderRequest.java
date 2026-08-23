@@ -20,6 +20,9 @@ import java.util.UUID;
 public class CreateOrderRequest {
     private UUID customerId;
 
+    @NotNull(message = "Enterprise ID is required for a business order")
+    private UUID enterpriseId;
+
     private BigDecimal shippingFee;
 
     @NotBlank(message = "Payment method is required")

@@ -16,6 +16,10 @@ export class ManifestStop {
   @Column({ name: 'order_id', type: 'uuid' })
   orderId: string;
 
+  /** Physical unit IDs handled at this route stop. Empty means a legacy order-level stop. */
+  @Column({ name: 'shipment_unit_ids', type: 'jsonb', nullable: true })
+  shipmentUnitIds: string[] | null;
+
   @Column({ name: 'order_code', type: 'varchar', nullable: true })
   orderCode: string | null;
 
@@ -40,8 +44,16 @@ export class ManifestStop {
   @Column({ name: 'volume_cbm', type: 'float', default: 0 })
   volumeCbm: number;
 
-  @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, COMPLETED, FAILED
+  // PENDING -> IN_PROGRESS -> ARRIVED -> SUCCESS is the operational lifecycle.
+  // COMPLETED remains readable for records created by older mobile clients.
+  @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, ARRIVED, SUCCESS, FAILED, CANCELED
   status: string;
+
+  @Column({ name: 'evidence_image_url', type: 'text', nullable: true })
+  evidenceImageUrl: string | null;
+
+  @Column({ name: 'completion_notes', type: 'text', nullable: true })
+  completionNotes: string | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

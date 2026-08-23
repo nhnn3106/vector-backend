@@ -16,7 +16,10 @@ export interface OrderItemDto {
 }
 
 export interface OrderInputDto {
+  /** Routing identity. A physical shipment unit uses its own UUID here. */
   orderId: string;
+  /** Physical unit carried by this routing input; absent for legacy orders. */
+  shipmentUnitId?: string;
   orderCode?: string;
   weightKg?: number;
   volumeCbm?: number;
@@ -35,6 +38,7 @@ export interface OrderInputDto {
 export interface ManifestStopInputDto {
   sequence: number;
   orderId: string;
+  shipmentUnitIds?: string[];
   orderCode?: string;
   type: 'PICKUP' | 'DELIVERY';
   address?: string;

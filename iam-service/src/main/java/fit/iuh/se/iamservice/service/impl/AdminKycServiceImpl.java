@@ -117,6 +117,11 @@ public class AdminKycServiceImpl implements AdminKycService {
                     .enterpriseId(enterprise.getId())
                     .role("BUSINESS")
                     .verifyStatus("APPROVED")
+                    .companyLegalName(enterprise.getCompanyLegalName())
+                    .phoneNumber(user.getPhoneNumber())
+                    .streetAddress(enterprise.getStreetAddress())
+                    .latitude(enterprise.getLatitude())
+                    .longitude(enterprise.getLongitude())
                     .build());
         }
 

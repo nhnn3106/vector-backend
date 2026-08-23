@@ -34,9 +34,12 @@ public class TasksServiceImpl implements TasksService {
 
     @Override
     public TaskResponse create(TaskCreateRequest request) {
-        tasksRepository.findByOrderId(request.getOrderId()).ifPresent(existing -> {
-            throw new BusinessRuleViolationException("Task already exists for this order");
-        });
+        if (request.getManifestId() != null
+                && request.getTaskType() != null
+                && tasksRepository.existsByManifestIdAndOrderIdAndTaskType(
+                        request.getManifestId(), request.getOrderId(), request.getTaskType())) {
+            throw new BusinessRuleViolationException("A task of this type already exists for this manifest and order");
+        }
 
         Tasks task = Tasks.builder()
                 .orderId(request.getOrderId())
@@ -124,9 +127,7 @@ public class TasksServiceImpl implements TasksService {
     @Override
     @Transactional(readOnly = true)
     public List<TaskResponse> findByOrderId(UUID orderId) {
-        return tasksRepository.findByOrderId(orderId)
-                .map(task -> List.of(toResponse(task)))
-                .orElseGet(List::of);
+        return tasksRepository.findByOrderId(orderId).stream().map(this::toResponse).toList();
     }
 
     @Override

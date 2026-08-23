@@ -1,7 +1,6 @@
 package iuh.fit.se.fleetservice.repository;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -11,7 +10,9 @@ import iuh.fit.se.fleetservice.enums.TaskStatus;
 import iuh.fit.se.fleetservice.enums.TaskType;
 
 public interface TasksRepository extends JpaRepository<Tasks, UUID> {
-    Optional<Tasks> findByOrderId(UUID orderId);
+    List<Tasks> findByOrderId(UUID orderId);
+
+    boolean existsByManifestIdAndOrderIdAndTaskType(UUID manifestId, UUID orderId, TaskType taskType);
 
     List<Tasks> findByManifestId(UUID manifestId);
 

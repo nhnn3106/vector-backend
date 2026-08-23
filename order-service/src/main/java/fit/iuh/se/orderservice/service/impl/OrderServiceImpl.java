@@ -2,17 +2,22 @@ package fit.iuh.se.orderservice.service.impl;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderItemRequest;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
+import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
+import fit.iuh.se.orderservice.dto.event.ShipmentUnitDispatchDto;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
+import fit.iuh.se.orderservice.entities.OrderItem;
+import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.enums.PriorityType;
 import fit.iuh.se.orderservice.enums.ServiceType;
 import fit.iuh.se.orderservice.exception.BadRequestException;
@@ -85,18 +90,12 @@ public class OrderServiceImpl implements OrderService {
                 "Calculated shipping fee: {} VND for {} km (surge multiplier: {})",
                 quote.getShippingFee(), quote.getDistanceKm(), quote.getSurgeMultiplier());
 
-        // Calculate total amount from items declared value
-        BigDecimal totalAmount = BigDecimal.ZERO;
-        if (request.getItems() != null) {
-            for (CreateOrderItemRequest itemReq : request.getItems()) {
-                if (itemReq.getDeclaredValue() != null) {
-                    BigDecimal itemTotal = itemReq.getDeclaredValue().multiply(BigDecimal.valueOf(itemReq.getQuantity()));
-                    totalAmount = totalAmount.add(itemTotal);
-                }
-            }
-        }
-        order.setTotalAmount(totalAmount);
-        order.setFinalAmount(totalAmount.add(order.getShippingFee()));
+        // Declared value is an insurance/claim cap, not the goods price and
+        // must never be silently added to the delivery charge.
+        order.setTotalAmount(order.getShippingFee());
+        order.setFinalAmount(order.getShippingFee());
+
+        createShipmentUnits(order);
 
         if (request.getPaymentMethod() != null) {
             order.setPaymentMethod(request.getPaymentMethod().toUpperCase());
@@ -197,6 +196,17 @@ public class OrderServiceImpl implements OrderService {
         OrderStatus newStatus = request.getStatus();
         log.info("Updating status for order {} from {} to {}", id, order.getStatus(), newStatus);
 
+        if (newStatus == null) {
+            throw new BadRequestException("Order status is required");
+        }
+        if (newStatus == order.getStatus()) {
+            return orderMapper.toResponse(order);
+        }
+        if (order.getStatus().isTerminal() || newStatus.isLifecycleRegressionFrom(order.getStatus())) {
+            log.warn("Ignoring stale status update for order {}: {} -> {}", id, order.getStatus(), newStatus);
+            return orderMapper.toResponse(order);
+        }
+
         order.setStatus(newStatus);
 
         OrderHistory history = OrderHistory.builder()
@@ -228,33 +238,7 @@ public class OrderServiceImpl implements OrderService {
             log.error("Failed to push WebSocket event for order {}: {}", id, e.getMessage(), e);
         }
 
-        if (newStatus == OrderStatus.ASSIGNED) {
-            publishOrderAssignedEvent(updatedOrder, request.getDriverId());
-        }
-
         return orderMapper.toResponse(updatedOrder);
-    }
-
-    private void publishOrderAssignedEvent(Order order, UUID driverId) {
-        try {
-            fit.iuh.se.orderservice.entities.OrderContact contact = order.getContact();
-            fit.iuh.se.orderservice.dto.event.OrderAssignedEvent event = fit.iuh.se.orderservice.dto.event.OrderAssignedEvent.builder()
-                    .orderId(order.getId())
-                    .orderCode(order.getOrderCode())
-                    .customerId(order.getCustomerId())
-                    .driverId(driverId)
-                    .pickupAddress(contact != null ? contact.getSenderAddress() : null)
-                    .pickupLat(contact != null ? contact.getSenderLat() : null)
-                    .pickupLng(contact != null ? contact.getSenderLng() : null)
-                    .deliveryAddress(contact != null ? contact.getReceiverAddress() : null)
-                    .deliveryLat(contact != null ? contact.getReceiverLat() : null)
-                    .deliveryLng(contact != null ? contact.getReceiverLng() : null)
-                    .timestamp(java.time.LocalDateTime.now())
-                    .build();
-            orderEventPublisher.publishOrderAssigned(event);
-        } catch (Exception e) {
-            log.error("Failed to publish OrderAssignedEvent for order {}: {}", order.getId(), e.getMessage(), e);
-        }
     }
 
     @Override
@@ -337,6 +321,7 @@ public class OrderServiceImpl implements OrderService {
                     .orderId(order.getId())
                     .orderCode(order.getOrderCode())
                     .customerId(order.getCustomerId())
+                    .enterpriseId(order.getEnterpriseId())
                     .senderAddress(contact != null ? contact.getSenderAddress() : null)
                     .senderLat(contact != null ? contact.getSenderLat() : null)
                     .senderLng(contact != null ? contact.getSenderLng() : null)
@@ -346,12 +331,57 @@ public class OrderServiceImpl implements OrderService {
                     .serviceType(order.getServiceType())
                     .priorityType(order.getPriorityType())
                     .totalWeight(totalWeight)
+                    .shipmentUnits(toShipmentUnitDispatchDtos(order))
                     .timestamp(java.time.LocalDateTime.now())
                     .build();
             orderEventPublisher.publishOrderCreated(event);
         } catch (Exception e) {
             log.error("Failed to publish OrderCreatedEvent for order {}: {}", order.getId(), e.getMessage(), e);
         }
+    }
+
+    private void createShipmentUnits(Order order) {
+        if (order.getItems() == null) {
+            return;
+        }
+
+        int globalSequence = 1;
+        for (OrderItem item : order.getItems()) {
+            int quantity = item.getQuantity() != null ? item.getQuantity() : 0;
+            for (int itemUnitNumber = 1; itemUnitNumber <= quantity; itemUnitNumber++) {
+                String unitCode = String.format("%s-P%03d", order.getOrderCode(), globalSequence++);
+                order.addShipmentUnit(ShipmentUnit.builder()
+                        .orderItem(item)
+                        .unitCode(unitCode)
+                        .unitNumber(itemUnitNumber)
+                        .status(ShipmentUnitStatus.CREATED)
+                        .build());
+            }
+        }
+    }
+
+    private List<ShipmentUnitDispatchDto> toShipmentUnitDispatchDtos(Order order) {
+        if (order.getShipmentUnits() == null) {
+            return List.of();
+        }
+
+        return order.getShipmentUnits().stream().map(unit -> {
+            OrderItem item = unit.getOrderItem();
+            double lengthCm = item.getLength() != null ? item.getLength() : 0D;
+            double widthCm = item.getWidth() != null ? item.getWidth() : 0D;
+            double heightCm = item.getHeight() != null ? item.getHeight() : 0D;
+            return ShipmentUnitDispatchDto.builder()
+                    .shipmentUnitId(unit.getId())
+                    .orderItemId(item.getId())
+                    .unitCode(unit.getUnitCode())
+                    .weightKg(item.getWeight() != null ? item.getWeight() : 0D)
+                    .lengthCm(lengthCm)
+                    .widthCm(widthCm)
+                    .heightCm(heightCm)
+                    .volumeCbm((lengthCm * widthCm * heightCm) / 1_000_000D)
+                    .fragile(Boolean.TRUE.equals(item.getIsFragile()))
+                    .build();
+        }).toList();
     }
     private PricingQuoteRequest buildPricingQuoteRequest(CreateOrderRequest request, ServiceType serviceType) {
         if (request.getContact() == null
@@ -372,6 +402,13 @@ public class OrderServiceImpl implements OrderService {
                         .longitude(request.getContact().getReceiverLng())
                         .build())
                 .serviceType(serviceType)
+                .packages(request.getItems().stream().map(item -> PricingPackageRequest.builder()
+                        .weight(item.getWeight())
+                        .length(item.getLength())
+                        .width(item.getWidth())
+                        .height(item.getHeight())
+                        .quantity(item.getQuantity())
+                        .build()).toList())
                 .build();
     }
 }

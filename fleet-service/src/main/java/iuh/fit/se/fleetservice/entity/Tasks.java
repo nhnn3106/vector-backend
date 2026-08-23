@@ -16,13 +16,20 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
 @Entity
-@Table(name = "driver_tasks")
+@Table(
+        name = "driver_tasks",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uk_driver_tasks_manifest_order_type",
+                columnNames = {"manifest_id", "order_id", "task_type"}
+        )
+)
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
