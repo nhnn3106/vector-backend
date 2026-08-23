@@ -8,6 +8,7 @@ import { ExternalHub } from './entities/external-hub.entity';
 import { Zone } from './entities/zone.entity';
 import { Manifest } from './entities/manifest.entity';
 import { ManifestStop } from './entities/manifest-stop.entity';
+import { ManifestAddonOffer } from './entities/manifest-addon-offer.entity';
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
@@ -34,10 +35,10 @@ import { ScheduleModule } from '@nestjs/schedule';
       password: dbPassword,
       database: dbName,
       ssl: isSsl ? { rejectUnauthorized: false } : false,
-      entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop],
+      entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer],
       synchronize: true,
     }),
-    TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop]),
+    TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer]),
   ],
   controllers: [AppController, DispatchController],
   providers: [AppService, DispatchService, DispatchGateway],

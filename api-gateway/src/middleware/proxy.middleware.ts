@@ -70,7 +70,7 @@ export class ProxyMiddleware implements NestMiddleware {
       console.log(`[API Gateway] Routing to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
     }
-    if (req.originalUrl.includes('/dispatch') || req.originalUrl.includes('/manifests')) {
+    if (req.originalUrl.includes('/dispatch') || req.originalUrl.includes('/manifests') || req.originalUrl.includes('/addon-offers')) {
       console.log(`[API Gateway] Routing to Dispatcher Service: ${this.dispatcherServiceUrl}`);
       return this.dispatcherProxy(req, res, next);
     }

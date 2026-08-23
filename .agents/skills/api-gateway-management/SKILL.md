@@ -22,3 +22,4 @@ Khi làm việc với `api-gateway`, lưu ý đây là cổng giao tiếp tập 
    - `storage-service`: `/v1/upload` (Lưu ý: Không có tiền tố `/api`. Vì vậy CẦN sử dụng `pathRewrite` trong Gateway để cắt bỏ `/api` từ Frontend Next.js truyền xuống).
    - `order-service`: `/api/v1/orders` (Cấu hình cứng trong @RequestMapping).
    - `fleet-service`: `/api/v1/drivers`, `/api/v1/vehicles`, `/api/v1/tasks`, `/api/v1/incidents`, `/api/v1/vehicle-bookings`, v.v. (Cấu hình cứng trong @RequestMapping).
+   - `dispatcher-service`: `/api/v1/dispatch`, `/api/v1/manifests`, `/api/v1/addon-offers`, and `/api/v1/drivers/:driverId/addon-offers`. Add-on offer paths must be routed to Dispatcher before the generic Fleet `/api` fallback.

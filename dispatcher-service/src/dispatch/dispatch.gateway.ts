@@ -69,6 +69,23 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     this.server.emit('manifest.status_changed', { ...payload, status: 'REJECTED' });
   }
 
+  emitManifestAddonOffered(driverId: string, payload: any) {
+    const socketId = this.driverSockets.get(driverId);
+    if (socketId) {
+      this.logger.log(`Emitting manifest.addon.offered to driver ${driverId} (socket: ${socketId})`);
+      this.server.to(socketId).emit('manifest.addon.offered', payload);
+    } else {
+      this.logger.warn(`Driver ${driverId} is not connected to DispatchGateway for add-on offer`);
+    }
+  }
+
+  emitManifestAddonResolved(driverId: string, event: 'manifest.addon.accepted' | 'manifest.addon.rejected' | 'manifest.addon.expired', payload: any) {
+    const socketId = this.driverSockets.get(driverId);
+    if (socketId) {
+      this.server.to(socketId).emit(event, payload);
+    }
+  }
+
   broadcastManualInterventionRequired(payload: { orderIds: string[]; reason: string; zoneId?: string }) {
     this.logger.warn(`[DispatchGateway] Manual intervention required for orders: ${payload.orderIds.join(', ')}`);
     this.server.emit('dispatcher.manual_intervention_required', {
@@ -79,6 +96,13 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
   broadcastManifestUpdated(payload: any) {
     this.server.emit('manifest.updated', payload);
+  }
+
+  emitManifestUpdated(driverId: string, payload: any) {
+    const socketId = this.driverSockets.get(driverId);
+    if (socketId) {
+      this.server.to(socketId).emit('manifest.updated', payload);
+    }
   }
 
   emitIncidentAlert(payload: any) {

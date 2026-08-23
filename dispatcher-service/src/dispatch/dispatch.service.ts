@@ -1,10 +1,11 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { LessThanOrEqual, MoreThan, Repository } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
+import { AddonOfferMetrics, AddonOfferStopSnapshot, ManifestAddonOffer } from '../entities/manifest-addon-offer.entity';
 import { AutoDispatchPlanRequest, OrderInputDto, VehicleInputDto, ManifestStopInputDto } from './dto/dispatch.dto';
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
@@ -27,6 +28,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly stopRepo: Repository<ManifestStop>,
     @InjectRepository(DispatcherOrder)
     private readonly orderRepo: Repository<DispatcherOrder>,
+    @InjectRepository(ManifestAddonOffer)
+    private readonly addonOfferRepo: Repository<ManifestAddonOffer>,
     private readonly dispatchGateway: DispatchGateway,
   ) {}
 
@@ -152,83 +155,96 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    // 4. Persist Manifests and Stops into Database
+    // 4. Persist new manifests. Changes to an active manifest are staged as an
+    // add-on offer and do not alter its route until the driver accepts.
     const savedManifests: Manifest[] = [];
+    const addonOffers: ManifestAddonOffer[] = [];
 
     for (const plan of vrpResult.manifests) {
-      let savedManifest: Manifest;
-      const isUpdate = await this.manifestRepo.findOne({ where: { vehicleId: plan.vehicleId, status: 'IN_PROGRESS' } });
+      const activeManifest = await this.manifestRepo.findOne({
+        where: [
+          { vehicleId: plan.vehicleId, status: 'IN_PROGRESS' },
+          { vehicleId: plan.vehicleId, status: 'ASSIGNED' }
+        ]
+      });
+      const newPlanOrderIds = this.getNewPlanOrderIds(plan.orderIds, orders);
+      const hasNewOrders = newPlanOrderIds.length > 0;
 
-      if (isUpdate) {
-        try {
-          // Optimistic Locking: version will increment automatically
-          isUpdate.totalWeight = plan.totalWeightKg;
-          isUpdate.totalVolume = plan.totalVolumeCbm;
-          isUpdate.totalDistanceKm = plan.totalDistanceKm;
-          isUpdate.estimatedDurationMinutes = plan.estimatedMinutes;
-          
-          savedManifest = await this.manifestRepo.save(isUpdate);
-          
-          // Delete old PENDING stops to replace with AI's new optimized sequence
-          await this.stopRepo.delete({ manifestId: isUpdate.id, status: 'PENDING' });
-          this.logger.log(`Successfully acquired lock and updated IN_PROGRESS manifest ${isUpdate.manifestCode}`);
-        } catch (e) {
-          this.logger.error(`Optimistic lock failed for manifest of vehicle ${plan.vehicleId}. Overbooking prevented.`);
-          continue; // Skip, will be picked up next dispatch cycle
+      if (activeManifest) {
+        if (!hasNewOrders) {
+          this.logger.log(`Skipping route overwrite for active manifest ${activeManifest.manifestCode}; no new orders were added.`);
+          continue;
         }
-      } else {
-        const manifestCode = `MNF-${Date.now().toString().slice(-6)}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-        const manifest = this.manifestRepo.create({
-          manifestCode: manifestCode,
-          driverId: plan.driverId,
-          vehicleId: plan.vehicleId,
-          zoneId: request.zoneId || 'HCM-ALL',
-          status: 'OFFERED',
-          totalOrders: plan.orderIds.length,
-          totalWeight: plan.totalWeightKg,
-          totalVolume: plan.totalVolumeCbm,
-          totalDistanceKm: plan.totalDistanceKm,
-          estimatedDurationMinutes: plan.estimatedMinutes,
-          weightUtilizationPercent: plan.weightUtilizationPercent,
-          volumeUtilizationPercent: plan.volumeUtilizationPercent,
+
+        if (!activeManifest.driverId || !activeManifest.vehicleId) {
+          this.logger.warn(`Cannot create add-on offer for manifest ${activeManifest.id}: driver or vehicle is missing.`);
+          continue;
+        }
+
+        const existingOffer = await this.addonOfferRepo.findOne({
+          where: { manifestId: activeManifest.id, status: 'PENDING' },
         });
-        savedManifest = await this.manifestRepo.save(manifest);
+        if (existingOffer) {
+          this.logger.log(`Active manifest ${activeManifest.manifestCode} already has pending add-on offer ${existingOffer.id}.`);
+          continue;
+        }
+
+        const offer = this.addonOfferRepo.create({
+          manifestId: activeManifest.id,
+          driverId: activeManifest.driverId,
+          vehicleId: activeManifest.vehicleId,
+          baseManifestVersion: activeManifest.version,
+          newOrderIds: newPlanOrderIds,
+          newOrderSnapshots: this.getSourceOrdersForPlan(newPlanOrderIds, orders),
+          proposedStops: this.buildStopSnapshots(plan, orders, vehicles),
+          proposedMetrics: this.buildAddonOfferMetrics(plan, activeManifest),
+          status: 'PENDING',
+          expiresAt: new Date(Date.now() + 60_000),
+        });
+        let savedOffer: ManifestAddonOffer;
+        try {
+          savedOffer = await this.addonOfferRepo.save(offer);
+        } catch (error: any) {
+          // The partial unique index protects against two dispatch workers
+          // offering conflicting route changes for the same manifest.
+          this.logger.warn(`Could not create add-on offer for ${activeManifest.manifestCode}: ${error.message}`);
+          continue;
+        }
+        addonOffers.push(savedOffer);
+        this.dispatchGateway.emitManifestAddonOffered(activeManifest.driverId, savedOffer);
+        this.logger.log(`Created add-on offer ${savedOffer.id} for manifest ${activeManifest.manifestCode}.`);
+        continue;
       }
 
-      // Create New Pending Stops
-      const stopsToSave: ManifestStop[] = plan.stops.map((s: any) => {
-        let w = 0;
-        let v = 0;
-        
-        // Find dimensions from split orders or regular orders or vehicle's pending stops
-        const effectiveOrders = this.preprocessOrdersForSplitting(orders, vehicles);
-        const mOrder = effectiveOrders.find(o => o.orderId === s.orderId) || orders.find(o => o.orderId === s.orderId);
-        if (mOrder) {
-           w = mOrder.weightKg || 0;
-           v = mOrder.volumeCbm || 0;
-        } else {
-           const vDto = vehicles.find(veh => veh.vehicleId === plan.vehicleId);
-           const pStop = vDto?.pendingStops?.find(ps => ps.orderId === s.orderId);
-           if (pStop) {
-             w = pStop.weightKg || 0;
-             v = pStop.volumeCbm || 0;
-           }
-        }
-
-        return this.stopRepo.create({
-          manifestId: savedManifest.id,
-          orderId: s.orderId,
-          orderCode: mOrder?.orderCode || s.orderCode,
-          sequenceOrder: s.sequence,
-          stopType: s.type,
-          address: s.address,
-          lat: s.lat,
-          lng: s.lng,
-          weightKg: w,
-          volumeCbm: v,
-          status: 'PENDING',
-        });
+      const manifestCode = `MNF-${Date.now().toString().slice(-6)}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+      const manifest = this.manifestRepo.create({
+        manifestCode,
+        driverId: plan.driverId,
+        vehicleId: plan.vehicleId,
+        zoneId: request.zoneId || 'HCM-ALL',
+        status: 'OFFERED',
+        totalOrders: plan.orderIds.length,
+        totalWeight: plan.totalWeightKg,
+        totalVolume: plan.totalVolumeCbm,
+        totalDistanceKm: plan.totalDistanceKm,
+        estimatedDurationMinutes: plan.estimatedMinutes,
+        weightUtilizationPercent: plan.weightUtilizationPercent,
+        volumeUtilizationPercent: plan.volumeUtilizationPercent,
       });
+      const savedManifest = await this.manifestRepo.save(manifest);
+      const stopsToSave = this.buildStopSnapshots(plan, orders, vehicles).map((stop) => this.stopRepo.create({
+        manifestId: savedManifest.id,
+        orderId: stop.orderId,
+        orderCode: stop.orderCode || null,
+        sequenceOrder: stop.sequence,
+        stopType: stop.type,
+        address: stop.address || null,
+        lat: stop.lat,
+        lng: stop.lng,
+        weightKg: stop.weightKg || 0,
+        volumeCbm: stop.volumeCbm || 0,
+        status: 'PENDING',
+      }));
 
       await this.stopRepo.save(stopsToSave);
       savedManifest.stops = stopsToSave;
@@ -236,9 +252,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
       // 5. Emit Socket Event to Driver and publish RabbitMQ
       if (savedManifest.driverId) {
+        // It is a completely new manifest, so wait for the freelancer's acceptance.
         this.dispatchGateway.emitManifestOffered(savedManifest.driverId, savedManifest);
         
-        // Timeout mechanism: if driver doesn't accept in 60s, mark as REJECTED
+        // Existing manifest offers retain their legacy expiry behavior. Add-on offers
+        // use the durable expiry cron below because their route must never be lost.
         setTimeout(async () => {
           try {
             const m = await this.manifestRepo.findOne({ where: { id: savedManifest.id } });
@@ -266,6 +284,56 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       totalOrdersDispatched: orders.length - (vrpResult.unassignedOrders?.length || 0),
       unassignedOrderIds: vrpResult.unassignedOrders || [],
       manifests: savedManifests,
+      addonOffers,
+    };
+  }
+
+  private isOrderFromDispatchBatch(planOrderId: string, sourceOrderId: string): boolean {
+    return planOrderId === sourceOrderId || planOrderId.startsWith(`${sourceOrderId}_PART_`);
+  }
+
+  private getNewPlanOrderIds(planOrderIds: string[], orders: OrderInputDto[]): string[] {
+    return planOrderIds.filter((planOrderId) => orders.some((order) => this.isOrderFromDispatchBatch(planOrderId, order.orderId)));
+  }
+
+  private getSourceOrdersForPlan(planOrderIds: string[], orders: OrderInputDto[]): OrderInputDto[] {
+    return orders.filter((order) => planOrderIds.some((planOrderId) => this.isOrderFromDispatchBatch(planOrderId, order.orderId)));
+  }
+
+  private buildStopSnapshots(plan: any, orders: OrderInputDto[], vehicles: VehicleInputDto[]): AddonOfferStopSnapshot[] {
+    const effectiveOrders = this.preprocessOrdersForSplitting(orders, vehicles);
+    const vehicle = vehicles.find((item) => item.vehicleId === plan.vehicleId);
+
+    return plan.stops.map((stop: any) => {
+      const order = effectiveOrders.find((item) => item.orderId === stop.orderId)
+        || orders.find((item) => item.orderId === stop.orderId);
+      const pendingStop = vehicle?.pendingStops?.find((item) => item.orderId === stop.orderId);
+
+      return {
+        orderId: stop.orderId,
+        orderCode: order?.orderCode || pendingStop?.orderCode || stop.orderCode,
+        sequence: stop.sequence,
+        type: stop.type,
+        address: stop.address,
+        lat: stop.lat,
+        lng: stop.lng,
+        weightKg: order?.weightKg || pendingStop?.weightKg || 0,
+        volumeCbm: order?.volumeCbm || pendingStop?.volumeCbm || 0,
+      };
+    });
+  }
+
+  private buildAddonOfferMetrics(plan: any, manifest: Manifest): AddonOfferMetrics {
+    return {
+      totalOrders: plan.orderIds.length,
+      totalWeightKg: plan.totalWeightKg,
+      totalVolumeCbm: plan.totalVolumeCbm,
+      totalDistanceKm: plan.totalDistanceKm,
+      estimatedMinutes: plan.estimatedMinutes,
+      weightUtilizationPercent: plan.weightUtilizationPercent,
+      volumeUtilizationPercent: plan.volumeUtilizationPercent,
+      additionalDistanceKm: Math.round((plan.totalDistanceKm - manifest.totalDistanceKm) * 10) / 10,
+      additionalMinutes: Math.round(plan.estimatedMinutes - manifest.estimatedDurationMinutes),
     };
   }
 
@@ -328,6 +396,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             if (stop.status !== 'FAILED') {
               activeOrderIds.add(stop.orderId);
             }
+          }
+        }
+
+        // An order in a pending add-on offer is reserved for the responding
+        // driver. Do not let a scheduled dispatch cycle offer it again.
+        const pendingAddonOffers = await this.addonOfferRepo.find({
+          where: { status: 'PENDING' },
+        });
+        for (const offer of pendingAddonOffers) {
+          for (const orderId of offer.newOrderIds) {
+            activeOrderIds.add(orderId);
+          }
+          for (const order of offer.newOrderSnapshots || []) {
+            activeOrderIds.add(order.orderId);
           }
         }
 
@@ -656,7 +738,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   /**
    * Publish RabbitMQ Events for Orders and Fleet
    */
-  private async publishDispatchEvents(manifest: Manifest, plan: any) {
+  private async publishDispatchEvents(manifest: Manifest, plan: any, options: { publishManifestCreated?: boolean } = {}) {
     if (!this.channel) return;
 
     try {
@@ -684,23 +766,25 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
-      const manifestEvent = {
-        manifestId: manifest.id,
-        manifestCode: manifest.manifestCode,
-        driverId: manifest.driverId,
-        vehicleId: manifest.vehicleId,
-        totalOrders: manifest.totalOrders,
-        totalDistanceKm: manifest.totalDistanceKm,
-        estimatedDurationMinutes: manifest.estimatedDurationMinutes,
-        stops: manifest.stops,
-        createdAt: manifest.createdAt,
-      };
+      if (options.publishManifestCreated !== false) {
+        const manifestEvent = {
+          manifestId: manifest.id,
+          manifestCode: manifest.manifestCode,
+          driverId: manifest.driverId,
+          vehicleId: manifest.vehicleId,
+          totalOrders: manifest.totalOrders,
+          totalDistanceKm: manifest.totalDistanceKm,
+          estimatedDurationMinutes: manifest.estimatedDurationMinutes,
+          stops: manifest.stops,
+          createdAt: manifest.createdAt,
+        };
 
-      this.channel.publish(
-        'vector.events',
-        'manifest.created',
-        Buffer.from(JSON.stringify(manifestEvent)),
-      );
+        this.channel.publish(
+          'vector.events',
+          'manifest.created',
+          Buffer.from(JSON.stringify(manifestEvent)),
+        );
+      }
 
       this.logger.log(`[DispatchService] Published events for Manifest ${manifest.manifestCode}`);
     } catch (e: any) {
@@ -787,6 +871,202 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     return manifest;
+  }
+
+  @Cron('*/10 * * * * *')
+  async expirePendingAddonOffers() {
+    const expiredOffers = await this.addonOfferRepo.find({
+      where: {
+        status: 'PENDING',
+        expiresAt: LessThanOrEqual(new Date()),
+      },
+    });
+
+    for (const offer of expiredOffers) {
+      await this.expireAddonOffer(offer.id);
+    }
+  }
+
+  async getDriverAddonOffers(driverId: string, status = 'PENDING'): Promise<ManifestAddonOffer[]> {
+    await this.expirePendingAddonOffers();
+    return this.addonOfferRepo.find({
+      where: {
+        driverId,
+        status: status as ManifestAddonOffer['status'],
+        expiresAt: MoreThan(new Date()),
+      },
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  async acceptAddonOffer(id: string, driverId: string): Promise<Manifest> {
+    const result = await this.manifestRepo.manager.transaction(async (manager) => {
+      const offerRepository = manager.getRepository(ManifestAddonOffer);
+      const stopRepository = manager.getRepository(ManifestStop);
+      const manifestRepository = manager.getRepository(Manifest);
+      const offer = await offerRepository.createQueryBuilder('offer')
+        .setLock('pessimistic_write')
+        .where('offer.id = :id', { id })
+        .getOne();
+
+      if (!offer) {
+        throw new NotFoundException('Add-on offer not found');
+      }
+      if (offer.driverId !== driverId) {
+        throw new ForbiddenException('This add-on offer belongs to another driver');
+      }
+      if (offer.status !== 'PENDING') {
+        throw new ConflictException(`Add-on offer is already ${offer.status.toLowerCase()}`);
+      }
+      if (offer.expiresAt.getTime() <= Date.now()) {
+        offer.status = 'EXPIRED';
+        await offerRepository.save(offer);
+        return { offer, expired: true, superseded: false, manifest: null as Manifest | null };
+      }
+
+      const manifest = await manifestRepository.createQueryBuilder('manifest')
+        .setLock('pessimistic_write')
+        .where('manifest.id = :manifestId', { manifestId: offer.manifestId })
+        .getOne();
+      if (!manifest) {
+        throw new NotFoundException('Active manifest not found');
+      }
+
+      const existingStops = await stopRepository.createQueryBuilder('stop')
+        .setLock('pessimistic_write')
+        .where('stop.manifest_id = :manifestId', { manifestId: manifest.id })
+        .getMany();
+
+      if (manifest.version !== offer.baseManifestVersion) {
+        offer.status = 'SUPERSEDED';
+        await offerRepository.save(offer);
+        return { offer, expired: false, superseded: true, manifest: null as Manifest | null };
+      }
+
+      const preservedStops = existingStops.filter((stop) => stop.status !== 'PENDING');
+      const preservedStopKeys = new Set(preservedStops.map((stop) => `${stop.orderId}:${stop.stopType}`));
+      const replacementSnapshots = offer.proposedStops
+        .filter((stop) => !preservedStopKeys.has(`${stop.orderId}:${stop.type}`))
+        .sort((left, right) => left.sequence - right.sequence);
+      const sequenceOffset = Math.max(0, ...preservedStops.map((stop) => stop.sequenceOrder));
+
+      await stopRepository.delete({ manifestId: manifest.id, status: 'PENDING' });
+      const replacementStops = replacementSnapshots.map((stop, index) => stopRepository.create({
+        manifestId: manifest.id,
+        orderId: stop.orderId,
+        orderCode: stop.orderCode || null,
+        sequenceOrder: sequenceOffset + index + 1,
+        stopType: stop.type,
+        address: stop.address || null,
+        lat: stop.lat,
+        lng: stop.lng,
+        weightKg: stop.weightKg || 0,
+        volumeCbm: stop.volumeCbm || 0,
+        status: 'PENDING',
+      }));
+      await stopRepository.save(replacementStops);
+
+      const metrics = offer.proposedMetrics;
+      manifest.totalWeight = metrics.totalWeightKg;
+      manifest.totalVolume = metrics.totalVolumeCbm;
+      manifest.totalDistanceKm = metrics.totalDistanceKm;
+      manifest.estimatedDurationMinutes = metrics.estimatedMinutes;
+      manifest.weightUtilizationPercent = metrics.weightUtilizationPercent || 0;
+      manifest.volumeUtilizationPercent = metrics.volumeUtilizationPercent || 0;
+      manifest.totalOrders = new Set([...preservedStops, ...replacementStops].map((stop) => stop.orderId)).size;
+      manifest.stops = [...preservedStops, ...replacementStops];
+      const savedManifest = await manifestRepository.save(manifest);
+      savedManifest.stops = manifest.stops;
+
+      offer.status = 'ACCEPTED';
+      await offerRepository.save(offer);
+      return { offer, expired: false, superseded: false, manifest: savedManifest };
+    });
+
+    if (result.expired || result.superseded || !result.manifest) {
+      if (result.expired) {
+        this.dispatchGateway.emitManifestAddonResolved(result.offer.driverId, 'manifest.addon.expired', result.offer);
+        this.redispatchAddonOrders(result.offer);
+      }
+      throw new ConflictException(result.expired ? 'Add-on offer has expired' : 'The active route changed; a new offer is required');
+    }
+
+    this.dispatchGateway.emitManifestAddonResolved(result.offer.driverId, 'manifest.addon.accepted', {
+      offerId: result.offer.id,
+      manifest: result.manifest,
+    });
+    this.dispatchGateway.emitManifestUpdated(result.offer.driverId, result.manifest);
+    await this.publishDispatchEvents(result.manifest, {
+      orderIds: result.offer.newOrderIds,
+      stops: result.manifest.stops,
+    }, { publishManifestCreated: false });
+
+    return result.manifest;
+  }
+
+  async rejectAddonOffer(id: string, driverId: string): Promise<ManifestAddonOffer> {
+    const offer = await this.manifestRepo.manager.transaction(async (manager) => {
+      const offerRepository = manager.getRepository(ManifestAddonOffer);
+      const lockedOffer = await offerRepository.createQueryBuilder('offer')
+        .setLock('pessimistic_write')
+        .where('offer.id = :id', { id })
+        .getOne();
+
+      if (!lockedOffer) {
+        throw new NotFoundException('Add-on offer not found');
+      }
+      if (lockedOffer.driverId !== driverId) {
+        throw new ForbiddenException('This add-on offer belongs to another driver');
+      }
+      if (lockedOffer.status !== 'PENDING') {
+        throw new ConflictException(`Add-on offer is already ${lockedOffer.status.toLowerCase()}`);
+      }
+
+      lockedOffer.status = lockedOffer.expiresAt.getTime() <= Date.now() ? 'EXPIRED' : 'REJECTED';
+      return offerRepository.save(lockedOffer);
+    });
+
+    const event = offer.status === 'EXPIRED' ? 'manifest.addon.expired' : 'manifest.addon.rejected';
+    this.dispatchGateway.emitManifestAddonResolved(offer.driverId, event, offer);
+    this.redispatchAddonOrders(offer);
+    return offer;
+  }
+
+  private async expireAddonOffer(id: string): Promise<void> {
+    const offer = await this.manifestRepo.manager.transaction(async (manager) => {
+      const offerRepository = manager.getRepository(ManifestAddonOffer);
+      const lockedOffer = await offerRepository.createQueryBuilder('offer')
+        .setLock('pessimistic_write')
+        .where('offer.id = :id', { id })
+        .getOne();
+
+      if (!lockedOffer || lockedOffer.status !== 'PENDING' || lockedOffer.expiresAt.getTime() > Date.now()) {
+        return null;
+      }
+
+      lockedOffer.status = 'EXPIRED';
+      return offerRepository.save(lockedOffer);
+    });
+
+    if (offer) {
+      this.logger.log(`Add-on offer ${offer.id} expired.`);
+      this.dispatchGateway.emitManifestAddonResolved(offer.driverId, 'manifest.addon.expired', offer);
+      this.redispatchAddonOrders(offer);
+    }
+  }
+
+  private redispatchAddonOrders(offer: ManifestAddonOffer): void {
+    if (!offer.newOrderSnapshots?.length) {
+      this.logger.warn(`Cannot redispatch add-on offer ${offer.id}: no order snapshots were stored.`);
+      return;
+    }
+
+    this.manifestRepo.findOne({ where: { id: offer.manifestId } })
+      .then((manifest) => this.planAutoDispatch({
+        orders: offer.newOrderSnapshots,
+        zoneId: manifest?.zoneId || 'HCM-ALL',
+      }, [offer.vehicleId]))
+      .catch((error: Error) => this.logger.error(`Re-dispatch for add-on offer ${offer.id} failed: ${error.message}`));
   }
 
   async getAllManifests(): Promise<Manifest[]> {
@@ -954,6 +1234,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       } else if (!allDone && manifest.status === 'ASSIGNED') {
         // If manifest was just ASSIGNED, update to IN_PROGRESS upon first stop activity
         manifest.status = 'IN_PROGRESS';
+        await this.manifestRepo.save(manifest);
+      } else if (!allDone) {
+        // Advance the manifest version for every stop transition. A pending
+        // add-on offer with an older route snapshot must not overwrite it.
         await this.manifestRepo.save(manifest);
       }
     }

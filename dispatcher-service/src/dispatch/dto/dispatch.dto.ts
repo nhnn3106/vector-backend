@@ -66,3 +66,11 @@ export class AutoDispatchPlanRequest {
   orders?: OrderInputDto[];
   vehicles?: VehicleInputDto[];
 }
+
+export class AddonOfferDecisionDto {
+  /**
+   * Temporary ownership check until Dispatcher consumes the IAM JWT directly.
+   * The mobile app always sends the id from its authenticated driver profile.
+   */
+  driverId: string;
+}
