@@ -166,6 +166,7 @@ services:
       - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
       - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - SEPAY_WEBHOOK_API_KEY=${SEPAY_WEBHOOK_API_KEY}
     depends_on:
       - redis
       - rabbitmq
