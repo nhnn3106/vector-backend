@@ -64,6 +64,40 @@
                         </button>
                     </div>
                 </div>
+
+                <!-- Add-on Offer Section -->
+                <div v-if="driver.addonOffer" class="mt-4 border-t border-orange-200 pt-4">
+                    <h3 class="text-sm font-bold text-orange-600 mb-2 uppercase tracking-wide">
+                        Add-on offer
+                    </h3>
+                    <p class="text-sm text-gray-700 mb-1">
+                        <span class="font-semibold">New orders:</span>
+                        {{ driver.addonOffer.newOrderIds.length }}
+                    </p>
+                    <p v-if="getOfferStop(driver.addonOffer, 'PICKUP')" class="text-xs text-gray-600 mb-1 truncate">
+                        <span class="font-semibold">Pickup:</span>
+                        {{ getOfferStop(driver.addonOffer, 'PICKUP').address || 'Unknown address' }}
+                    </p>
+                    <p v-if="getOfferStop(driver.addonOffer, 'DELIVERY')" class="text-xs text-gray-600 mb-2 truncate">
+                        <span class="font-semibold">Delivery:</span>
+                        {{ getOfferStop(driver.addonOffer, 'DELIVERY').address || 'Unknown address' }}
+                    </p>
+                    <p class="text-xs text-orange-700 mb-3">
+                        Route impact: {{ formatRouteImpact(driver.addonOffer) }} · expires {{ formatExpiry(driver.addonOffer.expiresAt) }}
+                    </p>
+                    <div class="flex gap-2">
+                        <button
+                            @click="rejectAddonOffer(driver)"
+                            class="flex-1 bg-white border border-red-500 text-red-500 hover:bg-red-50 py-2 rounded-lg text-sm font-bold transition-colors">
+                            Reject
+                        </button>
+                        <button
+                            @click="acceptAddonOffer(driver)"
+                            class="flex-1 bg-orange-500 text-white hover:bg-orange-600 py-2 rounded-lg text-sm font-bold transition-colors">
+                            Accept add-on
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -71,7 +105,8 @@
     <script>
         const { createApp } = Vue;
 
-        const API_GATEWAY_URL = 'http://localhost:8080/api/v1';
+        const DISPATCHER_API_URL = 'http://localhost:8086/api/v1';
+        const FLEET_API_URL = 'http://localhost:8082/api/v1';
         const DISPATCH_SOCKET_URL = 'http://localhost:8086';
 
         createApp({
@@ -95,9 +130,13 @@
                         // Merge active manifests and setup sockets
                         data.forEach(newDriver => {
                             newDriver.activeManifest = null; // Ensure reactivity
+                            newDriver.addonOffer = null;
                             const existing = this.drivers.find(d => d.driverId === newDriver.driverId);
                             if (existing && existing.activeManifest) {
                                 newDriver.activeManifest = existing.activeManifest;
+                            }
+                            if (existing && existing.addonOffer) {
+                                newDriver.addonOffer = existing.addonOffer;
                             }
                             
                             // Setup dispatcher socket if not exists
@@ -131,13 +170,44 @@
                         }
                     });
 
+                    socket.on('manifest.addon.offered', (payload) => {
+                        console.log(`Received manifest.addon.offered for ${driver.driverId}`, payload);
+                        const d = this.drivers.find(x => x.driverId === driver.driverId);
+                        if (d) {
+                            d.addonOffer = payload;
+                        }
+                    });
+
+                    socket.on('manifest.addon.accepted', (payload) => {
+                        const d = this.drivers.find(x => x.driverId === driver.driverId);
+                        if (d) {
+                            d.addonOffer = null;
+                            if (payload.manifest) d.activeManifest = payload.manifest;
+                        }
+                    });
+
+                    socket.on('manifest.addon.rejected', () => {
+                        const d = this.drivers.find(x => x.driverId === driver.driverId);
+                        if (d) d.addonOffer = null;
+                    });
+
+                    socket.on('manifest.addon.expired', () => {
+                        const d = this.drivers.find(x => x.driverId === driver.driverId);
+                        if (d) d.addonOffer = null;
+                    });
+
+                    socket.on('manifest.updated', (payload) => {
+                        const d = this.drivers.find(x => x.driverId === driver.driverId);
+                        if (d) d.activeManifest = payload;
+                    });
+
                     this.driverSockets[driver.driverId] = socket;
                 },
                 async toggleStatus(driver) {
                     const newStatus = driver.status === 'AVAILABLE' ? 'OFFLINE' : 'AVAILABLE';
                     try {
-                        // Update fleet-service via API Gateway
-                        await fetch(`${API_GATEWAY_URL}/drivers/${driver.driverId}/status`, {
+                        // Update fleet-service directly during local development.
+                        await fetch(`${FLEET_API_URL}/drivers/${driver.driverId}/status`, {
                             method: 'PATCH',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ status: newStatus })
@@ -153,13 +223,13 @@
                         driver.status = newStatus;
                     } catch (error) {
                         console.error('Failed to toggle status', error);
-                        alert('Failed to toggle status. Is API Gateway running?');
+                        alert('Failed to toggle status. Is fleet-service running?');
                     }
                 },
                 async acceptManifest(driver) {
                     if (!driver.activeManifest) return;
                     try {
-                        const res = await fetch(`${API_GATEWAY_URL}/manifests/${driver.activeManifest.id}/accept`, {
+                        const res = await fetch(`${DISPATCHER_API_URL}/manifests/${driver.activeManifest.id}/accept`, {
                             method: 'POST'
                         });
                         if (!res.ok) throw new Error('API Error');
@@ -172,7 +242,7 @@
                 async rejectManifest(driver) {
                     if (!driver.activeManifest) return;
                     try {
-                        const res = await fetch(`${API_GATEWAY_URL}/manifests/${driver.activeManifest.id}/reject`, {
+                        const res = await fetch(`${DISPATCHER_API_URL}/manifests/${driver.activeManifest.id}/reject`, {
                             method: 'POST'
                         });
                         if (!res.ok) throw new Error('API Error');
@@ -180,6 +250,52 @@
                     } catch (error) {
                         console.error('Failed to reject manifest', error);
                         alert('Failed to reject manifest');
+                    }
+                },
+                getOfferStop(offer, type) {
+                    return offer.proposedStops
+                        .filter(stop => offer.newOrderIds.includes(stop.orderId))
+                        .find(stop => stop.type === type);
+                },
+                formatRouteImpact(offer) {
+                    const distance = offer.proposedMetrics.additionalDistanceKm;
+                    const minutes = offer.proposedMetrics.additionalMinutes;
+                    return `${distance >= 0 ? '+' : ''}${distance.toFixed(1)} km, ${minutes >= 0 ? '+' : ''}${minutes} min`;
+                },
+                formatExpiry(expiresAt) {
+                    const seconds = Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000));
+                    return `${seconds}s`;
+                },
+                async acceptAddonOffer(driver) {
+                    if (!driver.addonOffer) return;
+                    try {
+                        const res = await fetch(`${DISPATCHER_API_URL}/addon-offers/${driver.addonOffer.id}/accept`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ driverId: driver.driverId })
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        const response = await res.json();
+                        driver.activeManifest = response.data || response;
+                        driver.addonOffer = null;
+                    } catch (error) {
+                        console.error('Failed to accept add-on offer', error);
+                        alert('Failed to accept add-on offer. It may have expired.');
+                    }
+                },
+                async rejectAddonOffer(driver) {
+                    if (!driver.addonOffer) return;
+                    try {
+                        const res = await fetch(`${DISPATCHER_API_URL}/addon-offers/${driver.addonOffer.id}/reject`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ driverId: driver.driverId })
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        driver.addonOffer = null;
+                    } catch (error) {
+                        console.error('Failed to reject add-on offer', error);
+                        alert('Failed to reject add-on offer. It may have expired.');
                     }
                 }
             }

@@ -21,6 +21,7 @@ Luồng từ lúc khai báo đến khi giao hàng thành công đã được li�
 3. **Tìm kiếm tài xế (Dispatching)**: 
    - Xử lý bởi `dispatcher-service`. Hệ thống gom các đơn `CREATED`, kiểm tra xe từ `fleet-service` và gọi AI (`ai-routing-service` qua mô hình VRP) để tối ưu lộ trình thành các chuyến xe (`Manifests`), sau đó tự động phân phối tài xế. 
    - Sự kiện gán tài xế được bắn qua RabbitMQ (`driver.assigned`, `order.assigned`).
+   - Add-on routing for an active freelancer manifest is stored as a durable proposal. The current route is kept unchanged until the driver accepts; reject/expiry releases only the newly proposed orders for re-dispatch.
 4. **Tiến trình giao hàng**: 
    - Các trạng thái của đơn hàng được thiết kế chuẩn: `CREATED` -> `ASSIGNED` -> `PICKING_UP` -> `PICKED_UP` -> `IN_TRANSIT` -> `DELIVERED`.
 

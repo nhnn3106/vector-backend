@@ -1,7 +1,7 @@
-import { Controller, Post, Get, Patch, Body, Param, NotFoundException } from '@nestjs/common';
+import { Controller, Post, Get, Patch, Body, Param, NotFoundException, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
 import { DispatchService } from './dispatch.service';
-import { AutoDispatchPlanRequest } from './dto/dispatch.dto';
+import { AddonOfferDecisionDto, AutoDispatchPlanRequest } from './dto/dispatch.dto';
 
 @ApiTags('Dispatch & Manifests')
 @Controller('api/v1')
@@ -75,6 +75,30 @@ export class DispatchController {
   async rejectManifest(@Param('id') id: string) {
     const manifest = await this.dispatchService.rejectManifest(id);
     return { success: true, data: manifest };
+  }
+
+  @Get('drivers/:driverId/addon-offers')
+  @ApiOperation({ summary: 'Get pending add-on offers for a driver' })
+  async getDriverAddonOffers(
+    @Param('driverId') driverId: string,
+    @Query('status') status?: string,
+  ) {
+    const offers = await this.dispatchService.getDriverAddonOffers(driverId, status);
+    return { success: true, data: offers };
+  }
+
+  @Post('addon-offers/:id/accept')
+  @ApiOperation({ summary: 'Driver accepts an add-on route proposal' })
+  async acceptAddonOffer(@Param('id') id: string, @Body() body: AddonOfferDecisionDto) {
+    const manifest = await this.dispatchService.acceptAddonOffer(id, body.driverId);
+    return { success: true, data: manifest };
+  }
+
+  @Post('addon-offers/:id/reject')
+  @ApiOperation({ summary: 'Driver rejects an add-on route proposal' })
+  async rejectAddonOffer(@Param('id') id: string, @Body() body: AddonOfferDecisionDto) {
+    const offer = await this.dispatchService.rejectAddonOffer(id, body.driverId);
+    return { success: true, data: offer };
   }
 
   @Patch('manifests/stops/:stopId/status')

@@ -204,6 +204,9 @@ $$d = 2R \times \arcsin\left(\sqrt{\sin^2\left(\frac{\Delta lat}{2}\right) + \co
 | **`ai-routing`** | `POST` | `/api/v1/routing/optimize-vrp` | Thuật toán AI gom đơn & tối ưu lộ trình |
 | **`dispatcher`** | `POST` | `/api/v1/dispatch/auto-plan` | Tự động gom toàn bộ đơn `CREATED` và tạo Manifest |
 | **`dispatcher`** | `GET` | `/api/v1/manifests/{id}` | Xem chi tiết lộ trình và danh sách stops của chuyến |
+| **`dispatcher`** | `GET` | `/api/v1/drivers/{driverId}/addon-offers` | Khôi phục đề xuất ghép đơn đang chờ cho app tài xế |
+| **`dispatcher`** | `POST` | `/api/v1/addon-offers/{id}/accept` | Tài xế chấp nhận; Dispatcher mới áp dụng lộ trình AI và phát `order.assigned` cho đơn mới |
+| **`dispatcher`** | `POST` | `/api/v1/addon-offers/{id}/reject` | Tài xế từ chối; chỉ các đơn ghép được nhả để điều phối lại |
 | **`order`** | `GET` | `/api/v1/orders` | Danh sách đơn hàng theo trạng thái |
 | **`fleet`** | `GET` | `/api/v1/tasks/by-driver/{driverId}` | Xem danh sách Task đã được tối ưu của tài xế |
 | **`fleet`** | `GET` | `/api/v1/fleet/analytics` | Xem thống kê số lượng Task, Xe và Tài xế real-time |
