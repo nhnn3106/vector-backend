@@ -1696,8 +1696,33 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // The driver app proceeds directly from a completed pickup to the next
+    // actionable stop. Start that stop only once every earlier stop is
+    // terminal, preserving pickup-before-delivery precedence for batched
+    // manifests while keeping the mobile flow free of an extra action.
+    if (nextStatus === 'SUCCESS' && manifest?.stops) {
+      const nextPendingStop = this.findNextReadyStop(manifest.stops);
+      if (nextPendingStop) {
+        await this.updateStopStatus(
+          nextPendingStop.id,
+          'IN_PROGRESS',
+          `Previous stop ${stop.sequenceOrder} completed.`,
+        );
+      }
+    }
+
     return stop;
 
+  }
+
+  private findNextReadyStop(stops: ManifestStop[]): ManifestStop | undefined {
+    const orderedStops = [...stops].sort((left, right) => left.sequenceOrder - right.sequenceOrder);
+    const terminalStatuses = new Set(['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED']);
+
+    return orderedStops.find((stop, index) =>
+      stop.status === 'PENDING'
+      && orderedStops.slice(0, index).every((previousStop) => terminalStatuses.has(previousStop.status)),
+    );
   }
 
   private assertStopStatusTransition(previousStatus: string, nextStatus: string): void {

@@ -17,7 +17,8 @@ import java.util.UUID;
 @Document(collection = "order_histories")
 public class OrderHistory {
     @Id
-    private UUID id;
+    @Builder.Default
+    private UUID id = UUID.randomUUID();
 
     private UUID orderId;
 
@@ -27,10 +28,8 @@ public class OrderHistory {
 
     private UUID driverId;
 
-    @Column(name = "shipment_unit_id")
     private UUID shipmentUnitId;
 
-    @Column(name = "description", columnDefinition = "TEXT")
     private String description;
 
     private UUID updatedByUserId;

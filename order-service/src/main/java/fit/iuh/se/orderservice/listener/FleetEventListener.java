@@ -9,6 +9,7 @@ import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -29,6 +30,7 @@ import java.util.UUID;
 public class FleetEventListener {
 
     private final OrderRepository orderRepository;
+    private final OrderHistoryRepository orderHistoryRepository;
     private final ShipmentUnitRepository shipmentUnitRepository;
     private final RestTemplate restTemplate;
     private final String PAYMENT_SERVICE_URL = "http://localhost:8084/api/v1/payments";
@@ -85,7 +87,8 @@ public class FleetEventListener {
             }
             unit.setStatus(targetUnitStatus);
             changed = true;
-            order.addHistory(OrderHistory.builder()
+            orderHistoryRepository.save(OrderHistory.builder()
+                    .orderId(order.getId())
                     .status(taskStatus)
                     .shipmentUnitId(unit.getId())
                     .driverId(event.getDriverId())
@@ -123,7 +126,8 @@ public class FleetEventListener {
 
         order.setStatus(targetStatus);
         settlePrepaidIfApplicable(order, targetStatus);
-        order.addHistory(OrderHistory.builder()
+        orderHistoryRepository.save(OrderHistory.builder()
+                .orderId(order.getId())
                 .status(targetStatus)
                 .driverId(event.getDriverId())
                 .description(event.getNotes() != null && !event.getNotes().isBlank()

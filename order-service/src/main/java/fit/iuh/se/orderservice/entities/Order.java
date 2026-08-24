@@ -84,10 +84,6 @@ public class Order {
     @Builder.Default
     private List<ShipmentUnit> shipmentUnits = new ArrayList<>();
 
-    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, fetch = FetchType.LAZY, orphanRemoval = true)
-    @Builder.Default
-    private List<OrderHistory> histories = new ArrayList<>();
-
     @OneToOne(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
     private OrderContact contact;
 
@@ -97,14 +93,6 @@ public class Order {
         }
         items.add(item);
         item.setOrder(this);
-    }
-
-    public void addHistory(OrderHistory history) {
-        if (histories == null) {
-            histories = new ArrayList<>();
-        }
-        histories.add(history);
-        history.setOrder(this);
     }
 
     public void addShipmentUnit(ShipmentUnit shipmentUnit) {
