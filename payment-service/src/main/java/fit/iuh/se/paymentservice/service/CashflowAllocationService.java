@@ -14,84 +14,89 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 
+/**
+ * Cấn trừ dòng tiền của một chuyến theo thứ tự ưu tiên (waterfall):
+ * cước gộp → phí nền tảng → nợ COD quá hạn → nợ vay ký quỹ → thực nhận.
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class CashflowAllocationService {
+
     private final WalletRepository walletRepository;
     private final PaymentTransactionRepository transactionRepository;
+    private final WalletKeyResolver walletKeyResolver;
 
     @Transactional
     public void processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
-        log.info("Processing waterfall allocation for Driver: {}, Trip: {}, Gross: {}", driverId, tripId, grossEarnings);
+        log.info("Cấn trừ dòng tiền cho tài xế {}, chuyến {}, cước gộp {}", driverId, tripId, grossEarnings);
 
-        // 1. Lock and load wallet
-        Wallet wallet = walletRepository.findByUserIdWithLock(driverId)
-                .orElseThrow(() -> new IllegalArgumentException("Wallet not found for driver " + driverId));
+        Wallet wallet = walletRepository.findByUserIdWithLock(walletKeyResolver.canonical(driverId))
+                .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy ví của tài xế " + driverId));
 
         BigDecimal remainingNet = grossEarnings;
-        BigDecimal currentBalance = wallet.getBalance();
 
-        // 2. Step 1: Record GROSS_EARNING
-        recordTransaction(wallet, grossEarnings, currentBalance, currentBalance, tripId, "TRIP", 
-                TransactionType.GROSS_EARNING, "Thu nhập cuốc xe " + tripId);
+        // 1. Ghi nhận cước gộp. Chưa có pot nào đổi số dư ở bước này, nên mốc
+        //    trước/sau bám theo phần cước còn lại để đọc sổ thấy được dòng chảy.
+        recordTransaction(wallet, grossEarnings, BigDecimal.ZERO, remainingNet, tripId, "TRIP",
+                TransactionType.GROSS_EARNING, "Thu nhập chuyến " + tripId);
 
-        // 3. Step 2: Deduct platform fee
+        // 2. Phí nền tảng.
         BigDecimal platformFee = grossEarnings.multiply(platformFeeRate).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal netBeforeFee = remainingNet;
         remainingNet = remainingNet.subtract(platformFee);
-        
-        recordTransaction(wallet, platformFee, currentBalance, currentBalance, tripId, "TRIP", 
-                TransactionType.PLATFORM_FEE_DEDUCTION, "Trừ phí nền tảng " + tripId);
+        recordTransaction(wallet, platformFee, netBeforeFee, remainingNet, tripId, "TRIP",
+                TransactionType.PLATFORM_FEE_DEDUCTION, "Trừ phí nền tảng chuyến " + tripId);
 
-        // 4. Step 3: Check overdue COD (If codHoldingBalance > codLimit, we consider the excess or full amount as overdue to deduct)
-        // For this example, we assume if isCodLocked is true, we deduct to bring it down.
-        if (wallet.getIsCodLocked() || wallet.getCodHoldingBalance().compareTo(BigDecimal.ZERO) > 0) {
-            // Suppose we deduct maximum possible to clear COD debt
-            BigDecimal codDeduction = remainingNet.min(wallet.getCodHoldingBalance());
-            if (codDeduction.compareTo(BigDecimal.ZERO) > 0) {
-                wallet.setCodHoldingBalance(wallet.getCodHoldingBalance().subtract(codDeduction));
-                remainingNet = remainingNet.subtract(codDeduction);
-                
-                // Unlock if below limit
-                if (wallet.getCodHoldingBalance().compareTo(wallet.getCodLimit()) < 0) {
-                    wallet.setIsCodLocked(false);
-                }
+        // 3. Trừ nợ COD. Mốc trước/sau là dư nợ COD, vì đó mới là pot bị thay đổi.
+        if (wallet.getCodHoldingBalance().compareTo(BigDecimal.ZERO) > 0 && remainingNet.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal codBefore = wallet.getCodHoldingBalance();
+            BigDecimal codDeduction = remainingNet.min(codBefore);
 
-                recordTransaction(wallet, codDeduction, currentBalance, currentBalance, tripId, "COD_SETTLEMENT", 
-                        TransactionType.OVERDUE_COD_DEDUCTION, "Trừ nợ COD tự động");
+            wallet.setCodHoldingBalance(codBefore.subtract(codDeduction));
+            remainingNet = remainingNet.subtract(codDeduction);
+
+            if (wallet.getCodHoldingBalance().compareTo(wallet.getCodLimit()) < 0) {
+                wallet.setIsCodLocked(false);
             }
+
+            recordTransaction(wallet, codDeduction, codBefore, wallet.getCodHoldingBalance(), tripId, "COD_SETTLEMENT",
+                    TransactionType.OVERDUE_COD_DEDUCTION, "Trừ nợ COD tự động");
         }
 
-        // 5. Step 4: Margin Loan Deduction
+        // 4. Trừ nợ vay ký quỹ, tối đa theo tỉ lệ cấn trừ đã thoả thuận.
         if (wallet.getMarginLoanBalance().compareTo(BigDecimal.ZERO) > 0 && remainingNet.compareTo(BigDecimal.ZERO) > 0) {
-            BigDecimal maxDeductibleByRate = remainingNet.multiply(BigDecimal.valueOf(wallet.getAutoDeductRate())).setScale(2, RoundingMode.HALF_UP);
-            BigDecimal loanDeduction = maxDeductibleByRate.min(wallet.getMarginLoanBalance());
-            
+            BigDecimal loanBefore = wallet.getMarginLoanBalance();
+            BigDecimal maxDeductibleByRate = remainingNet
+                    .multiply(BigDecimal.valueOf(wallet.getAutoDeductRate()))
+                    .setScale(2, RoundingMode.HALF_UP);
+            BigDecimal loanDeduction = maxDeductibleByRate.min(loanBefore);
+
             if (loanDeduction.compareTo(BigDecimal.ZERO) > 0) {
-                wallet.setMarginLoanBalance(wallet.getMarginLoanBalance().subtract(loanDeduction));
+                wallet.setMarginLoanBalance(loanBefore.subtract(loanDeduction));
                 remainingNet = remainingNet.subtract(loanDeduction);
 
-                recordTransaction(wallet, loanDeduction, currentBalance, currentBalance, tripId, "MARGIN_LOAN", 
+                recordTransaction(wallet, loanDeduction, loanBefore, wallet.getMarginLoanBalance(), tripId, "MARGIN_LOAN",
                         TransactionType.MARGIN_LOAN_REPAYMENT, "Trích thu nợ vay ký quỹ");
             }
         }
 
-        // 6. Step 5: Add remaining cash to wallet.balance
+        // 5. Phần còn lại vào số dư khả dụng.
         if (remainingNet.compareTo(BigDecimal.ZERO) > 0) {
-            BigDecimal newBalance = currentBalance.add(remainingNet);
-            wallet.setBalance(newBalance);
-            
-            recordTransaction(wallet, remainingNet, currentBalance, newBalance, tripId, "TRIP", 
+            BigDecimal balanceBefore = wallet.getBalance();
+            wallet.setBalance(balanceBefore.add(remainingNet));
+
+            recordTransaction(wallet, remainingNet, balanceBefore, wallet.getBalance(), tripId, "TRIP",
                     TransactionType.NET_PAYOUT, "Thực nhận sau cấn trừ");
         }
 
         walletRepository.save(wallet);
-        log.info("Waterfall complete for Driver: {}. Remaining net paid: {}", driverId, remainingNet);
+        log.info("Cấn trừ xong cho tài xế {}. Thực nhận: {}", driverId, remainingNet);
     }
 
-    private void recordTransaction(Wallet wallet, BigDecimal amount, BigDecimal balBefore, BigDecimal balAfter, 
+    private void recordTransaction(Wallet wallet, BigDecimal amount, BigDecimal balBefore, BigDecimal balAfter,
                                    String refId, String refType, TransactionType type, String desc) {
-        PaymentTransaction tx = PaymentTransaction.builder()
+        transactionRepository.save(PaymentTransaction.builder()
                 .wallet(wallet)
                 .amount(amount)
                 .balanceBefore(balBefore)
@@ -101,7 +106,6 @@ public class CashflowAllocationService {
                 .transactionType(type)
                 .status(TransactionStatus.SUCCESS)
                 .description(desc)
-                .build();
-        transactionRepository.save(tx);
+                .build());
     }
 }
