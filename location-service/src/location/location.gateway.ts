@@ -37,6 +37,9 @@ export class LocationGateway implements OnGatewayConnection, OnGatewayDisconnect
 
   private readonly logger = new Logger(LocationGateway.name);
 
+  /** Vai tro duoc phep theo doi tai xe bat ky. */
+  private static readonly WATCHER_ROLES = new Set(['SUPER_ADMIN', 'DISPATCHER', 'BUSINESS']);
+
   constructor(private readonly locationService: LocationService) {}
 
   afterInit(server: Server) {
@@ -77,8 +80,8 @@ export class LocationGateway implements OnGatewayConnection, OnGatewayDisconnect
       // 1. Update in Redis & DB
       await this.locationService.updateLocation(driverId, data.longitude, data.latitude);
 
-      // 2. Broadcast to any client listening to this driver's tracking
-      this.server.emit(`driverLocation:${driverId}`, {
+      // 2. Chi gui cho nhung client da dang ky theo doi tai xe nay.
+      this.server.to(LocationGateway.driverRoom(driverId)).emit(`driverLocation:${driverId}`, {
         driverId,
         longitude: data.longitude,
         latitude: data.latitude,
@@ -88,6 +91,58 @@ export class LocationGateway implements OnGatewayConnection, OnGatewayDisconnect
     } catch (error) {
       this.logger.error(`Error processing location update from driver ${data.driverId}`, error);
     }
+  }
+
+  /**
+   * Client phai dang ky ro tai xe muon theo doi. Truoc day gateway broadcast
+   * toan he thong nen ai ket noi cung nhan duoc toa do cua moi tai xe.
+   *
+   * Gioi han hien tai: tai khoan BUSINESS xem duoc bat ky tai xe nao neu biet
+   * id. Rang buoc "chi tai xe dang giao don cua chinh minh" can hoi
+   * dispatcher/order nen de lai cho vong sau.
+   */
+  @SubscribeMessage('watchDriver')
+  async handleWatchDriver(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: { driverId: string },
+  ): Promise<{ watching: boolean }> {
+    if (!data?.driverId || !(await this.canWatch(client, data.driverId))) {
+      this.logger.warn(`Tu choi theo doi tai xe ${data?.driverId} tu socket ${client.id}.`);
+      return { watching: false };
+    }
+    await client.join(LocationGateway.driverRoom(data.driverId));
+    return { watching: true };
+  }
+
+  @SubscribeMessage('unwatchDriver')
+  async handleUnwatchDriver(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: { driverId: string },
+  ): Promise<{ watching: boolean }> {
+    if (data?.driverId) {
+      await client.leave(LocationGateway.driverRoom(data.driverId));
+    }
+    return { watching: false };
+  }
+
+  private static driverRoom(driverId: string): string {
+    return `driver:${driverId}`;
+  }
+
+  private async canWatch(client: AuthenticatedSocket, driverId: string): Promise<boolean> {
+    const roles: string[] = client.data.roles ?? [];
+    if (roles.some((role) => LocationGateway.WATCHER_ROLES.has(role.replace(/^ROLE_/, '')))) {
+      return true;
+    }
+    if (this.hasDriverRole(roles)) {
+      // Tai xe chi duoc xem chinh minh.
+      try {
+        return (await this.resolveDriverId(client)) === driverId;
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
 
   private getAccessToken(client: Socket): string {
@@ -147,9 +202,14 @@ export class LocationGateway implements OnGatewayConnection, OnGatewayDisconnect
     }
 
     const fleetUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
+    const internalApiKey = process.env.INTERNAL_API_KEY;
     const response = await fetch(
       `${fleetUrl}/api/v1/drivers/user/${encodeURIComponent(client.data.userId)}`,
-      { signal: AbortSignal.timeout(5_000) },
+      {
+        // Fleet yeu cau xac thuc; day la loi goi service-to-service.
+        headers: internalApiKey ? { 'X-Internal-Api-Key': internalApiKey } : {},
+        signal: AbortSignal.timeout(5_000),
+      },
     );
     if (!response.ok) {
       throw new Error('Could not resolve authenticated driver.');
