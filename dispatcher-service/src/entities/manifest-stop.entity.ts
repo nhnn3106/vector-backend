@@ -1,0 +1,63 @@
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, ManyToOne, JoinColumn } from 'typeorm';
+import { Manifest } from './manifest.entity';
+
+@Entity('manifest_stops')
+export class ManifestStop {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ name: 'manifest_id', type: 'uuid' })
+  manifestId: string;
+
+  @ManyToOne(() => Manifest, (manifest) => manifest.stops, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'manifest_id' })
+  manifest: Manifest;
+
+  @Column({ name: 'order_id', type: 'uuid' })
+  orderId: string;
+
+  /** Physical unit IDs handled at this route stop. Empty means a legacy order-level stop. */
+  @Column({ name: 'shipment_unit_ids', type: 'jsonb', nullable: true })
+  shipmentUnitIds: string[] | null;
+
+  @Column({ name: 'order_code', type: 'varchar', nullable: true })
+  orderCode: string | null;
+
+  @Column({ name: 'sequence_order', type: 'int' })
+  sequenceOrder: number;
+
+  @Column({ name: 'stop_type', type: 'varchar', default: 'PICKUP' }) // PICKUP, DELIVERY
+  stopType: string;
+
+  @Column({ type: 'text', nullable: true })
+  address: string | null;
+
+  @Column({ type: 'float', nullable: true })
+  lat: number | null;
+
+  @Column({ type: 'float', nullable: true })
+  lng: number | null;
+
+  @Column({ name: 'weight_kg', type: 'float', default: 0 })
+  weightKg: number;
+
+  @Column({ name: 'volume_cbm', type: 'float', default: 0 })
+  volumeCbm: number;
+
+  // PENDING -> IN_PROGRESS -> ARRIVED -> SUCCESS is the operational lifecycle.
+  // COMPLETED remains readable for records created by older mobile clients.
+  @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, ARRIVED, SUCCESS, FAILED, CANCELED
+  status: string;
+
+  @Column({ name: 'evidence_image_url', type: 'text', nullable: true })
+  evidenceImageUrl: string | null;
+
+  @Column({ name: 'completion_notes', type: 'text', nullable: true })
+  completionNotes: string | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}

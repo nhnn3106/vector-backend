@@ -1,0 +1,56 @@
+package fit.iuh.se.paymentservice.controller;
+
+import fit.iuh.se.paymentservice.dto.PaymentRequestDto;
+import fit.iuh.se.paymentservice.service.PaymentService;
+import fit.iuh.se.paymentservice.service.WalletService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.math.BigDecimal;
+
+@RestController
+@RequestMapping("/api/v1/payments")
+@RequiredArgsConstructor
+public class PaymentController {
+
+    private final PaymentService paymentService;
+    private final WalletService walletService;
+
+    @PostMapping("/order")
+    public ResponseEntity<String> processOrderPayment(@RequestBody PaymentRequestDto requestDto) {
+        boolean success = paymentService.processOrderPayment(requestDto);
+        if (success) {
+            return ResponseEntity.ok("Payment processed successfully");
+        } else {
+            return ResponseEntity.badRequest().body("Insufficient balance or error processing payment");
+        }
+    }
+
+    @PostMapping("/hold")
+    public ResponseEntity<String> holdFunds(@RequestParam String userId, @RequestParam BigDecimal amount) {
+        try {
+            walletService.holdFunds(userId, amount);
+            return ResponseEntity.ok("Funds held successfully");
+        } catch (IllegalStateException e) {
+            return ResponseEntity.badRequest().body(e.getMessage());
+        }
+    }
+
+    @PostMapping("/release")
+    public ResponseEntity<String> releaseFunds(
+            @RequestParam String userId, 
+            @RequestParam BigDecimal amount, 
+            @RequestParam String action) { // "SETTLE" or "REFUND"
+        try {
+            walletService.releaseFunds(userId, amount, action);
+            return ResponseEntity.ok("Funds released successfully");
+        } catch (IllegalStateException e) {
+            return ResponseEntity.badRequest().body(e.getMessage());
+        }
+    }
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Database Field Registry"
+  short_description: "Manage DB schema field meanings safely"
+  default_prompt: "Use $database-field-registry to review a database field change before implementation."

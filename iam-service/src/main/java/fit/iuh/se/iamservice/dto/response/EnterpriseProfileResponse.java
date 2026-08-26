@@ -12,5 +12,8 @@ public class EnterpriseProfileResponse {
     UUID id;
     String companyLegalName;
     String taxCode;
+    Double longitude;
+    Double latitude;
+    String streetAddress;
     VerifyStatus verifyStatus;
 }

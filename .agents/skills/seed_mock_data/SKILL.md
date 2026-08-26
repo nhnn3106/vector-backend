@@ -1,51 +1,68 @@
 ---
 name: seed_mock_data
-description: Làm sạch và bơm dữ liệu mẫu đồng bộ cho iam-service và fleet-service.
+description: Reset and verify development data through the current service owners and event contracts.
 ---
 
-# Seed mock data đồng bộ
+# Development reset and demo seed
 
-Skill này quản lý bộ dữ liệu phát triển dùng chung giữa `iam-service` và `fleet-service`.
+Use this skill only for the Vector Backend development environment. It resets
+IAM, Fleet, Dispatcher, and Order data, then relies on the application-owned
+seeders and normal RabbitMQ events to rebuild projections.
 
-## Dữ liệu được tạo
+## Seeded state
 
-- IAM: 4 role (`BUSINESS`, `DRIVER`, `SUPER_ADMIN`, `DISPATCHER`), 10 user và 10 user profile.
-- IAM: 5 enterprise dùng role `BUSINESS` và 5 driver dùng role `DRIVER`.
-- Fleet: 5 driver có cùng `user_id` với 5 IAM driver, 5 vehicle và 2 vehicle category.
-- Mật khẩu của toàn bộ tài khoản mẫu là `123456789`.
+- IAM creates the four roles, `admin@vector.com`, five approved business
+  accounts, and five approved driver-KYC accounts.
+- Dispatcher creates its five merchant projections from IAM enterprise events.
+- Fleet creates the five driver projections from IAM driver events, then creates
+  five assigned vehicles and two vehicle categories for those demo drivers.
+- Order starts empty. Test orders and their physical `shipment_units` must be
+  created through the real order API or business UI.
 
-## Cấu hình
+The script does not insert a Fleet or Dispatcher projection directly. Cross-
+service references are created only through existing events.
 
-Script đọc file `.env` tại root repository và cần các biến:
+## Configuration
 
-- `IAM_DB_HOST`, `IAM_DB_PORT`, `IAM_DB_NAME`, `IAM_DB_USER`, `IAM_DB_PASSWORD`.
-- `FLEET_DB_HOST`, `FLEET_DB_PORT`, `FLEET_DB_NAME`, `FLEET_DB_USER`, `FLEET_DB_PASSWORD`.
-- Có thể đặt `IAM_DB_SSL` hoặc `FLEET_DB_SSL`; mặc định bật SSL cho host không phải local.
+The script reads the repository root `.env`. It needs `DB_HOST`, `DB_PORT`,
+`DB_USER`, `DB_PASSWORD` and `IAM_DB_NAME`, `FLEET_DB_NAME`,
+`DISPATCHER_DB_NAME`, and `ORDER_DB_NAME`. Per-service `*_DB_HOST`,
+`*_DB_PORT`, `*_DB_USER`, `*_DB_PASSWORD`, and `*_DB_SSL` overrides are
+supported.
 
-Không được in password hoặc connection string chứa password ra log.
+Never log a database password or connection string containing one.
 
-## Quy trình bắt buộc cho agent
+## Required workflow
 
-Chạy lệnh trong `.agents/skills/seed_mock_data/scripts`:
+Run commands from `.agents/skills/seed_mock_data/scripts`.
 
-1. Kiểm tra chính xác database đích và số dòng hiện tại:
+1. Inspect targets and row counts first:
 
    ```bash
    npm run check
    ```
 
-2. Nếu chỉ cần upsert bộ seed mà không xóa dữ liệu khác:
+2. Only after explicit user approval to destroy the development data:
 
    ```bash
-   npm run seed
+   npm run reset:dev
    ```
 
-3. Chỉ khi người dùng yêu cầu rõ việc xóa/reset dữ liệu, chạy:
+3. Purge RabbitMQ queues and Redis cache, then start the affected services with
+   `SEED_DEMO_DATA=true`:
 
    ```bash
-   npm run seed:reset
+   docker compose up -d --build iam-service fleet-service dispatcher-service order-service
    ```
 
-`seed:reset` là thao tác phá hủy dữ liệu. Script từ chối database hệ thống (`postgres`, `template0`, `template1`), kiểm tra đủ schema, reset trong transaction và xác minh các `user_id` driver đồng bộ trước khi commit.
+4. Once the IAM events have been consumed, verify the expected empty-order
+   baseline and five ready drivers:
 
-Sau khi chạy, báo cáo database đích (không kèm secret), số lượng record và kết quả đồng bộ.
+   ```bash
+   npm run verify
+   ```
+
+`reset:dev` refuses PostgreSQL system databases and requires an explicit
+confirmation flag internally. It is destructive and must not be used for a
+shared or production database. `npm run seed` is deliberately non-mutating and
+only directs the operator to the native service seed.

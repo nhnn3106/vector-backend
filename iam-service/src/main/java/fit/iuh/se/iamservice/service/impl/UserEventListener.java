@@ -1,8 +1,6 @@
 package fit.iuh.se.iamservice.service.impl;
 
 import fit.iuh.se.iamservice.config.RabbitMQConfig;
-import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
-import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverSetupCompletedEvent;
 import fit.iuh.se.iamservice.enums.DriverStatus;
 import fit.iuh.se.iamservice.repository.DriverRepository;
@@ -18,16 +16,6 @@ public class UserEventListener {
 
     public UserEventListener(DriverRepository driverRepository) {
         this.driverRepository = driverRepository;
-    }
-
-    @RabbitListener(queues = RabbitMQConfig.DRIVER_CREATED_QUEUE)
-    public void handleDriverCreated(DriverUserCreatedEvent event) {
-        log.info("Received DriverUserCreatedEvent from queue: {}", event);
-    }
-
-    @RabbitListener(queues = RabbitMQConfig.BUSINESS_CREATED_QUEUE)
-    public void handleBusinessCreated(BusinessUserCreatedEvent event) {
-        log.info("Received BusinessUserCreatedEvent from queue: {}", event);
     }
 
     @RabbitListener(queues = RabbitMQConfig.DRIVER_SETUP_QUEUE)

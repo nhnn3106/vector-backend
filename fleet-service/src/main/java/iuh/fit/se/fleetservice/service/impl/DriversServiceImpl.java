@@ -74,11 +74,15 @@ public class DriversServiceImpl implements DriversService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public DriverResponse findByUserId(UUID userId) {
+        return toResponse(driversRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Driver not found for user: " + userId)));
+    }
+
+    @Override
     public DriverResponse updateStatus(UUID id, DriverStatusUpdateRequest request) {
         Drivers driver = getDriver(id);
-        if (driver.getCurrentVehicleId() != null && request.getStatus() != DriverStatus.BUSY) {
-            throw new BusinessRuleViolationException("Assigned driver must keep BUSY status until the vehicle is revoked");
-        }
         if (driver.getCurrentVehicleId() == null && request.getStatus() == DriverStatus.BUSY) {
             throw new BusinessRuleViolationException("Driver cannot be BUSY without an assigned vehicle");
         }
@@ -96,6 +100,8 @@ public class DriversServiceImpl implements DriversService {
         return DriverResponse.builder()
                 .id(driver.getId())
                 .userId(driver.getUserId())
+                .fullName(driver.getFullName())
+                .phoneNumber(driver.getPhoneNumber())
                 .licenseNumber(driver.getLicenseNumber())
                 .currentVehicleId(driver.getCurrentVehicleId())
                 .status(driver.getStatus())

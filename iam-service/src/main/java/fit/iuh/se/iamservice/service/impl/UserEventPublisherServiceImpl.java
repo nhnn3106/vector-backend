@@ -37,4 +37,24 @@ public class UserEventPublisherServiceImpl implements UserEventPublisherService 
                 event
         );
     }
+
+    @Override
+    public void publishDriverVerified(fit.iuh.se.iamservice.dto.event.DriverVerifiedEvent event) {
+        log.info("Publishing DriverVerifiedEvent for userId: {}", event.getUserId());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.USER_EXCHANGE,
+                "user.driver.verified",
+                event
+        );
+    }
+
+    @Override
+    public void publishEnterpriseVerified(fit.iuh.se.iamservice.dto.event.EnterpriseVerifiedEvent event) {
+        log.info("Publishing EnterpriseVerifiedEvent for userId: {}", event.getUserId());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.USER_BUSINESS_VERIFIED_ROUTING_KEY,
+                event
+        );
+    }
 }

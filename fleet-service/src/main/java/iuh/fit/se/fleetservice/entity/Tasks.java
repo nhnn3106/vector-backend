@@ -16,13 +16,20 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
 @Entity
-@Table(name = "driver_tasks")
+@Table(
+        name = "driver_tasks",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uk_driver_tasks_manifest_order_type",
+                columnNames = {"manifest_id", "order_id", "task_type"}
+        )
+)
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -35,9 +42,14 @@ public class Tasks {
     @Column(name = "manifest_id")
     private UUID manifestId; // Tham chiếu sang Dispatcher Service
 
-
     @Column(name = "order_id", nullable = false)
     private UUID orderId; // Tham chiếu sang Order Service
+
+    @Column(name = "driver_id")
+    private UUID driverId; // Tài xế được gán thực thi task
+
+    @Column(name = "vehicle_id")
+    private UUID vehicleId; // Xe được sử dụng
 
     @Enumerated(EnumType.STRING)
     @Column(name = "task_type")

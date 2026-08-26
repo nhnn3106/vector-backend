@@ -1,15 +1,23 @@
-from fastapi import FastAPI
-import os
-from dotenv import load_dotenv
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from app.api.routes import router
 
-load_dotenv()
+app = FastAPI(
+    title="Vector AI Routing Service",
+    description="Calculates routes and pricing for Vector logistics system.",
+    version="1.0.0"
+)
 
-app = FastAPI(title="AI Routing Service", description="VRP Routing optimization endpoints")
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    print("Validation error:", exc.errors(), flush=True)
+    body = await request.body()
+    print("Request body:", body.decode(), flush=True)
+    return JSONResponse(status_code=422, content={"detail": exc.errors()})
 
-@app.get("/")
-def read_root():
-    return {"message": "AI Routing Service is running"}
+app.include_router(router, prefix="/api/v1")
 
 @app.get("/health")
-def health_check():
-    return {"status": "UP"}
+async def health_check():
+    return {"status": "ok", "service": "ai-routing-service"}

@@ -1,17 +1,21 @@
 package fit.iuh.se.orderservice.service;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
+import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
+import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 
 import java.util.List;
 import java.util.UUID;
 
 public interface OrderService {
+    PricingQuoteResponse getPricingQuote(PricingQuoteRequest request);
+
     OrderResponse createOrder(CreateOrderRequest request);
 
     OrderResponse getOrderById(UUID id);

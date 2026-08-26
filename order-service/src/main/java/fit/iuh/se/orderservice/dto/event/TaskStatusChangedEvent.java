@@ -8,6 +8,7 @@ import lombok.NoArgsConstructor;
 import java.io.Serializable;
 import java.time.LocalDateTime;
 import java.util.UUID;
+import java.util.List;
 
 @Data
 @Builder
@@ -16,10 +17,13 @@ import java.util.UUID;
 public class TaskStatusChangedEvent implements Serializable {
     private UUID taskId;
     private UUID orderId;
+    private List<UUID> shipmentUnitIds;
     private UUID manifestId;
     private UUID driverId;
     private String taskType;
     private String previousStatus;
     private String newStatus;
+    private String evidenceImageUrl;
+    private String notes;
     private LocalDateTime timestamp;
 }

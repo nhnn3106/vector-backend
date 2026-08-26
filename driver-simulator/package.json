@@ -1,0 +1,15 @@
+{
+  "name": "driver-simulator",
+  "version": "1.0.0",
+  "description": "Simulates real-time driver locations via WebSocket for vector-backend",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^16.3.1",
+    "express": "^5.2.1",
+    "socket.io-client": "^4.7.2"
+  }
+}

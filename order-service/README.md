@@ -60,8 +60,8 @@
   - `updatedByUserId`: UUID of the user/system updating the status.
 
 ### 5. Event-Driven Messaging Integration (RabbitMQ)
-- **Outbound Event (`order.assigned`)**: When an order's status transitions to `ASSIGNED`, `OrderEventPublisher` publishes `OrderAssignedEvent` containing order code, customer ID, driver ID, and address coordinates to the `vector.events` TopicExchange.
-- **Inbound Event (`task.status.changed`)**: `FleetEventListener` consumes task updates from `order.task-status.queue` and automatically maps task status (`EN_ROUTE` ➔ `IN_TRANSIT` / `PICKING_UP`, `ARRIVED` ➔ `PICKED_UP`, `SUCCESS` ➔ `DELIVERED`, `FAILED` ➔ `DELAYED`) onto the Order entity while appending an `OrderHistory` record.
+- **Assignment contract**: Order Service consumes `driver.assigned` for its order projection. Dispatcher publishes `manifest.created` as the sole Fleet task-creation contract, so Order Service does not publish a competing `order.assigned` task event.
+- **Inbound Event (`task.status.changed`)**: `FleetEventListener` consumes task updates from `order.task-status.queue` and maps them by stop type: pickup `IN_PROGRESS` ➔ `PICKING_UP`, pickup `ARRIVED` ➔ `PICKED_UP`, pickup `SUCCESS` ➔ `IN_TRANSIT`; delivery `IN_PROGRESS`/`ARRIVED` ➔ `IN_TRANSIT` and delivery `SUCCESS` ➔ `DELIVERED`. Every applied transition appends an `OrderHistory` record.
 - **Inbound Event (`incident.reported`)**: `FleetEventListener` consumes incident alerts from `order.incident.queue`, automatically sets the Order status to `DELAYED`, and appends an incident audit log in `OrderHistory`.
 
 ---
@@ -93,6 +93,7 @@
 
 | Tag | Method | Endpoint | Description |
 | :--- | :--- | :--- | :--- |
+| **Order Management** | `POST` | `/api/v1/orders/quote` | Get a route-based shipping quote, including active surge pricing |
 | **Order Management** | `POST` | `/api/v1/orders` | Create a new order with items and contact details |
 | | `GET` | `/api/v1/orders/{id}` | Get order details by UUID |
 | | `GET` | `/api/v1/orders/code/{orderCode}` | Get order details by unique order code |

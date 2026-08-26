@@ -1,12 +1,14 @@
 package fit.iuh.se.orderservice.controller;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
+import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
 import fit.iuh.se.orderservice.dto.response.ApiResponse;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
+import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.service.OrderService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -27,6 +29,13 @@ import java.util.UUID;
 public class OrderController {
 
     private final OrderService orderService;
+
+    @Operation(summary = "Get a delivery quote", description = "Calculates the route-based shipping fee, including any active surge pricing")
+    @PostMapping("/quote")
+    public ResponseEntity<ApiResponse<PricingQuoteResponse>> getPricingQuote(
+            @Valid @RequestBody PricingQuoteRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(orderService.getPricingQuote(request)));
+    }
 
     @Operation(summary = "Create a new order", description = "Creates a new shipping order along with items and contact info")
     @PostMapping

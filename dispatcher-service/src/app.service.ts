@@ -1,8 +1,194 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { DispatcherOrder } from './entities/dispatcher-order.entity';
+import { Manifest } from './entities/manifest.entity';
+import { Merchant } from './entities/merchant.entity';
+import { connect, ChannelModel, Channel } from 'amqplib';
+import { DispatchService } from './dispatch/dispatch.service';
 
 @Injectable()
-export class AppService {
-  getHello(): string {
-    return 'Hello World!';
+export class AppService implements OnModuleInit, OnModuleDestroy {
+  private connection: ChannelModel | null = null;
+  private channel: Channel | null = null;
+
+  constructor(
+    @InjectRepository(DispatcherOrder)
+    private orderRepo: Repository<DispatcherOrder>,
+    @InjectRepository(Manifest)
+    private manifestRepo: Repository<Manifest>,
+    @InjectRepository(Merchant)
+    private merchantRepo: Repository<Merchant>,
+    private readonly dispatchService: DispatchService,
+  ) {}
+
+  async onModuleInit() {
+    try {
+      const host = process.env.RABBITMQ_HOST || 'rabbitmq';
+      const port = process.env.RABBITMQ_PORT || '5672';
+      const user = process.env.RABBITMQ_USERNAME || 'admin';
+      const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
+      const rmqUrl = process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
+      this.connection = await connect(rmqUrl);
+      this.channel = await this.connection.createChannel();
+      console.log('[Dispatcher] Connected to RabbitMQ for publishing');
+    } catch (e: any) {
+      console.warn('[Dispatcher] Could not connect to RabbitMQ:', e.message);
+    }
+  }
+
+  async onModuleDestroy() {
+    if (this.channel) await this.channel.close();
+    if (this.connection) await (this.connection as any).close();
+  }
+
+  async processNewOrder(data: any) {
+    try {
+      if (!data.enterpriseId) {
+        console.error(`[Dispatcher] Refusing order ${data.orderId}: enterpriseId is required for merchant routing.`);
+        return;
+      }
+
+      // 1. Save to DispatcherOrders
+      const existingDispatcherOrder = await this.orderRepo.findOne({ where: { orderId: data.orderId } });
+      if (existingDispatcherOrder) {
+        console.log(`[Dispatcher] Ignoring duplicate OrderCreatedEvent for ${data.orderId}.`);
+        return;
+      }
+
+      if (!existingDispatcherOrder) {
+        const dispatcherOrder = this.orderRepo.create({
+          orderId: data.orderId,
+          merchantId: data.enterpriseId,
+        });
+        await this.orderRepo.save(dispatcherOrder);
+        console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
+      }
+
+      // 2. Automatically plan and dispatch this single order using AI Routing
+      console.log(`[Dispatcher] Auto-dispatching order ${data.orderId} via VRP...`);
+      
+      const pickup = {
+        lat: data.senderLat || 10.8,
+        lng: data.senderLng || 106.6,
+        address: data.senderAddress || 'Unknown Pickup'
+      };
+      const delivery = {
+        lat: data.receiverLat || 10.8,
+        lng: data.receiverLng || 106.6,
+        address: data.receiverAddress || 'Unknown Delivery'
+      };
+      const orderInputs = Array.isArray(data.shipmentUnits) && data.shipmentUnits.length > 0
+        ? data.shipmentUnits.map((unit: any) => ({
+            // The routing engine needs one node per physical unit. The parent
+            // Order UUID remains in parentOrderId and is persisted on stops.
+            orderId: unit.shipmentUnitId,
+            parentOrderId: data.orderId,
+            shipmentUnitId: unit.shipmentUnitId,
+            orderCode: unit.unitCode || data.orderCode,
+            weightKg: unit.weightKg || 0,
+            volumeCbm: unit.volumeCbm || 0,
+            lengthCm: unit.lengthCm,
+            widthCm: unit.widthCm,
+            heightCm: unit.heightCm,
+            allowSplit: false,
+            pickup,
+            delivery,
+          }))
+        : [{
+            orderId: data.orderId,
+            orderCode: data.orderCode,
+            weightKg: data.totalWeight || 0,
+            pickup,
+            delivery,
+          }];
+
+      await this.dispatchService.planAutoDispatch({
+        orders: orderInputs
+      });
+
+    } catch (error) {
+      console.error(`[Dispatcher] Error processing order:`, error);
+    }
+  }
+
+  async handleEnterpriseCreated(data: any) {
+    try {
+      const existingMerchant = await this.merchantRepo.findOne({ where: { id: data.enterpriseId } });
+      if (existingMerchant) {
+        console.log(`[Dispatcher] Merchant ${data.enterpriseId} is already projected.`);
+        return;
+      }
+      const merchant = this.merchantRepo.create({
+        id: data.enterpriseId,
+        merchantName: data.companyLegalName,
+        phoneNumber: data.phoneNumber,
+        status: 'INACTIVE', // Step 1: Create as INACTIVE
+        address: data.streetAddress,
+        lat: data.latitude,
+        lng: data.longitude,
+      });
+      await this.merchantRepo.save(merchant);
+      console.log(`[Dispatcher] Created INACTIVE Merchant from enterprise ${data.enterpriseId}`);
+    } catch (error) {
+      console.error(`[Dispatcher] Error creating merchant:`, error);
+    }
+  }
+
+  async handleEnterpriseVerified(data: any) {
+    try {
+      if (data.verifyStatus !== 'APPROVED') {
+        console.log(`[Dispatcher] Enterprise ${data.enterpriseId} verifyStatus is ${data.verifyStatus}, ignoring.`);
+        return;
+      }
+      
+      const merchant = await this.merchantRepo.findOne({ where: { id: data.enterpriseId } });
+      if (merchant) {
+        merchant.status = 'ACTIVE'; // Step 2: Update to ACTIVE
+        merchant.merchantName = data.companyLegalName || merchant.merchantName;
+        merchant.phoneNumber = data.phoneNumber || merchant.phoneNumber;
+        merchant.address = data.streetAddress ?? merchant.address;
+        merchant.lat = data.latitude ?? merchant.lat;
+        merchant.lng = data.longitude ?? merchant.lng;
+        await this.merchantRepo.save(merchant);
+        console.log(`[Dispatcher] Activated Merchant ${data.enterpriseId} after verification.`);
+      } else {
+        if (!data.companyLegalName || !data.phoneNumber) {
+          console.error(`[Dispatcher] Cannot create verified Merchant ${data.enterpriseId}: verification event lacks merchant snapshot.`);
+          return;
+        }
+        await this.merchantRepo.save(this.merchantRepo.create({
+          id: data.enterpriseId,
+          merchantName: data.companyLegalName,
+          phoneNumber: data.phoneNumber,
+          status: 'ACTIVE',
+          address: data.streetAddress ?? null,
+          lat: data.latitude ?? null,
+          lng: data.longitude ?? null,
+        }));
+        console.log(`[Dispatcher] Created ACTIVE Merchant ${data.enterpriseId} from out-of-order verification event.`);
+      }
+    } catch (error) {
+      console.error(`[Dispatcher] Error verifying merchant:`, error);
+    }
+  }
+
+  async handleIncidentReported(data: any) {
+    try {
+      console.log(`[Dispatcher] Processing IncidentReported:`, data);
+      
+      // We broadcast it to the Admin Web so they can show an alert immediately
+      const alertPayload = {
+        title: '⚠️ Báo Cáo Sự Cố',
+        message: `Tài xế ${data.driverId || 'N/A'} gặp sự cố: ${data.description || 'Không rõ'}`,
+        incidentId: data.incidentId,
+        severity: data.severity,
+        type: data.type,
+      };
+      
+      this.dispatchService['dispatchGateway'].emitIncidentAlert(alertPayload);
+    } catch (error) {
+      console.error(`[Dispatcher] Error handling incident reported:`, error);
+    }
   }
 }

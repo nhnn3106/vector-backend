@@ -1,12 +1,10 @@
-version: '3.8'
-
 services:
   redis:
     image: redis:alpine
     container_name: vector_redis
     ports:
       - "${REDIS_PORT:-6379}:6379"
-    command: redis-server --requirepass ${REDIS_PASSWORD}
+    command: redis-server --requirepass ${REDIS_PASSWORD:-redis123}
     volumes:
       - redis_data:/data
     restart: unless-stopped
@@ -18,8 +16,8 @@ services:
       - "5672:5672"
       - "15672:15672"
     environment:
-      - RABBITMQ_DEFAULT_USER=admin
-      - RABBITMQ_DEFAULT_PASS=rabbit123
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:-rabbit123}
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     restart: unless-stopped
@@ -34,8 +32,30 @@ services:
     env_file:
       - ./iam-service/.env
     environment:
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${IAM_DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - SPRING_JPA_HIBERNATE_DDL_AUTO=${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
+      - SEED_DEMO_DATA=${SEED_DEMO_DATA:-true}
+      - SPRING_DATASOURCE_URL=${IAM_SPRING_DATASOURCE_URL}
+      - SPRING_DATASOURCE_USERNAME=${DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
       - REDIS_HOST=redis
-      - RABBITMQ_HOST=rabbitmq
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - JWT_SECRET=${JWT_SECRET}
+      - JWT_EXPIRATION_MS=${JWT_EXPIRATION_MS}
+      - JWT_REFRESH_EXPIRATION_MS=${JWT_REFRESH_EXPIRATION_MS}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
+      - ZALO_ZNS_ACCESS_TOKEN=${ZALO_ZNS_ACCESS_TOKEN}
+      - ZALO_ZNS_TEMPLATE_ID=${ZALO_ZNS_TEMPLATE_ID}
+      - RESEND_API_KEY=${RESEND_API_KEY}
       - JAVA_OPTS=-Xmx256m -Xms128m -XX:+UseSerialGC
     depends_on:
       - redis
@@ -55,7 +75,20 @@ services:
     env_file:
       - ./fleet-service/.env
     environment:
-      - RABBITMQ_HOST=rabbitmq
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${FLEET_DB_NAME}
+      - DB_USERNAME=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DDL_AUTO=${DDL_AUTO:-update}
+      - SEED_DEMO_DATA=${SEED_DEMO_DATA:-true}
+      - SPRING_DATASOURCE_URL=${FLEET_SPRING_DATASOURCE_URL}
+      - SPRING_DATASOURCE_USERNAME=${DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
     depends_on:
       - rabbitmq
     restart: unless-stopped
@@ -74,18 +107,16 @@ services:
       - IAM_SERVICE_URL=http://iam-service:8081
       - FLEET_SERVICE_URL=http://fleet-service:8082
       - STORAGE_SERVICE_URL=http://storage-service:8088
+      - ORDER_SERVICE_URL=http://order-service:8083
+      - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
+      - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
+      - LOCATION_SERVICE_URL=http://location-service:8085
+      - PAYMENT_SERVICE_URL=http://payment-service:8084
+      - JWT_SECRET=${JWT_SECRET}
     depends_on:
       - iam-service
       - fleet-service
-    restart: unless-stopped
-
-  mongodb:
-    image: mongo:latest
-    container_name: vector_mongodb
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongodb_data:/data/db
+      - payment-service
     restart: unless-stopped
 
   order-service:
@@ -98,9 +129,25 @@ services:
     env_file:
       - ./order-service/.env
     environment:
-      - MONGODB_URI=mongodb://mongodb:27017/vector_order
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${ORDER_DB_NAME}
+      - DB_USERNAME=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - SPRING_JPA_HIBERNATE_DDL_AUTO=${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
+      - SPRING_DATASOURCE_URL=${ORDER_SPRING_DATASOURCE_URL}
+      - SPRING_DATA_MONGODB_URI=${ORDER_MONGO_URI}
+      - SPRING_DATASOURCE_USERNAME=${DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USER=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
+      - JWT_SECRET=${JWT_SECRET}
     depends_on:
-      - mongodb
+      - rabbitmq
+      - ai-routing-service
     restart: unless-stopped
 
   payment-service:
@@ -110,8 +157,28 @@ services:
     container_name: vector_payment_service
     ports:
       - "8084:8084"
-    env_file:
-      - ./payment-service/.env
+    environment:
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${PAYMENT_DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - SPRING_JPA_HIBERNATE_DDL_AUTO=${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
+      - SPRING_DATASOURCE_URL=${PAYMENT_SPRING_DATASOURCE_URL}
+      - SPRING_DATASOURCE_USERNAME=${DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
+      - DB_PARAMS=?sslmode=require
+      - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - SEPAY_WEBHOOK_API_KEY=${SEPAY_WEBHOOK_API_KEY}
+    depends_on:
+      - redis
+      - rabbitmq
     restart: unless-stopped
 
   location-service:
@@ -125,6 +192,14 @@ services:
       - ./location-service/.env
     environment:
       - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - MONGODB_HOST=${MONGODB_HOST}
+      - MONGODB_PORT=${MONGODB_PORT}
+      - MONGODB_NAME=${MONGODB_NAME:-vector-location}
+      - MONGODB_USER=${MONGODB_USER}
+      - MONGODB_PASSWORD=${MONGODB_PASSWORD}
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
     depends_on:
       - redis
       - rabbitmq
@@ -139,6 +214,38 @@ services:
       - "8086:8086"
     env_file:
       - ./dispatcher-service/.env
+    environment:
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${DISPATCHER_DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_SSL=true
+      - TYPEORM_SYNCHRONIZE=${TYPEORM_SYNCHRONIZE:-true}
+      - ORDER_SERVICE_URL=http://order-service:8083
+      - FLEET_SERVICE_URL=http://fleet-service:8082
+      - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
+      - LOCATION_SERVICE_URL=http://location-service:8085
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - JWT_SECRET=${JWT_SECRET}
+      - MANIFEST_OFFER_TIMEOUT_SECONDS=${MANIFEST_OFFER_TIMEOUT_SECONDS:-60}
+      - MANIFEST_MAX_REDISPATCH_ATTEMPTS=${MANIFEST_MAX_REDISPATCH_ATTEMPTS:-3}
+      - DISPATCH_PICKUP_CLUSTER_RADIUS_KM=${DISPATCH_PICKUP_CLUSTER_RADIUS_KM:-3}
+    depends_on:
+      - rabbitmq
+    restart: unless-stopped
+
+  osrm:
+    image: osrm/osrm-backend
+    container_name: vector_osrm
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./osrm-data:/data
+    command: "osrm-routed --algorithm mld /data/hcmc.osrm"
     restart: unless-stopped
 
   ai-routing-service:
@@ -150,6 +257,9 @@ services:
       - "8087:8087"
     env_file:
       - ./ai-routing-service/.env
+    environment:
+      - OSRM_URL=http://osrm:5000
+      - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
     restart: unless-stopped
 
   storage-service:
@@ -161,9 +271,13 @@ services:
       - "8088:8088"
     env_file:
       - ./storage-service/.env
+    environment:
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - AWS_REGION=${AWS_REGION}
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME}
     restart: unless-stopped
 
 volumes:
   redis_data:
   rabbitmq_data:
-  mongodb_data:

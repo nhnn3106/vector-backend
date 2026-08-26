@@ -13,5 +13,6 @@ public interface DriversService {
     DriverResponse update(UUID id, DriverUpdateRequest request);
     List<DriverResponse> findAll();
     DriverResponse findById(UUID id);
+    DriverResponse findByUserId(UUID userId);
     DriverResponse updateStatus(UUID id, DriverStatusUpdateRequest request);
 }
