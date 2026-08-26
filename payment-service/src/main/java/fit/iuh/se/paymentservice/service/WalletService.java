@@ -3,6 +3,7 @@ package fit.iuh.se.paymentservice.service;
 import fit.iuh.se.paymentservice.dto.CodCollectionRequestDto;
 import fit.iuh.se.paymentservice.dto.CodSettlementQrDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
+import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.TransactionStatus;
@@ -25,7 +26,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 @Service
@@ -38,11 +41,23 @@ public class WalletService {
     private final DriverAdvanceT0Repository driverAdvanceT0Repository;
     private final RabbitTemplate rabbitTemplate;
     private final StringRedisTemplate stringRedisTemplate;
+    private final WalletKeyResolver walletKeyResolver;
 
     private static final BigDecimal DEFAULT_ADVANCE_FEE_RATE = BigDecimal.valueOf(0.015); // 1.5% instant T+0 fee
 
+    // Tài khoản nhận tiền của công ty, dùng chung cho QR nộp COD và QR nạp ví.
+    private static final String COMPANY_BANK_ID = "MB";
+    private static final String COMPANY_BANK_NAME = "MBBank (Ngân Hàng Quân Đội)";
+    private static final String COMPANY_ACCOUNT_NO = "0987654321";
+    private static final String COMPANY_ACCOUNT_NAME = "CONG TY CP VECTOR LOGISTICS";
+
+    /**
+     * Điểm duy nhất tạo ví, nên cũng là nơi chuẩn hoá khoá: dù phía gọi đưa
+     * vào id hồ sơ Fleet hay id người dùng IAM thì cũng chỉ có một ví.
+     */
     @Transactional
-    public Wallet getOrCreateWallet(String userId) {
+    public Wallet getOrCreateWallet(String rawUserId) {
+        String userId = walletKeyResolver.canonical(rawUserId);
         return walletRepository.findByUserId(userId)
                 .orElseGet(() -> {
                     Wallet newWallet = Wallet.builder()
@@ -56,6 +71,30 @@ public class WalletService {
                             .build();
                     return walletRepository.save(newWallet);
                 });
+    }
+
+    /**
+     * Dựng số liệu ví cho demo (chỉ dùng ở profile dev).
+     *
+     * Bản cũ đặt setter ngay trong controller nên thực thể đã detached và
+     * không có gì được ghi xuống DB; đưa vào đây để nằm trong transaction.
+     */
+    @Transactional
+    public Wallet setupDemoWallet(String userId, Map<String, Object> payload) {
+        Wallet wallet = getOrCreateWallet(userId);
+        if (payload.containsKey("creditLimit")) {
+            wallet.setCreditLimit(new BigDecimal(String.valueOf(payload.get("creditLimit"))));
+        }
+        if (payload.containsKey("codHoldingBalance")) {
+            wallet.setCodHoldingBalance(new BigDecimal(String.valueOf(payload.get("codHoldingBalance"))));
+        }
+        if (payload.containsKey("balance")) {
+            wallet.setBalance(new BigDecimal(String.valueOf(payload.get("balance"))));
+        }
+        if (payload.containsKey("isCodLocked")) {
+            wallet.setIsCodLocked(Boolean.parseBoolean(String.valueOf(payload.get("isCodLocked"))));
+        }
+        return walletRepository.save(wallet);
     }
 
     /**
@@ -167,14 +206,11 @@ public class WalletService {
     /**
      * Generate dynamic VietQR code information for COD settlement with short session code: VEC COD S<codeHash>
      */
-    public CodSettlementQrDto generateCodSettlementQr(String driverId) {
+    public CodSettlementQrDto generateCodSettlementQr(String rawDriverId) {
+        String driverId = walletKeyResolver.canonical(rawDriverId);
         Wallet wallet = getOrCreateWallet(driverId);
         BigDecimal amountToSettle = wallet.getCodHoldingBalance();
 
-        String bankId = "MB"; // MBBank
-        String accountNo = "0987654321";
-        String accountName = "CONG TY CP VECTOR LOGISTICS";
-        
         // Generate short 6-digit session code (e.g., S849201) - Total transfer content length: 15 chars
         String sessionCode = "S" + ((System.currentTimeMillis() % 900000) + 100000);
         String content = "VEC COD " + sessionCode;
@@ -187,20 +223,47 @@ public class WalletService {
             log.warn("Could not cache settlement session to Redis: {}", e.getMessage());
         }
 
-        String encodedContent = URLEncoder.encode(content, StandardCharsets.UTF_8);
-        String encodedAccountName = URLEncoder.encode(accountName, StandardCharsets.UTF_8);
-        String qrUrl = String.format("https://img.vietqr.io/image/%s-%s-compact2.png?amount=%s&addInfo=%s&accountName=%s",
-                bankId, accountNo, amountToSettle.longValue(), encodedContent, encodedAccountName);
-
         return CodSettlementQrDto.builder()
                 .driverId(driverId)
                 .amountToSettle(amountToSettle)
-                .bankName("MBBank (Ngân Hàng Quân Đội)")
-                .accountNumber(accountNo)
-                .accountHolder(accountName)
+                .bankName(COMPANY_BANK_NAME)
+                .accountNumber(COMPANY_ACCOUNT_NO)
+                .accountHolder(COMPANY_ACCOUNT_NAME)
                 .transferContent(content)
-                .qrImageUrl(qrUrl)
+                .qrImageUrl(buildVietQrUrl(amountToSettle, content))
                 .build();
+    }
+
+    /**
+     * Thông tin chuyển khoản để nạp tiền vào ví.
+     *
+     * Nội dung chuyển khoản là "VEC NAP {userId}" — đúng mẫu mà
+     * {@code SepayWebhookController} đang nhận dạng, nên tiền về là tự vào
+     * đúng ví mà không cần thao tác tay.
+     */
+    public WalletDepositQrDto generateDepositQr(String rawUserId, BigDecimal suggestedAmount) {
+        String userId = walletKeyResolver.canonical(rawUserId);
+        BigDecimal amount = suggestedAmount != null && suggestedAmount.compareTo(BigDecimal.ZERO) > 0
+                ? suggestedAmount
+                : BigDecimal.ZERO;
+        String content = "VEC NAP " + userId;
+
+        return WalletDepositQrDto.builder()
+                .userId(userId)
+                .suggestedAmount(amount)
+                .bankName(COMPANY_BANK_NAME)
+                .accountNumber(COMPANY_ACCOUNT_NO)
+                .accountHolder(COMPANY_ACCOUNT_NAME)
+                .transferContent(content)
+                .qrImageUrl(buildVietQrUrl(amount, content))
+                .build();
+    }
+
+    private String buildVietQrUrl(BigDecimal amount, String content) {
+        String encodedContent = URLEncoder.encode(content, StandardCharsets.UTF_8);
+        String encodedAccountName = URLEncoder.encode(COMPANY_ACCOUNT_NAME, StandardCharsets.UTF_8);
+        return String.format("https://img.vietqr.io/image/%s-%s-compact2.png?amount=%s&addInfo=%s&accountName=%s",
+                COMPANY_BANK_ID, COMPANY_ACCOUNT_NO, amount.longValue(), encodedContent, encodedAccountName);
     }
 
     /**
@@ -230,7 +293,7 @@ public class WalletService {
 
             DriverAdvanceT0 advance = DriverAdvanceT0.builder()
                     .advanceCode(advanceCode)
-                    .driverId(requestDto.getDriverId())
+                    .driverId(walletKeyResolver.canonical(requestDto.getDriverId()))
                     .manifestId(requestDto.getManifestId())
                     .manifestCode(requestDto.getManifestCode() != null ? requestDto.getManifestCode() : "MNF-" + requestDto.getManifestId())
                     .tripEarnings(gross)
@@ -281,7 +344,29 @@ public class WalletService {
     }
 
     public List<DriverAdvanceT0> getAdvancesByDriverId(String driverId) {
-        return driverAdvanceT0Repository.findByDriverIdOrderByDisbursedAtDesc(driverId);
+        return driverAdvanceT0Repository.findByDriverIdOrderByDisbursedAtDesc(
+                walletKeyResolver.canonical(driverId));
+    }
+
+    /**
+     * Lọc ra những tài xế đang bị khoá COD.
+     *
+     * <p>Dispatcher gọi trước mỗi lượt điều phối nên trả về đúng id mà nó đưa vào
+     * (id hồ sơ Fleet), không phải khoá ví đã chuẩn hoá — nếu không dispatcher
+     * sẽ không đối chiếu được với danh sách tài xế của nó.
+     */
+    public List<String> findCodLockedDrivers(List<String> driverIds) {
+        if (driverIds == null || driverIds.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> walletKeyToRequested = new LinkedHashMap<>();
+        for (String driverId : driverIds) {
+            walletKeyToRequested.putIfAbsent(walletKeyResolver.canonical(driverId), driverId);
+        }
+        return walletRepository.findCodLockedUserIds(List.copyOf(walletKeyToRequested.keySet())).stream()
+                .map(walletKeyToRequested::get)
+                .filter(Objects::nonNull)
+                .toList();
     }
 
     public List<PaymentTransaction> getTransactionsByUserId(String userId) {

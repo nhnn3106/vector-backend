@@ -1,0 +1,153 @@
+import { Injectable, NestMiddleware, Logger } from '@nestjs/common';
+import { Request, Response, NextFunction } from 'express';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+type JwtClaims = {
+  sub?: string;
+  exp?: number;
+  roles?: string[];
+};
+
+/**
+ * Xác minh chữ ký JWT một lần tại cửa ngõ, rồi truyền danh tính đã giải mã
+ * xuống downstream qua `X-User-Id` / `X-Roles`.
+ *
+ * Lớp này KHÔNG thay thế việc từng service tự kiểm chữ ký: nếu ai đó chạm
+ * thẳng được vào cổng nội bộ thì gateway không giúp được gì. Nó chặn sớm,
+ * ghi log tập trung và cung cấp sẵn danh tính để service khỏi giải mã lại.
+ *
+ * Thuật toán xác minh giữ đúng cách làm của `location.gateway.ts` và
+ * `dispatch.gateway.ts` (HMAC-SHA từ `node:crypto`) để cả hệ thống chỉ có
+ * một cách hiểu về token, không thêm phụ thuộc mới.
+ */
+@Injectable()
+export class AuthMiddleware implements NestMiddleware {
+  private readonly logger = new Logger(AuthMiddleware.name);
+
+  /**
+   * Header do hạ tầng tự đặt — client gửi lên sẽ bị xoá.
+   *
+   * `x-internal-api-key` nằm ở đây vì các service Spring coi nó là bằng chứng
+   * của lời gọi service-to-service; để lọt từ ngoài vào là mất sạch tác dụng
+   * của lớp xác thực.
+   */
+  private static readonly SPOOFABLE_HEADERS = ['x-user-id', 'x-roles', 'x-internal-api-key'];
+
+  /** Đường dẫn phải mở để người dùng còn đăng nhập được, và cho webhook ngoài. */
+  private static readonly PUBLIC_PREFIXES = [
+    '/v1/auth',
+    '/api/v1/auth',
+    '/api/v1/sepay',
+    '/api/v1/payments/sepay-webhook',
+    '/api/v1/payments/webhook',
+    '/v3/api-docs',
+    '/swagger-ui',
+  ];
+
+  /**
+   * Các socket tự xác thực trong gateway riêng của chúng (xem
+   * `location.gateway.ts`, `dispatch.gateway.ts`). Chặn ở đây sẽ làm hỏng
+   * bước handshake polling của socket.io.
+   *
+   * `/chat` hiện chưa xác thực — chat-service đang nằm ngoài phạm vi 7 tuần.
+   */
+  private static readonly SELF_AUTH_PREFIXES = [
+    '/socket.io',
+    '/location/socket.io',
+    '/dispatch/socket.io',
+    '/ws/orders',
+    '/chat-socket.io',
+    '/chat',
+  ];
+
+  private readonly algorithms: Record<string, string> = {
+    HS256: 'sha256',
+    HS384: 'sha384',
+    HS512: 'sha512',
+  };
+
+  use(req: Request, res: Response, next: NextFunction) {
+    // Xoá trước mọi thứ: nếu không, client chỉ cần tự gửi X-User-Id là mạo danh được.
+    for (const header of AuthMiddleware.SPOOFABLE_HEADERS) {
+      delete req.headers[header];
+    }
+
+    const pathname = req.originalUrl.split('?', 1)[0];
+
+    if (req.method === 'OPTIONS' || pathname === '/' || this.isExempt(pathname)) {
+      return next();
+    }
+
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+      // Fail closed: thiếu secret mà vẫn cho qua thì cửa ngõ coi như không tồn tại.
+      this.logger.error('JWT_SECRET chưa được cấu hình — từ chối toàn bộ request cần xác thực.');
+      res.status(500).json({ message: 'Gateway chưa cấu hình JWT_SECRET.' });
+      return;
+    }
+
+    let claims: JwtClaims;
+    try {
+      claims = this.verifyToken(this.getAccessToken(req), secret);
+    } catch (error) {
+      this.logger.warn(`401 ${req.method} ${pathname}: ${(error as Error).message}`);
+      res.status(401).json({ message: 'Yêu cầu chưa được xác thực.' });
+      return;
+    }
+
+    req.headers['x-user-id'] = claims.sub as string;
+    if (claims.roles?.length) {
+      req.headers['x-roles'] = claims.roles.join(',');
+    }
+
+    next();
+  }
+
+  private isExempt(pathname: string): boolean {
+    return [...AuthMiddleware.PUBLIC_PREFIXES, ...AuthMiddleware.SELF_AUTH_PREFIXES].some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+    );
+  }
+
+  private getAccessToken(req: Request): string {
+    const authorization = req.headers.authorization;
+    if (!authorization?.startsWith('Bearer ')) {
+      throw new Error('Thiếu header Authorization: Bearer.');
+    }
+    return authorization.slice(7);
+  }
+
+  private verifyToken(token: string, secret: string): Required<Pick<JwtClaims, 'sub'>> & JwtClaims {
+    const [encodedHeader, encodedClaims, encodedSignature, ...extra] = token.split('.');
+    if (!encodedHeader || !encodedClaims || !encodedSignature || extra.length) {
+      throw new Error('Token sai định dạng.');
+    }
+
+    let header: { alg?: string };
+    let claims: JwtClaims;
+    try {
+      header = JSON.parse(Buffer.from(encodedHeader, 'base64url').toString('utf8'));
+      claims = JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8'));
+    } catch {
+      throw new Error('Token sai định dạng.');
+    }
+
+    const digest = header.alg ? this.algorithms[header.alg] : undefined;
+    if (!digest || !claims.sub || typeof claims.exp !== 'number') {
+      throw new Error('Token không hợp lệ.');
+    }
+
+    const expected = createHmac(digest, secret)
+      .update(`${encodedHeader}.${encodedClaims}`)
+      .digest();
+    const actual = Buffer.from(encodedSignature, 'base64url');
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+      throw new Error('Chữ ký token không khớp.');
+    }
+    if (claims.exp * 1000 <= Date.now()) {
+      throw new Error('Token đã hết hạn.');
+    }
+
+    return claims as Required<Pick<JwtClaims, 'sub'>> & JwtClaims;
+  }
+}

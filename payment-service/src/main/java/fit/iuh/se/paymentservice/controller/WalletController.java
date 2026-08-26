@@ -3,20 +3,28 @@ package fit.iuh.se.paymentservice.controller;
 import fit.iuh.se.paymentservice.dto.CodCollectionRequestDto;
 import fit.iuh.se.paymentservice.dto.CodSettlementQrDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
+import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.Wallet;
-import fit.iuh.se.paymentservice.service.WalletService;
-import fit.iuh.se.paymentservice.service.MarginLoanService;
+import fit.iuh.se.paymentservice.security.WalletAccessGuard;
 import fit.iuh.se.paymentservice.service.CashflowAllocationService;
+import fit.iuh.se.paymentservice.service.MarginLoanService;
+import fit.iuh.se.paymentservice.service.WalletService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Mọi endpoint đọc hoặc thay đổi số dư đều đi qua {@link WalletAccessGuard}.
+ * Trước đây chỉ cần biết id là xem được ví và ứng tiền của người khác.
+ */
 @RestController
 @RequestMapping("/api/v1/wallets")
 @RequiredArgsConstructor
@@ -25,83 +33,116 @@ public class WalletController {
     private final WalletService walletService;
     private final MarginLoanService marginLoanService;
     private final CashflowAllocationService cashflowAllocationService;
+    private final WalletAccessGuard walletAccessGuard;
 
     @GetMapping("/user/{userId}")
     public ResponseEntity<Wallet> getWalletByUserId(@PathVariable String userId) {
-        Wallet wallet = walletService.getOrCreateWallet(userId);
-        return ResponseEntity.ok(wallet);
+        walletAccessGuard.assertCanAccessWallet(userId);
+        return ResponseEntity.ok(walletService.getOrCreateWallet(userId));
+    }
+
+    /** Mã VietQR để nạp tiền vào ví; webhook Sepay tự ghi có khi tiền về. */
+    @GetMapping("/deposit/qr/{userId}")
+    public ResponseEntity<WalletDepositQrDto> getDepositQr(
+            @PathVariable String userId,
+            @RequestParam(required = false) BigDecimal amount) {
+        walletAccessGuard.assertCanAccessWallet(userId);
+        return ResponseEntity.ok(walletService.generateDepositQr(userId, amount));
     }
 
     @PostMapping("/cod/collect")
     public ResponseEntity<Wallet> recordCodCollection(@RequestBody CodCollectionRequestDto requestDto) {
-        Wallet wallet = walletService.recordCodCollection(requestDto);
-        return ResponseEntity.ok(wallet);
+        walletAccessGuard.assertCanAccessWallet(requestDto.getDriverId());
+        return ResponseEntity.ok(walletService.recordCodCollection(requestDto));
     }
 
     @GetMapping("/cod/qr/{driverId}")
     public ResponseEntity<CodSettlementQrDto> getCodSettlementQr(@PathVariable String driverId) {
-        CodSettlementQrDto qrDto = walletService.generateCodSettlementQr(driverId);
-        return ResponseEntity.ok(qrDto);
+        walletAccessGuard.assertCanAccessWallet(driverId);
+        return ResponseEntity.ok(walletService.generateCodSettlementQr(driverId));
     }
 
     @PostMapping("/advance-t0")
     public ResponseEntity<DriverAdvanceT0> requestAdvanceT0(@RequestBody DriverAdvanceRequestDto requestDto) {
-        DriverAdvanceT0 advance = walletService.requestAdvanceT0(requestDto);
-        return ResponseEntity.ok(advance);
+        walletAccessGuard.assertCanAccessWallet(requestDto.getDriverId());
+        return ResponseEntity.ok(walletService.requestAdvanceT0(requestDto));
     }
 
     @GetMapping("/advance-t0/history/{driverId}")
     public ResponseEntity<List<DriverAdvanceT0>> getAdvancesByDriverId(@PathVariable String driverId) {
-        List<DriverAdvanceT0> list = walletService.getAdvancesByDriverId(driverId);
-        return ResponseEntity.ok(list);
+        walletAccessGuard.assertCanAccessWallet(driverId);
+        return ResponseEntity.ok(walletService.getAdvancesByDriverId(driverId));
     }
 
     @GetMapping("/transactions/{userId}")
     public ResponseEntity<List<PaymentTransaction>> getTransactionsByUserId(@PathVariable String userId) {
-        List<PaymentTransaction> list = walletService.getTransactionsByUserId(userId);
-        return ResponseEntity.ok(list);
+        walletAccessGuard.assertCanAccessWallet(userId);
+        return ResponseEntity.ok(walletService.getTransactionsByUserId(userId));
     }
 
-    // --- NEW ENDPOINTS FOR ECOSYSTEM TESTING ---
+    /**
+     * Dispatcher hỏi trước mỗi lượt điều phối để không giao đơn COD cho tài xế
+     * đang âm quỹ. Chỉ dành cho lời gọi nội bộ.
+     */
+    @PostMapping("/cod-locked")
+    public ResponseEntity<Map<String, Object>> findCodLockedDrivers(@RequestBody Map<String, List<String>> payload) {
+        assertBackOffice();
+        List<String> lockedDriverIds = walletService.findCodLockedDrivers(payload.get("driverIds"));
+        return ResponseEntity.ok(Map.of("lockedDriverIds", lockedDriverIds));
+    }
+
+    // ── Vay ký quỹ ─────────────────────────────────────────────────────────
 
     @PostMapping("/margin-loan/request")
-    public ResponseEntity<String> requestMarginLoan(@RequestBody Map<String, Object> payload) {
-        String driverId = payload.get("driverId").toString();
-        BigDecimal amount = new BigDecimal(payload.get("amount").toString());
-        try {
-            marginLoanService.requestMarginLoan(driverId, amount);
-            return ResponseEntity.ok("Vay chứng quỹ thành công: " + amount);
-        } catch (Exception e) {
-            return ResponseEntity.badRequest().body(e.getMessage());
-        }
+    public ResponseEntity<Map<String, Object>> requestMarginLoan(@RequestBody Map<String, Object> payload) {
+        String driverId = String.valueOf(payload.get("driverId"));
+        walletAccessGuard.assertCanAccessWallet(driverId);
+        BigDecimal amount = new BigDecimal(String.valueOf(payload.get("amount")));
+
+        // Ngoại lệ do GlobalExceptionHandler xử lý; không nuốt lỗi thành 400 chung chung.
+        marginLoanService.requestMarginLoan(driverId, amount);
+        return ResponseEntity.ok(Map.of(
+                "message", "Giải ngân vay ký quỹ thành công.",
+                "amount", amount));
     }
+
+    /** Điều kiện vay hiện tại của tài xế, để app hiện rõ còn thiếu gì. */
+    @GetMapping("/margin-loan/eligibility/{driverId}")
+    public ResponseEntity<MarginLoanService.MarginLoanEligibility> getMarginLoanEligibility(
+            @PathVariable String driverId) {
+        walletAccessGuard.assertCanAccessWallet(driverId);
+        return ResponseEntity.ok(marginLoanService.checkEligibility(driverId));
+    }
+
+    // ── Công cụ nội bộ ─────────────────────────────────────────────────────
 
     @PostMapping("/waterfall/test-trip-earnings")
-    public ResponseEntity<String> testTripEarningsWaterfall(@RequestBody Map<String, Object> payload) {
-        String driverId = payload.get("driverId").toString();
-        String tripId = payload.get("tripId").toString();
-        BigDecimal grossEarnings = new BigDecimal(payload.get("grossEarnings").toString());
-        BigDecimal platformFeeRate = new BigDecimal(payload.get("platformFeeRate").toString());
-        try {
-            cashflowAllocationService.processTripGrossEarnings(driverId, tripId, grossEarnings, platformFeeRate);
-            return ResponseEntity.ok("Đã xử lý cấn trừ dòng tiền Waterfall cho chuyến: " + tripId);
-        } catch (Exception e) {
-            return ResponseEntity.badRequest().body(e.getMessage());
-        }
+    public ResponseEntity<Map<String, Object>> testTripEarningsWaterfall(@RequestBody Map<String, Object> payload) {
+        assertBackOffice();
+        String driverId = String.valueOf(payload.get("driverId"));
+        String tripId = String.valueOf(payload.get("tripId"));
+        BigDecimal grossEarnings = new BigDecimal(String.valueOf(payload.get("grossEarnings")));
+        BigDecimal platformFeeRate = new BigDecimal(String.valueOf(payload.get("platformFeeRate")));
+
+        cashflowAllocationService.processTripGrossEarnings(driverId, tripId, grossEarnings, platformFeeRate);
+        return ResponseEntity.ok(Map.of("message", "Đã cấn trừ dòng tiền cho chuyến " + tripId));
     }
 
+    /**
+     * Dựng số liệu ví cho demo. Chỉ tồn tại ở profile {@code dev} — endpoint đặt
+     * thẳng hạn mức tín dụng và dư nợ COD mà chạy được trên môi trường thật thì
+     * chẳng khác nào cửa hậu.
+     */
+    @Profile("dev")
     @PostMapping("/user/{userId}/setup-mock")
     public ResponseEntity<Wallet> setupMockWallet(@PathVariable String userId, @RequestBody Map<String, Object> payload) {
-        Wallet wallet = walletService.getOrCreateWallet(userId);
-        if (payload.containsKey("creditLimit")) {
-            wallet.setCreditLimit(new BigDecimal(payload.get("creditLimit").toString()));
+        assertBackOffice();
+        return ResponseEntity.ok(walletService.setupDemoWallet(userId, payload));
+    }
+
+    private void assertBackOffice() {
+        if (!walletAccessGuard.isBackOffice()) {
+            throw new AccessDeniedException("Chức năng này chỉ dành cho quản trị viên.");
         }
-        if (payload.containsKey("codHoldingBalance")) {
-            wallet.setCodHoldingBalance(new BigDecimal(payload.get("codHoldingBalance").toString()));
-        }
-        if (payload.containsKey("isCodLocked")) {
-            wallet.setIsCodLocked((Boolean) payload.get("isCodLocked"));
-        }
-        return ResponseEntity.ok(wallet);
     }
 }

@@ -34,6 +34,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -58,7 +59,9 @@ public class OrderServiceImpl implements OrderService {
     private final PricingQuoteService pricingQuoteService;
     private final SimpMessagingTemplate messagingTemplate;
     private final RestTemplate restTemplate;
-    private final String PAYMENT_SERVICE_URL = "http://localhost:8084/api/v1/payments";
+    // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
+    @Value("${payment-service.url:http://localhost:8084}")
+    private String paymentServiceBaseUrl;
 
     @Override
     public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request) {
@@ -103,8 +106,14 @@ public class OrderServiceImpl implements OrderService {
 
         if ("PREPAID".equals(order.getPaymentMethod())) {
             try {
-                Long userId = order.getCustomerId() != null ? Math.abs(order.getCustomerId().getMostSignificantBits()) : 1L;
-                String holdUrl = PAYMENT_SERVICE_URL + "/hold?userId=" + userId + "&amount=" + order.getFinalAmount();
+                // Trước đây dùng Math.abs(customerId.getMostSignificantBits()) — một hàm
+                // băm mất mát, không tra ngược được và có thể đụng độ. Ví phải khoá theo
+                // đúng id người dùng IAM thì cổng doanh nghiệp mới tra ra được ví của họ.
+                String walletUserId = order.getCustomerId() != null ? order.getCustomerId().toString() : null;
+                if (walletUserId == null) {
+                    throw new BadRequestException("Đơn thiếu customerId nên không xác định được ví để trừ tiền.");
+                }
+                String holdUrl = paymentServiceBaseUrl + "/api/v1/payments/hold?userId=" + walletUserId + "&amount=" + order.getFinalAmount();
                 ResponseEntity<String> response = restTemplate.postForEntity(holdUrl, null, String.class);
                 
                 if (response.getStatusCode().is2xxSuccessful()) {
@@ -294,8 +303,14 @@ public class OrderServiceImpl implements OrderService {
 
         if ("PREPAID".equals(order.getPaymentMethod()) && "HELD".equals(order.getPaymentStatus())) {
             try {
-                Long userId = order.getCustomerId() != null ? Math.abs(order.getCustomerId().getMostSignificantBits()) : 1L;
-                String refundUrl = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
+                // Trước đây dùng Math.abs(customerId.getMostSignificantBits()) — một hàm
+                // băm mất mát, không tra ngược được và có thể đụng độ. Ví phải khoá theo
+                // đúng id người dùng IAM thì cổng doanh nghiệp mới tra ra được ví của họ.
+                String walletUserId = order.getCustomerId() != null ? order.getCustomerId().toString() : null;
+                if (walletUserId == null) {
+                    throw new BadRequestException("Đơn thiếu customerId nên không xác định được ví để trừ tiền.");
+                }
+                String refundUrl = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
                 restTemplate.postForEntity(refundUrl, null, String.class);
                 order.setPaymentStatus("REFUNDED");
                 cancelledOrder = orderRepository.save(order);

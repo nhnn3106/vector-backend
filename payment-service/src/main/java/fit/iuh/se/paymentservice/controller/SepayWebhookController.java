@@ -23,7 +23,7 @@ public class SepayWebhookController {
     private final WalletService walletService;
     private final StringRedisTemplate stringRedisTemplate;
 
-    @Value("${sepay.webhook.api-key:sepay-secret-key-123}")
+    @Value("${sepay.webhook.api-key}")
     private String sepayApiKey;
 
     private static final Pattern STRICT_COD_PATTERN = Pattern.compile(
@@ -50,15 +50,12 @@ public class SepayWebhookController {
         log.info("Received Sepay Webhook: {}", payload);
 
         // 1. Authenticate webhook request via API Key
-        boolean isAuthorized = false;
-        if (authHeader != null && authHeader.equalsIgnoreCase("Apikey " + sepayApiKey)) {
-            isAuthorized = true;
-        } else if (apiKeyHeader != null && apiKeyHeader.equals(sepayApiKey)) {
-            isAuthorized = true;
-        } else if ("sepay-secret-key-123".equals(sepayApiKey)) {
-            // Development fallback mode
-            isAuthorized = true;
-        }
+        // Không còn đường dự phòng "cho qua khi đang dùng key mặc định": endpoint
+        // này ghi có thẳng vào ví nên bất kỳ ai biết đường dẫn đều nạp được tiền
+        // cho chính mình. Nếu chưa cấu hình SEPAY_WEBHOOK_API_KEY thì từ chối hết.
+        boolean isAuthorized =
+                (authHeader != null && authHeader.equalsIgnoreCase("Apikey " + sepayApiKey))
+                        || (apiKeyHeader != null && apiKeyHeader.equals(sepayApiKey));
 
         if (!isAuthorized) {
             log.warn("Unauthorized webhook attempt with invalid API Key");
