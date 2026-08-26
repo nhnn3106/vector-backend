@@ -34,13 +34,17 @@ import fit.iuh.se.iamservice.dto.message.EnterpriseCreatedMessage;
 import fit.iuh.se.iamservice.model.VerifyStatus;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Service
 public class AuthServiceImpl implements AuthService {
+
+    private static final String PENDING_DRIVER_DOCUMENT_URL = "https://example.invalid/pending-driver-document";
 
     private final UserRepository userRepository;
     private final SessionRepository sessionRepository;
@@ -141,6 +145,65 @@ public class AuthServiceImpl implements AuthService {
         userRepository.save(user);
 
         log.info("User registered successfully: {}", request.getPhoneNumber());
+        return createTokensForUser(user);
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse registerDriver(DriverRegisterRequest request) {
+        log.info("Processing driver registration for phone: {}", request.getPhoneNumber());
+        if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Phone number already exists").build();
+        }
+        if (request.getEmail() != null && !request.getEmail().trim().isEmpty()
+                && userRepository.findByEmail(request.getEmail()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Email already exists").build();
+        }
+        if (driverRepository.findByNationalId(request.getNationalId()).isPresent()) {
+            return AuthResponse.builder().status(400).message("National ID already exists").build();
+        }
+        if (driverRepository.findByLicenseNumber(request.getLicenseNumber()).isPresent()) {
+            return AuthResponse.builder().status(400).message("License number already exists").build();
+        }
+
+        Role driverRole = roleRepository.findByName(RoleType.DRIVER)
+                .orElseGet(() -> roleRepository.save(Role.builder().name(RoleType.DRIVER).build()));
+        User user = userRepository.save(User.builder()
+                .phoneNumber(request.getPhoneNumber())
+                .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
+                .passwordHash(passwordEncoder.encode(request.getPassword()))
+                .displayName(request.getFullName())
+                .roles(new HashSet<>(Set.of(driverRole)))
+                .status(UserStatus.ACTIVE)
+                .isRoleSelected(true)
+                .isPhoneVerified(false)
+                .isEmailVerified(false)
+                .loginType(LoginType.LOCAL)
+                .build());
+
+        Driver driver = driverRepository.save(Driver.builder()
+                .user(user)
+                .fullName(request.getFullName())
+                .nationalId(request.getNationalId())
+                .nationalIdFrontUrl(PENDING_DRIVER_DOCUMENT_URL)
+                .nationalIdBackUrl(PENDING_DRIVER_DOCUMENT_URL)
+                .licenseNumber(request.getLicenseNumber())
+                .licenseClass(request.getLicenseClass() == null || request.getLicenseClass().isBlank()
+                        ? "PENDING" : request.getLicenseClass())
+                .licenseFrontUrl(PENDING_DRIVER_DOCUMENT_URL)
+                .licenseBackUrl(PENDING_DRIVER_DOCUMENT_URL)
+                .verifyStatus(VerifyStatus.PENDING)
+                .driverStatus(DriverStatus.NONE)
+                .build());
+
+        userEventPublisherService.publishDriverCreated(DriverUserCreatedEvent.builder()
+                .userId(user.getId())
+                .email(user.getEmail())
+                .phoneNumber(user.getPhoneNumber())
+                .displayName(driver.getFullName())
+                .build());
+
+        log.info("Driver registration completed for user: {}", user.getId());
         return createTokensForUser(user);
     }
 

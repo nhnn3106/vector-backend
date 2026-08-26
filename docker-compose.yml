@@ -133,7 +133,9 @@ services:
       - DB_PASSWORD=${DB_PASSWORD}
       - SPRING_JPA_HIBERNATE_DDL_AUTO=${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
       - SPRING_DATASOURCE_URL=${ORDER_SPRING_DATASOURCE_URL}
-      - SPRING_DATA_MONGODB_URI=${ORDER_MONGO_URI}
+      # The Order MongoDB URI is supplied by ./order-service/.env. Defining it
+      # here with an unset root variable would override env_file with an empty
+      # value and prevent Spring from connecting to MongoDB.
       - SPRING_DATASOURCE_USERNAME=${DB_USER}
       - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
@@ -191,12 +193,12 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_PASSWORD=${REDIS_PASSWORD}
-      - MONGODB_HOST=${MONGODB_HOST}
-      - MONGODB_PORT=${MONGODB_PORT}
-      - MONGODB_NAME=${MONGODB_NAME:-vector-location}
-      - MONGODB_USER=${MONGODB_USER}
-      - MONGODB_PASSWORD=${MONGODB_PASSWORD}
+      # MongoDB connection values come from ./location-service/.env. Do not
+      # interpolate unset root variables here because Compose environment
+      # entries take precedence over env_file values.
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - FLEET_SERVICE_URL=http://fleet-service:8082
+      - JWT_SECRET=${JWT_SECRET}
     depends_on:
       - redis
       - rabbitmq

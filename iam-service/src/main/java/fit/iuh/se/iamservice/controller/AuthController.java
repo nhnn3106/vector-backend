@@ -33,6 +33,13 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
+    @PostMapping("/register-driver")
+    public ResponseEntity<AuthResponse> registerDriver(@Valid @RequestBody DriverRegisterRequest request) {
+        log.info("Received driver registration request for phone: {}", request.getPhoneNumber());
+        AuthResponse response = authService.registerDriver(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
     @PostMapping("/register-enterprise")
     public ResponseEntity<AuthResponse> registerEnterprise(@Valid @RequestBody EnterpriseRegisterRequest request) {
         log.info("Received enterprise registration request for company: {}", request.getCompanyLegalName());

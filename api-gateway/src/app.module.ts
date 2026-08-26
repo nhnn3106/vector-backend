@@ -6,7 +6,7 @@ import { ProxyMiddleware } from './middleware/proxy.middleware';
 @Module({
   imports: [],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [AppService, ProxyMiddleware],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
