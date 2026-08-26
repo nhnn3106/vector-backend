@@ -3,7 +3,7 @@ package fit.iuh.se.iamservice.service;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
-import java.util.Random;
+import java.security.SecureRandom;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -11,7 +11,9 @@ public class OtpService {
 
     private final StringRedisTemplate redisTemplate;
     private static final String OTP_PREFIX = "OTP_";
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final String REGISTER_TOKEN_PREFIX = "REG_TOKEN_";
+    private static final String PASSWORD_RESET_OTP_PREFIX = "PASSWORD_RESET_";
 
     public OtpService(StringRedisTemplate redisTemplate) {
         this.redisTemplate = redisTemplate;
@@ -19,7 +21,7 @@ public class OtpService {
 
     public String generateOtp(String target, int expireMinutes) {
         // Generate a 6-digit OTP
-        String otp = String.format("%06d", new Random().nextInt(999999));
+        String otp = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
         
         // Save to Redis
         redisTemplate.opsForValue().set(OTP_PREFIX + target, otp, expireMinutes, TimeUnit.MINUTES);
@@ -36,6 +38,18 @@ public class OtpService {
             return true;
         }
         return false;
+    }
+
+    public String generatePasswordResetOtp(java.util.UUID userId, int expireMinutes) {
+        return generateOtp(PASSWORD_RESET_OTP_PREFIX + userId, expireMinutes);
+    }
+
+    public boolean validatePasswordResetOtp(java.util.UUID userId, String otp) {
+        return validateOtp(PASSWORD_RESET_OTP_PREFIX + userId, otp);
+    }
+
+    public void deletePasswordResetOtp(java.util.UUID userId) {
+        redisTemplate.delete(OTP_PREFIX + PASSWORD_RESET_OTP_PREFIX + userId);
     }
 
     public void saveRegisterToken(String email, String token, int expireMinutes) {

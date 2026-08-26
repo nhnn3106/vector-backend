@@ -20,6 +20,9 @@ import fit.iuh.se.iamservice.repository.DriverRepository;
 import fit.iuh.se.iamservice.model.Role;
 import fit.iuh.se.iamservice.security.JwtTokenProvider;
 import fit.iuh.se.iamservice.service.AuthService;
+import fit.iuh.se.iamservice.service.OtpService;
+import fit.iuh.se.iamservice.service.ResendEmailService;
+import fit.iuh.se.iamservice.service.ZaloZnsService;
 import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
@@ -56,6 +59,11 @@ public class AuthServiceImpl implements AuthService {
     private final EnterpriseMessagePublisher enterpriseMessagePublisher;
     private final String googleClientId;
     private final UserEventPublisherService userEventPublisherService;
+    private final OtpService otpService;
+    private final ResendEmailService resendEmailService;
+    private final ZaloZnsService zaloZnsService;
+
+    private static final int PASSWORD_RESET_OTP_EXPIRY_MINUTES = 10;
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
@@ -63,7 +71,10 @@ public class AuthServiceImpl implements AuthService {
                            EnterpriseRepository enterpriseRepository,
                            EnterpriseMessagePublisher enterpriseMessagePublisher,
                            @org.springframework.beans.factory.annotation.Value("${app.google.client-id}") String googleClientId,
-                           UserEventPublisherService userEventPublisherService) {
+                           UserEventPublisherService userEventPublisherService,
+                           OtpService otpService,
+                           ResendEmailService resendEmailService,
+                           ZaloZnsService zaloZnsService) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.tokenProvider = tokenProvider;
@@ -74,6 +85,9 @@ public class AuthServiceImpl implements AuthService {
         this.enterpriseMessagePublisher = enterpriseMessagePublisher;
         this.googleClientId = googleClientId;
         this.userEventPublisherService = userEventPublisherService;
+        this.otpService = otpService;
+        this.resendEmailService = resendEmailService;
+        this.zaloZnsService = zaloZnsService;
     }
 
     @Override
@@ -118,6 +132,78 @@ public class AuthServiceImpl implements AuthService {
         log.info("User {} successfully logged in", user.getId());
         return createTokensForUser(user);
     }
+
+
+    @Override
+    public AuthResponse forgotPassword(ForgotPasswordRequest request) {
+        String username = request.getUsername().trim();
+        Optional<User> userOpt = userRepository.findByUsername(username);
+
+        if (userOpt.isPresent()) {
+            User user = userOpt.get();
+            if (user.getLoginType() == LoginType.LOCAL && user.getPasswordHash() != null) {
+                try {
+                    String otp = otpService.generatePasswordResetOtp(user.getId(), PASSWORD_RESET_OTP_EXPIRY_MINUTES);
+                    sendPasswordResetOtp(user, username, otp);
+                    log.info("Password reset code issued for user {}", user.getId());
+                } catch (RuntimeException exception) {
+                    try {
+                        otpService.deletePasswordResetOtp(user.getId());
+                    } catch (RuntimeException cleanupException) {
+                        log.error("Unable to remove undelivered password reset code for user {}", user.getId(), cleanupException);
+                    }
+                    log.error("Unable to deliver password reset code for user {}", user.getId(), exception);
+                }
+            }
+        }
+
+        return AuthResponse.builder()
+                .status(200)
+                .message("If an account matches the supplied contact, a verification code has been sent")
+                .build();
+    }
+
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse resetPassword(ResetPasswordRequest request) {
+        Optional<User> userOpt = userRepository.findByUsername(request.getUsername().trim());
+        if (userOpt.isEmpty() || userOpt.get().getLoginType() != LoginType.LOCAL || userOpt.get().getPasswordHash() == null) {
+            return AuthResponse.builder().status(400).message("Invalid or expired verification code").build();
+        }
+
+        User user = userOpt.get();
+        if (!otpService.validatePasswordResetOtp(user.getId(), request.getOtp())) {
+            return AuthResponse.builder().status(400).message("Invalid or expired verification code").build();
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        user.setFailedLoginAttempts(0);
+        user.setLockedUntil(null);
+        user.setStatus(UserStatus.ACTIVE);
+        userRepository.save(user);
+        sessionRepository.deleteByUser_Id(user.getId());
+
+        log.info("Password reset successfully for user {}", user.getId());
+        return AuthResponse.builder().status(200).message("Password reset successfully").build();
+    }
+
+    private void sendPasswordResetOtp(User user, String username, String otp) {
+        if (user.getEmail() != null && user.getEmail().equalsIgnoreCase(username)) {
+            resendEmailService.sendOtpEmail(user.getEmail(), otp);
+            return;
+        }
+        if (user.getPhoneNumber() != null && user.getPhoneNumber().equals(username)) {
+            zaloZnsService.sendOtpSms(user.getPhoneNumber(), otp);
+            return;
+        }
+        if (user.getEmail() != null && !user.getEmail().isBlank()) {
+            resendEmailService.sendOtpEmail(user.getEmail(), otp);
+        } else if (user.getPhoneNumber() != null && !user.getPhoneNumber().isBlank()) {
+            zaloZnsService.sendOtpSms(user.getPhoneNumber(), otp);
+        }
+    }
+
 
     @Override
     public AuthResponse register(RegisterRequest request) {

@@ -11,8 +11,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
     @Override
     public void configurePathMatch(PathMatchConfigurer configurer) {
-        configurer.addPathPrefix("/api", HandlerTypePredicate.forAnnotation(RestController.class)
-                .and(HandlerTypePredicate.forBasePackage("fit.iuh.se.iamservice.controller")));
+        // Removed addPathPrefix("/api") because api-gateway already strips it via pathRewrite
     }
 
     @Override

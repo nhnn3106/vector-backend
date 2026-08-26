@@ -10,4 +10,6 @@ import java.util.UUID;
 @Repository
 public interface SessionRepository extends JpaRepository<Session, UUID> {
     Optional<Session> findByRefreshToken(String refreshToken);
+
+    void deleteByUser_Id(UUID userId);
 }

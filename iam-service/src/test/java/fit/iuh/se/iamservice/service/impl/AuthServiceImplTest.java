@@ -2,6 +2,8 @@ package fit.iuh.se.iamservice.service.impl;
 
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.UserResponse;
+import fit.iuh.se.iamservice.dto.request.ForgotPasswordRequest;
+import fit.iuh.se.iamservice.dto.request.ResetPasswordRequest;
 import fit.iuh.se.iamservice.enums.DriverStatus;
 import fit.iuh.se.iamservice.enums.LoginType;
 import fit.iuh.se.iamservice.enums.RoleType;
@@ -19,6 +21,9 @@ import fit.iuh.se.iamservice.repository.SessionRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
 import fit.iuh.se.iamservice.security.JwtTokenProvider;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
+import fit.iuh.se.iamservice.service.OtpService;
+import fit.iuh.se.iamservice.service.ResendEmailService;
+import fit.iuh.se.iamservice.service.ZaloZnsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,6 +31,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
@@ -34,6 +40,10 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -57,6 +67,12 @@ class AuthServiceImplTest {
     private EnterpriseMessagePublisher enterpriseMessagePublisher;
     @Mock
     private UserEventPublisherService userEventPublisherService;
+    @Mock
+    private OtpService otpService;
+    @Mock
+    private ResendEmailService resendEmailService;
+    @Mock
+    private ZaloZnsService zaloZnsService;
 
     private AuthServiceImpl authService;
 
@@ -72,7 +88,10 @@ class AuthServiceImplTest {
                 enterpriseRepository,
                 enterpriseMessagePublisher,
                 "test-google-client-id",
-                userEventPublisherService
+                userEventPublisherService,
+                otpService,
+                resendEmailService,
+                zaloZnsService
         );
     }
 
@@ -119,4 +138,122 @@ class AuthServiceImplTest {
         assertNotNull(currentUser.getEnterpriseProfile());
         assertEquals(enterpriseId, currentUser.getEnterpriseProfile().getId());
     }
+    @Test
+    void forgotPasswordSendsAnOtpToTheMatchingEmail() {
+        UUID userId = UUID.randomUUID();
+        User user = User.builder()
+                .id(userId)
+                .email("driver@vector.local")
+                .phoneNumber("0898000000")
+                .passwordHash("encoded-password")
+                .loginType(LoginType.LOCAL)
+                .build();
+        ForgotPasswordRequest request = new ForgotPasswordRequest();
+        request.setUsername("driver@vector.local");
+
+        when(userRepository.findByUsername("driver@vector.local")).thenReturn(Optional.of(user));
+        when(otpService.generatePasswordResetOtp(userId, 10)).thenReturn("123456");
+
+        AuthResponse response = authService.forgotPassword(request);
+
+        assertEquals(200, response.getStatus());
+        verify(resendEmailService).sendOtpEmail("driver@vector.local", "123456");
+    }
+
+    @Test
+    void forgotPasswordReturnsTheSameResponseForAnUnknownAccount() {
+        ForgotPasswordRequest request = new ForgotPasswordRequest();
+        request.setUsername("missing@vector.local");
+
+        when(userRepository.findByUsername("missing@vector.local")).thenReturn(Optional.empty());
+
+        AuthResponse response = authService.forgotPassword(request);
+
+        assertEquals(200, response.getStatus());
+        verify(otpService, never()).generatePasswordResetOtp(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(resendEmailService, never()).sendOtpEmail(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+        verify(zaloZnsService, never()).sendOtpSms(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void forgotPasswordDeletesTheCodeWhenDeliveryFails() {
+        UUID userId = UUID.randomUUID();
+        User user = User.builder()
+                .id(userId)
+                .email("driver@vector.local")
+                .passwordHash("encoded-password")
+                .loginType(LoginType.LOCAL)
+                .build();
+        ForgotPasswordRequest request = new ForgotPasswordRequest();
+        request.setUsername("driver@vector.local");
+
+        when(userRepository.findByUsername("driver@vector.local")).thenReturn(Optional.of(user));
+        when(otpService.generatePasswordResetOtp(userId, 10)).thenReturn("123456");
+        doThrow(new IllegalStateException("delivery unavailable"))
+                .when(resendEmailService).sendOtpEmail("driver@vector.local", "123456");
+
+        AuthResponse response = authService.forgotPassword(request);
+
+        assertEquals(200, response.getStatus());
+        verify(otpService).deletePasswordResetOtp(userId);
+    }
+
+    @Test
+    void resetPasswordUpdatesCredentialsUnlocksTheUserAndRevokesSessions() {
+        UUID userId = UUID.randomUUID();
+        User user = User.builder()
+                .id(userId)
+                .email("driver@vector.local")
+                .passwordHash("old-password")
+                .loginType(LoginType.LOCAL)
+                .status(UserStatus.LOCKED)
+                .failedLoginAttempts(5)
+                .lockedUntil(Instant.now().plusSeconds(300))
+                .build();
+        ResetPasswordRequest request = new ResetPasswordRequest();
+        request.setUsername("driver@vector.local");
+        request.setOtp("123456");
+        request.setNewPassword("VectorDemo123!");
+
+        when(userRepository.findByUsername("driver@vector.local")).thenReturn(Optional.of(user));
+        when(otpService.validatePasswordResetOtp(userId, "123456")).thenReturn(true);
+        when(passwordEncoder.encode("VectorDemo123!")).thenReturn("new-password-hash");
+
+        AuthResponse response = authService.resetPassword(request);
+
+        assertEquals(200, response.getStatus());
+        assertEquals("new-password-hash", user.getPasswordHash());
+        assertEquals(UserStatus.ACTIVE, user.getStatus());
+        assertEquals(0, user.getFailedLoginAttempts());
+        assertNull(user.getLockedUntil());
+        verify(userRepository).save(user);
+        verify(sessionRepository).deleteByUser_Id(userId);
+    }
+
+    @Test
+    void resetPasswordDoesNotChangeCredentialsForAnInvalidCode() {
+        UUID userId = UUID.randomUUID();
+        User user = User.builder()
+                .id(userId)
+                .email("driver@vector.local")
+                .passwordHash("old-password")
+                .loginType(LoginType.LOCAL)
+                .build();
+        ResetPasswordRequest request = new ResetPasswordRequest();
+        request.setUsername("driver@vector.local");
+        request.setOtp("000000");
+        request.setNewPassword("VectorDemo123!");
+
+        when(userRepository.findByUsername("driver@vector.local")).thenReturn(Optional.of(user));
+        when(otpService.validatePasswordResetOtp(userId, "000000")).thenReturn(false);
+
+        AuthResponse response = authService.resetPassword(request);
+
+        assertEquals(400, response.getStatus());
+        assertEquals("old-password", user.getPasswordHash());
+        verify(passwordEncoder, never()).encode(org.mockito.ArgumentMatchers.anyString());
+        verify(userRepository, never()).save(user);
+        verify(sessionRepository, never()).deleteByUser_Id(userId);
+    }
+
 }

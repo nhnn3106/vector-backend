@@ -19,6 +19,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly dispatcherServiceUrl = process.env.DISPATCHER_SERVICE_URL || 'http://localhost:8086';
   private readonly aiRoutingServiceUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
   private readonly paymentServiceUrl = process.env.PAYMENT_SERVICE_URL || 'http://localhost:8084';
+  private readonly chatServiceUrl = process.env.CHAT_SERVICE_URL || 'http://localhost:8089';
 
   private readonly iamProxy = createProxyMiddleware({
     target: this.iamServiceUrl,
@@ -118,6 +119,11 @@ export class ProxyMiddleware implements NestMiddleware {
     proxy.upgrade(req, socket, head);
     return true;
   }
+  private readonly chatProxy = createProxyMiddleware({
+    target: this.chatServiceUrl,
+    changeOrigin: true,
+    ws: true,
+  });
 
   use(req: Request, res: Response, next: NextFunction) {
     const pathname = this.getPathname(req.originalUrl);
@@ -142,6 +148,11 @@ export class ProxyMiddleware implements NestMiddleware {
     if (pathname.startsWith('/ws/orders')) {
       console.log(`[API Gateway] Routing order WebSocket to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
+    }
+    
+    if (req.originalUrl.includes('/chat') || req.originalUrl.includes('/chat-socket.io')) {
+      console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
+      return this.chatProxy(req, res, next);
     }
     if (pathname.startsWith('/api/v1/locations')) {
       console.log(`[API Gateway] Routing to Location Service: ${this.locationServiceUrl}`);
