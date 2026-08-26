@@ -4,18 +4,15 @@ const { io } = require('socket.io-client');
 const path = require('path');
 
 const PORT = process.env.PORT || 8089;
-const LOCATION_SERVICE_URL = process.env.LOCATION_SERVICE_URL || 'ws://localhost:8085';
-const IAM_SERVICE_URL = process.env.IAM_SERVICE_URL || 'http://localhost:8081';
-const DISPATCHER_SERVICE_URL = process.env.DISPATCHER_SERVICE_URL || 'http://localhost:8086';
+const API_GATEWAY_URL = (process.env.API_GATEWAY_URL || 'http://localhost:8080').replace(/\/$/, '');
+const LOCATION_SOCKET_PATH = process.env.LOCATION_SOCKET_PATH || '/location/socket.io';
+const DISPATCH_SOCKET_PATH = process.env.DISPATCH_SOCKET_PATH || '/dispatch/socket.io';
 const MOCK_DRIVER_PASSWORD = process.env.MOCK_DRIVER_PASSWORD || 'VectorDemo123!';
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
-
-console.log(`Connecting to ${LOCATION_SERVICE_URL}...`);
-const socket = io(LOCATION_SERVICE_URL);
 
 // HCMC bounds roughly
 const LAT_MIN = 10.7;
@@ -37,9 +34,11 @@ const MOCK_DRIVER_ACCOUNTS = Object.freeze([
 // Dynamic simulator entries resolved from Fleet profiles for the accounts above.
 let drivers = [];
 const driverAccessTokensByEmail = new Map();
+const locationSocketsByDriverId = new Map();
+const dispatchSocketsByDriverId = new Map();
 
 async function authenticateMockDriver(account) {
-  const response = await fetch(`${IAM_SERVICE_URL}/api/v1/auth/login`, {
+  const response = await fetch(`${API_GATEWAY_URL}/api/v1/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: account.email, password: MOCK_DRIVER_PASSWORD })
@@ -68,9 +67,84 @@ async function authenticateMockDrivers() {
   }
 }
 
+function connectLocationSocket(driver) {
+  if (locationSocketsByDriverId.has(driver.driverId)) return;
+
+  const token = driverAccessTokensByEmail.get(driver.email);
+  if (!token) return;
+
+  const socket = io(API_GATEWAY_URL, {
+    path: LOCATION_SOCKET_PATH,
+    auth: { token },
+  });
+  locationSocketsByDriverId.set(driver.driverId, socket);
+
+  socket.on('connect', () => {
+    console.log(`Location socket connected for ${driver.displayName}: ${socket.id}`);
+  });
+  socket.on('disconnect', () => {
+    console.log(`Location socket disconnected for ${driver.displayName}`);
+  });
+  socket.on('connect_error', (error) => {
+    console.error(`Location socket error for ${driver.displayName}:`, error.message);
+  });
+}
+
+function connectDispatchSocket(driver) {
+  if (dispatchSocketsByDriverId.has(driver.driverId)) return;
+
+  const token = driverAccessTokensByEmail.get(driver.email);
+  if (!token) return;
+
+  const socket = io(API_GATEWAY_URL, {
+    path: DISPATCH_SOCKET_PATH,
+    query: { driverId: driver.driverId },
+    auth: { token },
+  });
+  dispatchSocketsByDriverId.set(driver.driverId, socket);
+
+  socket.on('connect', () => {
+    console.log(`Dispatch socket connected for ${driver.displayName}: ${socket.id}`);
+  });
+  socket.on('manifest.offered', (manifest) => {
+    const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
+    if (currentDriver) currentDriver.activeManifest = { ...manifest, status: manifest.status || 'OFFERED' };
+  });
+  socket.on('manifest.rejected', (manifest) => {
+    const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
+    if (currentDriver) currentDriver.activeManifest = manifest;
+  });
+  socket.on('manifest.addon.offered', (offer) => {
+    const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
+    if (currentDriver) currentDriver.addonOffer = offer;
+  });
+  socket.on('manifest.addon.accepted', (payload) => {
+    const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
+    if (currentDriver) {
+      currentDriver.addonOffer = null;
+      if (payload.manifest) currentDriver.activeManifest = payload.manifest;
+    }
+  });
+  socket.on('manifest.addon.rejected', () => {
+    const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
+    if (currentDriver) currentDriver.addonOffer = null;
+  });
+  socket.on('manifest.addon.expired', () => {
+    const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
+    if (currentDriver) currentDriver.addonOffer = null;
+  });
+  socket.on('manifest.updated', (manifest) => {
+    const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
+    if (currentDriver) currentDriver.activeManifest = manifest;
+  });
+  socket.on('connect_error', (error) => {
+    console.error(`Dispatch socket error for ${driver.displayName}:`, error.message);
+  });
+}
+
 async function fetchDrivers() {
   try {
-    const res = await fetch('http://localhost:8082/api/v1/drivers');
+    const res = await fetch(`${API_GATEWAY_URL}/api/v1/drivers`);
     if (res.ok) {
       const data = await res.json();
       const driverList = Array.isArray(data) ? data : (data.data || []);
@@ -97,8 +171,15 @@ async function fetchDrivers() {
           // Fleet is the operational availability source of truth. The
           // simulator keeps its last generated coordinate but must not keep a
           // stale local ONLINE/OFFLINE state after Dispatcher changes it.
-          status: fleetDriver.status || existingState?.status || 'OFFLINE'
+          status: fleetDriver.status || existingState?.status || 'OFFLINE',
+          activeManifest: existingState?.activeManifest || null,
+          addonOffer: existingState?.addonOffer || null,
         }];
+      });
+
+      drivers.forEach((driver) => {
+        connectLocationSocket(driver);
+        connectDispatchSocket(driver);
       });
 
       if (missingAccounts.length > 0) {
@@ -112,11 +193,14 @@ async function fetchDrivers() {
     console.error('Error fetching drivers from fleet-service:', err.message);
   }
 }
-Promise.all([fetchDrivers(), authenticateMockDrivers()]);
+void (async () => {
+  await authenticateMockDrivers();
+  await fetchDrivers();
+})();
 
 async function syncFleetDriverStatuses() {
   try {
-    const response = await fetch('http://localhost:8082/api/v1/drivers');
+    const response = await fetch(`${API_GATEWAY_URL}/api/v1/drivers`);
     if (!response.ok) return;
 
     const payload = await response.json();
@@ -136,13 +220,35 @@ app.get('/api/drivers', async (req, res) => {
   res.json(drivers);
 });
 
-app.post('/api/drivers/:id/status', (req, res) => {
+app.post('/api/drivers/:id/status', async (req, res) => {
   const driver = drivers.find(d => d.driverId === req.params.id);
-  if (driver) {
+  if (!driver) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+
+  try {
+    if (!driverAccessTokensByEmail.has(driver.email)) {
+      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find(account => account.email === driver.email));
+    }
+
+    const response = await fetch(`${API_GATEWAY_URL}/api/v1/drivers/${driver.driverId}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}`,
+      },
+      body: JSON.stringify({ status: req.body.status }),
+    });
+
+    if (!response.ok) {
+      return res.status(response.status).send(await response.text());
+    }
+
     driver.status = req.body.status;
-    res.json(driver);
-  } else {
-    res.status(404).json({ error: 'Not found' });
+    return res.json(driver);
+  } catch (error) {
+    console.error(`Could not update status for ${driver.email}:`, error.message);
+    return res.status(502).json({ error: 'Could not contact API Gateway' });
   }
 });
 
@@ -157,7 +263,7 @@ async function forwardDispatcherAction(req, res, path) {
       await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
     }
 
-    const send = async () => fetch(`${DISPATCHER_SERVICE_URL}${path}`, {
+    const send = async () => fetch(`${API_GATEWAY_URL}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -194,38 +300,25 @@ app.post('/api/addon-offers/:id/accept', (req, res) =>
 app.post('/api/addon-offers/:id/reject', (req, res) =>
   forwardDispatcherAction(req, res, `/api/v1/addon-offers/${req.params.id}/reject`));
 
-socket.on('connect', () => {
-  console.log(`Connected to location-service via WebSocket. Socket ID: ${socket.id}`);
-  
-  // Start simulation loop
-  setInterval(() => {
-    drivers.forEach(driver => {
-      if (driver.status === 'OFFLINE') return; // Don't emit if offline
+setInterval(() => {
+  drivers.forEach((driver) => {
+    if (driver.status === 'OFFLINE') return;
 
-      // Move slightly (random walk)
-      driver.lat += (Math.random() - 0.5) * 0.002;
-      driver.lng += (Math.random() - 0.5) * 0.002;
+    driver.lat += (Math.random() - 0.5) * 0.002;
+    driver.lng += (Math.random() - 0.5) * 0.002;
+    driver.lat = Math.max(LAT_MIN, Math.min(LAT_MAX, driver.lat));
+    driver.lng = Math.max(LNG_MIN, Math.min(LNG_MAX, driver.lng));
 
-      // Keep within bounds
-      driver.lat = Math.max(LAT_MIN, Math.min(LAT_MAX, driver.lat));
-      driver.lng = Math.max(LNG_MIN, Math.min(LNG_MAX, driver.lng));
-
+    const socket = locationSocketsByDriverId.get(driver.driverId);
+    if (socket?.connected) {
       socket.emit('updateLocation', {
         driverId: driver.driverId,
         latitude: driver.lat,
-        longitude: driver.lng
+        longitude: driver.lng,
       });
-    });
-  }, 3000); // Send location every 3 seconds
-});
-
-socket.on('disconnect', () => {
-  console.log('Disconnected from location-service');
-});
-
-socket.on('connect_error', (error) => {
-  console.error('Connection Error:', error.message);
-});
+    }
+  });
+}, 3000);
 
 app.listen(PORT, () => {
   console.log(`Driver Simulator Web UI running at http://localhost:${PORT}`);

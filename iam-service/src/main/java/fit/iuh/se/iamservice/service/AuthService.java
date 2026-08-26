@@ -8,6 +8,7 @@ public interface AuthService {
     AuthResponse forgotPassword(ForgotPasswordRequest request);
     AuthResponse resetPassword(ResetPasswordRequest request);
     AuthResponse register(RegisterRequest request);
+    AuthResponse registerDriver(DriverRegisterRequest request);
     AuthResponse registerEnterprise(EnterpriseRegisterRequest request);
     AuthResponse logout(LogoutRequest request);
     AuthResponse refresh(RefreshRequest request);

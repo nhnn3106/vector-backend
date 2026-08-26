@@ -7,6 +7,19 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { Logger } from '@nestjs/common';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+type JwtClaims = {
+  sub?: string;
+  exp?: number;
+  roles?: string[];
+};
+
+type AuthenticatedSocket = Socket & {
+  data: {
+    driverId?: string;
+  };
+};
 
 @WebSocketGateway({ cors: true })
 export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
@@ -18,10 +31,30 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
   afterInit(server: Server) {
     this.logger.log('Dispatch WebSockets initialized');
+    server.use(async (client, next) => {
+      try {
+        const claims = this.verifyToken(this.getAccessToken(client));
+        const requestedDriverId = client.handshake.query.driverId;
+        if (typeof requestedDriverId === 'string' && requestedDriverId) {
+          if (!this.hasDriverRole(claims.roles)) {
+            throw new Error('Only driver accounts can register a driver socket.');
+          }
+
+          const driver = await this.resolveDriver(claims.sub);
+          if (driver.id !== requestedDriverId) {
+            throw new Error('Driver identity does not match the access token.');
+          }
+          (client as AuthenticatedSocket).data.driverId = driver.id;
+        }
+        next();
+      } catch {
+        next(new Error('Unauthorized dispatch socket connection.'));
+      }
+    });
   }
 
-  handleConnection(client: Socket, ...args: any[]) {
-    const driverId = client.handshake.query.driverId as string;
+  handleConnection(client: AuthenticatedSocket, ...args: any[]) {
+    const driverId = client.data.driverId;
     if (driverId) {
       this.driverSockets.set(driverId, client.id);
       this.logger.log(`Client connected: ${client.id} - DriverId: ${driverId}`);
@@ -108,6 +141,81 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   emitIncidentAlert(payload: any) {
     this.logger.log(`Broadcasting incident alert to all clients`);
     this.server.emit('incidentAlert', payload);
+  }
+
+  private getAccessToken(client: Socket): string {
+    const authToken = client.handshake.auth?.token;
+    if (typeof authToken === 'string' && authToken) {
+      return authToken;
+    }
+
+    const authorization = client.handshake.headers.authorization;
+    if (authorization?.startsWith('Bearer ')) {
+      return authorization.slice(7);
+    }
+
+    throw new Error('Missing access token.');
+  }
+
+  private verifyToken(token: string): Required<Pick<JwtClaims, 'sub'>> & JwtClaims {
+    const [encodedHeader, encodedClaims, encodedSignature, ...extra] = token.split('.');
+    if (!encodedHeader || !encodedClaims || !encodedSignature || extra.length) {
+      throw new Error('Malformed access token.');
+    }
+
+    let header: { alg?: string };
+    let claims: JwtClaims;
+    try {
+      header = JSON.parse(Buffer.from(encodedHeader, 'base64url').toString('utf8'));
+      claims = JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8'));
+    } catch {
+      throw new Error('Malformed access token.');
+    }
+
+    const algorithms: Record<string, string> = { HS256: 'sha256', HS384: 'sha384', HS512: 'sha512' };
+    const digest = header.alg ? algorithms[header.alg] : undefined;
+    const secret = process.env.JWT_SECRET;
+    if (!digest || !secret || !claims.sub || typeof claims.exp !== 'number') {
+      throw new Error('Invalid access token.');
+    }
+
+    const expected = createHmac(digest, secret).update(`${encodedHeader}.${encodedClaims}`).digest();
+    const actual = Buffer.from(encodedSignature, 'base64url');
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+      throw new Error('Invalid access token signature.');
+    }
+    if (claims.exp * 1000 <= Date.now()) {
+      throw new Error('Access token has expired.');
+    }
+
+    return claims as Required<Pick<JwtClaims, 'sub'>> & JwtClaims;
+  }
+
+  private async resolveDriver(userId: string): Promise<{ id: string; userId: string }> {
+    const fleetUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
+    const response = await fetch(
+      `${fleetUrl}/api/v1/drivers/user/${encodeURIComponent(userId)}`,
+      { signal: AbortSignal.timeout(5_000) },
+    );
+    if (!response.ok) {
+      throw new Error('Could not verify the authenticated driver.');
+    }
+
+    const payload = (await response.json()) as {
+      id?: string;
+      userId?: string;
+      data?: { id?: string; userId?: string };
+    };
+    const driver = payload.data ?? payload;
+    if (!driver.id || driver.userId !== userId) {
+      throw new Error('Driver identity mismatch.');
+    }
+
+    return { id: driver.id, userId: driver.userId };
+  }
+
+  private hasDriverRole(roles?: string[]): boolean {
+    return Array.isArray(roles) && roles.some((role) => role === 'DRIVER' || role === 'ROLE_DRIVER');
   }
 }
 

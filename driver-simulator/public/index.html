@@ -6,7 +6,6 @@
     <title>Driver Simulator Web UI</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
-    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
 </head>
 <body class="bg-gray-100 p-8 font-sans">
     <div id="app" class="max-w-6xl mx-auto">
@@ -115,20 +114,15 @@
     <script>
         const { createApp } = Vue;
 
-        const DISPATCHER_API_URL = 'http://localhost:8086/api/v1';
-        const FLEET_API_URL = 'http://localhost:8082/api/v1';
-        const DISPATCH_SOCKET_URL = 'http://localhost:8086';
-
         createApp({
             data() {
                 return {
                     drivers: [],
-                    driverSockets: {},
                     now: Date.now()
                 }
             },
-            mounted() {
-                this.fetchDrivers();
+            async mounted() {
+                await this.fetchDrivers();
                 // Poll for location updates
                 setInterval(this.fetchDrivers, 3000);
                 setInterval(() => { this.now = Date.now(); }, 1000);
@@ -139,21 +133,14 @@
                         const res = await fetch('/api/drivers');
                         const data = await res.json();
                         
-                        // Merge active manifests and setup sockets
+                        // Preserve active offer state while the polling request refreshes.
                         data.forEach(newDriver => {
-                            newDriver.activeManifest = null; // Ensure reactivity
-                            newDriver.addonOffer = null;
                             const existing = this.drivers.find(d => d.driverId === newDriver.driverId);
-                            if (existing && existing.activeManifest) {
+                            if (!newDriver.activeManifest && existing && existing.activeManifest) {
                                 newDriver.activeManifest = existing.activeManifest;
                             }
-                            if (existing && existing.addonOffer) {
+                            if (!newDriver.addonOffer && existing && existing.addonOffer) {
                                 newDriver.addonOffer = existing.addonOffer;
-                            }
-                            
-                            // Setup dispatcher socket if not exists
-                            if (!this.driverSockets[newDriver.driverId]) {
-                                this.setupDriverSocket(newDriver);
                             }
                         });
                         
@@ -162,82 +149,16 @@
                         console.error('Failed to fetch drivers:', error);
                     }
                 },
-                setupDriverSocket(driver) {
-                    console.log(`Setting up dispatch socket for ${driver.driverId}`);
-                    const socket = io(DISPATCH_SOCKET_URL, {
-                        query: { driverId: driver.driverId }
-                    });
-
-                    socket.on('connect', () => {
-                        console.log(`Socket connected for driver ${driver.driverId}`);
-                    });
-
-                    socket.on('manifest.offered', (payload) => {
-                        console.log(`Received manifest.offered for ${driver.driverId}`, payload);
-                        // Find the driver in our local state and update
-                        const d = this.drivers.find(x => x.driverId === driver.driverId);
-                        if (d) {
-                            d.activeManifest = payload; // Assuming payload is the manifest object
-                            if (!d.activeManifest.status) d.activeManifest.status = 'OFFERED';
-                        }
-                    });
-
-                    socket.on('manifest.rejected', (payload) => {
-                        const d = this.drivers.find(x => x.driverId === driver.driverId);
-                        if (d) d.activeManifest = payload;
-                    });
-
-                    socket.on('manifest.addon.offered', (payload) => {
-                        console.log(`Received manifest.addon.offered for ${driver.driverId}`, payload);
-                        const d = this.drivers.find(x => x.driverId === driver.driverId);
-                        if (d) {
-                            d.addonOffer = payload;
-                        }
-                    });
-
-                    socket.on('manifest.addon.accepted', (payload) => {
-                        const d = this.drivers.find(x => x.driverId === driver.driverId);
-                        if (d) {
-                            d.addonOffer = null;
-                            if (payload.manifest) d.activeManifest = payload.manifest;
-                        }
-                    });
-
-                    socket.on('manifest.addon.rejected', () => {
-                        const d = this.drivers.find(x => x.driverId === driver.driverId);
-                        if (d) d.addonOffer = null;
-                    });
-
-                    socket.on('manifest.addon.expired', () => {
-                        const d = this.drivers.find(x => x.driverId === driver.driverId);
-                        if (d) d.addonOffer = null;
-                    });
-
-                    socket.on('manifest.updated', (payload) => {
-                        const d = this.drivers.find(x => x.driverId === driver.driverId);
-                        if (d) d.activeManifest = payload;
-                    });
-
-                    this.driverSockets[driver.driverId] = socket;
-                },
                 async toggleStatus(driver) {
                     if (driver.status === 'BUSY') return;
                     const newStatus = driver.status === 'AVAILABLE' ? 'OFFLINE' : 'AVAILABLE';
                     try {
-                        // Update fleet-service directly during local development.
-                        const fleetResponse = await fetch(`${FLEET_API_URL}/drivers/${driver.driverId}/status`, {
-                          method: 'PATCH',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ status: newStatus })
-                        });
-                        if (!fleetResponse.ok) throw new Error(await fleetResponse.text());
-                        
-                        // Also update simulator's local state
-                        await fetch(`/api/drivers/${driver.driverId}/status`, {
+                        const response = await fetch(`/api/drivers/${driver.driverId}/status`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ status: newStatus })
                         });
+                        if (!response.ok) throw new Error(await response.text());
                         
                         driver.status = newStatus;
                     } catch (error) {

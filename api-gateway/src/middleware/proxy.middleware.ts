@@ -1,6 +1,13 @@
 import { Injectable, NestMiddleware } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { createProxyMiddleware } from 'http-proxy-middleware';
+import type { IncomingMessage } from 'node:http';
+import type { Socket } from 'node:net';
+
+type UpgradeableProxy = {
+  (req: Request, res: Response, next: NextFunction): void;
+  upgrade(req: IncomingMessage, socket: Socket, head: Buffer): void;
+};
 
 @Injectable()
 export class ProxyMiddleware implements NestMiddleware {
@@ -40,13 +47,33 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly locationProxy = createProxyMiddleware({
     target: this.locationServiceUrl,
     changeOrigin: true,
-    ws: true,
   });
+
+  private readonly locationSocketProxy = createProxyMiddleware({
+    target: this.locationServiceUrl,
+    changeOrigin: true,
+    pathRewrite: {
+      '^/location/socket\\.io': '/socket.io',
+    },
+  }) as UpgradeableProxy;
+
+  private readonly legacyLocationSocketProxy = createProxyMiddleware({
+    target: this.locationServiceUrl,
+    changeOrigin: true,
+  }) as UpgradeableProxy;
 
   private readonly dispatcherProxy = createProxyMiddleware({
     target: this.dispatcherServiceUrl,
     changeOrigin: true,
   });
+
+  private readonly dispatcherSocketProxy = createProxyMiddleware({
+    target: this.dispatcherServiceUrl,
+    changeOrigin: true,
+    pathRewrite: {
+      '^/dispatch/socket\\.io': '/socket.io',
+    },
+  }) as UpgradeableProxy;
 
   private readonly aiRoutingProxy = createProxyMiddleware({
     target: this.aiRoutingServiceUrl,
@@ -58,6 +85,40 @@ export class ProxyMiddleware implements NestMiddleware {
     changeOrigin: true,
   });
 
+  private getPathname(url: string): string {
+    return url.split('?', 1)[0];
+  }
+
+  private getUpgradeProxy(pathname: string): UpgradeableProxy | null {
+    if (pathname.startsWith('/location/socket.io')) {
+      return this.locationSocketProxy;
+    }
+    if (pathname.startsWith('/dispatch/socket.io')) {
+      return this.dispatcherSocketProxy;
+    }
+    if (pathname.startsWith('/socket.io')) {
+      return this.legacyLocationSocketProxy;
+    }
+    if (pathname.startsWith('/ws/orders')) {
+      return this.orderProxy as UpgradeableProxy;
+    }
+    return null;
+  }
+
+  /**
+   * Routes WebSocket upgrades explicitly. http-proxy-middleware must not
+   * subscribe every downstream proxy to the same HTTP server, otherwise the
+   * first proxy can consume an upgrade intended for another service.
+   */
+  upgrade(req: IncomingMessage, socket: Socket, head: Buffer): boolean {
+    const proxy = this.getUpgradeProxy(this.getPathname(req.url || '/'));
+    if (!proxy) {
+      return false;
+    }
+
+    proxy.upgrade(req, socket, head);
+    return true;
+  }
   private readonly chatProxy = createProxyMiddleware({
     target: this.chatServiceUrl,
     changeOrigin: true,
@@ -65,49 +126,67 @@ export class ProxyMiddleware implements NestMiddleware {
   });
 
   use(req: Request, res: Response, next: NextFunction) {
-    console.log(`[API Gateway] Incoming: ${req.method} ${req.originalUrl} (url: ${req.url})`);
-    
-    // Restore req.url to originalUrl so that the proxy forwards the complete path
-    req.url = req.originalUrl;
-    console.log(`[API Gateway] Body:`, req.body);
+    const pathname = this.getPathname(req.originalUrl);
+    console.log(`[API Gateway] Incoming: ${req.method} ${req.originalUrl}`);
 
+    // Nest's route matcher can strip a prefix. Preserve the complete path for
+    // every downstream service and for pathRewrite rules below.
+    req.url = req.originalUrl;
+
+    if (pathname.startsWith('/location/socket.io')) {
+      console.log(`[API Gateway] Routing to Location Service: ${this.locationServiceUrl}`);
+      return this.locationSocketProxy(req, res, next);
+    }
+    if (pathname.startsWith('/dispatch/socket.io')) {
+      console.log(`[API Gateway] Routing to Dispatcher Service: ${this.dispatcherServiceUrl}`);
+      return this.dispatcherSocketProxy(req, res, next);
+    }
+    if (pathname.startsWith('/socket.io')) {
+      console.log(`[API Gateway] Routing legacy socket to Location Service: ${this.locationServiceUrl}`);
+      return this.legacyLocationSocketProxy(req, res, next);
+    }
+    if (pathname.startsWith('/ws/orders')) {
+      console.log(`[API Gateway] Routing order WebSocket to Order Service: ${this.orderServiceUrl}`);
+      return this.orderProxy(req, res, next);
+    }
+    
     if (req.originalUrl.includes('/chat') || req.originalUrl.includes('/chat-socket.io')) {
       console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
       return this.chatProxy(req, res, next);
     }
-    if (req.originalUrl.includes('/socket.io')) {
+    if (pathname.startsWith('/api/v1/locations')) {
       console.log(`[API Gateway] Routing to Location Service: ${this.locationServiceUrl}`);
       return this.locationProxy(req, res, next);
     }
-    if (req.originalUrl.includes('/upload')) {
+    if (pathname.includes('/upload')) {
       console.log(`[API Gateway] Routing to Storage Service: ${this.storageServiceUrl}`);
       return this.storageProxy(req, res, next);
     }
-    if (req.originalUrl.includes('/orders')) {
+    if (pathname.includes('/orders')) {
       console.log(`[API Gateway] Routing to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
     }
-    if (req.originalUrl.includes('/dispatch') || req.originalUrl.includes('/manifests') || req.originalUrl.includes('/addon-offers')) {
+    if (pathname.includes('/dispatch') || pathname.includes('/manifests') || pathname.includes('/addon-offers')) {
       console.log(`[API Gateway] Routing to Dispatcher Service: ${this.dispatcherServiceUrl}`);
       return this.dispatcherProxy(req, res, next);
     }
-    if (req.originalUrl.includes('/routing')) {
+    if (pathname.includes('/routing') || pathname.includes('/routes') || pathname.includes('/pricing')) {
       console.log(`[API Gateway] Routing to AI Routing Service: ${this.aiRoutingServiceUrl}`);
       return this.aiRoutingProxy(req, res, next);
     }
-    if (req.originalUrl.includes('/auth') || req.originalUrl.includes('/admin/kyc')) {
+    if (pathname.includes('/auth') || pathname.includes('/admin/kyc')) {
       console.log(`[API Gateway] Routing to IAM Service: ${this.iamServiceUrl}`);
       return this.iamProxy(req, res, next);
     }
     if (
-      req.originalUrl.includes('/wallets') ||
-      req.originalUrl.includes('/payments') ||
-      req.originalUrl.includes('/sepay')
+      pathname.includes('/wallets') ||
+      pathname.includes('/payments') ||
+      pathname.includes('/sepay')
     ) {
       console.log(`[API Gateway] Routing to Payment Service: ${this.paymentServiceUrl}`);
       return this.paymentProxy(req, res, next);
     }
-    if (req.originalUrl.startsWith('/api') || req.originalUrl.startsWith('/v1')) {
+    if (pathname.startsWith('/api') || pathname.startsWith('/v1')) {
       console.log(`[API Gateway] Routing to Fleet Service: ${this.fleetServiceUrl}`);
       return this.fleetProxy(req, res, next);
     }
