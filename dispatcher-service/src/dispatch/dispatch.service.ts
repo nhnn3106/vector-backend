@@ -46,6 +46,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
   private readonly fleetServiceUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
+  private readonly paymentServiceUrl = process.env.PAYMENT_SERVICE_URL || 'http://localhost:8084';
   private readonly aiRoutingUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
   private readonly manifestOfferTimeoutSeconds = this.readPositiveIntegerEnv('MANIFEST_OFFER_TIMEOUT_SECONDS', 60);
   private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv('MANIFEST_MAX_REDISPATCH_ATTEMPTS', 3);
@@ -162,6 +163,45 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.publisherReconnectTimer = null;
       void this.ensureRabbitPublisherChannel();
     }, 5_000);
+  }
+
+  /**
+   * Tai xe con no COD vuot han muc thi khong duoc nhan chuyen moi.
+   *
+   * Tra ve tap id de loai khoi vong dieu phoi. Neu payment-service khong tra
+   * loi duoc thi tra ve tap rong: chan nham ca doi xe vi mot service phu
+   * khong phan hoi con te hon la bo sot mot tai xe.
+   */
+  private async fetchCodLockedDriverIds(driverIds: string[]): Promise<Set<string>> {
+    if (!driverIds.length) {
+      return new Set();
+    }
+    try {
+      const response = await fetch(`${this.paymentServiceUrl}/api/v1/wallets/cod-locked`, {
+        method: 'POST',
+        headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ driverIds }),
+      });
+      if (!response.ok) {
+        this.logger.warn(`Khong kiem tra duoc trang thai khoa COD (HTTP ${response.status}).`);
+        return new Set();
+      }
+      const payload = await response.json();
+      return new Set<string>(payload?.lockedDriverIds ?? []);
+    } catch (error: any) {
+      this.logger.warn(`Khong goi duoc payment-service de kiem tra khoa COD: ${error.message}`);
+      return new Set();
+    }
+  }
+
+  /**
+   * Khoa cho cac loi goi service-to-service. Cac service Spring coi header nay
+   * la bang chung goi noi bo; api-gateway xoa no khoi moi request tu ben ngoai
+   * nen client khong tu gan vao duoc.
+   */
+  private internalHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    const key = process.env.INTERNAL_API_KEY;
+    return key ? { ...extra, 'X-Internal-Api-Key': key } : extra;
   }
 
   private readPositiveIntegerEnv(name: string, fallback: number): number {
@@ -402,7 +442,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      const response = await fetch(`${this.fleetServiceUrl}/api/v1/drivers/${manifest.driverId}`);
+      const response = await fetch(`${this.fleetServiceUrl}/api/v1/drivers/${manifest.driverId}`, {
+        headers: this.internalHeaders(),
+      });
       if (!response.ok) {
         throw new Error(`Fleet returned HTTP ${response.status}`);
       }
@@ -426,7 +468,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     const response = await fetch(`${this.fleetServiceUrl}/api/v1/drivers/${driverId}/status`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ status }),
     });
     if (!response.ok) {
@@ -893,7 +935,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      const res = await fetch(`${this.orderServiceUrl}/api/v1/orders?status=CREATED`);
+      const res = await fetch(`${this.orderServiceUrl}/api/v1/orders?status=CREATED`, {
+        headers: this.internalHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         let rawOrders = [];
@@ -1013,8 +1057,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   ): Promise<VehicleInputDto[]> {
     try {
       const [vehicleResponse, driverResponse] = await Promise.all([
-        fetch(`${this.fleetServiceUrl}/api/v1/vehicles`),
-        fetch(`${this.fleetServiceUrl}/api/v1/drivers`),
+        fetch(`${this.fleetServiceUrl}/api/v1/vehicles`, { headers: this.internalHeaders() }),
+        fetch(`${this.fleetServiceUrl}/api/v1/drivers`, { headers: this.internalHeaders() }),
       ]);
       if (!vehicleResponse.ok || !driverResponse.ok) {
         this.logger.warn(`Could not fetch Fleet dispatch snapshot (vehicles=${vehicleResponse.status}, drivers=${driverResponse.status}).`);
@@ -1032,6 +1076,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
       const locationResponse = await fetch(
         `${locationUrl}/api/v1/locations/nearest?longitude=${centerLng}&latitude=${centerLat}&radius=${radius}&limit=100`,
+        { headers: this.internalHeaders() },
       );
       if (!locationResponse.ok) {
         this.logger.warn(`Could not fetch fresh Redis GEO candidates (HTTP ${locationResponse.status}).`);
@@ -1043,7 +1088,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           ? locationPayload.data.map((location: any) => [location.driverId, location])
           : [],
       );
-      const driverById = new Map<string, any>(drivers.map((driver: any) => [driver.id, driver]));
+      const codLockedDriverIds = await this.fetchCodLockedDriverIds(
+        drivers.map((driver: any) => driver.id).filter(Boolean),
+      );
+      if (codLockedDriverIds.size) {
+        this.logger.log(`Bo qua ${codLockedDriverIds.size} tai xe dang bi khoa COD.`);
+      }
+
+      const driverById = new Map<string, any>(
+        drivers
+          .filter((driver: any) => !codLockedDriverIds.has(driver.id))
+          .map((driver: any) => [driver.id, driver]),
+      );
 
       // OFFERED is a durable resource reservation. ASSIGNED/IN_PROGRESS are
       // active routes; a BUSY driver may only be considered for an explicit
@@ -1751,6 +1807,40 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         zoneId: manifest?.zoneId || 'HCM-ALL',
       }, [offer.vehicleId]))
       .catch((error: Error) => this.logger.error(`Re-dispatch for add-on offer ${offer.id} failed: ${error.message}`));
+  }
+
+  /**
+   * Số liệu hoạt động của một tài xế, dùng cho xét duyệt vay ký quỹ.
+   *
+   * Dispatcher là nơi duy nhất biết một chuyến đã hoàn thành hay chưa, nên
+   * payment-service hỏi ở đây thay vì tự đoán.
+   */
+  async getDriverStats(driverId: string): Promise<{
+    driverId: string;
+    completedManifests: number;
+    firstManifestAt: string | null;
+    daysActive: number;
+  }> {
+    const [completedManifests, firstManifest] = await Promise.all([
+      this.manifestRepo.count({ where: { driverId, status: 'COMPLETED' } }),
+      this.manifestRepo.findOne({
+        where: { driverId },
+        order: { createdAt: 'ASC' },
+        select: { id: true, createdAt: true },
+      }),
+    ]);
+
+    const firstManifestAt = firstManifest?.createdAt ?? null;
+    const daysActive = firstManifestAt
+      ? Math.floor((Date.now() - new Date(firstManifestAt).getTime()) / 86_400_000)
+      : 0;
+
+    return {
+      driverId,
+      completedManifests,
+      firstManifestAt: firstManifestAt ? new Date(firstManifestAt).toISOString() : null,
+      daysActive,
+    };
   }
 
   async getAllManifests(): Promise<Manifest[]> {

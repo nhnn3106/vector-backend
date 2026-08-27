@@ -83,6 +83,17 @@ export class DispatchController {
     return { success: true, data: manifest };
   }
 
+  @Get('drivers/:driverId/stats')
+  @ApiOperation({
+    summary: 'Driver activity statistics',
+    description:
+      'Số chuyến đã hoàn thành và số ngày hoạt động của tài xế. payment-service dùng để xét duyệt vay ký quỹ.',
+  })
+  @ApiParam({ name: 'driverId', description: 'Fleet driver UUID' })
+  async getDriverStats(@Param('driverId') driverId: string) {
+    return this.dispatchService.getDriverStats(driverId);
+  }
+
   @Get('drivers/:driverId/addon-offers')
   @UseGuards(DriverAuthGuard)
   @ApiOperation({ summary: 'Get pending add-on offers for a driver' })

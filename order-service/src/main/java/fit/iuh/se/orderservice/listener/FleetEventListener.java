@@ -14,6 +14,7 @@ import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -33,7 +34,9 @@ public class FleetEventListener {
     private final OrderHistoryRepository orderHistoryRepository;
     private final ShipmentUnitRepository shipmentUnitRepository;
     private final RestTemplate restTemplate;
-    private final String PAYMENT_SERVICE_URL = "http://localhost:8084/api/v1/payments";
+    // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
+    @Value("${payment-service.url:http://localhost:8084}")
+    private String paymentServiceBaseUrl;
     private final SimpMessagingTemplate messagingTemplate;
 
     @RabbitListener(queues = RabbitMQConfig.TASK_STATUS_QUEUE)
@@ -195,12 +198,23 @@ public class FleetEventListener {
         if (!"PREPAID".equals(order.getPaymentMethod())) {
             return;
         }
-        Long userId = order.getCustomerId() != null ? Math.abs(order.getCustomerId().getMostSignificantBits()) : 1L;
+        // Trước đây dùng Math.abs(customerId.getMostSignificantBits()) — một hàm băm
+        // mất mát, không tra ngược được và có thể đụng độ. Ví phải khoá theo đúng
+        // id người dùng IAM thì cổng doanh nghiệp mới tra ra được ví của họ.
+        if (order.getCustomerId() == null) {
+            log.warn("Đơn {} không có customerId, bỏ qua bước đối soát tiền giữ.", order.getId());
+            return;
+        }
+        String walletUserId = order.getCustomerId().toString();
         try {
             if (targetStatus == OrderStatus.DELIVERED && "HELD".equals(order.getPaymentStatus())) {
-                String url = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=SETTLE";
+                String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=SETTLE";
                 restTemplate.postForEntity(url, null, String.class);
                 order.setPaymentStatus("PAID");
+            } else if (targetStatus == OrderStatus.CANCELED && "HELD".equals(order.getPaymentStatus())) {
+                String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
+                restTemplate.postForEntity(url, null, String.class);
+                order.setPaymentStatus("REFUNDED");
             }
         } catch (Exception e) {
             log.error("Failed to process payment release for order {}: {}", order.getId(), e.getMessage());

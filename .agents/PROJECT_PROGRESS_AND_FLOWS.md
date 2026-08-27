@@ -49,3 +49,22 @@ Hệ thống xử lý thanh toán qua `payment-service` kết hợp thực thể
   - Tài xế sẽ đi thu tiền mặt từ người nhận cuối (Bao gồm phí vận chuyển và tiền hàng `codAmount`).
   - **Đối soát**: Sau khi giao hàng thành công (`DELIVERED`), hệ thống sẽ trừ số tiền này (codAmount + cước phí nếu có) từ **Ví ký quỹ của tài xế** và cộng hoàn trả lại vào **Ví của doanh nghiệp**. 
   - Nếu số dư ví tài xế không đủ, tài xế sẽ bị ghi nhận công nợ âm và buộc phải nạp thêm tiền qua ngân hàng (Sepay) trước khi có thể nhận các chuyến tiếp theo.
+
+## 5. Xác thực và phân quyền
+- **Tiến độ**: Đã triển khai (26/08/2026). Chi tiết đầy đủ ở `.agents/AGENT_HANDOVER.md`.
+- **Mô hình**: `api-gateway` xác minh chữ ký JWT rồi truyền danh tính xuống qua `X-User-Id` / `X-Roles`; đồng thời `fleet-service`, `order-service`, `payment-service`, `storage-service` mỗi service có một `JwtAuthenticationFilter` riêng tự kiểm chữ ký. Gateway **xoá** `x-user-id`, `x-roles`, `x-internal-api-key` khỏi mọi request từ ngoài vào trước khi xử lý.
+- **Lời gọi service-to-service**: dùng header `X-Internal-Api-Key` với giá trị `INTERNAL_API_KEY` dùng chung. Áp dụng cho dispatcher → fleet/order/location, location → fleet, order → payment, payment → fleet/dispatcher.
+- **WebSocket**: `location-service` và `dispatcher-service` xác thực ngay ở bước bắt tay. Toạ độ tài xế phát theo phòng `driver:{id}` thay vì broadcast toàn hệ thống; tài xế chỉ ghi được toạ độ của chính mình.
+- **Còn nợ**: chưa bỏ ánh xạ cổng 8081–8088 trong `docker-compose.yml` vì driver app và `next.config.ts` của admin-web còn gọi thẳng từng service. Phải chuyển hai client sang đi qua gateway trước.
+
+## 6. Khoá ví thống nhất
+- **Khoá chuẩn**: id người dùng **IAM** (chính là `sub` của JWT), cho cả tài xế lẫn doanh nghiệp.
+- **Chuẩn hoá tại cửa ngõ**: `payment-service/service/WalletKeyResolver` đổi id hồ sơ Fleet sang id chủ sở hữu (hỏi fleet-service, có cache), các id khác giữ nguyên. Client cũ không phải sửa.
+- **Đã loại bỏ**: `Math.abs(customerId.getMostSignificantBits())` trong `order-service` — hàm băm mất mát, một chiều, có thể đụng độ, khiến cổng doanh nghiệp không tra ra được ví của chính mình.
+- **Lưu ý vận hành**: ví tạo trước thay đổi này bị mồ côi, phải `docker compose down -v` và seed lại.
+
+## 7. Rút tiền và tài chính tài xế
+- **Vòng đời lệnh rút**: tạo lệnh thì `balance` → `holdBalance` (tiền chưa rời ví); duyệt thì trừ `holdBalance`; từ chối thì trả lại `balance`.
+- **Chặn**: còn dư nợ COD thì không được rút; tối thiểu 50.000 đ; phí 5.500 đ; mỗi lúc chỉ một lệnh chờ duyệt; khoá Redis chống bấm liên tục.
+- **Vay ký quỹ**: điều kiện xét theo số liệu thật từ `GET /api/v1/drivers/:id/stats` của `dispatcher-service` (số manifest `COMPLETED` và số ngày kể từ chuyến đầu). Ngưỡng mặc định 30 ngày / 50 chuyến.
+- **Điều phối**: `dispatcher-service` gọi `POST /api/v1/wallets/cod-locked` mỗi lượt để loại tài xế đang bị khoá COD khỏi vòng chọn.

@@ -3,7 +3,7 @@ const cors = require('cors');
 const { io } = require('socket.io-client');
 const path = require('path');
 
-const PORT = process.env.PORT || 8089;
+const PORT = process.env.PORT || 8090; // 8089 thuoc ve chat-service
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL || 'http://localhost:8080').replace(/\/$/, '');
 const LOCATION_SOCKET_PATH = process.env.LOCATION_SOCKET_PATH || '/location/socket.io';
 const DISPATCH_SOCKET_PATH = process.env.DISPATCH_SOCKET_PATH || '/dispatch/socket.io';
