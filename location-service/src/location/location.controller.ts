@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import { LocationService } from './location.service';
 
 @Controller('api/v1/locations')
@@ -29,5 +29,11 @@ export class LocationController {
       Number(limit)
     );
     return { success: true, data: drivers };
+  }
+
+  @Get('drivers/:driverId')
+  async getDriverCurrentLocation(@Param('driverId') driverId: string) {
+    const location = await this.locationService.getDriverCurrentLocation(driverId);
+    return { success: true, data: location };
   }
 }

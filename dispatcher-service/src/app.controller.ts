@@ -20,6 +20,12 @@ export class AppController {
     // channel.ack(originalMsg);
   }
 
+  @EventPattern('order.cancellation.requested')
+  async handleOrderCancellationRequested(@Payload() data: any, @Ctx() context: RmqContext) {
+    console.log(`[Dispatcher] Received cancellation request for order ${data.orderId}`);
+    await this.appService.processOrderCancellation(data);
+  }
+
   @EventPattern('enterprise.created')
   async handleEnterpriseCreated(@Payload() data: any, @Ctx() context: RmqContext) {
     console.log(`[Dispatcher] Received EnterpriseCreatedMessage:`, data);

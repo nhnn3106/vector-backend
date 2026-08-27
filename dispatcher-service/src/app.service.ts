@@ -112,6 +112,22 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async processOrderCancellation(data: any) {
+    if (!data?.orderId) {
+      console.error('[Dispatcher] Ignoring cancellation event without an orderId.');
+      return;
+    }
+
+    await this.dispatchService.applyOrderCancellation({
+      orderId: data.orderId,
+      cancelShipmentUnitIds: data.cancelShipmentUnitIds || [],
+      returnShipmentUnitIds: data.returnShipmentUnitIds || [],
+      cancelWholeOrder: Boolean(data.cancelWholeOrder),
+      returnWholeOrder: Boolean(data.returnWholeOrder),
+      reason: data.reason,
+    });
+  }
+
   async handleEnterpriseCreated(data: any) {
     try {
       const existingMerchant = await this.merchantRepo.findOne({ where: { id: data.enterpriseId } });

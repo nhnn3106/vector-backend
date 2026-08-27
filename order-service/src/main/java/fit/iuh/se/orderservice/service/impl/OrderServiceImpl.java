@@ -8,6 +8,7 @@ import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
 import fit.iuh.se.orderservice.dto.event.ShipmentUnitDispatchDto;
+import fit.iuh.se.orderservice.dto.event.OrderCancellationRequestedEvent;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
@@ -45,6 +46,8 @@ import java.util.UUID;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.http.ResponseEntity;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 
 @Slf4j
 @Service
@@ -288,39 +291,186 @@ public class OrderServiceImpl implements OrderService {
             throw new BadRequestException("Order cannot be cancelled in status: " + order.getStatus());
         }
 
-        order.setStatus(OrderStatus.CANCELED);
+        List<ShipmentUnit> units = order.getShipmentUnits() == null
+                ? List.of()
+                : new ArrayList<>(order.getShipmentUnits());
+        boolean cancelWholeOrder = false;
+        boolean returnWholeOrder = false;
+        List<UUID> cancelUnitIds = new ArrayList<>();
+        List<UUID> returnUnitIds = new ArrayList<>();
 
-        Order cancelledOrder = orderRepository.save(order);
-        
-        OrderHistory history = OrderHistory.builder()
-                .orderId(id)
-                .status(OrderStatus.CANCELED)
-                .description(reason != null ? "Cancelled: " + reason : "Order cancelled")
-                .updatedByUserId(cancelledByUserId)
-                .build();
-
-        orderHistoryRepository.save(history);
-
-        if ("PREPAID".equals(order.getPaymentMethod()) && "HELD".equals(order.getPaymentStatus())) {
-            try {
-                // Trước đây dùng Math.abs(customerId.getMostSignificantBits()) — một hàm
-                // băm mất mát, không tra ngược được và có thể đụng độ. Ví phải khoá theo
-                // đúng id người dùng IAM thì cổng doanh nghiệp mới tra ra được ví của họ.
-                String walletUserId = order.getCustomerId() != null ? order.getCustomerId().toString() : null;
-                if (walletUserId == null) {
-                    throw new BadRequestException("Đơn thiếu customerId nên không xác định được ví để trừ tiền.");
+        if (units.isEmpty()) {
+            cancelLegacyOrder(order, cancelUnitIds, returnUnitIds);
+            cancelWholeOrder = order.getStatus() == OrderStatus.CANCELED;
+            returnWholeOrder = order.getStatus() == OrderStatus.RETURNING;
+        } else {
+            for (ShipmentUnit unit : units) {
+                switch (unit.getStatus()) {
+                    case CREATED, ASSIGNED, PICKING_UP -> {
+                        unit.setStatus(ShipmentUnitStatus.CANCELED);
+                        cancelUnitIds.add(unit.getId());
+                        saveCancellationHistory(order, unit, OrderStatus.CANCELED, reason, cancelledByUserId);
+                    }
+                    case PICKED_UP, IN_TRANSIT, RETURNING -> {
+                        if (unit.getStatus() != ShipmentUnitStatus.RETURNING) {
+                            unit.setStatus(ShipmentUnitStatus.RETURNING);
+                            saveCancellationHistory(order, unit, OrderStatus.RETURNING, reason, cancelledByUserId);
+                        }
+                        returnUnitIds.add(unit.getId());
+                    }
+                    case DELIVERED, CANCELED, RETURNED -> {
+                        // A delivered or already-final unit remains immutable.
+                    }
+                    case DELAYED -> throw new BadRequestException(
+                            "Order contains a delayed shipment unit and requires manual review before cancellation");
                 }
-                String refundUrl = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
-                restTemplate.postForEntity(refundUrl, null, String.class);
-                order.setPaymentStatus("REFUNDED");
-                cancelledOrder = orderRepository.save(order);
-            } catch (Exception e) {
-                log.error("Failed to refund funds for manual cancellation of order {}: {}", id, e.getMessage());
             }
+            order.setStatus(deriveCancellationStatus(units));
         }
 
-        log.info("Order {} cancelled successfully", id);
+        OrderHistory orderHistory = OrderHistory.builder()
+                .orderId(id)
+                .status(order.getStatus())
+                .description(order.getStatus() == OrderStatus.RETURNING
+                        ? "Cancellation accepted; returning collected shipment units"
+                        : "Order cancelled before pickup")
+                .updatedByUserId(cancelledByUserId)
+                .build();
+        orderHistoryRepository.save(orderHistory);
+
+        Order cancelledOrder = orderRepository.save(order);
+        publishOrderCancellationRequested(
+                cancelledOrder,
+                cancelUnitIds,
+                returnUnitIds,
+                cancelWholeOrder,
+                returnWholeOrder,
+                reason,
+                cancelledByUserId);
+
+        log.info("Cancellation requested for order {}: {} unit(s) cancelled, {} unit(s) returning", id,
+                cancelUnitIds.size(), returnUnitIds.size());
         return orderMapper.toResponse(cancelledOrder);
+    }
+
+private void cancelLegacyOrder(
+        Order order,
+        List<UUID> cancelUnitIds,
+        List<UUID> returnUnitIds
+) {
+    // Refund tiền nếu đơn PREPAID đang ở trạng thái HELD
+    if ("PREPAID".equals(order.getPaymentMethod())
+            && "HELD".equals(order.getPaymentStatus())) {
+        try {
+            // Dùng đúng IAM customerId để payment service xác định wallet.
+            String walletUserId = order.getCustomerId() != null
+                    ? order.getCustomerId().toString()
+                    : null;
+
+            if (walletUserId == null) {
+                throw new BadRequestException(
+                        "Đơn thiếu customerId nên không xác định được ví để hoàn tiền."
+                );
+            }
+
+            String refundUrl = paymentServiceBaseUrl
+                    + "/api/v1/payments/release"
+                    + "?userId=" + walletUserId
+                    + "&amount=" + order.getFinalAmount()
+                    + "&action=REFUND";
+
+            restTemplate.postForEntity(
+                    refundUrl,
+                    null,
+                    String.class
+            );
+
+            order.setPaymentStatus("REFUNDED");
+
+        } catch (Exception e) {
+            log.error(
+                    "Failed to refund funds for manual cancellation of order {}: {}",
+                    order.getId(),
+                    e.getMessage(),
+                    e
+            );
+        }
+    }
+
+    // Xử lý trạng thái order legacy
+    switch (order.getStatus()) {
+        case CREATED,
+             PARTIALLY_ASSIGNED,
+             ASSIGNED,
+             PICKING_UP ->
+                order.setStatus(OrderStatus.CANCELED);
+
+        case PICKED_UP,
+             PARTIALLY_PICKED_UP,
+             PARTIALLY_IN_TRANSIT,
+             IN_TRANSIT,
+             RETURNING ->
+                order.setStatus(OrderStatus.RETURNING);
+
+        default ->
+                throw new BadRequestException(
+                        "Order cannot be cancelled in status: " + order.getStatus()
+                );
+    }
+}
+
+    private OrderStatus deriveCancellationStatus(List<ShipmentUnit> units) {
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNING)) {
+            return OrderStatus.RETURNING;
+        }
+        if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED)) {
+            return OrderStatus.CANCELED;
+        }
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) {
+            return OrderStatus.PARTIALLY_DELIVERED;
+        }
+        return OrderStatus.CANCELED;
+    }
+
+    private void saveCancellationHistory(
+            Order order,
+            ShipmentUnit unit,
+            OrderStatus status,
+            String reason,
+            UUID cancelledByUserId) {
+        orderHistoryRepository.save(OrderHistory.builder()
+                .orderId(order.getId())
+                .shipmentUnitId(unit.getId())
+                .status(status)
+                .description(reason != null && !reason.isBlank()
+                        ? "Cancellation requested: " + reason
+                        : "Cancellation requested")
+                .updatedByUserId(cancelledByUserId)
+                .build());
+    }
+
+    private void publishOrderCancellationRequested(
+            Order order,
+            List<UUID> cancelUnitIds,
+            List<UUID> returnUnitIds,
+            boolean cancelWholeOrder,
+            boolean returnWholeOrder,
+            String reason,
+            UUID cancelledByUserId) {
+        try {
+            orderEventPublisher.publishOrderCancellationRequested(OrderCancellationRequestedEvent.builder()
+                    .orderId(order.getId())
+                    .cancelShipmentUnitIds(cancelUnitIds)
+                    .returnShipmentUnitIds(returnUnitIds)
+                    .cancelWholeOrder(cancelWholeOrder)
+                    .returnWholeOrder(returnWholeOrder)
+                    .reason(reason)
+                    .requestedByUserId(cancelledByUserId)
+                    .timestamp(LocalDateTime.now())
+                    .build());
+        } catch (Exception exception) {
+            log.error("Failed to publish cancellation request for order {}", order.getId(), exception);
+        }
     }
 
     private String generateOrderCode() {

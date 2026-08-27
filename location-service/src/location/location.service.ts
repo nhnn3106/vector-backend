@@ -89,6 +89,35 @@ export class LocationService {
     }
   }
 
+  async getDriverCurrentLocation(driverId: string): Promise<{
+    driverId: string;
+    longitude: number;
+    latitude: number;
+    lastSeenAt: string;
+    ageSeconds: number;
+  } | null> {
+    const [positions, lastSeenRaw] = await Promise.all([
+      this.redisClient.geopos(this.DRIVERS_LOCATION_KEY, driverId),
+      this.redisClient.hget(this.DRIVERS_LAST_SEEN_KEY, driverId),
+    ]);
+    const coordinates = (positions as Array<[string, string] | null>)[0];
+    const lastSeenAt = lastSeenRaw ? Number.parseInt(lastSeenRaw, 10) : Number.NaN;
+    const now = Date.now();
+
+    if (!coordinates || !Number.isFinite(lastSeenAt) || now - lastSeenAt > 60_000) {
+      await this.removeDriverCurrentLocation(driverId);
+      return null;
+    }
+
+    return {
+      driverId,
+      longitude: Number.parseFloat(coordinates[0]),
+      latitude: Number.parseFloat(coordinates[1]),
+      lastSeenAt: new Date(lastSeenAt).toISOString(),
+      ageSeconds: Math.floor((now - lastSeenAt) / 1000),
+    };
+  }
+
   async getAllDriversLastSeen(): Promise<Record<string, string>> {
     return this.redisClient.hgetall(this.DRIVERS_LAST_SEEN_KEY);
   }
