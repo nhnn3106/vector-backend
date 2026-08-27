@@ -22,4 +22,14 @@ public class OrderEventPublisher {
         );
     }
 
+    public void publishOrderCancellationRequested(
+            fit.iuh.se.orderservice.dto.event.OrderCancellationRequestedEvent event) {
+        log.info("Publishing order cancellation request for orderId: {}", event.getOrderId());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.ORDER_CANCELLATION_REQUESTED_ROUTING_KEY,
+                event
+        );
+    }
+
 }

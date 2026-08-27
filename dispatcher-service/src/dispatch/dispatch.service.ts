@@ -25,11 +25,24 @@ type PickupCluster = {
 
 type ManifestOfferResolution = Exclude<Manifest['offerResolution'], null>;
 
+type OrderCancellationInstruction = {
+  orderId: string;
+  cancelShipmentUnitIds: string[];
+  returnShipmentUnitIds: string[];
+  cancelWholeOrder: boolean;
+  returnWholeOrder: boolean;
+  reason?: string;
+};
+
 @Injectable()
 export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DispatchService.name);
   private connection: ChannelModel | null = null;
   private channel: Channel | null = null;
+  private publisherConnectionInFlight: Promise<Channel | null> | null = null;
+  private publisherReconnectTimer: NodeJS.Timeout | null = null;
+  private isShuttingDown = false;
+  private readonly dispatchAttentionNotifiedAt = new Map<string, number>();
 
   private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
   private readonly fleetServiceUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
@@ -51,28 +64,104 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   async onModuleInit() {
+    await this.ensureRabbitPublisherChannel();
+  }
+
+  async onModuleDestroy() {
+    this.isShuttingDown = true;
+    if (this.publisherReconnectTimer) {
+      clearTimeout(this.publisherReconnectTimer);
+      this.publisherReconnectTimer = null;
+    }
+
+    const channel = this.channel;
+    const connection = this.connection;
+    this.channel = null;
+    this.connection = null;
+
+    try {
+      if (channel) await channel.close();
+      if (connection) await (connection as any).close();
+    } catch {
+      // ignore shutdown errors
+    }
+  }
+
+  private async ensureRabbitPublisherChannel(): Promise<Channel | null> {
+    if (this.channel) {
+      return this.channel;
+    }
+    if (this.isShuttingDown) {
+      return null;
+    }
+
+    const connectionAttempt = this.publisherConnectionInFlight
+      ?? (this.publisherConnectionInFlight = this.connectRabbitPublisher());
+
+    try {
+      return await connectionAttempt;
+    } finally {
+      if (this.publisherConnectionInFlight === connectionAttempt) {
+        this.publisherConnectionInFlight = null;
+      }
+    }
+  }
+
+  private async connectRabbitPublisher(): Promise<Channel | null> {
     try {
       const host = process.env.RABBITMQ_HOST || 'localhost';
       const port = process.env.RABBITMQ_PORT || '5672';
       const user = process.env.RABBITMQ_USERNAME || 'admin';
       const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
       const rmqUrl = `amqp://${user}:${pass}@${host}:${port}`;
+      const connection = await connect(rmqUrl);
+      const channel = await connection.createChannel();
 
-      this.connection = await connect(rmqUrl);
-      this.channel = await this.connection.createChannel();
+      if (this.isShuttingDown) {
+        await channel.close();
+        await (connection as any).close();
+        return null;
+      }
+
+      connection.on('error', (error) => {
+        this.logger.warn(`[DispatchService] RabbitMQ publisher connection error: ${error.message}`);
+      });
+      connection.on('close', () => this.invalidateRabbitPublisher(connection));
+      channel.on('error', (error) => {
+        this.logger.warn(`[DispatchService] RabbitMQ publisher channel error: ${error.message}`);
+      });
+      channel.on('close', () => this.invalidateRabbitPublisher(connection, channel));
+
+      this.connection = connection;
+      this.channel = channel;
       this.logger.log('[DispatchService] RabbitMQ publisher channel connected successfully.');
-    } catch (err: any) {
-      this.logger.warn(`[DispatchService] Could not connect to RabbitMQ broker: ${err.message}`);
+      return channel;
+    } catch (error: any) {
+      this.logger.warn(`[DispatchService] Could not connect to RabbitMQ broker: ${error.message}`);
+      this.scheduleRabbitPublisherReconnect();
+      return null;
     }
   }
 
-  async onModuleDestroy() {
-    try {
-      if (this.channel) await this.channel.close();
-      if (this.connection) await (this.connection as any).close();
-    } catch (e) {
-      // ignore on shutdown
+  private invalidateRabbitPublisher(connection: ChannelModel, channel?: Channel): void {
+    if (this.connection !== connection || (channel && this.channel !== channel)) {
+      return;
     }
+
+    this.connection = null;
+    this.channel = null;
+    this.scheduleRabbitPublisherReconnect();
+  }
+
+  private scheduleRabbitPublisherReconnect(): void {
+    if (this.isShuttingDown || this.channel || this.publisherReconnectTimer) {
+      return;
+    }
+
+    this.publisherReconnectTimer = setTimeout(() => {
+      this.publisherReconnectTimer = null;
+      void this.ensureRabbitPublisherChannel();
+    }, 5_000);
   }
 
   private readPositiveIntegerEnv(name: string, fallback: number): number {
@@ -87,6 +176,224 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   private uniqueIds(ids: Array<string | null | undefined>): string[] {
     return [...new Set(ids.filter((id): id is string => Boolean(id)))];
+  }
+
+  /**
+   * A missing driver is actionable information for Operations. Keep the
+   * dashboard event and the durable order-history event in sync, but avoid
+   * adding the same warning every time the recovery cron runs.
+   */
+  private async notifyManualInterventionRequired(payload: {
+    orderIds: string[];
+    reason: string;
+    zoneId?: string;
+  }): Promise<void> {
+    const now = Date.now();
+    const cooldownMs = 5 * 60 * 1000;
+    const orderIds = this.uniqueIds(payload.orderIds).filter((orderId) => {
+      const previousNotification = this.dispatchAttentionNotifiedAt.get(orderId) || 0;
+      return now - previousNotification >= cooldownMs;
+    });
+
+    if (!orderIds.length) {
+      return;
+    }
+
+    orderIds.forEach((orderId) => this.dispatchAttentionNotifiedAt.set(orderId, now));
+    const event = {
+      ...payload,
+      orderIds,
+      timestamp: new Date(now).toISOString(),
+    };
+
+    this.dispatchGateway.broadcastManualInterventionRequired(event);
+
+    const channel = await this.ensureRabbitPublisherChannel();
+    if (!channel) {
+      this.logger.warn(`Could not persist dispatch-attention event for orders: ${orderIds.join(', ')}`);
+      return;
+    }
+
+    try {
+      channel.publish(
+        'vector.events',
+        'dispatch.manual_intervention_required',
+        Buffer.from(JSON.stringify(event)),
+      );
+      this.logger.log(`Published dispatch.manual_intervention_required for ${orderIds.length} order(s).`);
+    } catch (error: any) {
+      this.logger.error(`Failed to publish dispatch-attention event: ${error.message}`);
+    }
+  }
+
+  /**
+   * Updates the live route after an enterprise cancellation. Units that have
+   * not been collected are removed from their stops. Units already on a
+   * vehicle receive a RETURN stop back to their original pickup location.
+   */
+  async applyOrderCancellation(instruction: OrderCancellationInstruction): Promise<void> {
+    const cancelUnitIds = new Set(instruction.cancelShipmentUnitIds || []);
+    const returnUnitIds = new Set(instruction.returnShipmentUnitIds || []);
+    const manifests = await this.manifestRepo.find({ relations: { stops: true } });
+
+    for (const manifest of manifests) {
+      if (!['OFFERED', 'ASSIGNED', 'IN_PROGRESS'].includes(manifest.status)) {
+        continue;
+      }
+      const manifestStatusBeforeUpdate = manifest.status;
+
+      const matchingStops = manifest.stops.filter((stop) =>
+        this.stopMatchesCancellation(stop, instruction, cancelUnitIds, returnUnitIds),
+      );
+      if (matchingStops.length === 0) {
+        continue;
+      }
+
+      let changed = false;
+      for (const stop of matchingStops) {
+        if (!this.stopMatchesInstruction(stop, instruction.orderId, cancelUnitIds, instruction.cancelWholeOrder)) {
+          continue;
+        }
+        if (!this.isStopTerminal(stop.status)) {
+          stop.status = 'CANCELED';
+          stop.completionNotes = instruction.reason
+            ? `Order cancelled before pickup: ${instruction.reason}`
+            : 'Order cancelled before pickup.';
+          changed = true;
+        }
+      }
+
+      const returnStops = matchingStops.filter((stop) =>
+        this.stopMatchesInstruction(stop, instruction.orderId, returnUnitIds, instruction.returnWholeOrder),
+      );
+      const returnUnitIdsInManifest = this.collectUnitIds(returnStops, returnUnitIds, instruction.orderId);
+
+      if (returnStops.length > 0 && (instruction.returnWholeOrder || returnUnitIdsInManifest.length > 0)) {
+        const existingReturn = manifest.stops.find((stop) =>
+          stop.stopType === 'RETURN'
+          && !this.isStopTerminal(stop.status)
+          && (instruction.returnWholeOrder
+            ? stop.orderId === instruction.orderId
+            : returnUnitIdsInManifest.every((unitId) => (stop.shipmentUnitIds || []).includes(unitId))),
+        );
+
+        if (!existingReturn) {
+          const pickupStop = manifest.stops.find((stop) =>
+            stop.stopType === 'PICKUP'
+            && this.stopMatchesInstruction(stop, instruction.orderId, returnUnitIds, instruction.returnWholeOrder),
+          );
+          const deliveryStops = returnStops.filter((stop) => stop.stopType === 'DELIVERY');
+
+          if (!pickupStop || deliveryStops.length === 0) {
+            this.logger.error(
+              `Cannot create a return stop for order ${instruction.orderId} on manifest ${manifest.manifestCode}: pickup or delivery stop is missing.`,
+            );
+          } else {
+            for (const deliveryStop of deliveryStops) {
+              if (!this.isStopTerminal(deliveryStop.status)) {
+                deliveryStop.status = 'CANCELED';
+                deliveryStop.completionNotes = 'Delivery cancelled; goods are returning to pickup.';
+              }
+            }
+
+            const returnSequence = Math.min(...deliveryStops.map((stop) => stop.sequenceOrder));
+            for (const stop of manifest.stops) {
+              if (stop.status === 'PENDING' && stop.sequenceOrder >= returnSequence) {
+                stop.sequenceOrder += 1;
+              }
+            }
+
+            const returnStop = this.stopRepo.create({
+              manifestId: manifest.id,
+              orderId: instruction.orderId,
+              shipmentUnitIds: instruction.returnWholeOrder ? null : returnUnitIdsInManifest,
+              orderCode: pickupStop.orderCode,
+              sequenceOrder: returnSequence,
+              stopType: 'RETURN',
+              address: pickupStop.address,
+              lat: pickupStop.lat,
+              lng: pickupStop.lng,
+              weightKg: deliveryStops.reduce((total, stop) => total + (stop.weightKg || 0), 0),
+              volumeCbm: deliveryStops.reduce((total, stop) => total + (stop.volumeCbm || 0), 0),
+              status: 'PENDING',
+              completionNotes: instruction.reason
+                ? `Return requested: ${instruction.reason}`
+                : 'Return requested by enterprise.',
+            });
+            manifest.stops.push(returnStop);
+            changed = true;
+          }
+        }
+      }
+
+      if (!changed) {
+        continue;
+      }
+
+      await this.stopRepo.save(manifest.stops);
+      const allStopsCanceled = manifest.stops.every((stop) => stop.status === 'CANCELED');
+      const allStopsTerminal = manifest.stops.every((stop) => this.isStopTerminal(stop.status));
+      if (allStopsCanceled) {
+        manifest.status = 'CANCELED';
+        await this.synchronizeFleetDriverStatus(manifest.driverId, 'AVAILABLE', `cancelled ${manifest.manifestCode}`)
+          .catch((error: Error) => this.logger.error(`Manifest ${manifest.manifestCode} cancelled but Fleet AVAILABLE sync failed: ${error.message}`));
+      } else if (allStopsTerminal) {
+        manifest.status = 'COMPLETED';
+      } else {
+        // An unaccepted offer must stay an offer. Starting its remaining stops
+        // here would assign work to a driver who has not accepted the route.
+        manifest.status = manifestStatusBeforeUpdate === 'OFFERED' ? 'OFFERED' : 'IN_PROGRESS';
+      }
+      await this.manifestRepo.save(manifest);
+
+      const nextStop = this.findNextReadyStop(manifest.stops);
+      if (nextStop && manifest.status !== 'OFFERED') {
+        await this.updateStopStatus(nextStop.id, 'IN_PROGRESS', 'Route updated after enterprise cancellation.');
+      }
+
+      const updatedManifest = await this.getManifestById(manifest.id);
+      if (updatedManifest) {
+        if (updatedManifest.driverId) {
+          this.dispatchGateway.emitManifestUpdated(updatedManifest.driverId, updatedManifest);
+        } else {
+          this.dispatchGateway.broadcastManifestUpdated(updatedManifest);
+        }
+      }
+    }
+  }
+
+  private stopMatchesCancellation(
+    stop: ManifestStop,
+    instruction: OrderCancellationInstruction,
+    cancelUnitIds: Set<string>,
+    returnUnitIds: Set<string>,
+  ): boolean {
+    return this.stopMatchesInstruction(stop, instruction.orderId, cancelUnitIds, instruction.cancelWholeOrder)
+      || this.stopMatchesInstruction(stop, instruction.orderId, returnUnitIds, instruction.returnWholeOrder);
+  }
+
+  private stopMatchesInstruction(
+    stop: ManifestStop,
+    orderId: string,
+    unitIds: Set<string>,
+    wholeOrder: boolean,
+  ): boolean {
+    if (wholeOrder) return stop.orderId === orderId;
+    if (unitIds.size === 0) return false;
+    return (stop.shipmentUnitIds || []).some((unitId) => unitIds.has(unitId));
+  }
+
+  private collectUnitIds(stops: ManifestStop[], unitIds: Set<string>, orderId: string): string[] {
+    if (unitIds.size === 0) {
+      return [];
+    }
+    return this.uniqueIds(stops
+      .filter((stop) => stop.orderId === orderId)
+      .flatMap((stop) => (stop.shipmentUnitIds || []).filter((unitId) => unitIds.has(unitId))));
+  }
+
+  private isStopTerminal(status: string): boolean {
+    return ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(status);
   }
 
   private async assertFleetDriverCanAccept(manifest: Manifest): Promise<void> {
@@ -344,7 +651,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     if (!vrpResult || !vrpResult.manifests || vrpResult.manifests.length === 0) {
       const pendingOrderIds = orders.map(o => o.orderId);
-      this.dispatchGateway.broadcastManualInterventionRequired({
+      await this.notifyManualInterventionRequired({
         orderIds: pendingOrderIds,
         reason: `Không tìm thấy xe khả dụng sau khi mở rộng bán kính quét đến ${maxRadius}km (Đã loại trừ các xe từ chối: ${blacklistedVehicleIds.length} xe).`,
         zoneId: request.zoneId || 'HCM-ALL',
@@ -1013,7 +1320,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * Publish RabbitMQ Events for Orders and Fleet
    */
   private async publishDispatchEvents(manifest: Manifest, plan: any, options: { publishManifestCreated?: boolean } = {}) {
-    if (!this.channel) return;
+    const channel = await this.ensureRabbitPublisherChannel();
+    if (!channel) return;
 
     try {
       for (const orderId of plan.orderIds) {
@@ -1027,7 +1335,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           assignedAt: new Date().toISOString(),
         };
 
-        this.channel.publish(
+        channel.publish(
           'vector.events',
           'driver.assigned',
           Buffer.from(JSON.stringify(orderEvent)),
@@ -1048,7 +1356,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           createdAt: manifest.createdAt,
         };
 
-        this.channel.publish(
+        channel.publish(
           'vector.events',
           'manifest.created',
           Buffer.from(JSON.stringify(manifestEvent)),
@@ -1169,7 +1477,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async publishManifestRejectedEvent(manifest: Manifest): Promise<void> {
-    if (!this.channel) {
+    const channel = await this.ensureRabbitPublisherChannel();
+    if (!channel) {
       return;
     }
 
@@ -1182,7 +1491,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         orderIds: manifest.stops.filter((stop) => stop.stopType === 'PICKUP').map((stop) => stop.orderId),
         rejectedAt: new Date().toISOString(),
       };
-      this.channel.publish(
+      channel.publish(
         'vector.events',
         'manifest.rejected',
         Buffer.from(JSON.stringify(rejectEvent)),
@@ -1199,10 +1508,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (nextAttempt > maxOfferAttempt) {
       await this.manifestRepo.update(manifest.id, { offerResolution: 'RETRY_EXHAUSTED' });
       manifest.offerResolution = 'RETRY_EXHAUSTED';
-      const orderIds = manifest.stops
+      const orderIds = this.uniqueIds(manifest.stops
         .filter((stop) => stop.stopType === 'PICKUP')
-        .flatMap((stop) => stop.shipmentUnitIds || [stop.orderId]);
-      this.dispatchGateway.broadcastManualInterventionRequired({
+        .map((stop) => stop.orderId));
+      await this.notifyManualInterventionRequired({
         orderIds,
         zoneId: manifest.zoneId || 'HCM-ALL',
         reason: `Manifest ${manifest.manifestCode} reached the maximum of ${this.maxManifestRedispatchAttempts} re-dispatch attempts.`,
@@ -1210,13 +1519,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const orderIds = new Set(manifest.stops
+    const orderIds = new Set(this.uniqueIds(manifest.stops
       .filter((stop) => stop.stopType === 'PICKUP')
-      .flatMap((stop) => stop.shipmentUnitIds || [stop.orderId]));
+      .map((stop) => stop.orderId)));
     const availableOrders = await this.gatherCandidateOrders({ orders: [], zoneId: manifest.zoneId || 'HCM-ALL' });
     const targetOrders = availableOrders.filter((order) => orderIds.has(order.orderId));
     if (!targetOrders.length) {
-      this.dispatchGateway.broadcastManualInterventionRequired({
+      await this.notifyManualInterventionRequired({
         orderIds: [...orderIds],
         zoneId: manifest.zoneId || 'HCM-ALL',
         reason: `Orders from manifest ${manifest.manifestCode} cannot be re-dispatched because they are no longer eligible.`,
@@ -1647,9 +1956,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           .catch((error: Error) => this.logger.error(`Manifest ${manifest.manifestCode} completed but Fleet AVAILABLE sync failed: ${error.message}`));
 
         // Publish manifest.completed event
-        if (this.channel) {
+        const channel = await this.ensureRabbitPublisherChannel();
+        if (channel) {
           try {
-            this.channel.publish(
+            channel.publish(
               'vector.events',
               'manifest.completed',
               Buffer.from(JSON.stringify({ manifestId: manifest.id, vehicleId: manifest.vehicleId, driverId: manifest.driverId }))
@@ -1670,7 +1980,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     // Publish task.status.changed event for order-service to update order status
-    if (this.channel && manifest) {
+    const channel = manifest ? await this.ensureRabbitPublisherChannel() : null;
+    if (channel && manifest) {
       try {
         const taskEvent = {
           taskId: stop.id,
@@ -1685,7 +1996,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           notes: stop.completionNotes,
           timestamp: new Date().toISOString()
         };
-        this.channel.publish(
+        channel.publish(
           'vector.events',
           'task.status.changed',
           Buffer.from(JSON.stringify(taskEvent))

@@ -119,11 +119,11 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     }
   }
 
-  broadcastManualInterventionRequired(payload: { orderIds: string[]; reason: string; zoneId?: string }) {
+  broadcastManualInterventionRequired(payload: { orderIds: string[]; reason: string; zoneId?: string; timestamp?: string }) {
     this.logger.warn(`[DispatchGateway] Manual intervention required for orders: ${payload.orderIds.join(', ')}`);
     this.server.emit('dispatcher.manual_intervention_required', {
       ...payload,
-      timestamp: new Date().toISOString(),
+      timestamp: payload.timestamp || new Date().toISOString(),
     });
   }
 

@@ -80,6 +80,15 @@ public class FleetEventListener {
 
         boolean changed = false;
         for (ShipmentUnit unit : units) {
+            // A return command has already taken ownership of this physical
+            // unit. Delayed pickup/delivery events must not put it back on the
+            // normal delivery lifecycle; only completion of RETURN can close
+            // it as CANCELED.
+            if (unit.getStatus() == ShipmentUnitStatus.RETURNING
+                    && targetUnitStatus != ShipmentUnitStatus.RETURNING
+                    && targetUnitStatus != ShipmentUnitStatus.CANCELED) {
+                continue;
+            }
             if (unit.getStatus() == targetUnitStatus
                     || unit.getStatus().isTerminal()
                     || targetUnitStatus.isLifecycleRegressionFrom(unit.getStatus())) {
@@ -116,6 +125,12 @@ public class FleetEventListener {
     }
 
     private void handleLegacyOrderTransition(Order order, TaskStatusChangedEvent event, OrderStatus targetStatus) {
+        if (order.getStatus() == OrderStatus.RETURNING
+                && targetStatus != OrderStatus.RETURNING
+                && targetStatus != OrderStatus.CANCELED) {
+            log.info("Ignoring stale task transition for returning order {}", order.getId());
+            return;
+        }
         if (order.getStatus() == targetStatus
                 || order.getStatus().isTerminal()
                 || targetStatus.isLifecycleRegressionFrom(order.getStatus())) {
@@ -142,6 +157,8 @@ public class FleetEventListener {
 
     private OrderStatus deriveOrderStatus(List<ShipmentUnit> units) {
         if (units.isEmpty()) return OrderStatus.CREATED;
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNING)) return OrderStatus.RETURNING;
+        if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED)) return OrderStatus.CANCELED;
         if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.DELIVERED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.PARTIALLY_DELIVERED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELAYED)) return OrderStatus.DELAYED;
@@ -184,10 +201,6 @@ public class FleetEventListener {
                 String url = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=SETTLE";
                 restTemplate.postForEntity(url, null, String.class);
                 order.setPaymentStatus("PAID");
-            } else if (targetStatus == OrderStatus.CANCELED && "HELD".equals(order.getPaymentStatus())) {
-                String url = PAYMENT_SERVICE_URL + "/release?userId=" + userId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
-                restTemplate.postForEntity(url, null, String.class);
-                order.setPaymentStatus("REFUNDED");
             }
         } catch (Exception e) {
             log.error("Failed to process payment release for order {}: {}", order.getId(), e.getMessage());
@@ -260,11 +273,20 @@ public class FleetEventListener {
 
     private OrderStatus mapTaskStatusToOrderStatus(String taskType, String taskStatus) {
         if (taskStatus == null) return null;
+
+        if ("RETURN".equalsIgnoreCase(taskType)) {
+            return switch (taskStatus.toUpperCase()) {
+                case "EN_ROUTE", "IN_PROGRESS", "ARRIVED" -> OrderStatus.RETURNING;
+                case "SUCCESS", "COMPLETED", "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
+                case "FAILED" -> OrderStatus.DELAYED;
+                default -> null;
+            };
+        }
         
         return switch (taskStatus.toUpperCase()) {
             case "EN_ROUTE", "IN_PROGRESS" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
-            case "ARRIVED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKED_UP : OrderStatus.IN_TRANSIT;
-            case "SUCCESS", "COMPLETED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.IN_TRANSIT : OrderStatus.DELIVERED;
+            case "ARRIVED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
+            case "SUCCESS", "COMPLETED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKED_UP : OrderStatus.DELIVERED;
             case "FAILED" -> OrderStatus.DELAYED;
             case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
             default -> null;

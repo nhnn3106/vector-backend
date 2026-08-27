@@ -39,8 +39,12 @@ public class RabbitMQConfig {
 
     // --- New Queues for Dispatcher ---
     public static final String DISPATCHER_ORDER_CREATED_QUEUE = "dispatcher.order_created.queue";
+    public static final String DISPATCHER_ORDER_CANCELLATION_QUEUE = "dispatcher.order_cancellation.queue";
     public static final String DRIVER_ASSIGNED_QUEUE = "order.driver-assigned.queue";
     public static final String DRIVER_ASSIGNED_ROUTING_KEY = "driver.assigned";
+    public static final String DISPATCH_ATTENTION_QUEUE = "order.dispatch-attention.queue";
+    public static final String DISPATCH_ATTENTION_ROUTING_KEY = "dispatch.manual_intervention_required";
+    public static final String ORDER_CANCELLATION_REQUESTED_ROUTING_KEY = "order.cancellation.requested";
 
     @Bean
     public Queue dispatcherOrderCreatedQueue() {
@@ -48,8 +52,18 @@ public class RabbitMQConfig {
     }
 
     @Bean
+    public Queue dispatcherOrderCancellationQueue() {
+        return new Queue(DISPATCHER_ORDER_CANCELLATION_QUEUE, true);
+    }
+
+    @Bean
     public Queue driverAssignedQueue() {
         return new Queue(DRIVER_ASSIGNED_QUEUE, true);
+    }
+
+    @Bean
+    public Queue dispatchAttentionQueue() {
+        return new Queue(DISPATCH_ATTENTION_QUEUE, true);
     }
 
     @Bean
@@ -68,8 +82,20 @@ public class RabbitMQConfig {
     }
 
     @Bean
+    public Binding dispatcherOrderCancellationBinding(Queue dispatcherOrderCancellationQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherOrderCancellationQueue)
+                .to(eventExchange)
+                .with(ORDER_CANCELLATION_REQUESTED_ROUTING_KEY);
+    }
+
+    @Bean
     public Binding driverAssignedBinding(Queue driverAssignedQueue, TopicExchange eventExchange) {
         return BindingBuilder.bind(driverAssignedQueue).to(eventExchange).with(DRIVER_ASSIGNED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Binding dispatchAttentionBinding(Queue dispatchAttentionQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatchAttentionQueue).to(eventExchange).with(DISPATCH_ATTENTION_ROUTING_KEY);
     }
 
     @Bean

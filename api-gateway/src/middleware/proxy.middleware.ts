@@ -52,6 +52,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly locationSocketProxy = createProxyMiddleware({
     target: this.locationServiceUrl,
     changeOrigin: true,
+    ws: true,
     pathRewrite: {
       '^/location/socket\\.io': '/socket.io',
     },
@@ -70,6 +71,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly dispatcherSocketProxy = createProxyMiddleware({
     target: this.dispatcherServiceUrl,
     changeOrigin: true,
+    ws: true,
     pathRewrite: {
       '^/dispatch/socket\\.io': '/socket.io',
     },
@@ -85,11 +87,20 @@ export class ProxyMiddleware implements NestMiddleware {
     changeOrigin: true,
   });
 
+  private readonly chatSocketProxy = createProxyMiddleware({
+    target: this.chatServiceUrl,
+    changeOrigin: true,
+    ws: true,
+  }) as UpgradeableProxy;
+
   private getPathname(url: string): string {
     return url.split('?', 1)[0];
   }
 
   private getUpgradeProxy(pathname: string): UpgradeableProxy | null {
+    if (pathname.startsWith('/chat-socket.io')) {
+      return this.chatSocketProxy;
+    }
     if (pathname.startsWith('/location/socket.io')) {
       return this.locationSocketProxy;
     }
@@ -119,11 +130,6 @@ export class ProxyMiddleware implements NestMiddleware {
     proxy.upgrade(req, socket, head);
     return true;
   }
-  private readonly chatProxy = createProxyMiddleware({
-    target: this.chatServiceUrl,
-    changeOrigin: true,
-    ws: true,
-  });
 
   use(req: Request, res: Response, next: NextFunction) {
     const pathname = this.getPathname(req.originalUrl);
@@ -133,6 +139,10 @@ export class ProxyMiddleware implements NestMiddleware {
     // every downstream service and for pathRewrite rules below.
     req.url = req.originalUrl;
 
+    if (pathname.startsWith('/chat-socket.io')) {
+      console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
+      return this.chatSocketProxy(req, res, next);
+    }
     if (pathname.startsWith('/location/socket.io')) {
       console.log(`[API Gateway] Routing to Location Service: ${this.locationServiceUrl}`);
       return this.locationSocketProxy(req, res, next);
@@ -148,11 +158,6 @@ export class ProxyMiddleware implements NestMiddleware {
     if (pathname.startsWith('/ws/orders')) {
       console.log(`[API Gateway] Routing order WebSocket to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
-    }
-    
-    if (req.originalUrl.includes('/chat') || req.originalUrl.includes('/chat-socket.io')) {
-      console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
-      return this.chatProxy(req, res, next);
     }
     if (pathname.startsWith('/api/v1/locations')) {
       console.log(`[API Gateway] Routing to Location Service: ${this.locationServiceUrl}`);

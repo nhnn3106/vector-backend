@@ -61,6 +61,7 @@ async function bootstrap() {
   };
 
   createRmqMicroservice('dispatcher.order_created.queue', 'order.created');
+  createRmqMicroservice('dispatcher.order_cancellation.queue', 'order.cancellation.requested');
   createRmqMicroservice('dispatcher.enterprise_created.queue', 'enterprise.created');
   createRmqMicroservice('dispatcher.user_business_verified.queue', 'user.business.verified');
 
