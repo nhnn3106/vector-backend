@@ -364,6 +364,13 @@ public class AuthServiceImpl implements AuthService {
                 
         enterpriseMessagePublisher.publishEnterpriseCreatedEvent(message);
 
+        userEventPublisherService.publishBusinessCreated(BusinessUserCreatedEvent.builder()
+                .userId(user.getId())
+                .email(user.getEmail())
+                .phoneNumber(user.getPhoneNumber())
+                .displayName(user.getDisplayName())
+                .build());
+
         log.info("Enterprise registered successfully: {}", enterprise.getId());
         return createTokensForUser(user);
     }

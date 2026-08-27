@@ -3,7 +3,9 @@ const cors = require('cors');
 const { io } = require('socket.io-client');
 const path = require('path');
 
-const PORT = process.env.PORT || 8090; // 8089 thuoc ve chat-service
+// Expo's driver app runs Metro on 9090, so keep the simulator UI on its own
+// default port. Override with PORT when a different port is required.
+const PORT = process.env.PORT || 9091; // 8089 belongs to chat-service
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL || 'http://localhost:8080').replace(/\/$/, '');
 const LOCATION_SOCKET_PATH = process.env.LOCATION_SOCKET_PATH || '/location/socket.io';
 const DISPATCH_SOCKET_PATH = process.env.DISPATCH_SOCKET_PATH || '/dispatch/socket.io';
@@ -38,7 +40,9 @@ const locationSocketsByDriverId = new Map();
 const dispatchSocketsByDriverId = new Map();
 
 async function authenticateMockDriver(account) {
-  const response = await fetch(`${API_GATEWAY_URL}/api/v1/auth/login`, {
+  // IAM is exposed through Gateway at /v1/auth. /api/v1/auth is public too,
+  // but it is proxied without a path rewrite and reaches an IAM 404.
+  const response = await fetch(`${API_GATEWAY_URL}/v1/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: account.email, password: MOCK_DRIVER_PASSWORD })

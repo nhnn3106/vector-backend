@@ -1,5 +1,6 @@
 package fit.iuh.se.iamservice.config;
 
+import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.EnterpriseVerifiedEvent;
 import fit.iuh.se.iamservice.dto.message.EnterpriseCreatedMessage;
@@ -158,6 +159,13 @@ public class DataSeeder implements CommandLineRunner {
                 .streetAddress(enterprise.getStreetAddress())
                 .latitude(enterprise.getLatitude())
                 .longitude(enterprise.getLongitude())
+                .build());
+                
+        userEventPublisher.publishBusinessCreated(BusinessUserCreatedEvent.builder()
+                .userId(businessUser.getId())
+                .email(businessUser.getEmail())
+                .phoneNumber(businessUser.getPhoneNumber())
+                .displayName(businessUser.getDisplayName())
                 .build());
     }
 
