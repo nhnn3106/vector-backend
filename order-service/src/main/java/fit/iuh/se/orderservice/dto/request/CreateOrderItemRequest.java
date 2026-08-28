@@ -2,6 +2,8 @@ package fit.iuh.se.orderservice.dto.request;
 
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -15,12 +17,20 @@ public class CreateOrderItemRequest {
     @NotBlank(message = "Item name is required")
     private String itemName;
 
+    @NotNull(message = "Item length is required")
+    @Positive(message = "Item length must be greater than 0")
     private Double length;
 
+    @NotNull(message = "Item height is required")
+    @Positive(message = "Item height must be greater than 0")
     private Double height;
 
+    @NotNull(message = "Item width is required")
+    @Positive(message = "Item width must be greater than 0")
     private Double width;
 
+    @NotNull(message = "Item weight is required")
+    @Positive(message = "Item weight must be greater than 0")
     private Double weight;
 
     @Min(value = 1, message = "Quantity must be at least 1")

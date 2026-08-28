@@ -24,6 +24,7 @@ public class RabbitMQConfig {
     public static final String USER_EXCHANGE = "user.exchange";
     public static final String DRIVER_CREATED_ROUTING_KEY = "user.driver.created";
     public static final String BUSINESS_CREATED_ROUTING_KEY = "user.business.created";
+    public static final String DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY = "user.driver.document_submitted";
 
     public static final String DRIVER_EXCHANGE = "driver.exchange";
     public static final String DRIVER_SETUP_QUEUE = "driver.setup.queue";

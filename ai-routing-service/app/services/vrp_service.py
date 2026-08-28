@@ -531,11 +531,27 @@ class VrpService:
 
             unassigned_orders = remaining_orders
 
-            # Build sequence of stops: Group pickups then deliveries sorted by distance
+            # Build sequence of stops: existing pending stops first (the vehicle
+            # is already committed to them and must not lose them), then new
+            # pickups/deliveries grouped and sorted by distance.
             stops: List[ManifestStopResponse] = []
             seq = 1
             total_dist_km = 0.0
             last_lat, last_lng = cur_lat, cur_lng
+
+            for pending in (v.pendingStops or []):
+                total_dist_km += self.haversine_distance(last_lat, last_lng, pending.lat, pending.lng)
+                last_lat, last_lng = pending.lat, pending.lng
+                stops.append(ManifestStopResponse(
+                    sequence=seq,
+                    orderId=pending.orderId,
+                    orderCode=pending.orderCode,
+                    type=pending.type,
+                    address=pending.address or ("Pickup" if pending.type == "PICKUP" else "Delivery"),
+                    lat=pending.lat,
+                    lng=pending.lng
+                ))
+                seq += 1
 
             # 1. First add Pickups sorted by nearest neighbor
             pending_pickups = list(assigned_orders)

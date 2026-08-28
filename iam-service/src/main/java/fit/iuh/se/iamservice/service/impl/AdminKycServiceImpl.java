@@ -4,10 +4,12 @@ import fit.iuh.se.iamservice.dto.request.VerifyRequest;
 import fit.iuh.se.iamservice.dto.response.DriverKycResponse;
 import fit.iuh.se.iamservice.dto.response.EnterpriseKycResponse;
 import fit.iuh.se.iamservice.model.Driver;
+import fit.iuh.se.iamservice.model.DriverVehicleDocument;
 import fit.iuh.se.iamservice.model.Enterprise;
 import fit.iuh.se.iamservice.model.User;
 import fit.iuh.se.iamservice.model.VerifyStatus;
 import fit.iuh.se.iamservice.repository.DriverRepository;
+import fit.iuh.se.iamservice.repository.DriverVehicleDocumentRepository;
 import fit.iuh.se.iamservice.repository.EnterpriseRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
 import fit.iuh.se.iamservice.service.AdminKycService;
@@ -31,6 +33,7 @@ import java.util.UUID;
 public class AdminKycServiceImpl implements AdminKycService {
 
     private final DriverRepository driverRepository;
+    private final DriverVehicleDocumentRepository driverVehicleDocumentRepository;
     private final EnterpriseRepository enterpriseRepository;
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
@@ -130,6 +133,9 @@ public class AdminKycServiceImpl implements AdminKycService {
     }
 
     private DriverKycResponse mapToDriverResponse(Driver driver) {
+        DriverVehicleDocument vehicleDocument = driverVehicleDocumentRepository
+                .findByDriverId(driver.getId()).orElse(null);
+
         return DriverKycResponse.builder()
                 .id(driver.getId())
                 .userId(driver.getUser().getId())
@@ -143,6 +149,15 @@ public class AdminKycServiceImpl implements AdminKycService {
                 .licenseClass(driver.getLicenseClass())
                 .licenseFrontUrl(driver.getLicenseFrontUrl())
                 .licenseBackUrl(driver.getLicenseBackUrl())
+                .vehicleImageUrl(vehicleDocument != null ? vehicleDocument.getVehicleImageUrl() : null)
+                .vehiclePlateNumber(vehicleDocument != null ? vehicleDocument.getVehiclePlateNumber() : null)
+                .vehicleType(vehicleDocument != null ? vehicleDocument.getVehicleType() : null)
+                .vehicleBrand(vehicleDocument != null ? vehicleDocument.getVehicleBrand() : null)
+                .vehicleMaxWeightKg(vehicleDocument != null ? vehicleDocument.getVehicleMaxWeightKg() : null)
+                .vehicleBoxLengthCm(vehicleDocument != null ? vehicleDocument.getVehicleBoxLengthCm() : null)
+                .vehicleBoxWidthCm(vehicleDocument != null ? vehicleDocument.getVehicleBoxWidthCm() : null)
+                .vehicleBoxHeightCm(vehicleDocument != null ? vehicleDocument.getVehicleBoxHeightCm() : null)
+                .vehicleInspectionExpiryDate(vehicleDocument != null ? vehicleDocument.getVehicleInspectionExpiryDate() : null)
                 .verifyStatus(driver.getVerifyStatus())
                 .rejectReason(driver.getRejectReason())
                 .createdAt(driver.getCreatedAt())

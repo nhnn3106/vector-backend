@@ -1,0 +1,190 @@
+package fit.iuh.se.iamservice.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import fit.iuh.se.iamservice.dto.response.AuthResponse;
+import fit.iuh.se.iamservice.dto.response.DriverLicenseFields;
+import fit.iuh.se.iamservice.dto.response.VehicleRegistrationFields;
+import fit.iuh.se.iamservice.enums.DocumentType;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Reads Vietnamese driver's license / vehicle inspection certificate photos
+ * via Google AI Studio (Gemini) and returns structured fields for the
+ * driver-app registration form to pre-fill. Read-only: never persists
+ * anything itself.
+ */
+@Slf4j
+@Service
+public class GeminiDocumentVisionService {
+
+    private static final String DRIVER_LICENSE_PROMPT = """
+            Bạn là hệ thống trích xuất dữ liệu từ ảnh Giấy phép lái xe (GPLX) Việt Nam.
+            Đọc ảnh được cung cấp và trả về CHÍNH XÁC các trường theo schema đã cho,
+            để chuỗi rỗng ("") cho trường nào không đọc được hoặc không có trên ảnh.
+            Không suy đoán, không bịa thêm thông tin không xuất hiện trên ảnh.
+            Định dạng ngày tháng dd/MM/yyyy. Nếu hạn sử dụng ghi "Không thời hạn" thì giữ nguyên chuỗi đó.
+            """;
+
+    private static final String VEHICLE_REGISTRATION_PROMPT = """
+            Bạn là hệ thống trích xuất dữ liệu từ ảnh Giấy chứng nhận kiểm định an toàn kỹ thuật
+            và bảo vệ môi trường (giấy đăng kiểm) xe cơ giới Việt Nam.
+            Đọc ảnh được cung cấp và trả về CHÍNH XÁC các trường theo schema đã cho,
+            để trống hoặc null cho trường nào không đọc được hoặc không có trên ảnh.
+            Không suy đoán, không bịa thêm thông tin không xuất hiện trên ảnh.
+
+            Lưu ý phân biệt các chỉ số dễ nhầm trên giấy đăng kiểm:
+            - maxWeightKg PHẢI lấy đúng "Tải trọng hàng hóa cho phép" (Payload) — KHÔNG lấy
+              "Khối lượng bản thân" (tare weight) và KHÔNG lấy "Khối lượng toàn bộ cho phép" (GVW).
+              Chỉ lấy phần số, đơn vị kg.
+            - boxLengthCm/boxWidthCm/boxHeightCm PHẢI lấy đúng "Kích thước thùng hàng" (lòng thùng
+              xe chở hàng) — KHÔNG lấy "Kích thước bao ngoài" (kích thước toàn bộ xe). Giấy đăng
+              kiểm thường in kích thước thùng hàng theo đơn vị mm (Dài x Rộng x Cao); hãy quy đổi
+              sang cm (chia 10) trước khi trả về. Nếu giấy không ghi kích thước thùng hàng riêng
+              (ví dụ xe không phải xe tải thùng), để trống.
+
+            Định dạng ngày tháng dd/MM/yyyy.
+            """;
+
+    private final RestClient restClient;
+    private final ObjectMapper objectMapper;
+    private final String apiKey;
+    private final String model;
+
+    public GeminiDocumentVisionService(
+            @Value("${app.google.gemini.api-key:}") String apiKey,
+            @Value("${app.google.gemini.model:gemini-2.0-flash}") String model) {
+        this.apiKey = apiKey;
+        this.model = model;
+        this.restClient = RestClient.create();
+        this.objectMapper = new ObjectMapper();
+    }
+
+    public AuthResponse scan(DocumentType documentType, MultipartFile file) {
+        if (apiKey == null || apiKey.isBlank()) {
+            log.warn("Document scan requested but app.google.gemini.api-key is not configured.");
+            return AuthResponse.builder()
+                    .status(503)
+                    .message("Tính năng quét giấy tờ bằng AI hiện chưa được cấu hình.")
+                    .build();
+        }
+        if (file == null || file.isEmpty()) {
+            return AuthResponse.builder().status(400).message("Vui lòng chọn ảnh để quét.").build();
+        }
+
+        try {
+            String base64Image = Base64.getEncoder().encodeToString(file.getBytes());
+            String mimeType = file.getContentType() != null && !file.getContentType().isBlank()
+                    ? file.getContentType() : "image/jpeg";
+
+            Map<String, Object> requestBody = buildGeminiRequest(documentType, base64Image, mimeType);
+            String uri = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s"
+                    .formatted(model, apiKey);
+
+            String rawResponse = restClient.post()
+                    .uri(uri)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(requestBody)
+                    .retrieve()
+                    .body(String.class);
+
+            String extractedJson = extractModelJson(rawResponse);
+            Object fields = switch (documentType) {
+                case DRIVER_LICENSE -> objectMapper.readValue(extractedJson, DriverLicenseFields.class);
+                case VEHICLE_REGISTRATION -> objectMapper.readValue(extractedJson, VehicleRegistrationFields.class);
+            };
+
+            return AuthResponse.builder()
+                    .status(200)
+                    .message("Đọc giấy tờ thành công")
+                    .data(fields)
+                    .build();
+        } catch (IOException e) {
+            log.error("Failed to read uploaded document image: {}", e.getMessage(), e);
+            return AuthResponse.builder().status(400).message("Không đọc được file ảnh đã tải lên.").build();
+        } catch (RestClientException e) {
+            log.error("Gemini API call failed: {}", e.getMessage(), e);
+            return AuthResponse.builder()
+                    .status(502)
+                    .message("Không gọi được dịch vụ AI đọc giấy tờ, vui lòng thử lại sau.")
+                    .build();
+        } catch (Exception e) {
+            log.error("Failed to parse Gemini response for document scan: {}", e.getMessage(), e);
+            return AuthResponse.builder()
+                    .status(422)
+                    .message("Không đọc rõ được thông tin từ ảnh, vui lòng chụp lại ảnh rõ nét hơn.")
+                    .build();
+        }
+    }
+
+    private String extractModelJson(String rawResponse) throws IOException {
+        JsonNode root = objectMapper.readTree(rawResponse);
+        String text = root.path("candidates").path(0).path("content").path("parts").path(0).path("text").asText();
+        if (text == null || text.isBlank()) {
+            throw new IOException("Gemini did not return any content to parse: " + rawResponse);
+        }
+        return text;
+    }
+
+    private Map<String, Object> buildGeminiRequest(DocumentType documentType, String base64Image, String mimeType) {
+        String prompt = documentType == DocumentType.DRIVER_LICENSE
+                ? DRIVER_LICENSE_PROMPT : VEHICLE_REGISTRATION_PROMPT;
+
+        return Map.of(
+                "contents", List.of(Map.of(
+                        "parts", List.of(
+                                Map.of("text", prompt),
+                                Map.of("inline_data", Map.of(
+                                        "mime_type", mimeType,
+                                        "data", base64Image
+                                ))
+                        )
+                )),
+                "generationConfig", Map.of(
+                        "responseMimeType", "application/json",
+                        "responseSchema", buildResponseSchema(documentType)
+                )
+        );
+    }
+
+    private Map<String, Object> buildResponseSchema(DocumentType documentType) {
+        if (documentType == DocumentType.DRIVER_LICENSE) {
+            return Map.of(
+                    "type", "OBJECT",
+                    "properties", Map.of(
+                            "fullName", Map.of("type", "STRING"),
+                            "dateOfBirth", Map.of("type", "STRING"),
+                            "licenseNumber", Map.of("type", "STRING"),
+                            "licenseClass", Map.of("type", "STRING"),
+                            "issueDate", Map.of("type", "STRING"),
+                            "expiryDate", Map.of("type", "STRING")
+                    )
+            );
+        }
+        return Map.of(
+                "type", "OBJECT",
+                "properties", Map.ofEntries(
+                        Map.entry("plateNumber", Map.of("type", "STRING")),
+                        Map.entry("vehicleType", Map.of("type", "STRING")),
+                        Map.entry("brand", Map.of("type", "STRING")),
+                        Map.entry("maxWeightKg", Map.of("type", "NUMBER")),
+                        Map.entry("boxLengthCm", Map.of("type", "NUMBER")),
+                        Map.entry("boxWidthCm", Map.of("type", "NUMBER")),
+                        Map.entry("boxHeightCm", Map.of("type", "NUMBER")),
+                        Map.entry("inspectionExpiryDate", Map.of("type", "STRING")),
+                        Map.entry("ownerName", Map.of("type", "STRING"))
+                )
+        );
+    }
+}

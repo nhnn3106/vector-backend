@@ -29,6 +29,8 @@ public class RabbitMQConfig {
     public static final String USER_EXCHANGE = "user.exchange";
     public static final String DRIVER_CREATED_ROUTING_KEY = "user.driver.created";
     public static final String FLEET_DRIVER_CREATED_QUEUE = "fleet.driver.created.queue";
+    public static final String DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY = "user.driver.document_submitted";
+    public static final String FLEET_DRIVER_DOCUMENT_SUBMITTED_QUEUE = "fleet.driver.document_submitted.queue";
     
     // External events from location-service
     public static final String LOCATION_DRIVER_LOST_QUEUE = "location_driver_lost_queue";
@@ -76,6 +78,16 @@ public class RabbitMQConfig {
     @Bean
     public Binding fleetDriverCreatedBinding(Queue fleetDriverCreatedQueue, TopicExchange userExchange) {
         return BindingBuilder.bind(fleetDriverCreatedQueue).to(userExchange).with(DRIVER_CREATED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue fleetDriverDocumentSubmittedQueue() {
+        return new Queue(FLEET_DRIVER_DOCUMENT_SUBMITTED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding fleetDriverDocumentSubmittedBinding(Queue fleetDriverDocumentSubmittedQueue, TopicExchange userExchange) {
+        return BindingBuilder.bind(fleetDriverDocumentSubmittedQueue).to(userExchange).with(DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY);
     }
 
     @Bean

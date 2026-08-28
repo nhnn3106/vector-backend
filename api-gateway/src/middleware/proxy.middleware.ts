@@ -179,7 +179,7 @@ export class ProxyMiddleware implements NestMiddleware {
       console.log(`[API Gateway] Routing to AI Routing Service: ${this.aiRoutingServiceUrl}`);
       return this.aiRoutingProxy(req, res, next);
     }
-    if (pathname.includes('/auth') || pathname.includes('/admin/kyc')) {
+    if (pathname.includes('/auth') || pathname.includes('/admin/kyc') || pathname.includes('/documents')) {
       console.log(`[API Gateway] Routing to IAM Service: ${this.iamServiceUrl}`);
       return this.iamProxy(req, res, next);
     }

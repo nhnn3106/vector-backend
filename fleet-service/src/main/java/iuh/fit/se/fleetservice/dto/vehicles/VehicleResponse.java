@@ -1,5 +1,6 @@
 package iuh.fit.se.fleetservice.dto.vehicles;
 
+import java.time.LocalDate;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.VehicleStatus;
@@ -17,6 +18,12 @@ public class VehicleResponse {
     Double boxLength;
     Double boxWidth;
     Double boxHeight;
+    String brand;
+    String color;
+    String registrationCertificateFrontImageUrl;
+    String registrationCertificateBackImageUrl;
+    LocalDate inspectionExpiryDate;
+    String inspectionCertificateImageUrl;
     UUID currentDriverId;
     VehicleStatus status;
 }

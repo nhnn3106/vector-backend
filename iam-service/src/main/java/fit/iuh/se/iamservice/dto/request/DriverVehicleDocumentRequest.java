@@ -1,0 +1,41 @@
+package fit.iuh.se.iamservice.dto.request;
+
+import jakarta.validation.constraints.Size;
+import lombok.Getter;
+import lombok.Setter;
+
+/**
+ * Submitted by the driver-app after uploading both registration photos to
+ * storage-service (which requires a logged-in token, so this always runs
+ * after {@code POST /v1/auth/register-driver}, never during it).
+ */
+@Getter
+@Setter
+public class DriverVehicleDocumentRequest {
+
+    @Size(max = 500, message = "License image URL must not exceed 500 characters")
+    private String licenseImageUrl;
+
+    @Size(max = 500, message = "Vehicle image URL must not exceed 500 characters")
+    private String vehicleImageUrl;
+
+    @Size(max = 20, message = "Vehicle plate number must not exceed 20 characters")
+    private String vehiclePlateNumber;
+
+    @Size(max = 50, message = "Vehicle type must not exceed 50 characters")
+    private String vehicleType;
+
+    @Size(max = 50, message = "Vehicle brand must not exceed 50 characters")
+    private String vehicleBrand;
+
+    private Double vehicleMaxWeightKg;
+
+    private Double vehicleBoxLengthCm;
+
+    private Double vehicleBoxWidthCm;
+
+    private Double vehicleBoxHeightCm;
+
+    @Size(max = 20, message = "Vehicle inspection expiry date must not exceed 20 characters")
+    private String vehicleInspectionExpiryDate;
+}

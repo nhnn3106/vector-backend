@@ -1,3 +1,15 @@
+x-infrastructure-healthcheck: &infrastructure-healthcheck
+  interval: 5s
+  timeout: 3s
+  retries: 12
+  start_period: 5s
+
+x-service-healthcheck: &service-healthcheck
+  interval: 5s
+  timeout: 5s
+  retries: 12
+  start_period: 30s
+
 services:
   redis:
     image: redis:alpine
@@ -7,6 +19,9 @@ services:
     command: redis-server --requirepass ${REDIS_PASSWORD:-redis123}
     volumes:
       - redis_data:/data
+    healthcheck:
+      <<: *infrastructure-healthcheck
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a '${REDIS_PASSWORD:-redis123}' ping | grep -q PONG"]
     restart: unless-stopped
 
   rabbitmq:
@@ -20,6 +35,9 @@ services:
       - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:-rabbit123}
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      <<: *infrastructure-healthcheck
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
     restart: unless-stopped
 
   iam-service:
@@ -57,13 +75,24 @@ services:
       - ZALO_ZNS_TEMPLATE_ID=${ZALO_ZNS_TEMPLATE_ID}
       - RESEND_API_KEY=${RESEND_API_KEY}
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-onboarding@resend.dev}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.0-flash}
       - JAVA_OPTS=-Xmx256m -Xms128m -XX:+UseSerialGC
     depends_on:
-      - redis
-      - rabbitmq
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      fleet-service:
+        condition: service_healthy
+      dispatcher-service:
+        condition: service_healthy
     dns:
       - 8.8.8.8
       - 1.1.1.1
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8081"]
     restart: unless-stopped
 
   fleet-service:
@@ -93,7 +122,11 @@ services:
       - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
     depends_on:
-      - rabbitmq
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8082"]
     restart: unless-stopped
 
   api-gateway:
@@ -119,10 +152,27 @@ services:
       - CHAT_SERVICE_URL=http://chat-service:8089
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
-      - iam-service
-      - fleet-service
-      - payment-service
-      - chat-service
+      iam-service:
+        condition: service_healthy
+      fleet-service:
+        condition: service_healthy
+      storage-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      location-service:
+        condition: service_healthy
+      dispatcher-service:
+        condition: service_healthy
+      ai-routing-service:
+        condition: service_healthy
+      chat-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8080"]
     restart: unless-stopped
 
   order-service:
@@ -156,8 +206,17 @@ services:
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
-      - rabbitmq
-      - ai-routing-service
+      rabbitmq:
+        condition: service_healthy
+      ai-routing-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      dispatcher-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8083"]
     restart: unless-stopped
 
   payment-service:
@@ -191,8 +250,15 @@ services:
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
       - SEPAY_WEBHOOK_API_KEY=${SEPAY_WEBHOOK_API_KEY}
     depends_on:
-      - redis
-      - rabbitmq
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      fleet-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8084"]
     restart: unless-stopped
 
   location-service:
@@ -213,11 +279,19 @@ services:
       # interpolate unset root variables here because Compose environment
       # entries take precedence over env_file values.
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_URL=amqp://${RABBITMQ_USERNAME:-admin}:${RABBITMQ_PASSWORD:-rabbit123}@rabbitmq:${RABBITMQ_PORT:-5672}
       - FLEET_SERVICE_URL=http://fleet-service:8082
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
-      - redis
-      - rabbitmq
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      fleet-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8085"]
     restart: unless-stopped
 
   dispatcher-service:
@@ -252,7 +326,19 @@ services:
       - MANIFEST_MAX_REDISPATCH_ATTEMPTS=${MANIFEST_MAX_REDISPATCH_ATTEMPTS:-3}
       - DISPATCH_PICKUP_CLUSTER_RADIUS_KM=${DISPATCH_PICKUP_CLUSTER_RADIUS_KM:-3}
     depends_on:
-      - rabbitmq
+      rabbitmq:
+        condition: service_healthy
+      fleet-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      location-service:
+        condition: service_healthy
+      ai-routing-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8086"]
     restart: unless-stopped
 
   osrm:
@@ -264,6 +350,12 @@ services:
     volumes:
       - ./osrm-data:/data
     command: "osrm-routed --algorithm mld /data/hcmc.osrm"
+    healthcheck:
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+      test: ["CMD", "bash", "-c", ">/dev/tcp/127.0.0.1/5000"]
     restart: unless-stopped
 
   ai-routing-service:
@@ -278,6 +370,12 @@ services:
     environment:
       - OSRM_URL=http://osrm:5000
       - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
+    depends_on:
+      osrm:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8087/health', timeout=5)"]
     restart: unless-stopped
 
   storage-service:
@@ -296,6 +394,9 @@ services:
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
       - AWS_REGION=${AWS_REGION}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME}
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8088"]
     restart: unless-stopped
 
   notification-service:
@@ -309,7 +410,8 @@ services:
       - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
     depends_on:
-      - rabbitmq
+      rabbitmq:
+        condition: service_healthy
     restart: unless-stopped
 
   chat-service:
@@ -325,6 +427,9 @@ services:
       - MONGODB_NAME=${MONGODB_NAME:-vector-chat}
       - MONGODB_USER=${MONGODB_USER}
       - MONGODB_PASSWORD=${MONGODB_PASSWORD}
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8089"]
     restart: unless-stopped
 
 volumes:

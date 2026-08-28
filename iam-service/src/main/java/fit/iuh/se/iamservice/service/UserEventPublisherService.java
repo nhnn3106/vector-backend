@@ -1,6 +1,7 @@
 package fit.iuh.se.iamservice.service;
 
 import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
+import fit.iuh.se.iamservice.dto.event.DriverDocumentSubmittedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 
 public interface UserEventPublisherService {
@@ -8,4 +9,5 @@ public interface UserEventPublisherService {
     void publishBusinessCreated(BusinessUserCreatedEvent event);
     void publishDriverVerified(fit.iuh.se.iamservice.dto.event.DriverVerifiedEvent event);
     void publishEnterpriseVerified(fit.iuh.se.iamservice.dto.event.EnterpriseVerifiedEvent event);
+    void publishDriverDocumentSubmitted(DriverDocumentSubmittedEvent event);
 }

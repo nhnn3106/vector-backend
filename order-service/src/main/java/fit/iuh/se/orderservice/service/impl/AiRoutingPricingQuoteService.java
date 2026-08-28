@@ -36,11 +36,6 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
             AiPricingQuoteRequest payload = new AiPricingQuoteRequest(
                     List.of(toAiLocation(request.getPickup()), toAiLocation(request.getDropoff())),
                     request.getServiceType().name());
-            
-            try {
-                com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-                System.out.println("PAYLOAD: " + mapper.writeValueAsString(payload));
-            } catch (Exception e) {}
 
             AiPricingQuoteResponse response = restClient.post()
                     .uri("/api/v1/pricing/quote")

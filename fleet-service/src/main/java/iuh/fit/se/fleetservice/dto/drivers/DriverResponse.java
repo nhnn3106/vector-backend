@@ -1,5 +1,6 @@
 package iuh.fit.se.fleetservice.dto.drivers;
 
+import java.time.LocalDate;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.DriverStatus;
@@ -14,6 +15,11 @@ public class DriverResponse {
     String fullName;
     String phoneNumber;
     String licenseNumber;
+    String licenseClass;
+    LocalDate licenseIssueDate;
+    LocalDate licenseExpiryDate;
+    String licenseFrontImageUrl;
+    String licenseBackImageUrl;
     UUID currentVehicleId;
     DriverStatus status;
 }

@@ -878,7 +878,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         // and keep the physical IDs separately so cross-service UUID fields
         // never receive synthetic split identifiers.
         orderId: order?.parentOrderId || stop.orderId,
-        shipmentUnitIds: order?.shipmentUnitId ? [order.shipmentUnitId] : [],
+        shipmentUnitIds: order?.shipmentUnitId ? [order.shipmentUnitId] : (pendingStop?.shipmentUnitIds || []),
         orderCode: order?.orderCode || pendingStop?.orderCode || stop.orderCode,
         sequence: stop.sequence,
         type: stop.type,
@@ -1284,8 +1284,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     for (const v of availableVehicles) {
       if (pendingOrders.length === 0) break;
       const assignedForVehicle: OrderInputDto[] = [];
-      let totalW = 0;
-      let totalV = 0;
+      // Start from what the vehicle already carries so an en-route vehicle
+      // cannot be overloaded by orders added on top of its current load.
+      let totalW = v.currentWeightKg || 0;
+      let totalV = v.currentVolumeCbm || 0;
 
       const remainingOrders: OrderInputDto[] = [];
       for (const ord of pendingOrders) {
@@ -1312,6 +1314,24 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         let totalDist = 0;
         let prevLat = v.currentLocation?.lat || 10.8225;
         let prevLng = v.currentLocation?.lng || 106.6881;
+
+        // 0. Preserve existing pending stops first, in their committed order —
+        // the vehicle is already en route to them and they must not be dropped
+        // just because this fallback solver had to run.
+        for (const pending of v.pendingStops || []) {
+          stops.push({
+            sequence: seq++,
+            orderId: pending.orderId,
+            orderCode: pending.orderCode || 'ORD',
+            type: pending.type,
+            address: pending.address || (pending.type === 'PICKUP' ? 'Điểm lấy hàng' : 'Điểm giao hàng'),
+            lat: pending.lat,
+            lng: pending.lng,
+          });
+          totalDist += this.haversineDistance(prevLat, prevLng, pending.lat, pending.lng);
+          prevLat = pending.lat;
+          prevLng = pending.lng;
+        }
 
         // 1. Add pickups
         for (const ord of assignedForVehicle) {

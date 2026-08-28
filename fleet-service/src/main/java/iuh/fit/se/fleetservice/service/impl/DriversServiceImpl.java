@@ -103,6 +103,11 @@ public class DriversServiceImpl implements DriversService {
                 .fullName(driver.getFullName())
                 .phoneNumber(driver.getPhoneNumber())
                 .licenseNumber(driver.getLicenseNumber())
+                .licenseClass(driver.getLicenseClass())
+                .licenseIssueDate(driver.getLicenseIssueDate())
+                .licenseExpiryDate(driver.getLicenseExpiryDate())
+                .licenseFrontImageUrl(driver.getLicenseFrontImageUrl())
+                .licenseBackImageUrl(driver.getLicenseBackImageUrl())
                 .currentVehicleId(driver.getCurrentVehicleId())
                 .status(driver.getStatus())
                 .build();

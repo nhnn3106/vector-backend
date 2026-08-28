@@ -151,6 +151,12 @@ public class VehiclesServiceImpl implements VehiclesService {
                 .boxLength(category != null ? category.getBoxLength() : null)
                 .boxWidth(category != null ? category.getBoxWidth() : null)
                 .boxHeight(category != null ? category.getBoxHeight() : null)
+                .brand(vehicle.getBrand())
+                .color(vehicle.getColor())
+                .registrationCertificateFrontImageUrl(vehicle.getRegistrationCertificateFrontImageUrl())
+                .registrationCertificateBackImageUrl(vehicle.getRegistrationCertificateBackImageUrl())
+                .inspectionExpiryDate(vehicle.getInspectionExpiryDate())
+                .inspectionCertificateImageUrl(vehicle.getInspectionCertificateImageUrl())
                 .currentDriverId(vehicle.getCurrentDriverId())
                 .status(vehicle.getStatus())
                 .build();

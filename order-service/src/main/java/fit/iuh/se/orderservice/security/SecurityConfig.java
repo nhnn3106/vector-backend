@@ -49,6 +49,10 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_PATHS).permitAll()
+                        // SockJS phai goi /info truoc khi client gui STOMP CONNECT
+                        // (frame nay moi chua JWT). WebSocketAuthInterceptor van
+                        // bat buoc va xac minh JWT cho CONNECT/SUBSCRIBE.
+                        .requestMatchers("/ws/orders/**").permitAll()
                         .anyRequest().authenticated())
                 // Mặc định Spring Security trả 403 cho khách vãng lai; API cần 401
                 // để client biết là phải đăng nhập lại chứ không phải thiếu quyền.
