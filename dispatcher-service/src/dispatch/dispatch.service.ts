@@ -2121,7 +2121,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // actionable stop. Start that stop only once every earlier stop is
     // terminal, preserving pickup-before-delivery precedence for batched
     // manifests while keeping the mobile flow free of an extra action.
-    if (nextStatus === 'SUCCESS' && manifest?.stops) {
+    if ((nextStatus === 'SUCCESS' || nextStatus === 'COMPLETED') && manifest?.stops) {
       const nextPendingStop = this.findNextReadyStop(manifest.stops);
       if (nextPendingStop) {
         await this.updateStopStatus(
