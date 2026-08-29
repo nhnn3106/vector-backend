@@ -49,12 +49,16 @@ export class AuthMiddleware implements NestMiddleware {
    * `location.gateway.ts`, `dispatch.gateway.ts`). Chặn ở đây sẽ làm hỏng
    * bước handshake polling của socket.io.
    *
-   * `/chat` hiện chưa xác thực — chat-service đang nằm ngoài phạm vi 7 tuần.
+   * `/chat` (bare prefix) không khớp path REST thật (`/api/v1/chat/...`) nên
+   * mục này không loại trừ được request REST nào — chat REST vẫn đi qua JWT
+   * check bên dưới như bình thường. Chỉ `/chat-socket.io` mới thực sự cần
+   * tự xác thực ở gateway riêng của nó, cùng lý do với các socket khác.
    */
   private static readonly SELF_AUTH_PREFIXES = [
     '/socket.io',
     '/location/socket.io',
     '/dispatch/socket.io',
+    '/notification/socket.io',
     '/ws/orders',
     '/chat-socket.io',
     '/chat',

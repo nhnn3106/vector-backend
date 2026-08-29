@@ -150,6 +150,7 @@ services:
       - LOCATION_SERVICE_URL=http://location-service:8085
       - PAYMENT_SERVICE_URL=http://payment-service:8084
       - CHAT_SERVICE_URL=http://chat-service:8089
+      - NOTIFICATION_SERVICE_URL=http://notification-service:8090
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
       iam-service:
@@ -169,6 +170,8 @@ services:
       ai-routing-service:
         condition: service_healthy
       chat-service:
+        condition: service_healthy
+      notification-service:
         condition: service_healthy
     healthcheck:
       <<: *service-healthcheck
@@ -404,14 +407,25 @@ services:
       context: ./notification-service
       dockerfile: Dockerfile
     container_name: vector_notification_service
+    ports:
+      - "8090:8090"
     environment:
-      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
-      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
-      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
-      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - MONGODB_HOST=${MONGODB_HOST}
+      - MONGODB_PORT=${MONGODB_PORT}
+      - MONGODB_NAME=${NOTIFICATION_MONGODB_NAME:-vector-notification}
+      - MONGODB_USER=${MONGODB_USER}
+      - MONGODB_PASSWORD=${MONGODB_PASSWORD}
+      - JWT_SECRET=${JWT_SECRET}
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+      - RABBITMQ_URL=amqp://${RABBITMQ_USERNAME:-admin}:${RABBITMQ_PASSWORD:-rabbit123}@rabbitmq:${RABBITMQ_PORT:-5672}
+      - FLEET_SERVICE_URL=http://fleet-service:8082
+      - EXPO_ACCESS_TOKEN=${EXPO_ACCESS_TOKEN:-}
     depends_on:
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8090"]
     restart: unless-stopped
 
   chat-service:
@@ -427,6 +441,14 @@ services:
       - MONGODB_NAME=${MONGODB_NAME:-vector-chat}
       - MONGODB_USER=${MONGODB_USER}
       - MONGODB_PASSWORD=${MONGODB_PASSWORD}
+      - JWT_SECRET=${JWT_SECRET}
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+      - RABBITMQ_URL=amqp://${RABBITMQ_USERNAME:-admin}:${RABBITMQ_PASSWORD:-rabbit123}@rabbitmq:${RABBITMQ_PORT:-5672}
+      - ORDER_SERVICE_URL=http://order-service:8083
+      - FLEET_SERVICE_URL=http://fleet-service:8082
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     healthcheck:
       <<: *service-healthcheck
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8089"]

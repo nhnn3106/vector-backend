@@ -1,0 +1,95 @@
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
+import { Notification } from './schemas/notification.schema';
+import { DeviceToken } from './schemas/device-token.schema';
+import { ExpoPushService } from '../push/expo-push.service';
+
+export type CreateNotificationInput = {
+  userId: string;
+  title: string;
+  body: string;
+  type: string;
+  data?: Record<string, unknown>;
+};
+
+@Injectable()
+export class NotificationService {
+  constructor(
+    @InjectModel(Notification.name) private readonly notificationModel: Model<Notification>,
+    @InjectModel(DeviceToken.name) private readonly deviceTokenModel: Model<DeviceToken>,
+    private readonly expoPush: ExpoPushService,
+  ) {}
+
+  async registerDeviceToken(userId: string, expoPushToken: string, platform: string): Promise<void> {
+    await this.deviceTokenModel
+      .findOneAndUpdate(
+        { expoPushToken },
+        { userId, expoPushToken, platform },
+        { upsert: true, new: true },
+      )
+      .exec();
+  }
+
+  /**
+   * Xoa token luc dang xuat de thiet bi khong tiep tuc nhan push cho tai
+   * khoan da roi. Chi xoa neu token con thuoc dung nguoi dang goi, tranh 1
+   * request gia mao xoa token cua nguoi khac.
+   */
+  async unregisterDeviceToken(userId: string, expoPushToken: string): Promise<void> {
+    await this.deviceTokenModel.deleteOne({ userId, expoPushToken }).exec();
+  }
+
+  /** Luu thong bao va gui push toi moi thiet bi da dang ky cua nguoi dung. */
+  async createAndNotify(input: CreateNotificationInput): Promise<Notification> {
+    const notification = await this.notificationModel.create({
+      userId: input.userId,
+      title: input.title,
+      body: input.body,
+      type: input.type,
+      data: input.data ?? {},
+    });
+
+    const tokens = await this.deviceTokenModel.find({ userId: input.userId }).exec();
+    await Promise.all(
+      tokens.map((device) =>
+        this.expoPush.send(device.expoPushToken, input.title, input.body, input.data),
+      ),
+    );
+
+    return notification;
+  }
+
+  async listForUser(
+    userId: string,
+    { page = 1, limit = 20 }: { page?: number; limit?: number } = {},
+  ): Promise<{ items: Notification[]; page: number; limit: number; total: number }> {
+    const skip = (page - 1) * limit;
+    const [items, total] = await Promise.all([
+      this.notificationModel.find({ userId }).sort({ createdAt: -1 }).skip(skip).limit(limit).exec(),
+      this.notificationModel.countDocuments({ userId }).exec(),
+    ]);
+    return { items, page, limit, total };
+  }
+
+  async unreadCount(userId: string): Promise<number> {
+    return this.notificationModel.countDocuments({ userId, read: false }).exec();
+  }
+
+  async markAsRead(id: string, userId: string): Promise<Notification> {
+    const notification = await this.notificationModel.findById(id).exec();
+    if (!notification) {
+      throw new NotFoundException('Notification not found.');
+    }
+    if (notification.userId !== userId) {
+      throw new ForbiddenException('This notification does not belong to you.');
+    }
+    notification.read = true;
+    await notification.save();
+    return notification;
+  }
+
+  async markAllAsRead(userId: string): Promise<void> {
+    await this.notificationModel.updateMany({ userId, read: false }, { read: true }).exec();
+  }
+}

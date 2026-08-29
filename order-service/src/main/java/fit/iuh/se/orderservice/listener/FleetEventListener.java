@@ -2,12 +2,14 @@ package fit.iuh.se.orderservice.listener;
 
 import fit.iuh.se.orderservice.config.RabbitMQConfig;
 import fit.iuh.se.orderservice.dto.event.IncidentReportedEvent;
+import fit.iuh.se.orderservice.dto.event.OrderStatusChangedEvent;
 import fit.iuh.se.orderservice.dto.event.TaskStatusChangedEvent;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
+import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
@@ -34,6 +36,13 @@ public class FleetEventListener {
     private final OrderHistoryRepository orderHistoryRepository;
     private final ShipmentUnitRepository shipmentUnitRepository;
     private final RestTemplate restTemplate;
+    private final OrderEventPublisher orderEventPublisher;
+    // Chỉ những mốc này mới đáng để báo khách hàng; các trạng thái nội bộ
+    // (ASSIGNED, PICKING_UP, PARTIALLY_*...) sẽ làm spam thông báo vô ích.
+    private static final java.util.Set<OrderStatus> CUSTOMER_NOTIFIABLE_STATUSES = java.util.Set.of(
+            OrderStatus.PICKED_UP, OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED,
+            OrderStatus.PARTIALLY_DELIVERED, OrderStatus.DELAYED, OrderStatus.RETURNING,
+            OrderStatus.CANCELED);
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -234,6 +243,43 @@ public class FleetEventListener {
         } catch (Exception e) {
             log.error("Failed to push WebSocket event for order {}: {}", order.getId(), e.getMessage());
         }
+        notifyCustomerOfStatus(order, status);
+    }
+
+    /**
+     * Đẩy notification cho khách hàng qua notification-service, chỉ ở những
+     * mốc có ý nghĩa (xem CUSTOMER_NOTIFIABLE_STATUSES) để tránh spam mỗi
+     * bước chuyển trạng thái nội bộ.
+     */
+    private void notifyCustomerOfStatus(Order order, OrderStatus status) {
+        if (order.getCustomerId() == null || !CUSTOMER_NOTIFIABLE_STATUSES.contains(status)) {
+            return;
+        }
+        try {
+            orderEventPublisher.publishOrderStatusChanged(OrderStatusChangedEvent.builder()
+                    .orderId(order.getId())
+                    .orderCode(order.getOrderCode())
+                    .customerId(order.getCustomerId())
+                    .status(status)
+                    .description(describeStatusForCustomer(status))
+                    .timestamp(java.time.LocalDateTime.now())
+                    .build());
+        } catch (Exception e) {
+            log.error("Failed to publish OrderStatusChangedEvent for order {}: {}", order.getId(), e.getMessage());
+        }
+    }
+
+    private String describeStatusForCustomer(OrderStatus status) {
+        return switch (status) {
+            case PICKED_UP -> "Đơn hàng đã được lấy thành công.";
+            case IN_TRANSIT -> "Đơn hàng đang trên đường giao.";
+            case DELIVERED -> "Đơn hàng đã giao thành công.";
+            case PARTIALLY_DELIVERED -> "Một phần đơn hàng đã được giao thành công.";
+            case DELAYED -> "Đơn hàng đang bị trễ.";
+            case RETURNING -> "Đơn hàng đang được hoàn trả.";
+            case CANCELED -> "Đơn hàng đã bị huỷ.";
+            default -> "Đơn hàng có cập nhật mới.";
+        };
     }
 
     @RabbitListener(queues = RabbitMQConfig.INCIDENT_QUEUE)
@@ -283,6 +329,7 @@ public class FleetEventListener {
         } catch (Exception e) {
             log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
         }
+        notifyCustomerOfStatus(order, OrderStatus.DELAYED);
     }
 
     private OrderStatus mapTaskStatusToOrderStatus(String taskType, String taskStatus) {

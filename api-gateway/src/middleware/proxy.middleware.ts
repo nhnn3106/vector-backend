@@ -20,6 +20,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly aiRoutingServiceUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
   private readonly paymentServiceUrl = process.env.PAYMENT_SERVICE_URL || 'http://localhost:8084';
   private readonly chatServiceUrl = process.env.CHAT_SERVICE_URL || 'http://localhost:8089';
+  private readonly notificationServiceUrl = process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:8090';
 
   private readonly iamProxy = createProxyMiddleware({
     target: this.iamServiceUrl,
@@ -93,6 +94,27 @@ export class ProxyMiddleware implements NestMiddleware {
     ws: true,
   }) as UpgradeableProxy;
 
+  private readonly chatProxy = createProxyMiddleware({
+    target: this.chatServiceUrl,
+    changeOrigin: true,
+  });
+
+  private readonly notificationProxy = createProxyMiddleware({
+    target: this.notificationServiceUrl,
+    changeOrigin: true,
+  });
+
+  private readonly notificationSocketProxy = createProxyMiddleware({
+    target: this.notificationServiceUrl,
+    changeOrigin: true,
+    ws: true,
+    pathRewrite: {
+      // notification-service mounts its socket.io server at /notification-socket.io,
+      // not /socket.io — this must match that path or the handshake 404s.
+      '^/notification/socket\\.io': '/notification-socket.io',
+    },
+  }) as UpgradeableProxy;
+
   private getPathname(url: string): string {
     return url.split('?', 1)[0];
   }
@@ -106,6 +128,9 @@ export class ProxyMiddleware implements NestMiddleware {
     }
     if (pathname.startsWith('/dispatch/socket.io')) {
       return this.dispatcherSocketProxy;
+    }
+    if (pathname.startsWith('/notification/socket.io')) {
+      return this.notificationSocketProxy;
     }
     if (pathname.startsWith('/socket.io')) {
       return this.legacyLocationSocketProxy;
@@ -151,6 +176,10 @@ export class ProxyMiddleware implements NestMiddleware {
       console.log(`[API Gateway] Routing to Dispatcher Service: ${this.dispatcherServiceUrl}`);
       return this.dispatcherSocketProxy(req, res, next);
     }
+    if (pathname.startsWith('/notification/socket.io')) {
+      console.log(`[API Gateway] Routing to Notification Service: ${this.notificationServiceUrl}`);
+      return this.notificationSocketProxy(req, res, next);
+    }
     if (pathname.startsWith('/socket.io')) {
       console.log(`[API Gateway] Routing legacy socket to Location Service: ${this.locationServiceUrl}`);
       return this.legacyLocationSocketProxy(req, res, next);
@@ -190,6 +219,14 @@ export class ProxyMiddleware implements NestMiddleware {
     ) {
       console.log(`[API Gateway] Routing to Payment Service: ${this.paymentServiceUrl}`);
       return this.paymentProxy(req, res, next);
+    }
+    if (pathname.includes('/notifications')) {
+      console.log(`[API Gateway] Routing to Notification Service: ${this.notificationServiceUrl}`);
+      return this.notificationProxy(req, res, next);
+    }
+    if (pathname.includes('/chat')) {
+      console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
+      return this.chatProxy(req, res, next);
     }
     if (pathname.startsWith('/api') || pathname.startsWith('/v1')) {
       console.log(`[API Gateway] Routing to Fleet Service: ${this.fleetServiceUrl}`);

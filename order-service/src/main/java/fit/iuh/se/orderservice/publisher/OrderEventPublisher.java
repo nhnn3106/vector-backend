@@ -32,4 +32,13 @@ public class OrderEventPublisher {
         );
     }
 
+    public void publishOrderStatusChanged(fit.iuh.se.orderservice.dto.event.OrderStatusChangedEvent event) {
+        log.info("Publishing OrderStatusChangedEvent for orderId: {}, status: {}", event.getOrderId(), event.getStatus());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.ORDER_STATUS_CHANGED_ROUTING_KEY,
+                event
+        );
+    }
+
 }
