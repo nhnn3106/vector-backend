@@ -57,9 +57,19 @@ public class SecurityConfig {
         http.csrf(AbstractHttpConfigurer::disable)
             .cors(cors -> cors.configurationSource(corsConfigurationSource()))
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .authorizeHttpRequests(auth -> 
-            
-                auth.requestMatchers("/v1/auth/**").permitAll()
+            .authorizeHttpRequests(auth ->
+
+                // Account self-service endpoints live under /v1/auth for gateway routing
+                // but must stay authenticated — carve them out before the broad permitAll below.
+                auth.requestMatchers(
+                        "/v1/auth/profile",
+                        "/v1/auth/change-password",
+                        "/v1/auth/email/**",
+                        "/v1/auth/phone/**",
+                        "/v1/auth/enterprise/**",
+                        "/v1/auth/saved-addresses/**"
+                    ).authenticated()
+                    .requestMatchers("/v1/auth/**").permitAll()
                     .requestMatchers("/api/v1/auth/**").permitAll()
                     .requestMatchers("/v1/documents/**").permitAll()
                     .requestMatchers("/error").permitAll()

@@ -97,6 +97,21 @@ public class UploadController {
         ));
     }
 
+    @GetMapping("/account/avatar/presigned-url")
+    public ResponseEntity<Map<String, String>> getAvatarPresignedUrl(
+            @RequestParam String fileName,
+            @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
+            @RequestParam(required = false) String userId) {
+
+        log.info("Request presigned URL for avatar: {}, contentType: {}", fileName, contentType);
+        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "avatars", userId);
+
+        return ResponseEntity.ok(Map.of(
+                "uploadUrl", response.uploadUrl(),
+                "fileUrl", response.fileUrl()
+        ));
+    }
+
     @GetMapping("/driver/incident/presigned-url")
     public ResponseEntity<Map<String, String>> getIncidentPresignedUrl(
             @RequestParam String fileName,
