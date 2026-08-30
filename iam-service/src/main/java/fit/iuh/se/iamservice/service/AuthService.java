@@ -15,4 +15,12 @@ public interface AuthService {
     AuthResponse socialLogin(SocialLoginRequest request);
     AuthResponse checkExists(CheckExistsRequest request);
     AuthResponse getMe(java.util.UUID userId);
+
+    AuthResponse updateProfile(java.util.UUID userId, UpdateProfileRequest request);
+    AuthResponse changePassword(java.util.UUID userId, ChangePasswordRequest request);
+    AuthResponse requestEmailChange(java.util.UUID userId, RequestEmailChangeRequest request);
+    AuthResponse confirmEmailChange(java.util.UUID userId, ConfirmEmailChangeRequest request);
+    AuthResponse requestPhoneChange(java.util.UUID userId, RequestPhoneChangeRequest request);
+    AuthResponse confirmPhoneChange(java.util.UUID userId, ConfirmPhoneChangeRequest request);
+    AuthResponse updateEnterpriseAddress(java.util.UUID userId, UpdateEnterpriseAddressRequest request);
 }

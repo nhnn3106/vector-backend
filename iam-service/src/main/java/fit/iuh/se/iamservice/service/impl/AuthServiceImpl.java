@@ -64,6 +64,7 @@ public class AuthServiceImpl implements AuthService {
     private final ZaloZnsService zaloZnsService;
 
     private static final int PASSWORD_RESET_OTP_EXPIRY_MINUTES = 10;
+    private static final int ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES = 10;
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
@@ -537,6 +538,7 @@ public class AuthServiceImpl implements AuthService {
                 .displayName(user.getDisplayName())
                 .avatarUrl(user.getAvatarUrl())
                 .isPhoneVerified(user.isPhoneVerified())
+                .isEmailVerified(user.isEmailVerified())
                 .isRoleSelected(user.isRoleSelected())
                 .status(user.getStatus())
                 .loginType(user.getLoginType())
@@ -566,5 +568,179 @@ public class AuthServiceImpl implements AuthService {
                 .build();
 
         return AuthResponse.builder().status(200).message("Success").data(userResponse).build();
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse updateProfile(UUID userId, UpdateProfileRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        if (request.getDisplayName() != null) {
+            String trimmed = request.getDisplayName().trim();
+            if (trimmed.isEmpty()) {
+                return AuthResponse.builder().status(400).message("Tên hiển thị không được để trống").build();
+            }
+            user.setDisplayName(trimmed);
+        }
+        if (request.getAvatarUrl() != null) {
+            user.setAvatarUrl(request.getAvatarUrl().trim());
+        }
+        userRepository.save(user);
+
+        log.info("Profile updated for user {}", userId);
+        return getMe(userId);
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse changePassword(UUID userId, ChangePasswordRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        if (user.getLoginType() != LoginType.LOCAL || user.getPasswordHash() == null) {
+            return AuthResponse.builder().status(400)
+                    .message("Tài khoản đăng nhập bằng mạng xã hội, không thể đổi mật khẩu tại đây").build();
+        }
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPasswordHash())) {
+            return AuthResponse.builder().status(400).message("Mật khẩu hiện tại không đúng").build();
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        userRepository.save(user);
+        sessionRepository.deleteByUser_Id(user.getId());
+
+        log.info("Password changed for user {}", userId);
+        return AuthResponse.builder().status(200).message("Đổi mật khẩu thành công. Vui lòng đăng nhập lại.").build();
+    }
+
+    @Override
+    public AuthResponse requestEmailChange(UUID userId, RequestEmailChangeRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        String newEmail = request.getNewEmail().trim();
+        if (newEmail.equalsIgnoreCase(user.getEmail())) {
+            return AuthResponse.builder().status(400).message("Email mới trùng với email hiện tại").build();
+        }
+        if (userRepository.findByEmail(newEmail).isPresent()) {
+            return AuthResponse.builder().status(400).message("Email đã được sử dụng").build();
+        }
+
+        String otp = otpService.generateOtp(emailChangeOtpTarget(userId, newEmail), ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES);
+        resendEmailService.sendOtpEmail(newEmail, otp, "Your Vector email verification code",
+                "<p>Your verification code to update your Vector account email is <strong>" + otp
+                        + "</strong>.</p><p>It expires in 10 minutes. If you did not request this, you can ignore this email.</p>");
+
+        log.info("Email change verification code issued for user {}", userId);
+        return AuthResponse.builder().status(200).message("Mã xác thực đã được gửi tới email mới").build();
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse confirmEmailChange(UUID userId, ConfirmEmailChangeRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        String newEmail = request.getNewEmail().trim();
+        if (!otpService.validateOtp(emailChangeOtpTarget(userId, newEmail), request.getOtp())) {
+            return AuthResponse.builder().status(400).message("Mã xác thực không đúng hoặc đã hết hạn").build();
+        }
+        if (userRepository.findByEmail(newEmail).isPresent()) {
+            return AuthResponse.builder().status(400).message("Email đã được sử dụng").build();
+        }
+
+        user.setEmail(newEmail);
+        user.setEmailVerified(true);
+        userRepository.save(user);
+
+        log.info("Email changed for user {}", userId);
+        return getMe(userId);
+    }
+
+    @Override
+    public AuthResponse requestPhoneChange(UUID userId, RequestPhoneChangeRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        String newPhone = request.getNewPhoneNumber().trim();
+        if (newPhone.equals(user.getPhoneNumber())) {
+            return AuthResponse.builder().status(400).message("Số điện thoại mới trùng với số hiện tại").build();
+        }
+        if (userRepository.findByPhoneNumber(newPhone).isPresent()) {
+            return AuthResponse.builder().status(400).message("Số điện thoại đã được sử dụng").build();
+        }
+
+        String otp = otpService.generateOtp(phoneChangeOtpTarget(userId, newPhone), ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES);
+        zaloZnsService.sendOtpSms(newPhone, otp);
+
+        log.info("Phone change verification code issued for user {}", userId);
+        return AuthResponse.builder().status(200).message("Mã xác thực đã được gửi tới số điện thoại mới").build();
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse confirmPhoneChange(UUID userId, ConfirmPhoneChangeRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        String newPhone = request.getNewPhoneNumber().trim();
+        if (!otpService.validateOtp(phoneChangeOtpTarget(userId, newPhone), request.getOtp())) {
+            return AuthResponse.builder().status(400).message("Mã xác thực không đúng hoặc đã hết hạn").build();
+        }
+        if (userRepository.findByPhoneNumber(newPhone).isPresent()) {
+            return AuthResponse.builder().status(400).message("Số điện thoại đã được sử dụng").build();
+        }
+
+        user.setPhoneNumber(newPhone);
+        user.setPhoneVerified(true);
+        userRepository.save(user);
+
+        log.info("Phone number changed for user {}", userId);
+        return getMe(userId);
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse updateEnterpriseAddress(UUID userId, UpdateEnterpriseAddressRequest request) {
+        Optional<Enterprise> enterpriseOpt = enterpriseRepository.findByUserId(userId);
+        if (enterpriseOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("Không tìm thấy hồ sơ doanh nghiệp").build();
+        }
+
+        Enterprise enterprise = enterpriseOpt.get();
+        enterprise.setStreetAddress(request.getStreetAddress().trim());
+        enterprise.setLongitude(request.getLongitude());
+        enterprise.setLatitude(request.getLatitude());
+        enterpriseRepository.save(enterprise);
+
+        log.info("Enterprise address updated for user {}", userId);
+        return getMe(userId);
+    }
+
+    private String emailChangeOtpTarget(UUID userId, String newEmail) {
+        return "EMAIL_CHANGE_" + userId + "_" + newEmail.toLowerCase();
+    }
+
+    private String phoneChangeOtpTarget(UUID userId, String newPhoneNumber) {
+        return "PHONE_CHANGE_" + userId + "_" + newPhoneNumber;
     }
 }
