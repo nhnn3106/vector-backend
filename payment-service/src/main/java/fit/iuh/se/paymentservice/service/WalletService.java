@@ -1,6 +1,6 @@
 package fit.iuh.se.paymentservice.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import fit.iuh.se.paymentservice.dto.CodCollectionRequestDto;
 import fit.iuh.se.paymentservice.dto.CodSettlementQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
