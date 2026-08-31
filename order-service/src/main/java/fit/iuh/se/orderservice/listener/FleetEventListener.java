@@ -2,6 +2,7 @@ package fit.iuh.se.orderservice.listener;
 
 import fit.iuh.se.orderservice.config.RabbitMQConfig;
 import fit.iuh.se.orderservice.dto.event.IncidentReportedEvent;
+import fit.iuh.se.orderservice.dto.event.OrderDeliveredEvent;
 import fit.iuh.se.orderservice.dto.event.OrderStatusChangedEvent;
 import fit.iuh.se.orderservice.dto.event.TaskStatusChangedEvent;
 import fit.iuh.se.orderservice.entities.Order;
@@ -13,6 +14,7 @@ import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
+import static fit.iuh.se.orderservice.service.impl.OrderServiceImpl.computeTotalDeclaredValue;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -22,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.client.RestTemplate;
 
+import java.math.BigDecimal;
 import java.util.Map;
 import java.util.Optional;
 import java.util.List;
@@ -132,6 +135,7 @@ public class FleetEventListener {
             order.setStatus(derivedStatus);
         }
         settlePrepaidIfApplicable(order, derivedStatus);
+        driverEscrowLifecycle(order, derivedStatus);
         orderRepository.save(order);
         pushOrderStatus(order, derivedStatus, event.getDriverId());
     }
@@ -153,6 +157,7 @@ public class FleetEventListener {
 
         order.setStatus(targetStatus);
         settlePrepaidIfApplicable(order, targetStatus);
+        driverEscrowLifecycle(order, targetStatus);
         orderHistoryRepository.save(OrderHistory.builder()
                 .orderId(order.getId())
                 .status(targetStatus)
@@ -227,6 +232,67 @@ public class FleetEventListener {
             }
         } catch (Exception e) {
             log.error("Failed to process payment release for order {}: {}", order.getId(), e.getMessage());
+        }
+    }
+
+    /**
+     * Escrow tài xế độc lập với việc giữ tiền PREPAID của doanh nghiệp
+     * ({@link #settlePrepaidIfApplicable}): trừ ví tài xế đúng giá trị khai báo
+     * (declaredValue) của kiện hàng lúc ĐÃ LẤY HÀNG, hoàn/tất toán lúc giao xong
+     * hoặc huỷ. Không throw — payment-service lỗi không được chặn state machine
+     * đơn hàng, vì hàng đã qua tay tài xế rồi (đặc biệt ở PICKED_UP).
+     */
+    private void driverEscrowLifecycle(Order order, OrderStatus targetStatus) {
+        if (order.getDriverId() == null) {
+            return;
+        }
+
+        if (targetStatus == OrderStatus.PICKED_UP) {
+            BigDecimal totalDeclaredValue = computeTotalDeclaredValue(order);
+            if (totalDeclaredValue.compareTo(BigDecimal.ZERO) <= 0) {
+                return;
+            }
+            try {
+                String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/hold"
+                        + "?driverId=" + order.getDriverId()
+                        + "&orderId=" + order.getId()
+                        + "&orderCode=" + order.getOrderCode()
+                        + "&amount=" + totalDeclaredValue;
+                restTemplate.postForEntity(url, null, String.class);
+            } catch (Exception e) {
+                log.error("Failed to hold driver escrow for order {}: {}", order.getId(), e.getMessage());
+            }
+        } else if (targetStatus == OrderStatus.DELIVERED) {
+            try {
+                OrderDeliveredEvent event = OrderDeliveredEvent.builder()
+                        .orderId(order.getId())
+                        .orderCode(order.getOrderCode())
+                        .driverId(order.getDriverId())
+                        .businessUserId(order.getCustomerId())
+                        .paymentMethod(order.getPaymentMethod())
+                        .codAmount(order.getCodAmount())
+                        .declaredValue(computeTotalDeclaredValue(order))
+                        .shippingFee(order.getShippingFee())
+                        .deliveredAt(java.time.LocalDateTime.now())
+                        .build();
+                orderEventPublisher.publishOrderDelivered(event);
+            } catch (Exception e) {
+                log.error("Failed to publish OrderDeliveredEvent for order {}: {}", order.getId(), e.getMessage());
+            }
+        } else if (targetStatus == OrderStatus.CANCELED) {
+            BigDecimal totalDeclaredValue = computeTotalDeclaredValue(order);
+            if (totalDeclaredValue.compareTo(BigDecimal.ZERO) <= 0) {
+                return;
+            }
+            try {
+                String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/refund"
+                        + "?driverId=" + order.getDriverId()
+                        + "&orderId=" + order.getId()
+                        + "&amount=" + totalDeclaredValue;
+                restTemplate.postForEntity(url, null, String.class);
+            } catch (Exception e) {
+                log.error("Failed to refund driver escrow for order {}: {}", order.getId(), e.getMessage());
+            }
         }
     }
 

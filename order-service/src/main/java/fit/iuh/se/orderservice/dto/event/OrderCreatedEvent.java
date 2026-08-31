@@ -33,6 +33,9 @@ public class OrderCreatedEvent implements Serializable {
     private ServiceType serviceType;
     private PriorityType priorityType;
     private Double totalWeight;
+    private String paymentMethod;
+    private java.math.BigDecimal codAmount;
+    private java.math.BigDecimal totalDeclaredValue;
     private List<ShipmentUnitDispatchDto> shipmentUnits;
     
     private LocalDateTime timestamp;

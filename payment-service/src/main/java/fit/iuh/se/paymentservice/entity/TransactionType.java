@@ -14,5 +14,10 @@ public enum TransactionType {
     OVERDUE_COD_DEDUCTION,
     MARGIN_LOAN_DISBURSEMENT,
     MARGIN_LOAN_REPAYMENT,
-    NET_PAYOUT
+    NET_PAYOUT,
+    // Escrow giữ hàng của tài xế (đưa payment vào luồng đặt đơn)
+    DRIVER_ESCROW_HOLD,
+    DRIVER_ESCROW_REFUND,
+    COD_REMITTANCE_TO_BUSINESS,
+    SHIPPING_FEE_PAYOUT
 }

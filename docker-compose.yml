@@ -129,55 +129,7 @@ services:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8082"]
     restart: unless-stopped
 
-  api-gateway:
-    build:
-      context: ./api-gateway
-      dockerfile: Dockerfile
-    container_name: vector_api_gateway
-    ports:
-      - "8080:8080"
-    env_file:
-      - ./api-gateway/.env
-    environment:
-      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
-      - SERVER_PORT=8080
-      - IAM_SERVICE_URL=http://iam-service:8081
-      - FLEET_SERVICE_URL=http://fleet-service:8082
-      - STORAGE_SERVICE_URL=http://storage-service:8088
-      - ORDER_SERVICE_URL=http://order-service:8083
-      - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
-      - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
-      - LOCATION_SERVICE_URL=http://location-service:8085
-      - PAYMENT_SERVICE_URL=http://payment-service:8084
-      - CHAT_SERVICE_URL=http://chat-service:8089
-      - NOTIFICATION_SERVICE_URL=http://notification-service:8090
-      - JWT_SECRET=${JWT_SECRET}
-    depends_on:
-      iam-service:
-        condition: service_healthy
-      fleet-service:
-        condition: service_healthy
-      storage-service:
-        condition: service_healthy
-      order-service:
-        condition: service_healthy
-      payment-service:
-        condition: service_healthy
-      location-service:
-        condition: service_healthy
-      dispatcher-service:
-        condition: service_healthy
-      ai-routing-service:
-        condition: service_healthy
-      chat-service:
-        condition: service_healthy
-      notification-service:
-        condition: service_healthy
-    healthcheck:
-      <<: *service-healthcheck
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8080"]
-    restart: unless-stopped
-
+  
   order-service:
     build:
       context: ./order-service
@@ -452,6 +404,55 @@ services:
     healthcheck:
       <<: *service-healthcheck
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8089"]
+    restart: unless-stopped
+
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    container_name: vector_api_gateway
+    ports:
+      - "8080:8080"
+    env_file:
+      - ./api-gateway/.env
+    environment:
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+      - SERVER_PORT=8080
+      - IAM_SERVICE_URL=http://iam-service:8081
+      - FLEET_SERVICE_URL=http://fleet-service:8082
+      - STORAGE_SERVICE_URL=http://storage-service:8088
+      - ORDER_SERVICE_URL=http://order-service:8083
+      - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
+      - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
+      - LOCATION_SERVICE_URL=http://location-service:8085
+      - PAYMENT_SERVICE_URL=http://payment-service:8084
+      - CHAT_SERVICE_URL=http://chat-service:8089
+      - NOTIFICATION_SERVICE_URL=http://notification-service:8090
+      - JWT_SECRET=${JWT_SECRET}
+    depends_on:
+      iam-service:
+        condition: service_healthy
+      fleet-service:
+        condition: service_healthy
+      storage-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      location-service:
+        condition: service_healthy
+      dispatcher-service:
+        condition: service_healthy
+      ai-routing-service:
+        condition: service_healthy
+      chat-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *service-healthcheck
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8080"]
     restart: unless-stopped
 
 volumes:

@@ -44,6 +44,22 @@ export class ManifestStop {
   @Column({ name: 'volume_cbm', type: 'float', default: 0 })
   volumeCbm: number;
 
+  /** Tiền hàng cần thu hộ từ người nhận (0/null = doanh nghiệp không cần thu hộ). */
+  @Column({ name: 'cod_amount', type: 'numeric', precision: 15, scale: 2, nullable: true })
+  codAmount: number | null;
+
+  /** "COD" hay "PREPAID" — cách doanh nghiệp trả phí ship của đơn này. */
+  @Column({ name: 'payment_method', type: 'varchar', nullable: true })
+  paymentMethod: string | null;
+
+  /** Tổng giá trị khai báo của kiện hàng — hiển thị/tham chiếu phía app tài xế. */
+  @Column({ name: 'declared_value', type: 'numeric', precision: 15, scale: 2, nullable: true })
+  declaredValue: number | null;
+
+  /** Id người dùng IAM của doanh nghiệp đặt đơn. */
+  @Column({ name: 'business_user_id', type: 'varchar', nullable: true })
+  businessUserId: string | null;
+
   // PENDING -> IN_PROGRESS -> ARRIVED -> SUCCESS is the operational lifecycle.
   // COMPLETED remains readable for records created by older mobile clients.
   @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, ARRIVED, SUCCESS, FAILED, CANCELED

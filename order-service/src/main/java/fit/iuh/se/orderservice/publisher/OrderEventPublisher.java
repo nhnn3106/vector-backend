@@ -41,4 +41,13 @@ public class OrderEventPublisher {
         );
     }
 
+    public void publishOrderDelivered(fit.iuh.se.orderservice.dto.event.OrderDeliveredEvent event) {
+        log.info("Publishing OrderDeliveredEvent for orderId: {}, orderCode: {}", event.getOrderId(), event.getOrderCode());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.ORDER_DELIVERED_ROUTING_KEY,
+                event
+        );
+    }
+
 }

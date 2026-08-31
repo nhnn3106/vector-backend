@@ -227,6 +227,9 @@ public class OrderServiceImpl implements OrderService {
         }
 
         order.setStatus(newStatus);
+        if (request.getDriverId() != null) {
+            order.setDriverId(request.getDriverId());
+        }
 
         Order updatedOrder = orderRepository.save(order);
 
@@ -473,6 +476,17 @@ private void cancelLegacyOrder(
         }
     }
 
+    public static BigDecimal computeTotalDeclaredValue(Order order) {
+        if (order.getItems() == null) {
+            return BigDecimal.ZERO;
+        }
+        return order.getItems().stream()
+                .filter(item -> item.getDeclaredValue() != null)
+                .map(item -> item.getDeclaredValue().multiply(BigDecimal.valueOf(
+                        item.getQuantity() != null ? item.getQuantity() : 0)))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
     private String generateOrderCode() {
         String code;
         do {
@@ -507,6 +521,9 @@ private void cancelLegacyOrder(
                     .serviceType(order.getServiceType())
                     .priorityType(order.getPriorityType())
                     .totalWeight(totalWeight)
+                    .paymentMethod(order.getPaymentMethod())
+                    .codAmount(order.getCodAmount())
+                    .totalDeclaredValue(computeTotalDeclaredValue(order))
                     .shipmentUnits(toShipmentUnitDispatchDtos(order))
                     .timestamp(java.time.LocalDateTime.now())
                     .build();

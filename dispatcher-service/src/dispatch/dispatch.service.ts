@@ -826,6 +826,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: stop.lng,
         weightKg: stop.weightKg || 0,
         volumeCbm: stop.volumeCbm || 0,
+        codAmount: stop.codAmount || null,
+        paymentMethod: stop.paymentMethod || null,
+        declaredValue: stop.declaredValue || null,
+        businessUserId: stop.businessUserId || null,
         status: 'PENDING',
       }));
 
@@ -887,6 +891,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: stop.lng,
         weightKg: order?.weightKg || pendingStop?.weightKg || 0,
         volumeCbm: order?.volumeCbm || pendingStop?.volumeCbm || 0,
+        codAmount: order?.codAmount,
+        paymentMethod: order?.paymentMethod,
+        declaredValue: order?.declaredValue,
+        businessUserId: order?.businessUserId,
       };
     });
 
@@ -954,6 +962,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         }
 
         const mappedOrders = rawOrders.flatMap((o: any) => {
+          const totalDeclaredValue = (o.items || []).reduce(
+            (sum: number, item: any) => sum + ((item.declaredValue || 0) * (item.quantity || 0)), 0);
           const base = {
             orderCode: o.orderCode,
             pickup: {
@@ -966,6 +976,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               lng: o.contact?.receiverLng || 106.6953,
               address: o.contact?.receiverAddress || 'Delivery Address',
             },
+            codAmount: o.codAmount || 0,
+            paymentMethod: o.paymentMethod,
+            declaredValue: totalDeclaredValue,
+            businessUserId: o.customerId,
           };
           const itemById = new Map((o.items || []).map((item: any) => [item.id, item]));
           if (Array.isArray(o.shipmentUnits) && o.shipmentUnits.length > 0) {
@@ -1720,6 +1734,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: stop.lng,
         weightKg: stop.weightKg || 0,
         volumeCbm: stop.volumeCbm || 0,
+        codAmount: stop.codAmount || null,
+        paymentMethod: stop.paymentMethod || null,
+        declaredValue: stop.declaredValue || null,
+        businessUserId: stop.businessUserId || null,
         status: 'PENDING',
       }));
       await stopRepository.save(replacementStops);

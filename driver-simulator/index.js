@@ -10,6 +10,9 @@ const API_GATEWAY_URL = (process.env.API_GATEWAY_URL || 'http://localhost:8080')
 const LOCATION_SOCKET_PATH = process.env.LOCATION_SOCKET_PATH || '/location/socket.io';
 const DISPATCH_SOCKET_PATH = process.env.DISPATCH_SOCKET_PATH || '/dispatch/socket.io';
 const MOCK_DRIVER_PASSWORD = process.env.MOCK_DRIVER_PASSWORD || 'VectorDemo123!';
+// IAM access tokens are short-lived (30 min in local dev). Re-login well
+// before that so long-running sockets and polling never see a stale token.
+const TOKEN_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 
 const app = express();
 app.use(cors());
@@ -74,12 +77,14 @@ async function authenticateMockDrivers() {
 function connectLocationSocket(driver) {
   if (locationSocketsByDriverId.has(driver.driverId)) return;
 
-  const token = driverAccessTokensByEmail.get(driver.email);
-  if (!token) return;
+  if (!driverAccessTokensByEmail.has(driver.email)) return;
 
   const socket = io(API_GATEWAY_URL, {
     path: LOCATION_SOCKET_PATH,
-    auth: { token },
+    // Callback instead of a static object: socket.io-client re-invokes this
+    // on every (re)connect, so a token refreshed after this socket was first
+    // created is still picked up instead of reconnecting with a stale one.
+    auth: (callback) => callback({ token: driverAccessTokensByEmail.get(driver.email) }),
   });
   locationSocketsByDriverId.set(driver.driverId, socket);
 
@@ -97,13 +102,13 @@ function connectLocationSocket(driver) {
 function connectDispatchSocket(driver) {
   if (dispatchSocketsByDriverId.has(driver.driverId)) return;
 
-  const token = driverAccessTokensByEmail.get(driver.email);
-  if (!token) return;
+  if (!driverAccessTokensByEmail.has(driver.email)) return;
 
   const socket = io(API_GATEWAY_URL, {
     path: DISPATCH_SOCKET_PATH,
     query: { driverId: driver.driverId },
-    auth: { token },
+    // See connectLocationSocket: read the token fresh on every (re)connect.
+    auth: (callback) => callback({ token: driverAccessTokensByEmail.get(driver.email) }),
   });
   dispatchSocketsByDriverId.set(driver.driverId, socket);
 
@@ -213,6 +218,11 @@ void (async () => {
   await authenticateMockDrivers();
   await fetchDrivers();
 })();
+
+// Existing sockets pick up the renewed token on their next reconnect via the
+// auth callback in connectLocationSocket/connectDispatchSocket; HTTP calls
+// pick it up on their next request since they read the map at call time.
+setInterval(authenticateMockDrivers, TOKEN_REFRESH_INTERVAL_MS);
 
 async function syncFleetDriverStatuses() {
   try {

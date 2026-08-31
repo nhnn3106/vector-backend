@@ -43,8 +43,8 @@ public class PaymentController {
 
     @PostMapping("/release")
     public ResponseEntity<String> releaseFunds(
-            @RequestParam String userId, 
-            @RequestParam BigDecimal amount, 
+            @RequestParam String userId,
+            @RequestParam BigDecimal amount,
             @RequestParam String action) { // "SETTLE" or "REFUND"
         try {
             walletService.releaseFunds(userId, amount, action);
@@ -52,5 +52,30 @@ public class PaymentController {
         } catch (IllegalStateException e) {
             return ResponseEntity.badRequest().body(e.getMessage());
         }
+    }
+
+    // ── Escrow tài xế — chỉ order-service gọi nội bộ khi đơn ĐÃ LẤY HÀNG/HUỶ ──
+
+    @PostMapping("/driver-escrow/hold")
+    public ResponseEntity<String> holdDriverEscrow(
+            @RequestParam String driverId,
+            @RequestParam String orderId,
+            @RequestParam(required = false) String orderCode,
+            @RequestParam BigDecimal amount) {
+        try {
+            walletService.holdDriverEscrow(driverId, orderId, orderCode, amount);
+            return ResponseEntity.ok("Driver escrow held successfully");
+        } catch (IllegalStateException e) {
+            return ResponseEntity.badRequest().body(e.getMessage());
+        }
+    }
+
+    @PostMapping("/driver-escrow/refund")
+    public ResponseEntity<String> refundDriverEscrow(
+            @RequestParam String driverId,
+            @RequestParam String orderId,
+            @RequestParam BigDecimal amount) {
+        walletService.refundDriverEscrow(driverId, orderId, amount);
+        return ResponseEntity.ok("Driver escrow refunded successfully");
     }
 }
