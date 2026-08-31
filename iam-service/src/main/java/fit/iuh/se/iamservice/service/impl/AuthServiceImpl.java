@@ -62,6 +62,7 @@ public class AuthServiceImpl implements AuthService {
     private final OtpService otpService;
     private final ResendEmailService resendEmailService;
     private final ZaloZnsService zaloZnsService;
+    private final long refreshExpirationMs;
 
     private static final int PASSWORD_RESET_OTP_EXPIRY_MINUTES = 10;
     private static final int ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES = 10;
@@ -75,7 +76,8 @@ public class AuthServiceImpl implements AuthService {
                            UserEventPublisherService userEventPublisherService,
                            OtpService otpService,
                            ResendEmailService resendEmailService,
-                           ZaloZnsService zaloZnsService) {
+                           ZaloZnsService zaloZnsService,
+                           @org.springframework.beans.factory.annotation.Value("${app.jwt.refresh-expiration-ms}") long refreshExpirationMs) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.tokenProvider = tokenProvider;
@@ -89,6 +91,7 @@ public class AuthServiceImpl implements AuthService {
         this.otpService = otpService;
         this.resendEmailService = resendEmailService;
         this.zaloZnsService = zaloZnsService;
+        this.refreshExpirationMs = refreshExpirationMs;
     }
 
     @Override
@@ -411,14 +414,15 @@ public class AuthServiceImpl implements AuthService {
 
         // Update session with new refresh token and extend expiration
         session.setRefreshToken(newRefreshToken);
-        session.setExpiresAt(Instant.now().plus(30, ChronoUnit.DAYS));
+        session.setExpiresAt(Instant.now().plusMillis(refreshExpirationMs));
         sessionRepository.save(session);
 
         TokenResponse tokenResponse = TokenResponse.builder()
                 .accessToken(newAccessToken)
                 .refreshToken(newRefreshToken)
                 .tokenType("Bearer")
-                .expiresIn(1800) // 30 mins
+                .expiresIn(tokenProvider.getJwtExpirationMs() / 1000)
+                .refreshTokenExpiresAt(session.getExpiresAt().toEpochMilli())
                 .isRoleSelected(user.isRoleSelected())
                 .build();
 
@@ -495,11 +499,12 @@ public class AuthServiceImpl implements AuthService {
     private AuthResponse createTokensForUser(User user) {
         String accessToken = tokenProvider.generateTokenFromUser(user);
         String refreshToken = UUID.randomUUID().toString();
+        Instant refreshExpiresAt = Instant.now().plusMillis(refreshExpirationMs);
 
         Session session = Session.builder()
                 .user(user)
                 .refreshToken(refreshToken)
-                .expiresAt(Instant.now().plus(30, ChronoUnit.DAYS))
+                .expiresAt(refreshExpiresAt)
                 .build();
         sessionRepository.save(session);
 
@@ -507,7 +512,8 @@ public class AuthServiceImpl implements AuthService {
                 .accessToken(accessToken)
                 .refreshToken(refreshToken)
                 .tokenType("Bearer")
-                .expiresIn(1800) // 30 mins
+                .expiresIn(tokenProvider.getJwtExpirationMs() / 1000)
+                .refreshTokenExpiresAt(refreshExpiresAt.toEpochMilli())
                 .isRoleSelected(user.isRoleSelected())
                 .build();
 

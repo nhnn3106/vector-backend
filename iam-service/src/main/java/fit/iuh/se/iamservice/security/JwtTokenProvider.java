@@ -35,6 +35,10 @@ public class JwtTokenProvider {
         this.userRepository = userRepository;
     }
 
+    public long getJwtExpirationMs() {
+        return jwtExpirationMs;
+    }
+
     public String generateToken(Authentication authentication) {
         CustomUserDetails userPrincipal = (CustomUserDetails) authentication.getPrincipal();
         User user = userPrincipal.getUser();
