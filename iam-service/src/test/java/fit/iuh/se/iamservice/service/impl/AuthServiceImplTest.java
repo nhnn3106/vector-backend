@@ -91,7 +91,8 @@ class AuthServiceImplTest {
                 userEventPublisherService,
                 otpService,
                 resendEmailService,
-                zaloZnsService
+                zaloZnsService,
+                1_800_000L
         );
     }
 

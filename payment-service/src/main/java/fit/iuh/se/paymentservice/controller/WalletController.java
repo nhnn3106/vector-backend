@@ -2,6 +2,7 @@ package fit.iuh.se.paymentservice.controller;
 
 import fit.iuh.se.paymentservice.dto.CodCollectionRequestDto;
 import fit.iuh.se.paymentservice.dto.CodSettlementQrDto;
+import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
@@ -48,6 +49,24 @@ public class WalletController {
             @RequestParam(required = false) BigDecimal amount) {
         walletAccessGuard.assertCanAccessWallet(userId);
         return ResponseEntity.ok(walletService.generateDepositQr(userId, amount));
+    }
+
+    /**
+     * QR để khách nhận hàng chuyển khoản tiền hàng thay vì trả tiền mặt cho tài
+     * xế. Chỉ tài xế của chính đơn đó (hoặc back-office) mới gọi được — kiểm qua
+     * {@code driverId}, giống các endpoint ví khác của tài xế.
+     */
+    @GetMapping("/delivery-collection/qr")
+    public ResponseEntity<DeliveryCollectionQrDto> getDeliveryCollectionQr(
+            @RequestParam String orderId,
+            @RequestParam String orderCode,
+            @RequestParam String driverId,
+            @RequestParam String businessUserId,
+            @RequestParam BigDecimal codAmount,
+            @RequestParam(required = false) BigDecimal declaredValue) {
+        walletAccessGuard.assertCanAccessWallet(driverId);
+        return ResponseEntity.ok(walletService.generateDeliveryCollectionQr(
+                orderId, orderCode, driverId, businessUserId, codAmount, declaredValue));
     }
 
     @PostMapping("/cod/collect")

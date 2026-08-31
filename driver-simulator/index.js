@@ -10,6 +10,9 @@ const API_GATEWAY_URL = (process.env.API_GATEWAY_URL || 'http://localhost:8080')
 const LOCATION_SOCKET_PATH = process.env.LOCATION_SOCKET_PATH || '/location/socket.io';
 const DISPATCH_SOCKET_PATH = process.env.DISPATCH_SOCKET_PATH || '/dispatch/socket.io';
 const MOCK_DRIVER_PASSWORD = process.env.MOCK_DRIVER_PASSWORD || 'VectorDemo123!';
+// IAM access tokens are short-lived (30 min in local dev). Re-login well
+// before that so long-running sockets and polling never see a stale token.
+const TOKEN_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 
 const app = express();
 app.use(cors());
@@ -74,12 +77,14 @@ async function authenticateMockDrivers() {
 function connectLocationSocket(driver) {
   if (locationSocketsByDriverId.has(driver.driverId)) return;
 
-  const token = driverAccessTokensByEmail.get(driver.email);
-  if (!token) return;
+  if (!driverAccessTokensByEmail.has(driver.email)) return;
 
   const socket = io(API_GATEWAY_URL, {
     path: LOCATION_SOCKET_PATH,
-    auth: { token },
+    // Callback instead of a static object: socket.io-client re-invokes this
+    // on every (re)connect, so a token refreshed after this socket was first
+    // created is still picked up instead of reconnecting with a stale one.
+    auth: (callback) => callback({ token: driverAccessTokensByEmail.get(driver.email) }),
   });
   locationSocketsByDriverId.set(driver.driverId, socket);
 
@@ -97,13 +102,13 @@ function connectLocationSocket(driver) {
 function connectDispatchSocket(driver) {
   if (dispatchSocketsByDriverId.has(driver.driverId)) return;
 
-  const token = driverAccessTokensByEmail.get(driver.email);
-  if (!token) return;
+  if (!driverAccessTokensByEmail.has(driver.email)) return;
 
   const socket = io(API_GATEWAY_URL, {
     path: DISPATCH_SOCKET_PATH,
     query: { driverId: driver.driverId },
-    auth: { token },
+    // See connectLocationSocket: read the token fresh on every (re)connect.
+    auth: (callback) => callback({ token: driverAccessTokensByEmail.get(driver.email) }),
   });
   dispatchSocketsByDriverId.set(driver.driverId, socket);
 
@@ -146,9 +151,21 @@ function connectDispatchSocket(driver) {
   });
 }
 
+// fleet-service now requires authentication on every endpoint (see its
+// SecurityConfig: "Mọi endpoint đều yêu cầu xác thực"). Any authenticated
+// mock driver's token is enough to read the driver list — it's not
+// role-restricted, just `anyRequest().authenticated()`.
+function anyDriverAuthHeaders() {
+  for (const account of MOCK_DRIVER_ACCOUNTS) {
+    const token = driverAccessTokensByEmail.get(account.email);
+    if (token) return { Authorization: `Bearer ${token}` };
+  }
+  return {};
+}
+
 async function fetchDrivers() {
   try {
-    const res = await fetch(`${API_GATEWAY_URL}/api/v1/drivers`);
+    const res = await fetch(`${API_GATEWAY_URL}/api/v1/drivers`, { headers: anyDriverAuthHeaders() });
     if (res.ok) {
       const data = await res.json();
       const driverList = Array.isArray(data) ? data : (data.data || []);
@@ -202,9 +219,14 @@ void (async () => {
   await fetchDrivers();
 })();
 
+// Existing sockets pick up the renewed token on their next reconnect via the
+// auth callback in connectLocationSocket/connectDispatchSocket; HTTP calls
+// pick it up on their next request since they read the map at call time.
+setInterval(authenticateMockDrivers, TOKEN_REFRESH_INTERVAL_MS);
+
 async function syncFleetDriverStatuses() {
   try {
-    const response = await fetch(`${API_GATEWAY_URL}/api/v1/drivers`);
+    const response = await fetch(`${API_GATEWAY_URL}/api/v1/drivers`, { headers: anyDriverAuthHeaders() });
     if (!response.ok) return;
 
     const payload = await response.json();
@@ -291,6 +313,69 @@ async function forwardDispatcherAction(req, res, path) {
     res.status(502).json({ error: 'Could not authenticate the mock driver or contact dispatcher-service' });
   }
 }
+
+async function updateManifestStopStatus(req, res) {
+  const driver = drivers.find((item) => item.driverId === req.body.driverId);
+  if (!driver) {
+    return res.status(404).json({ error: 'Mock driver was not found' });
+  }
+
+  try {
+    if (!driverAccessTokensByEmail.has(driver.email)) {
+      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+    }
+
+    const send = async () => fetch(`${API_GATEWAY_URL}/api/v1/manifests/stops/${req.params.stopId}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}`
+      },
+      body: JSON.stringify({
+        status: req.body.status,
+        notes: req.body.notes,
+        evidenceImageUrl: req.body.evidenceImageUrl,
+      })
+    });
+
+    let response = await send();
+    if (response.status === 401) {
+      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+      response = await send();
+    }
+
+    if (!response.ok) {
+      const payload = await response.text();
+      return res.status(response.status)
+        .type(response.headers.get('content-type') || 'application/json')
+        .send(payload);
+    }
+
+    // updateStopStatus() on dispatcher-service returns the updated stop, not
+    // the manifest. Refetch the manifest so the UI reflects cascading
+    // server-side effects (next stop auto-started, manifest auto-completed)
+    // that a local patch of the stop alone could never know about.
+    // dispatcher-service's own controller has no guard on this route, but
+    // api-gateway itself requires a Bearer token on virtually everything
+    // outside /v1/auth — this call needs one too, even though the PATCH's
+    // token would still be fresh here.
+    const manifestRes = await fetch(`${API_GATEWAY_URL}/api/v1/manifests/${req.params.manifestId}`, {
+      headers: { Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}` },
+    });
+    if (!manifestRes.ok) {
+      return res.status(502).json({ error: 'Stop status updated, but failed to refresh manifest details' });
+    }
+
+    const manifestPayload = await manifestRes.json();
+    driver.activeManifest = manifestPayload.data || manifestPayload;
+    return res.json({ success: true, data: driver.activeManifest });
+  } catch (error) {
+    console.error(`Stop status update failed for ${driver.email}:`, error.message);
+    return res.status(502).json({ error: 'Could not authenticate the mock driver or contact dispatcher-service' });
+  }
+}
+
+app.post('/api/manifests/:manifestId/stops/:stopId/status', updateManifestStopStatus);
 
 app.post('/api/manifests/:id/accept', (req, res) =>
   forwardDispatcherAction(req, res, `/api/v1/manifests/${req.params.id}/accept`));

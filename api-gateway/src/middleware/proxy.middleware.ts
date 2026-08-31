@@ -50,10 +50,15 @@ export class ProxyMiddleware implements NestMiddleware {
     changeOrigin: true,
   });
 
+  // Note: no `ws: true` here — http-proxy-middleware's `ws: true` makes a
+  // proxy auto-subscribe to the server's 'upgrade' event on its first plain
+  // HTTP request, with no path filter, so it then hijacks EVERY upgrade on
+  // the server (not just its own path), racing the other socket proxies and
+  // corrupting handshakes. Upgrades are routed explicitly via
+  // ProxyMiddleware.upgrade()/getUpgradeProxy() below instead.
   private readonly locationSocketProxy = createProxyMiddleware({
     target: this.locationServiceUrl,
     changeOrigin: true,
-    ws: true,
     pathRewrite: {
       '^/location/socket\\.io': '/socket.io',
     },
@@ -72,7 +77,6 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly dispatcherSocketProxy = createProxyMiddleware({
     target: this.dispatcherServiceUrl,
     changeOrigin: true,
-    ws: true,
     pathRewrite: {
       '^/dispatch/socket\\.io': '/socket.io',
     },
@@ -91,7 +95,6 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly chatSocketProxy = createProxyMiddleware({
     target: this.chatServiceUrl,
     changeOrigin: true,
-    ws: true,
   }) as UpgradeableProxy;
 
   private readonly chatProxy = createProxyMiddleware({
@@ -107,7 +110,6 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly notificationSocketProxy = createProxyMiddleware({
     target: this.notificationServiceUrl,
     changeOrigin: true,
-    ws: true,
     pathRewrite: {
       // notification-service mounts its socket.io server at /notification-socket.io,
       // not /socket.io — this must match that path or the handshake 404s.

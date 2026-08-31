@@ -17,6 +17,7 @@ public class RabbitMQConfig {
     
     public static final String ORDER_CREATED_ROUTING_KEY = "order.created";
     public static final String ORDER_STATUS_CHANGED_ROUTING_KEY = "order.status.changed";
+    public static final String ORDER_DELIVERED_ROUTING_KEY = "order.delivered";
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String TASK_STATUS_QUEUE = "order.task-status.queue";
     

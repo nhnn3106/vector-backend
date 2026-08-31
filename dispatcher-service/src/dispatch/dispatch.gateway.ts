@@ -193,9 +193,14 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
   private async resolveDriver(userId: string): Promise<{ id: string; userId: string }> {
     const fleetUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
+    const internalApiKey = process.env.INTERNAL_API_KEY;
     const response = await fetch(
       `${fleetUrl}/api/v1/drivers/user/${encodeURIComponent(userId)}`,
-      { signal: AbortSignal.timeout(5_000) },
+      {
+        // Fleet requires authentication; this is a service-to-service call.
+        headers: internalApiKey ? { 'X-Internal-Api-Key': internalApiKey } : {},
+        signal: AbortSignal.timeout(5_000),
+      },
     );
     if (!response.ok) {
       throw new Error('Could not verify the authenticated driver.');

@@ -78,9 +78,12 @@ export class DriverAuthGuard implements CanActivate {
 
   private async resolveDriver(userId: string): Promise<{ id: string; userId: string }> {
     const fleetUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
+    const internalApiKey = process.env.INTERNAL_API_KEY;
     let response: Response;
     try {
       response = await fetch(`${fleetUrl}/api/v1/drivers/user/${encodeURIComponent(userId)}`, {
+        // Fleet requires authentication; this is a service-to-service call.
+        headers: internalApiKey ? { 'X-Internal-Api-Key': internalApiKey } : {},
         signal: AbortSignal.timeout(5_000),
       });
     } catch {

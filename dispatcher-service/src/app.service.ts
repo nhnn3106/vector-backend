@@ -94,6 +94,10 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
             allowSplit: false,
             pickup,
             delivery,
+            codAmount: data.codAmount || 0,
+            paymentMethod: data.paymentMethod,
+            declaredValue: data.totalDeclaredValue || 0,
+            businessUserId: data.customerId,
           }))
         : [{
             orderId: data.orderId,
@@ -101,6 +105,10 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
             weightKg: data.totalWeight || 0,
             pickup,
             delivery,
+            codAmount: data.codAmount || 0,
+            paymentMethod: data.paymentMethod,
+            declaredValue: data.totalDeclaredValue || 0,
+            businessUserId: data.customerId,
           }];
 
       await this.dispatchService.planAutoDispatch({

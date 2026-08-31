@@ -35,6 +35,9 @@ public class Order {
     @Column(name = "enterprise_id")
     private UUID enterpriseId;
 
+    @Column(name = "driver_id")
+    private UUID driverId;
+
     @Column(name = "total_amount")
     private BigDecimal totalAmount;
 

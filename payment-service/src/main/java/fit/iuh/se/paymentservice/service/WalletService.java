@@ -1,9 +1,13 @@
 package fit.iuh.se.paymentservice.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import fit.iuh.se.paymentservice.dto.CodCollectionRequestDto;
 import fit.iuh.se.paymentservice.dto.CodSettlementQrDto;
+import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
+import fit.iuh.se.paymentservice.dto.DeliveryCollectionSessionDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
+import fit.iuh.se.paymentservice.dto.event.OrderDeliveredEvent;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.TransactionStatus;
@@ -42,6 +46,7 @@ public class WalletService {
     private final RabbitTemplate rabbitTemplate;
     private final StringRedisTemplate stringRedisTemplate;
     private final WalletKeyResolver walletKeyResolver;
+    private final ObjectMapper objectMapper;
 
     private static final BigDecimal DEFAULT_ADVANCE_FEE_RATE = BigDecimal.valueOf(0.015); // 1.5% instant T+0 fee
 
@@ -421,5 +426,270 @@ public class WalletService {
                 .build();
         transactionRepository.save(tx);
         return true;
+    }
+
+    // ── Escrow tài xế (đưa payment vào luồng đặt đơn) ───────────────────────
+    // Độc lập với hold/release ở trên (đó là tiền doanh nghiệp trả trước phí
+    // ship). Escrow ở đây là ký quỹ của TÀI XẾ, trừ đúng giá trị khai báo
+    // (declaredValue) của kiện hàng lúc xác nhận đã lấy hàng, không phải
+    // codAmount — xem AGENT_HANDOVER/plan cho lý do tách 2 con số này.
+
+    @Transactional
+    public boolean holdDriverEscrow(String driverId, String orderId, String orderCode, BigDecimal amount) {
+        Wallet wallet = getOrCreateWallet(driverId);
+
+        if (wallet.getBalance().compareTo(amount) < 0) {
+            throw new IllegalStateException("Insufficient balance. Available: " + wallet.getBalance());
+        }
+
+        wallet.setBalance(wallet.getBalance().subtract(amount));
+        wallet.setHoldBalance(wallet.getHoldBalance().add(amount));
+        walletRepository.save(wallet);
+
+        transactionRepository.save(PaymentTransaction.builder()
+                .wallet(wallet)
+                .amount(amount)
+                .orderId(orderId)
+                .transactionType(TransactionType.DRIVER_ESCROW_HOLD)
+                .status(TransactionStatus.PENDING)
+                .description("Giữ escrow lấy hàng đơn " + (orderCode != null ? orderCode : orderId))
+                .build());
+        return true;
+    }
+
+    /**
+     * Hoàn escrow về ví tài xế. Cố ý không throw khi không đủ {@code holdBalance}
+     * để hoàn — hàm này bị gọi từ nhiều nơi có thể trùng nhau (huỷ đơn, tất toán
+     * giao hàng), nên phải là no-op an toàn khi đã hoàn rồi.
+     */
+    @Transactional
+    public void refundDriverEscrow(String driverId, String orderId, BigDecimal amount) {
+        Wallet wallet = getOrCreateWallet(driverId);
+        BigDecimal refundable = wallet.getHoldBalance().min(amount);
+
+        if (refundable.compareTo(BigDecimal.ZERO) <= 0) {
+            log.warn("Không có escrow để hoàn cho tài xế {} đơn {} (holdBalance={}, yêu cầu={})",
+                    driverId, orderId, wallet.getHoldBalance(), amount);
+            return;
+        }
+        if (refundable.compareTo(amount) < 0) {
+            log.warn("Chỉ hoàn được {} / {} escrow cho tài xế {} đơn {} (holdBalance không đủ).",
+                    refundable, amount, driverId, orderId);
+        }
+
+        wallet.setHoldBalance(wallet.getHoldBalance().subtract(refundable));
+        wallet.setBalance(wallet.getBalance().add(refundable));
+        walletRepository.save(wallet);
+
+        transactionRepository.save(PaymentTransaction.builder()
+                .wallet(wallet)
+                .amount(refundable)
+                .orderId(orderId)
+                .transactionType(TransactionType.DRIVER_ESCROW_REFUND)
+                .status(TransactionStatus.SUCCESS)
+                .description("Hoàn escrow đơn " + orderId)
+                .build());
+    }
+
+    private void remitCodToBusiness(String driverId, String businessUserId, String orderId, BigDecimal amount) {
+        if (businessUserId == null) {
+            log.warn("Đơn {} cần thu hộ nhưng thiếu businessUserId, bỏ qua chuyển tiền hàng.", orderId);
+            return;
+        }
+
+        Wallet driverWallet = getOrCreateWallet(driverId);
+        driverWallet.setBalance(driverWallet.getBalance().subtract(amount));
+        walletRepository.save(driverWallet);
+        transactionRepository.save(PaymentTransaction.builder()
+                .wallet(driverWallet)
+                .amount(amount)
+                .orderId(orderId)
+                .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS)
+                .status(TransactionStatus.SUCCESS)
+                .description("Nộp lại tiền hàng thu hộ đơn " + orderId)
+                .build());
+
+        Wallet businessWallet = getOrCreateWallet(businessUserId);
+        businessWallet.setBalance(businessWallet.getBalance().add(amount));
+        walletRepository.save(businessWallet);
+        transactionRepository.save(PaymentTransaction.builder()
+                .wallet(businessWallet)
+                .amount(amount)
+                .orderId(orderId)
+                .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS)
+                .status(TransactionStatus.SUCCESS)
+                .description("Nhận tiền hàng thu hộ đơn " + orderId)
+                .build());
+    }
+
+    private void payShippingFeeToDriver(String driverId, String orderId, BigDecimal shippingFee) {
+        Wallet wallet = getOrCreateWallet(driverId);
+        wallet.setBalance(wallet.getBalance().add(shippingFee));
+        walletRepository.save(wallet);
+        transactionRepository.save(PaymentTransaction.builder()
+                .wallet(wallet)
+                .amount(shippingFee)
+                .orderId(orderId)
+                .transactionType(TransactionType.SHIPPING_FEE_PAYOUT)
+                .status(TransactionStatus.SUCCESS)
+                .description("Nhận phí ship đơn " + orderId + " (doanh nghiệp đã thanh toán trực tuyến)")
+                .build());
+    }
+
+    /**
+     * Tất toán khi đơn giao thành công — 3 bước độc lập:
+     * 1. Escrow (declaredValue) luôn hoàn về ví tài xế.
+     * 2. Nếu cần thu hộ (codAmount > 0) và KHÔNG thu qua QR (xem
+     *    {@link #generateDeliveryCollectionQr}, để lại bút toán PENDING đánh dấu
+     *    "đang chờ khách chuyển khoản" khiến bước này tự bỏ qua) thì chuyển
+     *    codAmount từ ví tài xế sang ví doanh nghiệp.
+     * 3. Nếu đơn PREPAID thì trả phí ship cho tài xế.
+     */
+    @Transactional
+    public void settleOrderDelivery(OrderDeliveredEvent event) {
+        if (event == null || event.getOrderId() == null || event.getDriverId() == null) {
+            log.warn("OrderDeliveredEvent thiếu dữ liệu, bỏ qua tất toán: {}", event);
+            return;
+        }
+
+        String orderId = event.getOrderId();
+
+        BigDecimal declaredValue = event.getDeclaredValue();
+        if (declaredValue != null && declaredValue.compareTo(BigDecimal.ZERO) > 0) {
+            refundDriverEscrow(event.getDriverId(), orderId, declaredValue);
+        }
+
+        BigDecimal codAmount = event.getCodAmount();
+        if (codAmount != null && codAmount.compareTo(BigDecimal.ZERO) > 0) {
+            boolean handledSeparately = transactionRepository.existsByOrderIdAndTransactionTypeIn(
+                    orderId, List.of(TransactionType.COD_REMITTANCE_TO_BUSINESS));
+            if (handledSeparately) {
+                log.info("Đơn {} đang/đã thu tiền hàng qua QR chuyển khoản, bỏ qua thu tiền mặt tự động.", orderId);
+            } else {
+                remitCodToBusiness(event.getDriverId(), event.getBusinessUserId(), orderId, codAmount);
+            }
+        }
+
+        if ("PREPAID".equalsIgnoreCase(event.getPaymentMethod())
+                && event.getShippingFee() != null && event.getShippingFee().compareTo(BigDecimal.ZERO) > 0) {
+            payShippingFeeToDriver(event.getDriverId(), orderId, event.getShippingFee());
+        }
+    }
+
+    /**
+     * Mã VietQR để khách nhận hàng chuyển khoản tiền hàng thay vì trả tiền mặt.
+     * Ghi ngay một bút toán PENDING gắn {@code orderId} để {@link #settleOrderDelivery}
+     * biết mà nhường việc thu tiền cho webhook, kể cả khi event giao hàng tới
+     * trước lúc khách thật sự chuyển khoản.
+     */
+    @Transactional
+    public DeliveryCollectionQrDto generateDeliveryCollectionQr(String orderId, String orderCode,
+            String rawDriverId, String rawBusinessUserId, BigDecimal codAmount, BigDecimal declaredValue) {
+        String driverId = walletKeyResolver.canonical(rawDriverId);
+        String businessUserId = walletKeyResolver.canonical(rawBusinessUserId);
+        String content = "VEC GIAO " + orderCode;
+
+        DeliveryCollectionSessionDto session = DeliveryCollectionSessionDto.builder()
+                .orderId(orderId)
+                .driverId(driverId)
+                .businessUserId(businessUserId)
+                .codAmount(codAmount)
+                .declaredValue(declaredValue)
+                .build();
+        try {
+            stringRedisTemplate.opsForValue().set(
+                    "delivery-collection:" + orderCode,
+                    objectMapper.writeValueAsString(session),
+                    Duration.ofHours(24));
+        } catch (Exception e) {
+            log.warn("Could not cache delivery-collection session for order {}: {}", orderCode, e.getMessage());
+        }
+
+        boolean alreadyPending = transactionRepository.existsByOrderIdAndTransactionTypeIn(
+                orderId, List.of(TransactionType.COD_REMITTANCE_TO_BUSINESS));
+        if (!alreadyPending) {
+            transactionRepository.save(PaymentTransaction.builder()
+                    .wallet(getOrCreateWallet(businessUserId))
+                    .amount(codAmount)
+                    .orderId(orderId)
+                    .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS)
+                    .status(TransactionStatus.PENDING)
+                    .description("Chờ khách chuyển khoản tiền hàng đơn " + orderCode)
+                    .build());
+        }
+
+        return DeliveryCollectionQrDto.builder()
+                .orderId(orderId)
+                .orderCode(orderCode)
+                .amount(codAmount)
+                .bankName(COMPANY_BANK_NAME)
+                .accountNumber(COMPANY_ACCOUNT_NO)
+                .accountHolder(COMPANY_ACCOUNT_NAME)
+                .transferContent(content)
+                .qrImageUrl(buildVietQrUrl(codAmount, content))
+                .build();
+    }
+
+    /** Webhook Sepay gọi vào khi khách quét mã "VEC GIAO {orderCode}" chuyển khoản. */
+    @Transactional
+    public void processDeliveryCollectionPayment(String orderCode, BigDecimal amount, String referenceCode) {
+        log.info("Processing delivery collection payment for order {} amount {}", orderCode, amount);
+
+        if (transactionRepository.findByReferenceCode(referenceCode).isPresent()) {
+            log.warn("Delivery collection reference code {} already processed", referenceCode);
+            return;
+        }
+
+        String raw;
+        try {
+            raw = stringRedisTemplate.opsForValue().get("delivery-collection:" + orderCode);
+        } catch (Exception e) {
+            log.error("Redis error resolving delivery-collection session for order {}: {}", orderCode, e.getMessage());
+            return;
+        }
+        if (raw == null) {
+            log.warn("No delivery-collection session found for order {}, cannot process payment.", orderCode);
+            return;
+        }
+
+        DeliveryCollectionSessionDto session;
+        try {
+            session = objectMapper.readValue(raw, DeliveryCollectionSessionDto.class);
+        } catch (Exception e) {
+            log.error("Could not parse delivery-collection session for order {}: {}", orderCode, e.getMessage());
+            return;
+        }
+
+        if (session.getDeclaredValue() != null && session.getDeclaredValue().compareTo(BigDecimal.ZERO) > 0) {
+            refundDriverEscrow(session.getDriverId(), session.getOrderId(), session.getDeclaredValue());
+        }
+
+        if (session.getBusinessUserId() == null) {
+            log.warn("Delivery-collection session cho đơn {} thiếu businessUserId, bỏ qua ghi có.", orderCode);
+            return;
+        }
+
+        Wallet businessWallet = getOrCreateWallet(session.getBusinessUserId());
+        BigDecimal balanceBefore = businessWallet.getBalance();
+        businessWallet.setBalance(balanceBefore.add(amount));
+        walletRepository.save(businessWallet);
+
+        Optional<PaymentTransaction> pending = transactionRepository.findFirstByOrderIdAndTransactionTypeAndStatus(
+                session.getOrderId(), TransactionType.COD_REMITTANCE_TO_BUSINESS, TransactionStatus.PENDING);
+
+        PaymentTransaction tx = pending.orElseGet(() -> PaymentTransaction.builder()
+                .wallet(businessWallet)
+                .amount(amount)
+                .orderId(session.getOrderId())
+                .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS)
+                .build());
+        tx.setWallet(businessWallet);
+        tx.setAmount(amount);
+        tx.setStatus(TransactionStatus.SUCCESS);
+        tx.setReferenceCode(referenceCode);
+        tx.setBalanceBefore(balanceBefore);
+        tx.setBalanceAfter(businessWallet.getBalance());
+        tx.setDescription("Khách chuyển khoản tiền hàng đơn " + orderCode);
+        transactionRepository.save(tx);
     }
 }

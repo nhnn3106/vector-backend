@@ -41,6 +41,11 @@ public class SepayWebhookController {
             Pattern.CASE_INSENSITIVE
     );
 
+    private static final Pattern GIAO_PATTERN = Pattern.compile(
+            "^.*VEC\\s+GIAO\\s+([A-Z0-9_-]+).*$",
+            Pattern.CASE_INSENSITIVE
+    );
+
     @PostMapping({"/sepay-webhook", "/webhook"})
     public ResponseEntity<String> handleSepayWebhook(
             @RequestHeader(value = "Authorization", required = false) String authHeader,
@@ -117,7 +122,15 @@ public class SepayWebhookController {
                 return ResponseEntity.ok("COD Settlement Processed");
             }
 
-            // 3. Check for Wallet Deposit format: "VEC NAP [USER_ID]" or "NAP [USER_ID]"
+            // 3. Check for delivery goods-collection format: "VEC GIAO [ORDER_CODE]"
+            Matcher giaoMatcher = GIAO_PATTERN.matcher(content);
+            if (giaoMatcher.find()) {
+                String orderCode = giaoMatcher.group(1).toUpperCase();
+                walletService.processDeliveryCollectionPayment(orderCode, amount, payload.getId());
+                return ResponseEntity.ok("Delivery Collection Processed");
+            }
+
+            // 4. Check for Wallet Deposit format: "VEC NAP [USER_ID]" or "NAP [USER_ID]"
             Matcher napMatcher = NAP_PATTERN.matcher(content);
             if (napMatcher.find()) {
                 String userId = napMatcher.group(1);
