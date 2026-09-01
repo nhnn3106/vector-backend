@@ -51,6 +51,15 @@ public class WalletController {
         return ResponseEntity.ok(walletService.generateDepositQr(userId, amount));
     }
 
+    /** Mã VietQR để nạp tiền ký quỹ — điều kiện để dispatcher giao đơn cho tài xế. */
+    @GetMapping("/collateral/qr/{userId}")
+    public ResponseEntity<WalletDepositQrDto> getCollateralDepositQr(
+            @PathVariable String userId,
+            @RequestParam(required = false) BigDecimal amount) {
+        walletAccessGuard.assertCanAccessWallet(userId);
+        return ResponseEntity.ok(walletService.generateCollateralDepositQr(userId, amount));
+    }
+
     /**
      * QR để khách nhận hàng chuyển khoản tiền hàng thay vì trả tiền mặt cho tài
      * xế. Chỉ tài xế của chính đơn đó (hoặc back-office) mới gọi được — kiểm qua
@@ -108,6 +117,17 @@ public class WalletController {
         assertBackOffice();
         List<String> lockedDriverIds = walletService.findCodLockedDrivers(payload.get("driverIds"));
         return ResponseEntity.ok(Map.of("lockedDriverIds", lockedDriverIds));
+    }
+
+    /**
+     * Dispatcher hỏi trước mỗi lượt điều phối để không giao đơn cho tài xế chưa
+     * ký quỹ. Chỉ dành cho lời gọi nội bộ.
+     */
+    @PostMapping("/deposit-insufficient")
+    public ResponseEntity<Map<String, Object>> findDepositInsufficientDrivers(@RequestBody Map<String, List<String>> payload) {
+        assertBackOffice();
+        List<String> insufficientDriverIds = walletService.findDepositInsufficientDrivers(payload.get("driverIds"));
+        return ResponseEntity.ok(Map.of("insufficientDriverIds", insufficientDriverIds));
     }
 
     // ── Vay ký quỹ ─────────────────────────────────────────────────────────

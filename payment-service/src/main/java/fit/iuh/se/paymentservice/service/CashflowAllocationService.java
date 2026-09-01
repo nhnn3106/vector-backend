@@ -27,12 +27,25 @@ public class CashflowAllocationService {
     private final PaymentTransactionRepository transactionRepository;
     private final WalletKeyResolver walletKeyResolver;
 
+    /** Tỉ lệ nền tảng giữ lại trên cước gộp khi không có tỉ lệ cụ thể được truyền vào. */
+    private static final BigDecimal DEFAULT_PLATFORM_FEE_RATE = BigDecimal.valueOf(0.20);
+
+    /** Cấn trừ dòng tiền dùng tỉ lệ phí nền tảng mặc định — xem {@link #processTripGrossEarnings(String, String, BigDecimal, BigDecimal)}. */
+    @Transactional
+    public void processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings) {
+        processTripGrossEarnings(driverId, tripId, grossEarnings, DEFAULT_PLATFORM_FEE_RATE);
+    }
+
     @Transactional
     public void processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
         log.info("Cấn trừ dòng tiền cho tài xế {}, chuyến {}, cước gộp {}", driverId, tripId, grossEarnings);
 
-        Wallet wallet = walletRepository.findByUserIdWithLock(walletKeyResolver.canonical(driverId))
-                .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy ví của tài xế " + driverId));
+        // Không throw khi tài xế chưa từng có ví: hàm này chạy trong transaction
+        // chung với settleOrderDelivery ở WalletService, throw ở đây sẽ rollback
+        // luôn cả phần hoàn escrow/thu COD đã xử lý xong trước đó.
+        String canonicalDriverId = walletKeyResolver.canonical(driverId);
+        Wallet wallet = walletRepository.findByUserIdWithLock(canonicalDriverId)
+                .orElseGet(() -> createWallet(canonicalDriverId));
 
         BigDecimal remainingNet = grossEarnings;
 
@@ -94,6 +107,19 @@ public class CashflowAllocationService {
         log.info("Cấn trừ xong cho tài xế {}. Thực nhận: {}", driverId, remainingNet);
     }
 
+    private Wallet createWallet(String canonicalUserId) {
+        Wallet newWallet = Wallet.builder()
+                .userId(canonicalUserId)
+                .balance(BigDecimal.ZERO)
+                .holdBalance(BigDecimal.ZERO)
+                .codHoldingBalance(BigDecimal.ZERO)
+                .codLimit(BigDecimal.valueOf(5000000))
+                .isCodLocked(false)
+                .currency("VND")
+                .build();
+        return walletRepository.save(newWallet);
+    }
+
     private void recordTransaction(Wallet wallet, BigDecimal amount, BigDecimal balBefore, BigDecimal balAfter,
                                    String refId, String refType, TransactionType type, String desc) {
         transactionRepository.save(PaymentTransaction.builder()
@@ -103,6 +129,10 @@ public class CashflowAllocationService {
                 .balanceAfter(balAfter)
                 .referenceId(refId)
                 .referenceType(refType)
+                // refId luôn là tripId truyền vào processTripGrossEarnings; ở luồng giao
+                // hàng thật tripId chính là orderId — set thêm orderId để WalletService
+                // dò trùng lặp/tra cứu theo đơn được (cột orderId dùng riêng, không phải referenceId).
+                .orderId(refId)
                 .transactionType(type)
                 .status(TransactionStatus.SUCCESS)
                 .description(desc)

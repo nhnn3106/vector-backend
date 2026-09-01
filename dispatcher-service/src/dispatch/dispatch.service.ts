@@ -195,6 +195,34 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Tai xe chua ky quy (deposit) thi khong duoc nhan chuyen moi.
+   *
+   * Cung quy uoc voi fetchCodLockedDriverIds: neu payment-service khong tra
+   * loi duoc thi tra ve tap rong, chan nham ca doi xe con hon bo sot.
+   */
+  private async fetchDepositInsufficientDriverIds(driverIds: string[]): Promise<Set<string>> {
+    if (!driverIds.length) {
+      return new Set();
+    }
+    try {
+      const response = await fetch(`${this.paymentServiceUrl}/api/v1/wallets/deposit-insufficient`, {
+        method: 'POST',
+        headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ driverIds }),
+      });
+      if (!response.ok) {
+        this.logger.warn(`Khong kiem tra duoc trang thai ky quy (HTTP ${response.status}).`);
+        return new Set();
+      }
+      const payload = await response.json();
+      return new Set<string>(payload?.insufficientDriverIds ?? []);
+    } catch (error: any) {
+      this.logger.warn(`Khong goi duoc payment-service de kiem tra ky quy: ${error.message}`);
+      return new Set();
+    }
+  }
+
+  /**
    * Khoa cho cac loi goi service-to-service. Cac service Spring coi header nay
    * la bang chung goi noi bo; api-gateway xoa no khoi moi request tu ben ngoai
    * nen client khong tu gan vao duoc.
@@ -1102,16 +1130,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           ? locationPayload.data.map((location: any) => [location.driverId, location])
           : [],
       );
-      const codLockedDriverIds = await this.fetchCodLockedDriverIds(
-        drivers.map((driver: any) => driver.id).filter(Boolean),
-      );
+      const activeDriverIds = drivers.map((driver: any) => driver.id).filter(Boolean);
+      const [codLockedDriverIds, depositInsufficientDriverIds] = await Promise.all([
+        this.fetchCodLockedDriverIds(activeDriverIds),
+        this.fetchDepositInsufficientDriverIds(activeDriverIds),
+      ]);
       if (codLockedDriverIds.size) {
         this.logger.log(`Bo qua ${codLockedDriverIds.size} tai xe dang bi khoa COD.`);
+      }
+      if (depositInsufficientDriverIds.size) {
+        this.logger.log(`Bo qua ${depositInsufficientDriverIds.size} tai xe chua ky quy.`);
       }
 
       const driverById = new Map<string, any>(
         drivers
-          .filter((driver: any) => !codLockedDriverIds.has(driver.id))
+          .filter((driver: any) => !codLockedDriverIds.has(driver.id) && !depositInsufficientDriverIds.has(driver.id))
           .map((driver: any) => [driver.id, driver]),
       );
 
