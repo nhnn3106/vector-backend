@@ -22,4 +22,13 @@ public interface WalletRepository extends JpaRepository<Wallet, Long> {
     /** Các ví đang bị khoá COD trong danh sách đưa vào. */
     @Query("select w.userId from Wallet w where w.userId in :userIds and w.isCodLocked = true")
     List<String> findCodLockedUserIds(@Param("userIds") List<String> userIds);
+
+    /**
+     * Các ví đã ký quỹ đủ (depositBalance > 0) trong danh sách đưa vào. Tài xế
+     * chưa từng tạo ví (chưa từng đụng tới ví) sẽ không xuất hiện ở đây — đúng
+     * ý nghĩa "chưa ký quỹ", khác với quy ước isCodLocked (ví chưa tạo coi như
+     * không nợ COD).
+     */
+    @Query("select w.userId from Wallet w where w.userId in :userIds and w.depositBalance > 0")
+    List<String> findDepositSufficientUserIds(@Param("userIds") List<String> userIds);
 }

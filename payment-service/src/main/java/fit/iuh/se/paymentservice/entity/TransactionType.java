@@ -2,6 +2,7 @@ package fit.iuh.se.paymentservice.entity;
 
 public enum TransactionType {
     DEPOSIT,
+    COLLATERAL_DEPOSIT,
     WITHDRAWAL,
     PAYMENT,
     REFUND,

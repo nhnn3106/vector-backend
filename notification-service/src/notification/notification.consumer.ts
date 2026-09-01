@@ -11,6 +11,7 @@ const ROUTING_KEYS = [
   'manifest.completed',
   'chat.message.created',
   'order.status.changed',
+  'wallet.transaction.recorded',
 ];
 
 /**
@@ -124,6 +125,26 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
           type: 'CHAT_MESSAGE',
           data: { orderId: payload.orderId, senderId: payload.senderId },
         }).then((notification) => this.notificationGateway.notifyUser(payload.recipientId, notification));
+        return;
+      case 'wallet.transaction.recorded':
+        // payment-service da tu tinh san title/body (biet ro y nghia tung loai
+        // but toan), o day chi truyen thang xuong, giong cach order-service lam
+        // voi "description" o case order.status.changed.
+        if (!payload.userId) {
+          return;
+        }
+        await this.notificationService.createAndNotify({
+          userId: payload.userId,
+          title: payload.title || 'Biến động số dư ví',
+          body: payload.body || '',
+          type: 'WALLET_TRANSACTION',
+          data: {
+            transactionId: payload.transactionId,
+            transactionType: payload.transactionType,
+            amount: payload.amount,
+            isCredit: payload.isCredit,
+          },
+        }).then((notification) => this.notificationGateway.notifyUser(payload.userId, notification));
         return;
       default:
         this.logger.warn(`No handler for routing key "${routingKey}".`);

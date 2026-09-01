@@ -1,5 +1,6 @@
 package fit.iuh.se.paymentservice.entity;
 
+import fit.iuh.se.paymentservice.listener.PaymentTransactionNotifyListener;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
@@ -10,6 +11,7 @@ import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "payment_transactions")
+@EntityListeners(PaymentTransactionNotifyListener.class)
 @Getter
 @Setter
 @NoArgsConstructor

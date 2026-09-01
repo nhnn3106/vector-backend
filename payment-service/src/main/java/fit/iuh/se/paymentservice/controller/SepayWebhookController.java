@@ -41,6 +41,11 @@ public class SepayWebhookController {
             Pattern.CASE_INSENSITIVE
     );
 
+    private static final Pattern KYQUY_PATTERN = Pattern.compile(
+            "^.*VEC\\s+KYQUY\\s+([A-Z0-9_-]+).*$",
+            Pattern.CASE_INSENSITIVE
+    );
+
     private static final Pattern GIAO_PATTERN = Pattern.compile(
             "^.*VEC\\s+GIAO\\s+([A-Z0-9_-]+).*$",
             Pattern.CASE_INSENSITIVE
@@ -130,7 +135,23 @@ public class SepayWebhookController {
                 return ResponseEntity.ok("Delivery Collection Processed");
             }
 
-            // 4. Check for Wallet Deposit format: "VEC NAP [USER_ID]" or "NAP [USER_ID]"
+            // 4. Check for Collateral Deposit format: "VEC KYQUY [USER_ID]"
+            // Must run before the NAP check below: "VEC KYQUY x" would also
+            // satisfy NAP_PATTERN's loose "(?:VEC )?NAP ..." only if it literally
+            // contained "NAP", which it doesn't — kept ordered defensively anyway.
+            Matcher kyQuyMatcher = KYQUY_PATTERN.matcher(content);
+            if (kyQuyMatcher.find()) {
+                String userId = kyQuyMatcher.group(1);
+                walletService.processCollateralDeposit(
+                        userId,
+                        amount,
+                        payload.getId(),
+                        "Nạp tiền ký quỹ qua Sepay - " + payload.getGateway()
+                );
+                return ResponseEntity.ok("Collateral Deposit Processed");
+            }
+
+            // 5. Check for Wallet Deposit format: "VEC NAP [USER_ID]" or "NAP [USER_ID]"
             Matcher napMatcher = NAP_PATTERN.matcher(content);
             if (napMatcher.find()) {
                 String userId = napMatcher.group(1);
