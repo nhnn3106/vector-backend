@@ -2,10 +2,13 @@ package fit.iuh.se.storageservice.controller;
 
 import fit.iuh.se.storageservice.service.S3Service;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,6 +18,14 @@ import org.slf4j.LoggerFactory;
 public class UploadController {
 
     private static final Logger log = LoggerFactory.getLogger(UploadController.class);
+
+    /** Giấy tờ đăng ký chỉ có thể là ảnh chụp hoặc bản PDF. */
+    private static final Set<String> ALLOWED_REGISTRATION_CONTENT_TYPES = Set.of(
+            "image/jpeg",
+            "image/jpg",
+            "image/png",
+            "image/webp",
+            "application/pdf");
 
     private final S3Service s3Service;
 
@@ -91,6 +102,40 @@ public class UploadController {
         log.info("Request presigned URL for delivery evidence: {}, contentType: {}", fileName, contentType);
         S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "evidences/delivery", driverId);
         
+        return ResponseEntity.ok(Map.of(
+                "uploadUrl", response.uploadUrl(),
+                "fileUrl", response.fileUrl()
+        ));
+    }
+
+    /**
+     * Giấy phép kinh doanh nộp trong lúc **đăng ký doanh nghiệp**.
+     *
+     * <p>Đây là endpoint public duy nhất của service: người đăng ký chưa có tài
+     * khoản nên không thể có token. Bù lại, bề mặt bị siết hết mức có thể —
+     * thư mục cố định, không nhận {@code userId} từ client (key do server sinh),
+     * và chỉ chấp nhận vài loại tệp giấy tờ. URL trả về hết hạn sau 10 phút.
+     *
+     * <p>Đổi lại vẫn còn rủi ro: người lạ có thể xin URL để đẩy tệp rác lên S3.
+     * Chấp nhận trong phạm vi đồ án; muốn siết thêm thì đặt rate limit theo IP ở
+     * gateway, hoặc đổi luồng thành đăng ký trước rồi mới tải giấy phép bằng
+     * token — cách sau cần thêm endpoint gắn URL vào hồ sơ đã tạo.
+     */
+    @GetMapping("/registration/business-license/presigned-url")
+    public ResponseEntity<Map<String, String>> getRegistrationBusinessLicensePresignedUrl(
+            @RequestParam String fileName,
+            @RequestParam String contentType) {
+
+        String normalizedContentType = contentType == null ? "" : contentType.trim().toLowerCase();
+        if (!ALLOWED_REGISTRATION_CONTENT_TYPES.contains(normalizedContentType)) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Giấy phép kinh doanh chỉ nhận ảnh JPEG/PNG/WebP hoặc PDF.");
+        }
+
+        log.info("Request registration presigned URL, contentType: {}", normalizedContentType);
+        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(
+                fileName, normalizedContentType, "registration/business-licenses", null);
         return ResponseEntity.ok(Map.of(
                 "uploadUrl", response.uploadUrl(),
                 "fileUrl", response.fileUrl()

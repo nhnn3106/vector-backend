@@ -416,6 +416,11 @@ private void cancelLegacyOrder(
 ) {
     refundPrepaidHoldIfApplicable(order);
 
+private void cancelLegacyOrder(
+        Order order,
+        List<UUID> cancelUnitIds,
+        List<UUID> returnUnitIds
+) {
     // Xử lý trạng thái order legacy
     switch (order.getStatus()) {
         case CREATED,

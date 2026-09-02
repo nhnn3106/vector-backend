@@ -1,3 +1,10 @@
+# Chi api-gateway (8080) mo ra host. Cac cong noi bo 8081-8089 da duoc dong:
+# driver-app, admin-web va driver-simulator deu di qua gateway, nen khong con
+# ly do de ho ra ngoai. De mo la chua mot duong vong bo qua lop xac thuc cua
+# gateway - ai cham duoc vao cong do la goi thang service.
+#
+# Can goi thang mot service khi dev (swagger, debug)? Bo comment khoi `ports`
+# cua service do trong ban local cua ban, dung commit.
 x-infrastructure-healthcheck: &infrastructure-healthcheck
   interval: 5s
   timeout: 3s
@@ -45,8 +52,9 @@ services:
       context: ./iam-service
       dockerfile: Dockerfile
     container_name: vector_iam_service
-    ports:
-      - "8081:8081"
+    # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
+    # ports:
+    #   - "8081:8081"
     env_file:
       - ./iam-service/.env
     environment:
@@ -100,8 +108,9 @@ services:
       context: ./fleet-service
       dockerfile: Dockerfile
     container_name: vector_fleet_service
-    ports:
-      - "8082:8082"
+    # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
+    # ports:
+    #   - "8082:8082"
     env_file:
       - ./fleet-service/.env
     environment:
@@ -135,8 +144,9 @@ services:
       context: ./order-service
       dockerfile: Dockerfile
     container_name: vector_order_service
-    ports:
-      - "8083:8083"
+    # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
+    # ports:
+    #   - "8083:8083"
     env_file:
       - ./order-service/.env
     environment:
@@ -179,8 +189,9 @@ services:
       context: ./payment-service
       dockerfile: Dockerfile
     container_name: vector_payment_service
-    ports:
-      - "8084:8084"
+    # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
+    # ports:
+    #   - "8084:8084"
     environment:
       - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
       - FLEET_SERVICE_URL=http://fleet-service:8082
@@ -221,8 +232,9 @@ services:
       context: ./location-service
       dockerfile: Dockerfile
     container_name: vector_location_service
-    ports:
-      - "8085:8085"
+    # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
+    # ports:
+    #   - "8085:8085"
     env_file:
       - ./location-service/.env
     environment:
@@ -254,8 +266,9 @@ services:
       context: ./dispatcher-service
       dockerfile: Dockerfile
     container_name: vector_dispatcher_service
-    ports:
-      - "8086:8086"
+    # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
+    # ports:
+    #   - "8086:8086"
     env_file:
       - ./dispatcher-service/.env
     environment:
@@ -318,13 +331,24 @@ services:
       context: ./ai-routing-service
       dockerfile: Dockerfile
     container_name: vector_ai_routing_service
-    ports:
-      - "8087:8087"
+    # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
+    # ports:
+    #   - "8087:8087"
     env_file:
       - ./ai-routing-service/.env
     environment:
       - OSRM_URL=http://osrm:5000
       - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
+      # Bang gia cuoc. Xem app/config/pricing_config.py; mac dinh o day trung
+      # voi mac dinh trong ma, de doi gia khong phai build lai image.
+      # Dat gia tri o .env GOC cua vector-backend. Khoi environment nay ghi de
+      # ai-routing-service/.env, nen de PRICING_* trong file .env cua service
+      # se khong an.
+      - PRICING_BASE_FARE=${PRICING_BASE_FARE:-10000}
+      - PRICING_RATE_PER_KM=${PRICING_RATE_PER_KM:-2000}
+      - PRICING_EXPRESS_MULTIPLIER=${PRICING_EXPRESS_MULTIPLIER:-1.5}
+      - PRICING_PEAK_HOUR_MULTIPLIER=${PRICING_PEAK_HOUR_MULTIPLIER:-1.5}
+      - PRICING_PEAK_WINDOWS=${PRICING_PEAK_WINDOWS:-7-9,17-19}
     depends_on:
       osrm:
         condition: service_healthy
@@ -338,8 +362,9 @@ services:
       context: ./storage-service
       dockerfile: Dockerfile
     container_name: vector_storage_service
-    ports:
-      - "8088:8088"
+    # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
+    # ports:
+    #   - "8088:8088"
     env_file:
       - ./storage-service/.env
     environment:
@@ -385,8 +410,9 @@ services:
       context: ./chat-service
       dockerfile: Dockerfile
     container_name: vector_chat_service
-    ports:
-      - "8089:8089"
+    # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
+    # ports:
+    #   - "8089:8089"
     environment:
       - MONGODB_HOST=${MONGODB_HOST}
       - MONGODB_PORT=${MONGODB_PORT}

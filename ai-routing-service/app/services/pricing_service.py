@@ -1,6 +1,9 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Optional
+
+from app.config.pricing_config import PricingConfig, load_pricing_config
 
 
 @dataclass(frozen=True)
@@ -17,13 +20,21 @@ class PricingEstimate:
         return asdict(self)
 
 class PricingService:
-    """Calculates the server-authoritative delivery quote and its surcharge."""
+    """Calculates the server-authoritative delivery quote and its surcharge.
+
+    Bảng giá không còn là hằng số trong lớp này: xem
+    ``app/config/pricing_config.py``. Truyền ``config`` để test khỏi phải đặt
+    biến môi trường.
+    """
 
     RATE_PER_KM = Decimal("5000")
     EXPRESS_MULTIPLIER = Decimal("1.5")
     PEAK_HOUR_MULTIPLIER = Decimal("1.5")
     # Vietnam is UTC+7 all year, so a fixed offset avoids depending on host tzdata.
     LOCAL_TIMEZONE = timezone(timedelta(hours=7), name="Asia/Ho_Chi_Minh")
+
+    def __init__(self, config: Optional[PricingConfig] = None):
+        self.config = config or load_pricing_config()
 
     @staticmethod
     def _round_to_thousand(amount: Decimal) -> int:
@@ -36,23 +47,29 @@ class PricingService:
         self,
         distance_km: float,
         duration_minutes: float,
-        base_price: float = 10000,
+        base_price: Optional[float] = None,
         service_type: str = "STANDARD",
     ) -> PricingEstimate:
         del duration_minutes  # Reserved for future duration-based pricing.
 
         distance = max(Decimal("0"), Decimal(str(distance_km)))
-        base_fare = Decimal(str(base_price))
-        distance_fee = distance * self.RATE_PER_KM
+        # Phía gọi vẫn ghi đè được cước mở cửa cho từng đơn; không truyền thì
+        # lấy theo bảng giá đang cấu hình.
+        base_fare = (
+            self.config.base_fare if base_price is None else Decimal(str(base_price))
+        )
+        distance_fee = distance * self.config.rate_per_km
         service_multiplier = (
-            self.EXPRESS_MULTIPLIER if service_type == "EXPRESS" else Decimal("1")
+            self.config.express_multiplier
+            if service_type == "EXPRESS"
+            else Decimal("1")
         )
 
         current_time = datetime.now(self.LOCAL_TIMEZONE)
-        is_morning_peak = 7 <= current_time.hour <= 9
-        is_evening_peak = 17 <= current_time.hour <= 19
-        is_peak_time = is_morning_peak or is_evening_peak
-        surge_multiplier = self.PEAK_HOUR_MULTIPLIER if is_peak_time else Decimal("1")
+        is_peak_time = self.config.is_peak_hour(current_time.hour)
+        surge_multiplier = (
+            self.config.peak_hour_multiplier if is_peak_time else Decimal("1")
+        )
 
         amount_before_surge = (base_fare + distance_fee) * service_multiplier
         price_before_surge = self._round_to_thousand(amount_before_surge)

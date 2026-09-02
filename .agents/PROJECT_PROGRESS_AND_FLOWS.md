@@ -27,9 +27,19 @@ Luồng từ lúc khai báo đến khi giao hàng thành công đã được li�
 4. **Tiến trình giao hàng**: 
    - Các trạng thái của đơn hàng được triển khai theo chuỗi: `CREATED` -> `ASSIGNED` -> `PICKING_UP` -> `PICKED_UP` -> `IN_TRANSIT` -> `DELIVERED`.
    - Khi tài xế chấp nhận manifest, dispatcher tự chuyển các điểm lấy của các đơn vừa nhận thành `IN_PROGRESS` và phát `task.status.changed`; order-service chuyển đơn thành `PICKING_UP`.
-   - Tại điểm lấy/giao, tài xế xác nhận đã đến (`ARRIVED`). Với điểm lấy, order-service chuyển đơn thành `PICKED_UP`; với điểm giao, đơn vẫn giữ `IN_TRANSIT`.
-   - Sau khi tải evidence, tài xế xác nhận bàn giao (`SUCCESS`). Với điểm lấy, đơn chuyển thành `IN_TRANSIT`; với điểm giao, đơn chuyển thành `DELIVERED`.
-   - URL ảnh và ghi chú evidence được lưu ở `manifest_stops`, sau đó snapshot vào `order_histories` cùng event chuyển trạng thái; không chỉ nằm trong bộ nhớ mobile hoặc log.
+   - **Ánh xạ trạng thái task → đơn** (nguồn sự thật: `order-service/.../listener/FleetEventListener.mapTaskStatusToOrderStatus`, cập nhật 27/08/2026):
+
+     | Trạng thái task | Điểm lấy (`PICKUP`) | Điểm giao (`DELIVERY`) | Điểm trả hàng (`RETURN`) |
+     | :--- | :--- | :--- | :--- |
+     | `EN_ROUTE`, `IN_PROGRESS` | `PICKING_UP` | `IN_TRANSIT` | `RETURNING` |
+     | `ARRIVED` | `PICKING_UP` | `IN_TRANSIT` | `RETURNING` |
+     | `SUCCESS`, `COMPLETED` | `PICKED_UP` | `DELIVERED` | `CANCELED` |
+     | `FAILED` | `DELAYED` | `DELAYED` | `DELAYED` |
+     | `CANCELLED` / `CANCELED` | `CANCELED` | `CANCELED` | `CANCELED` |
+
+     Trước 27/08, `ARRIVED` tại điểm lấy đẩy đơn thẳng sang `PICKED_UP` và `SUCCESS` đẩy sang `IN_TRANSIT`. Cách hiện tại đúng hơn: đến nơi thì vẫn đang lấy hàng, giao xong hàng lấy mới là đã lấy, và `IN_TRANSIT` bắt đầu khi tài xế lên đường tới điểm giao.
+   - Sau khi tải evidence, tài xế xác nhận bàn giao (`SUCCESS`). URL ảnh và ghi chú evidence được lưu ở `manifest_stops`, sau đó snapshot vào `order_histories` cùng event chuyển trạng thái; không chỉ nằm trong bộ nhớ mobile hoặc log.
+   - **Huỷ đơn và trả hàng**: `POST /api/v1/orders/{id}/cancel` duyệt từng shipment unit — kiện chưa lấy thì `CANCELED`, kiện đã lên xe thì `RETURNING`, kiện đã giao thì giữ nguyên. Đơn phát `order.cancellation.requested`; dispatcher huỷ các điểm dừng tương ứng và chèn một điểm `RETURN` về đúng địa chỉ lấy hàng. Tiền giữ của đơn `PREPAID` chỉ được hoàn khi **cả đơn** bị huỷ trước lúc lấy hàng; đơn chuyển `RETURNING` thì phần tiền đó để đối soát tay vì chuyến đã phát sinh chi phí.
 
 ## 3. Theo dõi tiến trình (Processing)
 - **Tiến độ**: Đã có hệ thống lưu vết lịch sử (Timeline).
@@ -55,7 +65,9 @@ Hệ thống xử lý thanh toán qua `payment-service` kết hợp thực thể
 - **Mô hình**: `api-gateway` xác minh chữ ký JWT rồi truyền danh tính xuống qua `X-User-Id` / `X-Roles`; đồng thời `fleet-service`, `order-service`, `payment-service`, `storage-service` mỗi service có một `JwtAuthenticationFilter` riêng tự kiểm chữ ký. Gateway **xoá** `x-user-id`, `x-roles`, `x-internal-api-key` khỏi mọi request từ ngoài vào trước khi xử lý.
 - **Lời gọi service-to-service**: dùng header `X-Internal-Api-Key` với giá trị `INTERNAL_API_KEY` dùng chung. Áp dụng cho dispatcher → fleet/order/location, location → fleet, order → payment, payment → fleet/dispatcher.
 - **WebSocket**: `location-service` và `dispatcher-service` xác thực ngay ở bước bắt tay. Toạ độ tài xế phát theo phòng `driver:{id}` thay vì broadcast toàn hệ thống; tài xế chỉ ghi được toạ độ của chính mình.
-- **Còn nợ**: chưa bỏ ánh xạ cổng 8081–8088 trong `docker-compose.yml` vì driver app và `next.config.ts` của admin-web còn gọi thẳng từng service. Phải chuyển hai client sang đi qua gateway trước.
+- **Cổng nội bộ (28/08/2026)**: ánh xạ 8081–8089 trong `docker-compose.yml` đã đóng, chỉ còn `api-gateway` 8080 (cùng redis/rabbitmq hạ tầng). Cả ba client — driver app, admin-web, driver-simulator — đều đi qua gateway. Khối `ports` được comment lại kèm hướng dẫn, ai cần gọi thẳng service để debug thì mở trong bản local.
+- **Đường public duy nhất ngoài `auth` và webhook Sepay**: `/v1/upload/registration/**` của storage-service, dành cho giấy phép kinh doanh nộp lúc đăng ký (chưa có tài khoản nên chưa thể có token). Thư mục cố định, không nhận `userId` từ client, chỉ nhận ảnh JPEG/PNG/WebP hoặc PDF. **Không mở rộng thành `/v1/upload/**`** — các nhánh còn lại nhận `driverId` từ client.
+- **Gateway cắt tiền tố cho IAM**: `iamProxy` có `pathRewrite: { '^/api/v1': '/v1' }` vì IAM khai báo `/v1/auth` và `/v1/admin/kyc`. Thiếu bước này thì `/api/v1/admin/kyc/*` rơi vào 404.
 
 ## 6. Khoá ví thống nhất
 - **Khoá chuẩn**: id người dùng **IAM** (chính là `sub` của JWT), cho cả tài xế lẫn doanh nghiệp.
@@ -68,3 +80,5 @@ Hệ thống xử lý thanh toán qua `payment-service` kết hợp thực thể
 - **Chặn**: còn dư nợ COD thì không được rút; tối thiểu 50.000 đ; phí 5.500 đ; mỗi lúc chỉ một lệnh chờ duyệt; khoá Redis chống bấm liên tục.
 - **Vay ký quỹ**: điều kiện xét theo số liệu thật từ `GET /api/v1/drivers/:id/stats` của `dispatcher-service` (số manifest `COMPLETED` và số ngày kể từ chuyến đầu). Ngưỡng mặc định 30 ngày / 50 chuyến.
 - **Điều phối**: `dispatcher-service` gọi `POST /api/v1/wallets/cod-locked` mỗi lượt để loại tài xế đang bị khoá COD khỏi vòng chọn.
+- **Bảng giá cước (28/08/2026)**: `ai-routing-service/app/config/pricing_config.py`. Cước mở cửa, đơn giá/km, hệ số EXPRESS, hệ số giờ cao điểm và các khung giờ cao điểm đều đọc từ biến `PRICING_*` (khai báo ở `.env` **gốc** của `vector-backend`, không phải `.env` của service — khối `environment` trong compose ghi đè `env_file`). Giá trị sai định dạng làm service không khởi động được, có chủ ý. Xem bảng đang áp dụng bằng `GET /api/v1/pricing/config`. Đây là cấu hình theo môi trường, chưa phải bảng giá sửa được từ giao diện admin.
+- **Đối soát COD (28/08/2026)**: `GET /api/v1/wallets/cod-outstanding` trả danh sách ví còn giữ tiền thu hộ, kèm cột tuổi nợ. Chỉ vai trò back-office gọi được. Tuổi nợ tính bằng đối trừ FIFO giữa bút toán `COD_COLLECTED` và `COD_SETTLEMENT` — nộp từng phần chỉ xoá được khoản cũ nhất, không làm mới tuổi của phần còn treo. Giao diện ở `vector-admin-web` `/admin/cod-outstanding`; tên và số điện thoại tài xế do admin-web tự ghép từ `Driver.userId` của fleet-service, payment-service không gọi chéo.

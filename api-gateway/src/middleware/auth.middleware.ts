@@ -38,6 +38,11 @@ export class AuthMiddleware implements NestMiddleware {
     '/v1/auth',
     '/api/v1/auth',
     '/api/v1/sepay',
+    // Giấy phép kinh doanh nộp lúc đăng ký: người đăng ký chưa có tài khoản.
+    // Chỉ nhánh `registration`, không phải cả `/api/v1/upload` — các nhánh còn
+    // lại nhận driverId từ client và bắt buộc có token.
+    '/api/v1/upload/registration',
+    '/v1/upload/registration',
     '/api/v1/payments/sepay-webhook',
     '/api/v1/payments/webhook',
     '/v3/api-docs',

@@ -151,6 +151,7 @@ describe('AuthMiddleware', () => {
     '/location/socket.io/',
     '/dispatch/socket.io/',
     '/ws/orders/info',
+    '/api/v1/upload/registration/business-license/presigned-url?fileName=a.pdf',
     '/',
   ])('cho qua đường dẫn công khai %s mà không cần token', (url) => {
     const req = makeReq(url);
@@ -161,6 +162,22 @@ describe('AuthMiddleware', () => {
 
     expect(next).toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '/api/v1/upload/driver/license/presigned-url',
+    '/api/v1/upload/driver/evidence/delivery/presigned-url',
+    '/api/v1/upload/enterprise/business-license/presigned-url',
+  ])('vẫn chặn nhánh upload %s vì chỉ nhánh registration được mở', (url) => {
+    // Mở cả /api/v1/upload là biếu không quyền ký URL cho mọi thư mục S3.
+    const req = makeReq(url);
+    const res = makeRes();
+    const next = jest.fn();
+
+    middleware.use(req, res as any, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(401);
   });
 
   it('không nhầm đường dẫn chỉ trùng tiền tố', () => {
