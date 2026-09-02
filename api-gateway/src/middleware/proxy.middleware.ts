@@ -22,9 +22,18 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly chatServiceUrl = process.env.CHAT_SERVICE_URL || 'http://localhost:8089';
   private readonly notificationServiceUrl = process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:8090';
 
+  /**
+   * IAM khai báo `/v1/auth` và `/v1/admin/kyc`, không có tiền tố `/api`.
+   * Client dùng `/api/...` cho mọi lời gọi cùng gốc, nên cửa ngõ phải cắt
+   * tiền tố đó đúng như `storageProxy` đang làm — nếu không `/api/v1/auth/*`
+   * và `/api/v1/admin/kyc/*` đều rơi vào 404 của IAM.
+   */
   private readonly iamProxy = createProxyMiddleware({
     target: this.iamServiceUrl,
     changeOrigin: true,
+    pathRewrite: {
+      '^/api/v1': '/v1',
+    },
   });
 
   private readonly fleetProxy = createProxyMiddleware({

@@ -2,6 +2,7 @@ package fit.iuh.se.paymentservice.service;
 
 import tools.jackson.databind.ObjectMapper;
 import fit.iuh.se.paymentservice.dto.CodCollectionRequestDto;
+import fit.iuh.se.paymentservice.dto.CodOutstandingDto;
 import fit.iuh.se.paymentservice.dto.CodSettlementQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionSessionDto;
@@ -29,6 +30,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -468,6 +471,93 @@ public class WalletService {
     public List<PaymentTransaction> getTransactionsByUserId(String userId) {
         Wallet wallet = getOrCreateWallet(userId);
         return transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId());
+    }
+
+    /**
+     * Bảng "COD chưa nộp" cho kế toán: ai đang giữ tiền thu hộ, bao nhiêu, và
+     * khoản cũ nhất đã treo từ bao giờ.
+     *
+     * <p>Hai truy vấn cho cả bảng — một cho danh sách ví, một cho toàn bộ bút
+     * toán COD của những ví đó — rồi gom trong bộ nhớ. Không hỏi từng ví một.
+     */
+    public List<CodOutstandingDto> getCodOutstanding() {
+        List<Wallet> wallets = walletRepository.findCodOutstandingWallets();
+        if (wallets.isEmpty()) {
+            return List.of();
+        }
+
+        Map<Long, LocalDateTime> oldestUnsettled = findOldestUnsettledCodCollection(
+                wallets.stream().map(Wallet::getId).toList());
+
+        return wallets.stream()
+                .map(wallet -> CodOutstandingDto.builder()
+                        .userId(wallet.getUserId())
+                        .codHoldingBalance(wallet.getCodHoldingBalance())
+                        .codLimit(wallet.getCodLimit())
+                        .isCodLocked(wallet.getIsCodLocked())
+                        .balance(wallet.getBalance())
+                        .marginLoanBalance(wallet.getMarginLoanBalance())
+                        .oldestUnsettledAt(oldestUnsettled.get(wallet.getId()))
+                        .build())
+                .toList();
+    }
+
+    /**
+     * Với mỗi ví, mốc của khoản thu hộ cũ nhất chưa được bù đắp.
+     *
+     * <p>Đối trừ theo FIFO: tiền nộp về cấn vào khoản thu hộ cũ nhất trước.
+     * Phải làm vậy vì {@code processCodSettlement} cho nộp từng phần — nếu chỉ
+     * xem "có quyết toán sau lần thu hộ này không" thì một lần nộp 50 nghìn
+     * cũng đủ làm khoản treo hai tuần trông như vừa mới phát sinh.
+     */
+    private Map<Long, LocalDateTime> findOldestUnsettledCodCollection(List<Long> walletIds) {
+        List<PaymentTransaction> movements = transactionRepository.findByWalletIdsAndTypes(
+                walletIds, List.of(TransactionType.COD_COLLECTED, TransactionType.COD_SETTLEMENT));
+
+        // walletId → hàng đợi các khoản thu hộ còn treo, cũ nhất ở đầu.
+        Map<Long, Deque<CodCollectionLot>> pending = new LinkedHashMap<>();
+
+        for (PaymentTransaction movement : movements) {
+            Long walletId = movement.getWallet().getId();
+            Deque<CodCollectionLot> lots = pending.computeIfAbsent(walletId, key -> new ArrayDeque<>());
+
+            if (movement.getTransactionType() == TransactionType.COD_COLLECTED) {
+                lots.addLast(new CodCollectionLot(movement.getCreatedAt(), movement.getAmount()));
+                continue;
+            }
+
+            BigDecimal remaining = movement.getAmount();
+            while (remaining.compareTo(BigDecimal.ZERO) > 0 && !lots.isEmpty()) {
+                CodCollectionLot head = lots.peekFirst();
+                if (head.amount.compareTo(remaining) <= 0) {
+                    remaining = remaining.subtract(head.amount);
+                    lots.removeFirst();
+                } else {
+                    head.amount = head.amount.subtract(remaining);
+                    remaining = BigDecimal.ZERO;
+                }
+            }
+        }
+
+        Map<Long, LocalDateTime> oldest = new LinkedHashMap<>();
+        pending.forEach((walletId, lots) -> {
+            CodCollectionLot head = lots.peekFirst();
+            if (head != null) {
+                oldest.put(walletId, head.collectedAt);
+            }
+        });
+        return oldest;
+    }
+
+    /** Một lần thu hộ và phần còn chưa được cấn trừ của nó. */
+    private static final class CodCollectionLot {
+        private final LocalDateTime collectedAt;
+        private BigDecimal amount;
+
+        private CodCollectionLot(LocalDateTime collectedAt, BigDecimal amount) {
+            this.collectedAt = collectedAt;
+            this.amount = amount != null ? amount : BigDecimal.ZERO;
+        }
     }
 
     @Transactional

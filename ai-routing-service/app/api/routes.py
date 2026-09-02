@@ -39,6 +39,16 @@ async def calculate_route(request: RouteRequest):
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Routing calculation failed: {str(e)}")
 
+@router.get("/pricing/config")
+async def get_pricing_config():
+    """Bảng giá đang áp dụng.
+
+    Chỉ đọc — sửa giá là sửa biến môi trường rồi khởi động lại service. Endpoint
+    này để xác nhận cấu hình đã ăn, khỏi phải chui vào container xem biến.
+    """
+    return {"success": True, "data": pricing_service.config.to_dict()}
+
+
 @router.post("/pricing/estimate")
 async def estimate_pricing(request: PricingRequest):
     estimated_price = pricing_service.estimate_price(
