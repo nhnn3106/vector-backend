@@ -1,6 +1,7 @@
 package fit.iuh.se.paymentservice.controller;
 
 import fit.iuh.se.paymentservice.dto.CodCollectionRequestDto;
+import fit.iuh.se.paymentservice.dto.CodOutstandingDto;
 import fit.iuh.se.paymentservice.dto.CodSettlementQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
@@ -117,6 +118,18 @@ public class WalletController {
         assertBackOffice();
         List<String> lockedDriverIds = walletService.findCodLockedDrivers(payload.get("driverIds"));
         return ResponseEntity.ok(Map.of("lockedDriverIds", lockedDriverIds));
+    }
+
+    /**
+     * Bảng COD chưa nộp cho kế toán: ai đang giữ tiền thu hộ và treo bao lâu.
+     *
+     * <p>Trả về toàn bộ chủ ví nên bắt buộc vai trò back-office — đây là loại
+     * endpoint mà lộ ra là lộ cả sổ tài chính đội xe.
+     */
+    @GetMapping("/cod-outstanding")
+    public ResponseEntity<List<CodOutstandingDto>> getCodOutstanding() {
+        assertBackOffice();
+        return ResponseEntity.ok(walletService.getCodOutstanding());
     }
 
     /**

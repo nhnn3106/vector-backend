@@ -1,0 +1,12 @@
+# Dockerfile nay `npm install` roi moi `COPY . .`, nen node_modules cua may that
+# se de len ban vua cai trong image - sai kien truc va cham. Loai khoi context.
+node_modules
+dist
+build
+coverage
+.git
+.gitignore
+Dockerfile
+.dockerignore
+npm-debug.log*
+*.log

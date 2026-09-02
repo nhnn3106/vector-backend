@@ -25,8 +25,18 @@ public class SecurityConfig {
     private static final String UNAUTHORIZED_BODY =
             "{\"message\":\"Yêu cầu chưa được xác thực.\"}";
 
-    /** Tài liệu API và health check phải mở để còn kiểm tra được service. */
+    /**
+     * Tài liệu API và health check phải mở để còn kiểm tra được service.
+     *
+     * {@code /v1/upload/registration/**} mở vì người đăng ký doanh nghiệp chưa
+     * có tài khoản, nên không thể có token. Chỉ mở đúng nhánh đó — endpoint bên
+     * dưới ép sẵn thư mục và loại tệp, xem
+     * {@code UploadController#getRegistrationBusinessLicensePresignedUrl}.
+     * Đừng mở rộng thành {@code /v1/upload/**}: những nhánh còn lại nhận
+     * {@code driverId} từ client và phải có token.
+     */
     private static final String[] PUBLIC_PATHS = {
+            "/v1/upload/registration/**",
             "/v3/api-docs/**",
             "/swagger-ui/**",
             "/swagger-ui.html",

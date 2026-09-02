@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThanOrEqual, MoreThan, Repository } from 'typeorm';
+import { In, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -302,12 +302,32 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   async applyOrderCancellation(instruction: OrderCancellationInstruction): Promise<void> {
     const cancelUnitIds = new Set(instruction.cancelShipmentUnitIds || []);
     const returnUnitIds = new Set(instruction.returnShipmentUnitIds || []);
-    const manifests = await this.manifestRepo.find({ relations: { stops: true } });
+
+    // Một lệnh huỷ chỉ chạm tới các manifest đang chở đúng đơn đó. Nạp cả bảng
+    // manifest kèm toàn bộ stop rồi lọc trong bộ nhớ là quét toàn bảng cho mỗi
+    // sự kiện huỷ.
+    //
+    // Hai bước: tìm manifest có stop của đơn này, rồi nạp lại kèm *đầy đủ* stop
+    // — đánh lại sequenceOrder và tính trạng thái manifest cần thấy hết, không
+    // chỉ các stop khớp.
+    const affectedStops = await this.stopRepo.find({
+      where: { orderId: instruction.orderId },
+      select: { manifestId: true },
+    });
+    const affectedManifestIds = this.uniqueIds(affectedStops.map((stop) => stop.manifestId));
+    if (affectedManifestIds.length === 0) {
+      return;
+    }
+
+    const manifests = await this.manifestRepo.find({
+      where: {
+        id: In(affectedManifestIds),
+        status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']),
+      },
+      relations: { stops: true },
+    });
 
     for (const manifest of manifests) {
-      if (!['OFFERED', 'ASSIGNED', 'IN_PROGRESS'].includes(manifest.status)) {
-        continue;
-      }
       const manifestStatusBeforeUpdate = manifest.status;
 
       const matchingStops = manifest.stops.filter((stop) =>

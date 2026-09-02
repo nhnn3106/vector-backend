@@ -329,6 +329,27 @@ public class OrderServiceImpl implements OrderService {
                 }
             }
             order.setStatus(deriveCancellationStatus(units));
+
+            // Dispatcher đối chiếu điểm dừng theo hai cách: cờ "cả đơn" thì so
+            // orderId, ngược lại so từng shipment unit id. Để cờ luôn false
+            // buộc nó phải so unit id — mà stop tạo từ bản chiếu đơn không có
+            // shipmentUnitId sẽ mang danh sách rỗng, không khớp gì cả, và lệnh
+            // huỷ biến mất trong im lặng: đơn thành CANCELED nhưng tài xế vẫn
+            // thấy điểm dừng trên lộ trình.
+            cancelWholeOrder = !cancelUnitIds.isEmpty() && cancelUnitIds.size() == units.size();
+            returnWholeOrder = !returnUnitIds.isEmpty() && returnUnitIds.size() == units.size();
+        }
+
+        // Hoàn tiền phải nằm ngoài hai nhánh trên. Trước đây nó nằm trong
+        // cancelLegacyOrder, mà nhánh đó chỉ chạy khi đơn không có shipment
+        // unit nào — trong khi createShipmentUnits() chạy cho mọi đơn tạo qua
+        // API. Hệ quả: đơn trả trước bị huỷ mà tiền vẫn kẹt ở HELD.
+        //
+        // Chỉ hoàn khi cả đơn bị huỷ trước lúc lấy hàng. Hàng đã lên xe
+        // (RETURNING) nghĩa là chuyến đã phát sinh chi phí; phần đó để đối
+        // soát tay chứ không tự trả lại.
+        if (order.getStatus() == OrderStatus.CANCELED) {
+            refundPrepaidHold(order);
         }
 
         OrderHistory orderHistory = OrderHistory.builder()
@@ -356,16 +377,22 @@ public class OrderServiceImpl implements OrderService {
         return orderMapper.toResponse(cancelledOrder);
     }
 
-private void cancelLegacyOrder(
-        Order order,
-        List<UUID> cancelUnitIds,
-        List<UUID> returnUnitIds
-) {
-    // Refund tiền nếu đơn PREPAID đang ở trạng thái HELD
-    if ("PREPAID".equals(order.getPaymentMethod())
-            && "HELD".equals(order.getPaymentStatus())) {
+    /**
+     * Trả lại khoản đang giữ của đơn trả trước.
+     *
+     * Gọi được nhiều lần mà không sợ trả hai lần: chỉ đơn còn ở
+     * {@code PREPAID}/{@code HELD} mới đi vào thân hàm, và trả xong thì
+     * paymentStatus chuyển sang {@code REFUNDED}.
+     */
+    private void refundPrepaidHold(Order order) {
+        if (!"PREPAID".equals(order.getPaymentMethod())
+                || !"HELD".equals(order.getPaymentStatus())) {
+            return;
+        }
+
         try {
-            // Dùng đúng IAM customerId để payment service xác định wallet.
+            // Ví khoá theo id người dùng IAM. Không dùng lại hàm băm
+            // Math.abs(customerId.getMostSignificantBits()) đã bỏ ở S4.
             String walletUserId = order.getCustomerId() != null
                     ? order.getCustomerId().toString()
                     : null;
@@ -391,6 +418,9 @@ private void cancelLegacyOrder(
             order.setPaymentStatus("REFUNDED");
 
         } catch (Exception e) {
+            // Nuốt lỗi có chủ ý: lệnh huỷ đã được chấp nhận rồi, không thể
+            // rollback vì payment-service im lặng. Tiền kẹt ở HELD sẽ hiện
+            // trong đối soát tay.
             log.error(
                     "Failed to refund funds for manual cancellation of order {}: {}",
                     order.getId(),
@@ -400,6 +430,11 @@ private void cancelLegacyOrder(
         }
     }
 
+private void cancelLegacyOrder(
+        Order order,
+        List<UUID> cancelUnitIds,
+        List<UUID> returnUnitIds
+) {
     // Xử lý trạng thái order legacy
     switch (order.getStatus()) {
         case CREATED,
