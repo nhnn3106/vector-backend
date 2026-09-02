@@ -35,3 +35,6 @@ fleet-service/.env.example
 # OSRM data
 osrm-data/
 bbbike_list.txt
+
+# Seed script output (contains live access tokens)
+scripts/.seed-output.json
