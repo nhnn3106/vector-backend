@@ -623,12 +623,14 @@ public class WalletService {
      *    "đang chờ khách chuyển khoản" khiến bước này tự bỏ qua) thì chuyển
      *    codAmount từ ví tài xế sang ví doanh nghiệp.
      * 3. Phí ship — đơn PREPAID thì doanh nghiệp đã trả trước lúc đặt đơn (hold
-     *    + settle bên order-service) nên chỉ cần cấn trừ trả tài xế; đơn COD
-     *    doanh nghiệp chưa trả gì trước đó nên phải trừ ví doanh nghiệp ngay
-     *    lúc này trước khi cấn trừ. Phần trả tài xế đi qua waterfall
-     *    ({@link CashflowAllocationService#processTripGrossEarnings}) — coi mỗi
-     *    đơn là một "chuyến" (tripId = orderId) vì hệ thống chưa có khái niệm
-     *    tổng thu nhập theo cả manifest.
+     *    + settle bên order-service) nên chỉ cần cấn trừ trả tài xế; đơn COD thì
+     *    tài xế thu tiền mặt phí ship này trực tiếp từ khách nhận hàng cùng lúc
+     *    với codAmount (xem app tài xế, màn hình giao hàng) nên doanh nghiệp
+     *    KHÔNG bị trừ ví — tiền đã có sẵn trong tay tài xế. Phần trả tài xế vẫn
+     *    đi qua waterfall ({@link CashflowAllocationService#processTripGrossEarnings})
+     *    như một cách hệ thống hoá đơn "thực nhận" của tài xế (trừ phí nền tảng,
+     *    cấn nợ COD/ký quỹ...) — coi mỗi đơn là một "chuyến" (tripId = orderId)
+     *    vì hệ thống chưa có khái niệm tổng thu nhập theo cả manifest.
      */
     @Transactional
     public void settleOrderDelivery(OrderDeliveredEvent event) {
@@ -664,36 +666,12 @@ public class WalletService {
             if (alreadyPaid) {
                 log.info("Đơn {} đã cấn trừ trả tài xế trước đó, bỏ qua xử lý lại.", orderId);
             } else {
-                if (!"PREPAID".equalsIgnoreCase(event.getPaymentMethod())) {
-                    chargeCodBusinessForShippingFee(event.getBusinessUserId(), orderId, shippingFee);
-                }
+                // Đơn COD: tài xế đã thu tiền mặt phí ship trực tiếp từ khách, nên
+                // không trừ ví doanh nghiệp nữa (trước đây trừ ở đây gây thu hai lần
+                // khi app tài xế đổi sang thu gộp codAmount + shippingFee từ khách).
                 cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, shippingFee);
             }
         }
-    }
-
-    /**
-     * Đơn COD: doanh nghiệp chưa trả phí ship trước đó (khác PREPAID có hold từ
-     * lúc đặt đơn), nên trừ thẳng ví doanh nghiệp lúc giao xong — trước đây
-     * bước này bị bỏ sót hoàn toàn nên doanh nghiệp COD không bao giờ trả phí
-     * ship. Phần trả cho tài xế nằm ở waterfall, không phải ở đây.
-     */
-    private void chargeCodBusinessForShippingFee(String businessUserId, String orderId, BigDecimal shippingFee) {
-        if (businessUserId == null) {
-            log.warn("Đơn {} COD thiếu businessUserId, không trừ được phí ship của doanh nghiệp.", orderId);
-            return;
-        }
-        Wallet businessWallet = getOrCreateWallet(businessUserId);
-        businessWallet.setBalance(businessWallet.getBalance().subtract(shippingFee));
-        walletRepository.save(businessWallet);
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(businessWallet)
-                .amount(shippingFee)
-                .orderId(orderId)
-                .transactionType(TransactionType.SHIPPING_FEE_PAYOUT)
-                .status(TransactionStatus.SUCCESS)
-                .description("Thanh toán phí ship đơn " + orderId + " (COD, thu khi giao xong)")
-                .build());
     }
 
     /**

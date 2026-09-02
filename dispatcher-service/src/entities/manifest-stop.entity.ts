@@ -48,6 +48,10 @@ export class ManifestStop {
   @Column({ name: 'cod_amount', type: 'numeric', precision: 15, scale: 2, nullable: true })
   codAmount: number | null;
 
+  /** Phí ship của đơn — đơn COD thì tài xế thu tiền mặt trực tiếp từ khách cùng lúc với codAmount. */
+  @Column({ name: 'shipping_fee', type: 'numeric', precision: 15, scale: 2, nullable: true })
+  shippingFee: number | null;
+
   /** "COD" hay "PREPAID" — cách doanh nghiệp trả phí ship của đơn này. */
   @Column({ name: 'payment_method', type: 'varchar', nullable: true })
   paymentMethod: string | null;
