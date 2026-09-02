@@ -487,6 +487,44 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Tai xe phai du so du kha dung de ky quy tien hang (declaredValue) truoc
+   * khi duoc nhan don — payment-service giu escrow ngay luc don chuyen
+   * ASSIGNED (xem OrderServiceImpl#updateOrderStatus), nen phai chan tu day,
+   * khong de tai xe nhan roi escrow-hold moi that bai am tham phia sau.
+   *
+   * Fail-closed giong assertFleetDriverCanAccept: khong xac dinh duoc so du
+   * thi tu choi nhan, khong cho qua nham.
+   */
+  private async assertDriverEscrowAffordable(manifest: Manifest): Promise<void> {
+    const totalDeclaredValue = manifest.stops
+      .filter((stop) => stop.stopType === 'PICKUP')
+      .reduce((sum, stop) => sum + (Number(stop.declaredValue) || 0), 0);
+    if (totalDeclaredValue <= 0) {
+      return;
+    }
+
+    try {
+      const response = await fetch(`${this.paymentServiceUrl}/api/v1/wallets/user/${manifest.driverId}`, {
+        headers: this.internalHeaders(),
+      });
+      if (!response.ok) {
+        throw new Error(`Payment service returned HTTP ${response.status}`);
+      }
+      const wallet = await response.json();
+      const balance = Number(wallet?.balance ?? 0);
+      if (balance < totalDeclaredValue) {
+        throw new ConflictException(
+          `Số dư không đủ để ký quỹ tiền hàng (cần ${totalDeclaredValue.toLocaleString('vi-VN')}đ, hiện có ${balance.toLocaleString('vi-VN')}đ). Vui lòng nạp thêm tiền rồi thử nhận đơn lại.`,
+        );
+      }
+    } catch (error: any) {
+      if (error instanceof ConflictException) throw error;
+      this.logger.warn(`Cannot validate driver wallet balance for manifest ${manifest.manifestCode}: ${error.message}`);
+      throw new ConflictException('Không xác định được số dư ví, vui lòng thử lại.');
+    }
+  }
+
   private async synchronizeFleetDriverStatus(
     driverId: string | null,
     status: 'AVAILABLE' | 'BUSY',
@@ -1504,6 +1542,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException('Manifest offer has expired');
     }
     await this.assertFleetDriverCanAccept(manifest);
+    await this.assertDriverEscrowAffordable(manifest);
 
     const accepted = await this.manifestRepo.createQueryBuilder()
       .update(Manifest)

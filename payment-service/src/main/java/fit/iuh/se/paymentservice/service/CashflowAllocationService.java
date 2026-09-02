@@ -28,16 +28,28 @@ public class CashflowAllocationService {
     private final WalletKeyResolver walletKeyResolver;
 
     /** Tỉ lệ nền tảng giữ lại trên cước gộp khi không có tỉ lệ cụ thể được truyền vào. */
-    private static final BigDecimal DEFAULT_PLATFORM_FEE_RATE = BigDecimal.valueOf(0.20);
+    private static final BigDecimal DEFAULT_PLATFORM_FEE_RATE = BigDecimal.valueOf(0.10);
 
-    /** Cấn trừ dòng tiền dùng tỉ lệ phí nền tảng mặc định — xem {@link #processTripGrossEarnings(String, String, BigDecimal, BigDecimal)}. */
+    /** Cấn trừ dòng tiền dùng tỉ lệ phí nền tảng mặc định, không có mã đơn cụ thể (vd. gọi test thủ công). */
     @Transactional
     public void processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings) {
-        processTripGrossEarnings(driverId, tripId, grossEarnings, DEFAULT_PLATFORM_FEE_RATE);
+        processTripGrossEarnings(driverId, tripId, null, grossEarnings, DEFAULT_PLATFORM_FEE_RATE);
+    }
+
+    /** Cấn trừ dòng tiền dùng tỉ lệ phí nền tảng tự chọn, không có mã đơn cụ thể (vd. endpoint test nội bộ). */
+    @Transactional
+    public void processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
+        processTripGrossEarnings(driverId, tripId, null, grossEarnings, platformFeeRate);
+    }
+
+    /** Cấn trừ dòng tiền dùng tỉ lệ phí nền tảng mặc định — xem {@link #processTripGrossEarnings(String, String, String, BigDecimal, BigDecimal)}. */
+    @Transactional
+    public void processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings) {
+        processTripGrossEarnings(driverId, tripId, orderCode, grossEarnings, DEFAULT_PLATFORM_FEE_RATE);
     }
 
     @Transactional
-    public void processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
+    public void processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
         log.info("Cấn trừ dòng tiền cho tài xế {}, chuyến {}, cước gộp {}", driverId, tripId, grossEarnings);
 
         // Không throw khi tài xế chưa từng có ví: hàm này chạy trong transaction
@@ -47,19 +59,23 @@ public class CashflowAllocationService {
         Wallet wallet = walletRepository.findByUserIdWithLock(canonicalDriverId)
                 .orElseGet(() -> createWallet(canonicalDriverId));
 
+        // Mọi bút toán của waterfall này nhắc rõ đơn nào — orderCode dễ đọc hơn
+        // orderId (UUID) khi có, không thì mới dùng lại tripId thô.
+        String orderRef = orderCode != null ? orderCode : tripId;
         BigDecimal remainingNet = grossEarnings;
 
         // 1. Ghi nhận cước gộp. Chưa có pot nào đổi số dư ở bước này, nên mốc
         //    trước/sau bám theo phần cước còn lại để đọc sổ thấy được dòng chảy.
         recordTransaction(wallet, grossEarnings, BigDecimal.ZERO, remainingNet, tripId, "TRIP",
-                TransactionType.GROSS_EARNING, "Thu nhập chuyến " + tripId);
+                TransactionType.GROSS_EARNING, "Cước gộp đơn " + orderRef);
 
         // 2. Phí nền tảng.
         BigDecimal platformFee = grossEarnings.multiply(platformFeeRate).setScale(2, RoundingMode.HALF_UP);
         BigDecimal netBeforeFee = remainingNet;
         remainingNet = remainingNet.subtract(platformFee);
+        String feePercent = platformFeeRate.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString();
         recordTransaction(wallet, platformFee, netBeforeFee, remainingNet, tripId, "TRIP",
-                TransactionType.PLATFORM_FEE_DEDUCTION, "Trừ phí nền tảng chuyến " + tripId);
+                TransactionType.PLATFORM_FEE_DEDUCTION, "Phí nền tảng (" + feePercent + "%) đơn " + orderRef);
 
         // 3. Trừ nợ COD. Mốc trước/sau là dư nợ COD, vì đó mới là pot bị thay đổi.
         if (wallet.getCodHoldingBalance().compareTo(BigDecimal.ZERO) > 0 && remainingNet.compareTo(BigDecimal.ZERO) > 0) {
@@ -74,7 +90,7 @@ public class CashflowAllocationService {
             }
 
             recordTransaction(wallet, codDeduction, codBefore, wallet.getCodHoldingBalance(), tripId, "COD_SETTLEMENT",
-                    TransactionType.OVERDUE_COD_DEDUCTION, "Trừ nợ COD tự động");
+                    TransactionType.OVERDUE_COD_DEDUCTION, "Trừ nợ COD tồn đọng từ cước đơn " + orderRef);
         }
 
         // 4. Trừ nợ vay ký quỹ, tối đa theo tỉ lệ cấn trừ đã thoả thuận.
@@ -90,7 +106,7 @@ public class CashflowAllocationService {
                 remainingNet = remainingNet.subtract(loanDeduction);
 
                 recordTransaction(wallet, loanDeduction, loanBefore, wallet.getMarginLoanBalance(), tripId, "MARGIN_LOAN",
-                        TransactionType.MARGIN_LOAN_REPAYMENT, "Trích thu nợ vay ký quỹ");
+                        TransactionType.MARGIN_LOAN_REPAYMENT, "Trừ nợ vay ký quỹ từ cước đơn " + orderRef);
             }
         }
 
@@ -100,7 +116,7 @@ public class CashflowAllocationService {
             wallet.setBalance(balanceBefore.add(remainingNet));
 
             recordTransaction(wallet, remainingNet, balanceBefore, wallet.getBalance(), tripId, "TRIP",
-                    TransactionType.NET_PAYOUT, "Thực nhận sau cấn trừ");
+                    TransactionType.NET_PAYOUT, "Thực nhận đơn " + orderRef + " sau cấn trừ");
         }
 
         walletRepository.save(wallet);

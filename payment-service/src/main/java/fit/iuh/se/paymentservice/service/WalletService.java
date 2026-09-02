@@ -471,49 +471,55 @@ public class WalletService {
     }
 
     @Transactional
-    public boolean holdFunds(String userId, BigDecimal amount) {
+    public boolean holdFunds(String userId, BigDecimal amount, String orderId, String orderCode) {
         Wallet wallet = getOrCreateWallet(userId);
-        
+
         if (wallet.getBalance().compareTo(amount) < 0) {
             throw new IllegalStateException("Insufficient balance. Available: " + wallet.getBalance());
         }
-        
+
         wallet.setBalance(wallet.getBalance().subtract(amount));
         wallet.setHoldBalance(wallet.getHoldBalance().add(amount));
         walletRepository.save(wallet);
-        
+
         PaymentTransaction tx = PaymentTransaction.builder()
                 .wallet(wallet)
                 .amount(amount)
+                .orderId(orderId)
                 .transactionType(TransactionType.PAYMENT)
                 .status(TransactionStatus.PENDING)
-                .description("Funds held for order")
+                .description("Giữ tiền phí ship đơn " + (orderCode != null ? orderCode : orderId))
                 .build();
         transactionRepository.save(tx);
         return true;
     }
 
     @Transactional
-    public boolean releaseFunds(String userId, BigDecimal amount, String action) {
+    public boolean releaseFunds(String userId, BigDecimal amount, String action, String orderId, String orderCode) {
         Wallet wallet = getOrCreateWallet(userId);
-        
+
         if (wallet.getHoldBalance().compareTo(amount) < 0) {
             throw new IllegalStateException("Insufficient hold balance.");
         }
-        
+
         wallet.setHoldBalance(wallet.getHoldBalance().subtract(amount));
-        
-        if ("REFUND".equalsIgnoreCase(action)) {
+
+        boolean isRefund = "REFUND".equalsIgnoreCase(action);
+        if (isRefund) {
             wallet.setBalance(wallet.getBalance().add(amount));
         }
         walletRepository.save(wallet);
-        
+
+        String orderRef = orderCode != null ? orderCode : orderId;
         PaymentTransaction tx = PaymentTransaction.builder()
                 .wallet(wallet)
                 .amount(amount)
-                .transactionType("REFUND".equalsIgnoreCase(action) ? TransactionType.REFUND : TransactionType.PAYMENT)
+                .orderId(orderId)
+                .transactionType(isRefund ? TransactionType.REFUND : TransactionType.PAYMENT)
                 .status(TransactionStatus.SUCCESS)
-                .description("Funds " + action.toLowerCase())
+                .description(isRefund
+                        ? "Hoàn tiền phí ship đơn " + orderRef
+                        : "Tất toán phí ship đơn " + orderRef)
                 .build();
         transactionRepository.save(tx);
         return true;
@@ -554,7 +560,7 @@ public class WalletService {
      * giao hàng), nên phải là no-op an toàn khi đã hoàn rồi.
      */
     @Transactional
-    public void refundDriverEscrow(String driverId, String orderId, BigDecimal amount) {
+    public void refundDriverEscrow(String driverId, String orderId, String orderCode, BigDecimal amount) {
         Wallet wallet = getOrCreateWallet(driverId);
         BigDecimal refundable = wallet.getHoldBalance().min(amount);
 
@@ -578,7 +584,7 @@ public class WalletService {
                 .orderId(orderId)
                 .transactionType(TransactionType.DRIVER_ESCROW_REFUND)
                 .status(TransactionStatus.SUCCESS)
-                .description("Hoàn escrow đơn " + orderId)
+                .description("Hoàn ký quỹ tiền hàng đơn " + (orderCode != null ? orderCode : orderId))
                 .build());
     }
 
@@ -611,7 +617,7 @@ public class WalletService {
                 .orderId(orderId)
                 .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS)
                 .status(TransactionStatus.SUCCESS)
-                .description("Nhận tiền hàng thu hộ đơn " + orderId)
+                .description("Nhận tiền hàng thu hộ đơn " + (orderCode != null ? orderCode : orderId))
                 .build());
     }
 
@@ -643,7 +649,7 @@ public class WalletService {
 
         BigDecimal declaredValue = event.getDeclaredValue();
         if (declaredValue != null && declaredValue.compareTo(BigDecimal.ZERO) > 0) {
-            refundDriverEscrow(event.getDriverId(), orderId, declaredValue);
+            refundDriverEscrow(event.getDriverId(), orderId, event.getOrderCode(), declaredValue);
         }
 
         BigDecimal codAmount = event.getCodAmount();
@@ -661,15 +667,20 @@ public class WalletService {
         if (shippingFee != null && shippingFee.compareTo(BigDecimal.ZERO) > 0) {
             // GROSS_EARNING là bút toán đầu tiên waterfall ghi cho tripId=orderId
             // này — dùng làm mốc chặn xử lý trùng lặp nếu event bị gửi lại.
-            boolean alreadyPaid = transactionRepository.existsByOrderIdAndTransactionTypeIn(
-                    orderId, List.of(TransactionType.GROSS_EARNING));
+            // Loại trùng theo (orderId, ví tài xế) chứ không phải riêng orderId:
+            // một đơn nhiều kiện có thể bị chia cho nhiều tài xế khác nhau, mỗi
+            // người đều phải được trả phần phí ship của mình — nếu chỉ khoá theo
+            // orderId thì tài xế thứ hai của cùng đơn sẽ bị bỏ qua vì "đã xử lý".
+            Wallet driverWallet = getOrCreateWallet(event.getDriverId());
+            boolean alreadyPaid = transactionRepository.existsByOrderIdAndWalletAndTransactionTypeIn(
+                    orderId, driverWallet, List.of(TransactionType.GROSS_EARNING));
             if (alreadyPaid) {
-                log.info("Đơn {} đã cấn trừ trả tài xế trước đó, bỏ qua xử lý lại.", orderId);
+                log.info("Đơn {} đã cấn trừ trả tài xế {} trước đó, bỏ qua xử lý lại.", orderId, event.getDriverId());
             } else {
                 // Đơn COD: tài xế đã thu tiền mặt phí ship trực tiếp từ khách, nên
                 // không trừ ví doanh nghiệp nữa (trước đây trừ ở đây gây thu hai lần
                 // khi app tài xế đổi sang thu gộp codAmount + shippingFee từ khách).
-                cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, shippingFee);
+                cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(), shippingFee);
             }
         }
     }
@@ -689,6 +700,7 @@ public class WalletService {
 
         DeliveryCollectionSessionDto session = DeliveryCollectionSessionDto.builder()
                 .orderId(orderId)
+                .orderCode(orderCode)
                 .driverId(driverId)
                 .businessUserId(businessUserId)
                 .codAmount(codAmount)
@@ -759,7 +771,7 @@ public class WalletService {
         }
 
         if (session.getDeclaredValue() != null && session.getDeclaredValue().compareTo(BigDecimal.ZERO) > 0) {
-            refundDriverEscrow(session.getDriverId(), session.getOrderId(), session.getDeclaredValue());
+            refundDriverEscrow(session.getDriverId(), session.getOrderId(), session.getOrderCode(), session.getDeclaredValue());
         }
 
         if (session.getBusinessUserId() == null) {

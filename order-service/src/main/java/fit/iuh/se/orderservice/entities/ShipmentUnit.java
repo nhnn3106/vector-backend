@@ -56,6 +56,17 @@ public class ShipmentUnit {
     @Builder.Default
     private ShipmentUnitStatus status = ShipmentUnitStatus.CREATED;
 
+    /**
+     * Tài xế đang/đã xử lý kiện này — ghi lại mỗi lần có task chạm tới kiện
+     * (xem FleetEventListener), vì một đơn có thể bị chia cho nhiều tài xế
+     * khác nhau (mỗi xe chỉ chở một số kiện). Khác với Order#driverId (chỉ
+     * còn giữ được tài xế NHẬN SAU CÙNG khi đơn bị chia), trường này đúng cho
+     * từng kiện nên dùng để tất toán (chia ký quỹ/phí ship) theo đúng tài xế
+     * đã thực sự cầm kiện đó.
+     */
+    @Column(name = "driver_id")
+    private UUID driverId;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

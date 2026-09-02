@@ -38,6 +38,7 @@ public class PaymentTransactionNotifyListener {
     /** Cac loai but toan lam tang tien "thuc su" nhan duoc, dung de chon dau +/-. */
     private static final Set<TransactionType> CREDIT_TYPES = EnumSet.of(
             TransactionType.DEPOSIT,
+            TransactionType.COLLATERAL_DEPOSIT,
             TransactionType.GROSS_EARNING,
             TransactionType.ADVANCE_T0_DISBURSEMENT,
             TransactionType.MARGIN_LOAN_DISBURSEMENT,
@@ -81,7 +82,7 @@ public class PaymentTransactionNotifyListener {
             String amountText = formatVnd(tx.getAmount());
             String desc = tx.getDescription() != null ? tx.getDescription() : tx.getTransactionType().name();
 
-            String title = isTerminal ? "Giao dịch bị huỷ" : (isCredit ? "Ví được cộng tiền" : "Ví bị trừ tiền");
+            String title = isTerminal ? "Giao dịch bị huỷ" : titleFor(tx.getTransactionType(), status);
             String body = isTerminal ? desc : ((isCredit ? "+" : "-") + amountText + " — " + desc);
 
             Map<String, Object> event = new HashMap<>();
@@ -98,6 +99,34 @@ public class PaymentTransactionNotifyListener {
         } catch (Exception e) {
             log.warn("Không thể phát sự kiện {} cho giao dịch {}: {}", ROUTING_KEY, tx.getId(), e.getMessage());
         }
+    }
+
+    /**
+     * Tiêu đề riêng cho từng loại bút toán thay vì chỉ 2 câu chung chung
+     * "Ví được cộng tiền"/"Ví bị trừ tiền" — người nhận thấy ngay đây là loại
+     * giao dịch gì trước cả khi mở app đọc phần nội dung chi tiết (desc).
+     */
+    private String titleFor(TransactionType type, TransactionStatus status) {
+        return switch (type) {
+            case DEPOSIT -> "Nạp tiền thành công";
+            case COLLATERAL_DEPOSIT -> "Nạp ký quỹ thành công";
+            case WITHDRAWAL -> status == TransactionStatus.SUCCESS ? "Rút tiền thành công" : "Yêu cầu rút tiền";
+            case PAYMENT -> "Đã giữ tiền phí ship";
+            case REFUND -> "Đã hoàn tiền phí ship";
+            case DRIVER_ESCROW_HOLD -> "Đã giữ ký quỹ tiền hàng";
+            case DRIVER_ESCROW_REFUND -> "Đã hoàn ký quỹ tiền hàng";
+            case COD_COLLECTED -> "Đã ghi nhận thu hộ tiền hàng";
+            case COD_SETTLEMENT -> "Đã quyết toán tiền thu hộ";
+            case COD_REMITTANCE_TO_BUSINESS -> "Đã nhận tiền hàng thu hộ";
+            case GROSS_EARNING -> "Cước chuyến đã ghi nhận";
+            case PLATFORM_FEE_DEDUCTION -> "Đã trừ phí nền tảng";
+            case OVERDUE_COD_DEDUCTION -> "Đã trừ nợ COD từ cước chuyến";
+            case MARGIN_LOAN_DISBURSEMENT -> "Đã giải ngân vay ký quỹ";
+            case MARGIN_LOAN_REPAYMENT -> "Đã trừ nợ vay ký quỹ";
+            case NET_PAYOUT -> "Đã ghi nhận thực nhận";
+            case ADVANCE_T0_DISBURSEMENT -> "Đã ứng tiền cước T+0";
+            case SHIPPING_FEE_PAYOUT -> "Đã nhận phí vận chuyển";
+        };
     }
 
     private String formatVnd(BigDecimal amount) {
