@@ -200,26 +200,18 @@ public class WalletController {
      * PaymentTransaction và hiện trong lịch sử giao dịch như một lần nạp thật.
      * Dùng {@link WalletAccessGuard#assertCanAccessWallet} thay vì back-office
      * vì đây là tài xế tự nạp ví của chính mình, giống mọi endpoint ví khác.
+     *
+     * TẠM TẮT: ví demo đang có quá nhiều tiền và cần kiểm tra luồng thanh toán
+     * thật (giữ tiền doanh nghiệp lúc đặt đơn / ký quỹ tài xế lúc lấy hàng) mà
+     * không bị nhiễu bởi nạp giả lập. {@code @Profile("dev")} ở đây vốn không
+     * chặn được gì (method-level, không phải class/@Bean — Spring bỏ qua), nên
+     * chặn cứng bằng exception cho tới khi việc kiểm tra xong; gỡ bỏ khối chặn
+     * này để bật lại.
      */
     @Profile("dev")
     @PostMapping("/user/{userId}/simulate-deposit")
     public ResponseEntity<Wallet> simulateDeposit(@PathVariable String userId, @RequestBody Map<String, Object> payload) {
-        walletAccessGuard.assertCanAccessWallet(userId);
-
-        BigDecimal amount = new BigDecimal(String.valueOf(payload.get("amount")));
-        if (amount.signum() <= 0) {
-            throw new IllegalArgumentException("Số tiền nạp giả lập phải lớn hơn 0.");
-        }
-        boolean isCollateral = "COLLATERAL".equalsIgnoreCase(String.valueOf(payload.get("type")));
-        String referenceCode = "SIM-" + java.util.UUID.randomUUID();
-        String description = isCollateral ? "Nạp ký quỹ giả lập (driver-simulator)" : "Nạp tiền giả lập (driver-simulator)";
-
-        if (isCollateral) {
-            walletService.processCollateralDeposit(userId, amount, referenceCode, description);
-        } else {
-            walletService.processSepayDeposit(userId, amount, referenceCode, description);
-        }
-        return ResponseEntity.ok(walletService.getOrCreateWallet(userId));
+        throw new AccessDeniedException("Nạp tiền/ký quỹ giả lập đang tạm tắt để kiểm tra luồng thanh toán thật.");
     }
 
     private void assertBackOffice() {

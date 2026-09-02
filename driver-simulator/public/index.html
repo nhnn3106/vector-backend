@@ -69,18 +69,21 @@
                             </span>
                         </div>
                     </div>
+                    <!-- Tạm tắt nạp tiền/ký quỹ giả lập: ví demo đang quá nhiều tiền,
+                         tắt để không ai vô tình bơm thêm trong lúc kiểm tra luồng
+                         thanh toán thật (giữ tiền doanh nghiệp / ký quỹ tài xế). -->
                     <div class="flex gap-2">
                         <button
-                            @click="simulateDeposit(driver, 'BALANCE')"
-                            :disabled="isWalletBusy(driver)"
-                            class="flex-1 bg-green-600 text-white hover:bg-green-700 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">
-                            Nạp tiền giả lập
+                            disabled
+                            title="Đã tắt tạm thời để kiểm tra luồng thanh toán thật"
+                            class="flex-1 bg-green-600 text-white py-1.5 rounded-lg text-xs font-bold opacity-50 cursor-not-allowed">
+                            Nạp tiền giả lập (đã tắt)
                         </button>
                         <button
-                            @click="simulateDeposit(driver, 'COLLATERAL')"
-                            :disabled="isWalletBusy(driver)"
-                            class="flex-1 bg-white border border-green-600 text-green-700 hover:bg-green-50 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">
-                            Nạp ký quỹ giả lập
+                            disabled
+                            title="Đã tắt tạm thời để kiểm tra luồng thanh toán thật"
+                            class="flex-1 bg-white border border-green-600 text-green-700 py-1.5 rounded-lg text-xs font-bold opacity-50 cursor-not-allowed">
+                            Nạp ký quỹ giả lập (đã tắt)
                         </button>
                     </div>
 
@@ -290,7 +293,15 @@
                         driver.activeManifest.status = 'ASSIGNED';
                     } catch (error) {
                         console.error('Failed to accept manifest', error);
-                        alert('Failed to accept manifest');
+                        // dispatcher-service tra ve ly do cu the (vd. so du khong
+                        // du ky quy) trong body loi — hien thang ra thay vi thong
+                        // bao chung chung de nguoi test thay ngay nguyen nhan.
+                        let message = error.message;
+                        try {
+                            const parsed = JSON.parse(message);
+                            message = parsed.message || message;
+                        } catch { /* not JSON, keep raw text */ }
+                        alert('Không nhận được đơn: ' + message);
                     }
                 },
                 async rejectManifest(driver) {

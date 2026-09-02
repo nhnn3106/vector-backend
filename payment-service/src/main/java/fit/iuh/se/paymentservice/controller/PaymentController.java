@@ -32,9 +32,13 @@ public class PaymentController {
     }
 
     @PostMapping("/hold")
-    public ResponseEntity<String> holdFunds(@RequestParam String userId, @RequestParam BigDecimal amount) {
+    public ResponseEntity<String> holdFunds(
+            @RequestParam String userId,
+            @RequestParam BigDecimal amount,
+            @RequestParam(required = false) String orderId,
+            @RequestParam(required = false) String orderCode) {
         try {
-            walletService.holdFunds(userId, amount);
+            walletService.holdFunds(userId, amount, orderId, orderCode);
             return ResponseEntity.ok("Funds held successfully");
         } catch (IllegalStateException e) {
             return ResponseEntity.badRequest().body(e.getMessage());
@@ -45,9 +49,11 @@ public class PaymentController {
     public ResponseEntity<String> releaseFunds(
             @RequestParam String userId,
             @RequestParam BigDecimal amount,
-            @RequestParam String action) { // "SETTLE" or "REFUND"
+            @RequestParam String action, // "SETTLE" or "REFUND"
+            @RequestParam(required = false) String orderId,
+            @RequestParam(required = false) String orderCode) {
         try {
-            walletService.releaseFunds(userId, amount, action);
+            walletService.releaseFunds(userId, amount, action, orderId, orderCode);
             return ResponseEntity.ok("Funds released successfully");
         } catch (IllegalStateException e) {
             return ResponseEntity.badRequest().body(e.getMessage());
@@ -74,8 +80,9 @@ public class PaymentController {
     public ResponseEntity<String> refundDriverEscrow(
             @RequestParam String driverId,
             @RequestParam String orderId,
+            @RequestParam(required = false) String orderCode,
             @RequestParam BigDecimal amount) {
-        walletService.refundDriverEscrow(driverId, orderId, amount);
+        walletService.refundDriverEscrow(driverId, orderId, orderCode, amount);
         return ResponseEntity.ok("Driver escrow refunded successfully");
     }
 }

@@ -2,6 +2,7 @@ package fit.iuh.se.paymentservice.repository;
 
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.TransactionType;
+import fit.iuh.se.paymentservice.entity.Wallet;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -30,6 +31,13 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
             @Param("walletIds") List<Long> walletIds,
             @Param("types") List<TransactionType> types);
     boolean existsByOrderIdAndTransactionTypeIn(String orderId, Collection<TransactionType> transactionTypes);
+    /**
+     * Loại trùng theo (orderId, ví) thay vì chỉ orderId — một đơn có thể bị
+     * chia cho nhiều tài xế khác nhau, mỗi người có một ví riêng nên đều phải
+     * được cấn trừ cước cho phần của mình; loại trùng theo orderId thôi sẽ
+     * chặn nhầm tài xế thứ hai chỉ vì tài xế thứ nhất đã được trả trước đó.
+     */
+    boolean existsByOrderIdAndWalletAndTransactionTypeIn(String orderId, Wallet wallet, Collection<TransactionType> transactionTypes);
     Optional<PaymentTransaction> findFirstByOrderIdAndTransactionTypeAndStatus(
             String orderId, TransactionType transactionType, fit.iuh.se.paymentservice.entity.TransactionStatus status);
 }

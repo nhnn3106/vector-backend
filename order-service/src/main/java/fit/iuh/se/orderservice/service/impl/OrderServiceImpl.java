@@ -27,6 +27,7 @@ import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
 import fit.iuh.se.orderservice.mapper.OrderMapper;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.service.DriverEscrowService;
 import fit.iuh.se.orderservice.service.OrderService;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
 import lombok.RequiredArgsConstructor;
@@ -62,6 +63,7 @@ public class OrderServiceImpl implements OrderService {
     private final PricingQuoteService pricingQuoteService;
     private final SimpMessagingTemplate messagingTemplate;
     private final RestTemplate restTemplate;
+    private final DriverEscrowService driverEscrowService;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -116,7 +118,10 @@ public class OrderServiceImpl implements OrderService {
                 if (walletUserId == null) {
                     throw new BadRequestException("Đơn thiếu customerId nên không xác định được ví để trừ tiền.");
                 }
-                String holdUrl = paymentServiceBaseUrl + "/api/v1/payments/hold?userId=" + walletUserId + "&amount=" + order.getFinalAmount();
+                // order.getId() chưa có ở bước này (chưa lưu DB) — chỉ có orderCode để
+                // đối chiếu, đủ để bút toán ghi rõ đơn nào thay vì chung chung.
+                String holdUrl = paymentServiceBaseUrl + "/api/v1/payments/hold?userId=" + walletUserId
+                        + "&amount=" + order.getFinalAmount() + "&orderCode=" + order.getOrderCode();
                 ResponseEntity<String> response = restTemplate.postForEntity(holdUrl, null, String.class);
                 
                 if (response.getStatusCode().is2xxSuccessful()) {
@@ -233,6 +238,12 @@ public class OrderServiceImpl implements OrderService {
 
         Order updatedOrder = orderRepository.save(order);
 
+        // Ký quỹ tài xế giữ ngay lúc nhận đơn (ASSIGNED), không đợi tới lúc lấy
+        // hàng — xem DriverEscrowService để biết vì sao tách khỏi holdFunds.
+        if (newStatus == OrderStatus.ASSIGNED && updatedOrder.getDriverId() != null) {
+            driverEscrowService.holdForAssignment(updatedOrder);
+        }
+
         OrderHistory history = OrderHistory.builder()
                 .orderId(id)
                 .status(newStatus)
@@ -329,27 +340,7 @@ public class OrderServiceImpl implements OrderService {
                 }
             }
             order.setStatus(deriveCancellationStatus(units));
-
-            // Dispatcher đối chiếu điểm dừng theo hai cách: cờ "cả đơn" thì so
-            // orderId, ngược lại so từng shipment unit id. Để cờ luôn false
-            // buộc nó phải so unit id — mà stop tạo từ bản chiếu đơn không có
-            // shipmentUnitId sẽ mang danh sách rỗng, không khớp gì cả, và lệnh
-            // huỷ biến mất trong im lặng: đơn thành CANCELED nhưng tài xế vẫn
-            // thấy điểm dừng trên lộ trình.
-            cancelWholeOrder = !cancelUnitIds.isEmpty() && cancelUnitIds.size() == units.size();
-            returnWholeOrder = !returnUnitIds.isEmpty() && returnUnitIds.size() == units.size();
-        }
-
-        // Hoàn tiền phải nằm ngoài hai nhánh trên. Trước đây nó nằm trong
-        // cancelLegacyOrder, mà nhánh đó chỉ chạy khi đơn không có shipment
-        // unit nào — trong khi createShipmentUnits() chạy cho mọi đơn tạo qua
-        // API. Hệ quả: đơn trả trước bị huỷ mà tiền vẫn kẹt ở HELD.
-        //
-        // Chỉ hoàn khi cả đơn bị huỷ trước lúc lấy hàng. Hàng đã lên xe
-        // (RETURNING) nghĩa là chuyến đã phát sinh chi phí; phần đó để đối
-        // soát tay chứ không tự trả lại.
-        if (order.getStatus() == OrderStatus.CANCELED) {
-            refundPrepaidHold(order);
+            refundPrepaidHoldIfApplicable(order);
         }
 
         OrderHistory orderHistory = OrderHistory.builder()
@@ -363,6 +354,15 @@ public class OrderServiceImpl implements OrderService {
         orderHistoryRepository.save(orderHistory);
 
         Order cancelledOrder = orderRepository.save(order);
+
+        // Doanh nghiệp huỷ đơn đã có tài xế nhận (ký quỹ đã giữ từ lúc ASSIGNED) —
+        // hoàn lại ngay, bất kể huỷ trước hay sau khi lấy hàng. An toàn khi gọi
+        // trùng với nhánh huỷ/trả hàng của FleetEventListener vì payment-service
+        // tự no-op nếu không còn escrow để hoàn.
+        if (cancelledOrder.getDriverId() != null) {
+            driverEscrowService.refundForCancellation(cancelledOrder);
+        }
+
         publishOrderCancellationRequested(
                 cancelledOrder,
                 cancelUnitIds,
@@ -377,58 +377,44 @@ public class OrderServiceImpl implements OrderService {
         return orderMapper.toResponse(cancelledOrder);
     }
 
-    /**
-     * Trả lại khoản đang giữ của đơn trả trước.
-     *
-     * Gọi được nhiều lần mà không sợ trả hai lần: chỉ đơn còn ở
-     * {@code PREPAID}/{@code HELD} mới đi vào thân hàm, và trả xong thì
-     * paymentStatus chuyển sang {@code REFUNDED}.
-     */
-    private void refundPrepaidHold(Order order) {
-        if (!"PREPAID".equals(order.getPaymentMethod())
-                || !"HELD".equals(order.getPaymentStatus())) {
-            return;
-        }
-
-        try {
-            // Ví khoá theo id người dùng IAM. Không dùng lại hàm băm
-            // Math.abs(customerId.getMostSignificantBits()) đã bỏ ở S4.
-            String walletUserId = order.getCustomerId() != null
-                    ? order.getCustomerId().toString()
-                    : null;
-
-            if (walletUserId == null) {
-                throw new BadRequestException(
-                        "Đơn thiếu customerId nên không xác định được ví để hoàn tiền."
-                );
-            }
-
-            String refundUrl = paymentServiceBaseUrl
-                    + "/api/v1/payments/release"
-                    + "?userId=" + walletUserId
-                    + "&amount=" + order.getFinalAmount()
-                    + "&action=REFUND";
-
-            restTemplate.postForEntity(
-                    refundUrl,
-                    null,
-                    String.class
-            );
-
-            order.setPaymentStatus("REFUNDED");
-
-        } catch (Exception e) {
-            // Nuốt lỗi có chủ ý: lệnh huỷ đã được chấp nhận rồi, không thể
-            // rollback vì payment-service im lặng. Tiền kẹt ở HELD sẽ hiện
-            // trong đối soát tay.
-            log.error(
-                    "Failed to refund funds for manual cancellation of order {}: {}",
-                    order.getId(),
-                    e.getMessage(),
-                    e
-            );
-        }
+/**
+ * Hoàn phí ship đã giữ khi đặt đơn PREPAID (giữ lúc tạo đơn, xem
+ * {@link #createOrder}). Dùng chung cho mọi nhánh huỷ đơn — trước đây chỉ
+ * {@link #cancelLegacyOrder} gọi, nên đơn tạo theo đường đi hiện tại (luôn
+ * có shipmentUnits, không rơi vào nhánh legacy) huỷ xong tiền vẫn bị giữ mãi
+ * bên ví doanh nghiệp, không có gì hoàn lại.
+ */
+private void refundPrepaidHoldIfApplicable(Order order) {
+    if (!"PREPAID".equals(order.getPaymentMethod()) || !"HELD".equals(order.getPaymentStatus())) {
+        return;
     }
+    // Dùng đúng IAM customerId để payment service xác định wallet.
+    String walletUserId = order.getCustomerId() != null ? order.getCustomerId().toString() : null;
+    if (walletUserId == null) {
+        log.error("Đơn {} thiếu customerId nên không xác định được ví để hoàn tiền.", order.getId());
+        return;
+    }
+    try {
+        String refundUrl = paymentServiceBaseUrl
+                + "/api/v1/payments/release"
+                + "?userId=" + walletUserId
+                + "&amount=" + order.getFinalAmount()
+                + "&action=REFUND"
+                + "&orderId=" + order.getId()
+                + "&orderCode=" + order.getOrderCode();
+        restTemplate.postForEntity(refundUrl, null, String.class);
+        order.setPaymentStatus("REFUNDED");
+    } catch (Exception e) {
+        log.error("Failed to refund funds for cancellation of order {}: {}", order.getId(), e.getMessage(), e);
+    }
+}
+
+private void cancelLegacyOrder(
+        Order order,
+        List<UUID> cancelUnitIds,
+        List<UUID> returnUnitIds
+) {
+    refundPrepaidHoldIfApplicable(order);
 
 private void cancelLegacyOrder(
         Order order,

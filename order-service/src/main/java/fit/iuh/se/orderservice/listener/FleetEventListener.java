@@ -14,6 +14,7 @@ import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
+import fit.iuh.se.orderservice.service.DriverEscrowService;
 import static fit.iuh.se.orderservice.service.impl.OrderServiceImpl.computeTotalDeclaredValue;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,10 +26,12 @@ import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Map;
 import java.util.Optional;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Component
@@ -40,6 +43,7 @@ public class FleetEventListener {
     private final ShipmentUnitRepository shipmentUnitRepository;
     private final RestTemplate restTemplate;
     private final OrderEventPublisher orderEventPublisher;
+    private final DriverEscrowService driverEscrowService;
     // Chỉ những mốc này mới đáng để báo khách hàng; các trạng thái nội bộ
     // (ASSIGNED, PICKING_UP, PARTIALLY_*...) sẽ làm spam thông báo vô ích.
     private static final java.util.Set<OrderStatus> CUSTOMER_NOTIFIABLE_STATUSES = java.util.Set.of(
@@ -110,6 +114,13 @@ public class FleetEventListener {
                 continue;
             }
             unit.setStatus(targetUnitStatus);
+            // Đơn có thể bị chia cho nhiều tài xế khác nhau — ghi lại đúng
+            // tài xế vừa chạm tới kiện này để tất toán đúng người sau này
+            // (xem ShipmentUnit#driverId), thay vì chỉ dựa vào Order#driverId
+            // (chỉ còn giữ được tài xế nhận sau cùng khi đơn bị chia).
+            if (event.getDriverId() != null) {
+                unit.setDriverId(event.getDriverId());
+            }
             changed = true;
             orderHistoryRepository.save(OrderHistory.builder()
                     .orderId(order.getId())
@@ -130,12 +141,13 @@ public class FleetEventListener {
         }
 
         shipmentUnitRepository.saveAll(units);
-        OrderStatus derivedStatus = deriveOrderStatus(shipmentUnitRepository.findByOrderId(order.getId()));
+        List<ShipmentUnit> allOrderUnits = shipmentUnitRepository.findByOrderId(order.getId());
+        OrderStatus derivedStatus = deriveOrderStatus(allOrderUnits);
         if (!order.getStatus().isTerminal()) {
             order.setStatus(derivedStatus);
         }
-        settlePrepaidIfApplicable(order, derivedStatus);
-        driverEscrowLifecycle(order, derivedStatus);
+        settlePrepaidIfApplicable(order, derivedStatus, allOrderUnits);
+        driverEscrowLifecycle(order, derivedStatus, allOrderUnits);
         orderRepository.save(order);
         pushOrderStatus(order, derivedStatus, event.getDriverId());
     }
@@ -156,8 +168,8 @@ public class FleetEventListener {
         }
 
         order.setStatus(targetStatus);
-        settlePrepaidIfApplicable(order, targetStatus);
-        driverEscrowLifecycle(order, targetStatus);
+        settlePrepaidIfApplicable(order, targetStatus, null);
+        driverEscrowLifecycle(order, targetStatus, null);
         orderHistoryRepository.save(OrderHistory.builder()
                 .orderId(order.getId())
                 .status(targetStatus)
@@ -208,7 +220,23 @@ public class FleetEventListener {
         };
     }
 
-    private void settlePrepaidIfApplicable(Order order, OrderStatus targetStatus) {
+    /**
+     * Đơn coi như "xong việc" — không còn kiện nào có thể chuyển trạng thái nữa
+     * — khi mọi kiện đã ở trạng thái cuối (DELIVERED/CANCELED/RETURNED), kể cả
+     * khi kết quả là trộn lẫn (một phần giao, một phần trả) nên
+     * {@code deriveOrderStatus} trả về PARTIALLY_DELIVERED thay vì DELIVERED
+     * hay CANCELED. Trước đây chỉ 2 giá trị đó mới kích hoạt tất toán, nên đơn
+     * trộn lẫn bị kẹt PARTIALLY_DELIVERED vĩnh viễn — không kiện nào còn đổi
+     * được nữa (đã terminal) nhưng cũng không có gì kích hoạt hoàn ký quỹ tài
+     * xế / trả phí ship / giải ngân tiền doanh nghiệp giữ. Tham số
+     * {@code units} là {@code null} cho đơn legacy (không có shipmentUnits) —
+     * loại đơn đó không có khái niệm "trộn lẫn" nên bỏ qua nhánh này.
+     */
+    private boolean allUnitsSettled(List<ShipmentUnit> units) {
+        return units != null && !units.isEmpty() && units.stream().allMatch(unit -> unit.getStatus().isTerminal());
+    }
+
+    private void settlePrepaidIfApplicable(Order order, OrderStatus targetStatus, List<ShipmentUnit> units) {
         if (!"PREPAID".equals(order.getPaymentMethod())) {
             return;
         }
@@ -219,14 +247,20 @@ public class FleetEventListener {
             log.warn("Đơn {} không có customerId, bỏ qua bước đối soát tiền giữ.", order.getId());
             return;
         }
+        // Đơn trộn lẫn (một phần giao, một phần trả) vẫn coi là "đã giao xong"
+        // với doanh nghiệp — họ đã trả phí cho cả tuyến đường, tài xế đã chạy
+        // đủ tuyến bất kể khách nhận hay từ chối từng kiện.
+        boolean deliveredOrSettled = targetStatus == OrderStatus.DELIVERED
+                || (targetStatus == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
         String walletUserId = order.getCustomerId().toString();
         try {
-            if (targetStatus == OrderStatus.DELIVERED && "HELD".equals(order.getPaymentStatus())) {
-                String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=SETTLE";
+            String orderRefParams = "&orderId=" + order.getId() + "&orderCode=" + order.getOrderCode();
+            if (deliveredOrSettled && "HELD".equals(order.getPaymentStatus())) {
+                String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=SETTLE" + orderRefParams;
                 restTemplate.postForEntity(url, null, String.class);
                 order.setPaymentStatus("PAID");
             } else if (targetStatus == OrderStatus.CANCELED && "HELD".equals(order.getPaymentStatus())) {
-                String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=REFUND";
+                String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=REFUND" + orderRefParams;
                 restTemplate.postForEntity(url, null, String.class);
                 order.setPaymentStatus("REFUNDED");
             }
@@ -236,107 +270,112 @@ public class FleetEventListener {
     }
 
     /**
-     * Escrow tài xế độc lập với việc giữ tiền PREPAID của doanh nghiệp
-     * ({@link #settlePrepaidIfApplicable}): trừ ví tài xế đúng giá trị khai báo
-     * (declaredValue) của kiện hàng lúc ĐÃ LẤY HÀNG, hoàn/tất toán lúc giao xong
-     * hoặc huỷ. Không throw — payment-service lỗi không được chặn state machine
-     * đơn hàng, vì hàng đã qua tay tài xế rồi (đặc biệt ở PICKED_UP). Nhưng vẫn
-     * thử lại vài lần cho lỗi tạm thời (mạng chập chờn), và nếu vẫn thất bại thì
-     * ghi một bút toán lịch sử đơn để vận hành thấy được thay vì chỉ nằm im
-     * trong log — nếu không thì "đảm bảo escrow" chỉ là ảo, tài xế cầm hàng giá
-     * trị cao mà không có gì ràng buộc, không ai biết cho tới khi mất hàng.
+     * Escrow tài xế (giữ lúc NHẬN đơn qua {@link DriverEscrowService}, xem
+     * {@code OrderServiceImpl#updateOrderStatus}) độc lập với việc giữ tiền
+     * PREPAID của doanh nghiệp ({@link #settlePrepaidIfApplicable}). Ở đây xử
+     * lý 3 mốc phát sinh từ luồng tài xế: DELIVERED và PARTIALLY_DELIVERED đã
+     * hết kiện để xử lý (tất toán theo từng tài xế, xem
+     * {@link #settleDeliveryPerDriver}) và CANCELED phát sinh sau khi đã lấy
+     * hàng (vd. luồng trả hàng) — huỷ trước khi lấy hàng do doanh nghiệp yêu
+     * cầu đã hoàn ở {@code OrderServiceImpl#cancelOrder}, gọi lại đây vẫn an
+     * toàn vì {@link DriverEscrowService#refundForCancellation} tự no-op khi
+     * không còn escrow để hoàn.
      */
-    private void driverEscrowLifecycle(Order order, OrderStatus targetStatus) {
-        if (order.getDriverId() == null) {
-            return;
-        }
+    private void driverEscrowLifecycle(Order order, OrderStatus targetStatus, List<ShipmentUnit> units) {
+        boolean fullyDelivered = targetStatus == OrderStatus.DELIVERED;
+        boolean mixedButSettled = targetStatus == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units);
 
-        if (targetStatus == OrderStatus.PICKED_UP) {
-            BigDecimal totalDeclaredValue = computeTotalDeclaredValue(order);
-            if (totalDeclaredValue.compareTo(BigDecimal.ZERO) <= 0) {
-                return;
-            }
-            String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/hold"
-                    + "?driverId=" + order.getDriverId()
-                    + "&orderId=" + order.getId()
-                    + "&orderCode=" + order.getOrderCode()
-                    + "&amount=" + totalDeclaredValue;
-            if (!postWithRetry(url, "giữ escrow lấy hàng", order.getId())) {
-                recordEscrowFailure(order, targetStatus,
-                        "CẢNH BÁO: Không giữ được escrow " + totalDeclaredValue
-                                + " của tài xế khi lấy hàng — cần kiểm tra thủ công.");
-            }
-        } else if (targetStatus == OrderStatus.DELIVERED) {
-            try {
-                OrderDeliveredEvent event = OrderDeliveredEvent.builder()
-                        .orderId(order.getId())
-                        .orderCode(order.getOrderCode())
-                        .driverId(order.getDriverId())
-                        .businessUserId(order.getCustomerId())
-                        .paymentMethod(order.getPaymentMethod())
-                        .codAmount(order.getCodAmount())
-                        .declaredValue(computeTotalDeclaredValue(order))
-                        .shippingFee(order.getShippingFee())
-                        .deliveredAt(java.time.LocalDateTime.now())
-                        .build();
-                orderEventPublisher.publishOrderDelivered(event);
-            } catch (Exception e) {
-                log.error("Failed to publish OrderDeliveredEvent for order {}: {}", order.getId(), e.getMessage());
-            }
-        } else if (targetStatus == OrderStatus.CANCELED) {
-            BigDecimal totalDeclaredValue = computeTotalDeclaredValue(order);
-            if (totalDeclaredValue.compareTo(BigDecimal.ZERO) <= 0) {
-                return;
-            }
-            String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/refund"
-                    + "?driverId=" + order.getDriverId()
-                    + "&orderId=" + order.getId()
-                    + "&amount=" + totalDeclaredValue;
-            if (!postWithRetry(url, "hoàn escrow huỷ đơn", order.getId())) {
-                recordEscrowFailure(order, targetStatus,
-                        "CẢNH BÁO: Không hoàn được escrow " + totalDeclaredValue
-                                + " cho tài xế khi huỷ đơn — cần kiểm tra thủ công.");
-            }
+        if (fullyDelivered || mixedButSettled) {
+            settleDeliveryPerDriver(order, units);
+        } else if (targetStatus == OrderStatus.CANCELED && order.getDriverId() != null) {
+            driverEscrowService.refundForCancellation(order);
         }
     }
 
     /**
-     * Thử gọi POST tối đa 3 lần, nghỉ ngắn giữa các lần — chịu được mạng chập
-     * chờn nhất thời giữa order-service và payment-service mà không cần hàng
-     * đợi/retry queue riêng cho một cuộc gọi vốn đã đồng bộ trong listener này.
+     * Tất toán cho từng tài xế riêng biệt — một đơn nhiều kiện có thể bị chia
+     * cho nhiều tài xế khác nhau (mỗi xe chỉ chở một số kiện, xem
+     * {@code splitLargeOrder}/{@code preprocessOrdersForSplitting} bên
+     * dispatcher-service), nên không thể gộp chung vào
+     * {@code order.getDriverId()} — trường đó chỉ còn giữ được tài xế NHẬN
+     * SAU CÙNG, ghi đè tài xế nhận trước. Escrow hoàn 100% đúng phần
+     * declaredValue của các kiện mỗi tài xế đang/đã cầm (đối xứng với lúc giữ
+     * — xem {@link ShipmentUnit#getDriverId()}). Phí ship: nếu chỉ một tài xế
+     * xử lý cả đơn thì trả đủ 100%; nếu nhiều tài xế thì chia theo đúng tỉ lệ
+     * declaredValue phần mỗi người đang cầm trên tổng declaredValue cả đơn.
+     * Payment-service tự loại trùng lặp theo (orderId, ví tài xế) nên gọi
+     * nhiều lần cho các tài xế khác nhau của cùng một đơn là an toàn.
+     *
+     * codAmount (tiền thu hộ) chỉ gắn vào tài xế "chính" của đơn
+     * ({@code order.getDriverId()}) — hệ thống chưa có cách tách COD theo
+     * từng kiện khi nhiều tài xế cùng giao một đơn, nên cố tình không chia để
+     * tránh thu hộ trùng lặp; đây là khoảng trống nghiệp vụ còn lại, chưa xử
+     * lý ở đây.
      */
-    private boolean postWithRetry(String url, String action, UUID orderId) {
-        final int maxAttempts = 3;
-        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-            try {
-                restTemplate.postForEntity(url, null, String.class);
-                return true;
-            } catch (Exception e) {
-                log.error("Attempt {}/{} failed to {} for order {}: {}", attempt, maxAttempts, action, orderId, e.getMessage());
-                if (attempt < maxAttempts) {
-                    try {
-                        Thread.sleep(500L * attempt);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        return false;
-                    }
-                }
-            }
+    private void settleDeliveryPerDriver(Order order, List<ShipmentUnit> units) {
+        BigDecimal shippingFee = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
+
+        if (units == null || units.isEmpty()) {
+            // Đơn legacy (không có shipmentUnits) — không có khái niệm chia
+            // nhiều tài xế, giữ nguyên hành vi cũ.
+            publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, order.getCodAmount());
+            return;
         }
-        return false;
+
+        Map<UUID, List<ShipmentUnit>> unitsByDriver = units.stream()
+                .filter(unit -> (unit.getDriverId() != null ? unit.getDriverId() : order.getDriverId()) != null)
+                .collect(Collectors.groupingBy(unit -> unit.getDriverId() != null ? unit.getDriverId() : order.getDriverId()));
+
+        BigDecimal totalDeclaredValue = computeTotalDeclaredValue(order);
+
+        for (Map.Entry<UUID, List<ShipmentUnit>> entry : unitsByDriver.entrySet()) {
+            UUID driverId = entry.getKey();
+            BigDecimal driverDeclaredValue = entry.getValue().stream()
+                    .map(this::unitDeclaredValue)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+            BigDecimal driverShippingFee;
+            if (unitsByDriver.size() == 1) {
+                driverShippingFee = shippingFee;
+            } else if (totalDeclaredValue.compareTo(BigDecimal.ZERO) > 0) {
+                driverShippingFee = shippingFee.multiply(driverDeclaredValue)
+                        .divide(totalDeclaredValue, 2, RoundingMode.HALF_UP);
+            } else {
+                // Không kiện nào khai giá trị nên không có cơ sở chia theo
+                // declaredValue — chia đều cho các tài xế tham gia đơn.
+                driverShippingFee = shippingFee.divide(BigDecimal.valueOf(unitsByDriver.size()), 2, RoundingMode.HALF_UP);
+            }
+
+            BigDecimal codForThisDriver = driverId.equals(order.getDriverId()) ? order.getCodAmount() : null;
+            publishDeliveredEvent(order, driverId, driverDeclaredValue, driverShippingFee, codForThisDriver);
+        }
     }
 
-    /** Ghi lại thất bại escrow vào lịch sử đơn để vận hành nhìn thấy trên timeline, không chỉ nằm trong log. */
-    private void recordEscrowFailure(Order order, OrderStatus status, String description) {
+    private BigDecimal unitDeclaredValue(ShipmentUnit unit) {
+        return unit.getOrderItem() != null && unit.getOrderItem().getDeclaredValue() != null
+                ? unit.getOrderItem().getDeclaredValue()
+                : BigDecimal.ZERO;
+    }
+
+    private void publishDeliveredEvent(Order order, UUID driverId, BigDecimal declaredValue, BigDecimal shippingFee, BigDecimal codAmount) {
+        if (driverId == null) {
+            return;
+        }
         try {
-            orderHistoryRepository.save(OrderHistory.builder()
+            OrderDeliveredEvent event = OrderDeliveredEvent.builder()
                     .orderId(order.getId())
-                    .status(status)
-                    .driverId(order.getDriverId())
-                    .description(description)
-                    .build());
+                    .orderCode(order.getOrderCode())
+                    .driverId(driverId)
+                    .businessUserId(order.getCustomerId())
+                    .paymentMethod(order.getPaymentMethod())
+                    .codAmount(codAmount)
+                    .declaredValue(declaredValue)
+                    .shippingFee(shippingFee)
+                    .deliveredAt(java.time.LocalDateTime.now())
+                    .build();
+            orderEventPublisher.publishOrderDelivered(event);
         } catch (Exception e) {
-            log.error("Could not record escrow failure history for order {}: {}", order.getId(), e.getMessage());
+            log.error("Failed to publish OrderDeliveredEvent for order {} driver {}: {}", order.getId(), driverId, e.getMessage());
         }
     }
 

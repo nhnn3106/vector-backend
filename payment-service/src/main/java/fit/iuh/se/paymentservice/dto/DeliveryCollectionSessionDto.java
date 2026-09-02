@@ -18,6 +18,7 @@ import java.math.BigDecimal;
 @Builder
 public class DeliveryCollectionSessionDto {
     private String orderId;
+    private String orderCode;
     private String driverId;
     private String businessUserId;
     private BigDecimal codAmount;
