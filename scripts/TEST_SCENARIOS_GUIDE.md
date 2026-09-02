@@ -107,12 +107,16 @@ Kỳ vọng: đơn chuyển `DELAYED`, admin-web nhận cảnh báo qua socket (
 ## Kịch bản 8 — Tài xế từ chối / hết hạn offer → dispatch lại
 Đơn `[8-REJECT-REDISPATCH]`. Khi driver-simulator hiện `manifest.offered` cho tài xế đầu tiên, bấm **Reject**. Quan sát log dispatcher-service / admin-web `/admin/dispatch`: hệ thống tự offer cho tài xế kế tiếp (tối đa 3 lần), nếu bạn để tất cả tài xế đều reject thì cuối cùng sẽ rơi vào tình huống giống kịch bản 9 (`dispatch.manual_intervention_required`). Có thể thay vì reject, chỉ cần **không thao tác gì trong 60 giây** để test nhánh hết hạn (timeout) thay vì reject chủ động.
 
-## Kịch bản 11 — Ký quỹ không đủ khi lấy hàng
-Đơn `[11-ESCROW-INSUFFICIENT]` (khai giá trị 3.000.000đ). Trên driver-simulator, chọn **driver02** (ví balance = 0đ) để accept + hoàn tất stop pickup. Vì simulator không chặn phía client (khác app tài xế thật), pickup vẫn thành công nhưng escrow-hold phía server thất bại. Kiểm tra:
+## Kịch bản 11 — Ký quỹ không đủ, bị chặn ngay lúc NHẬN đơn
+Đơn `[11-ESCROW-INSUFFICIENT]` (khai giá trị 3.000.000đ). **Cập nhật 2026-09-02**: ký quỹ giờ giữ ngay lúc tài xế NHẬN đơn (accept manifest), không phải lúc lấy hàng nữa — và dispatcher-service giờ **chủ động chặn** việc nhận đơn nếu ví không đủ, thay vì cho nhận rồi báo lỗi im lặng.
+
+Trên driver-simulator, chọn **driver02** (ví `balance` = 0đ) → khi có `manifest.offered`, bấm **Accept**. Kỳ vọng: một `alert` hiện ra ngay với nội dung dạng "Không nhận được đơn: Số dư không đủ để ký quỹ tiền hàng (cần 3.000.000đ, hiện có 0đ). Vui lòng nạp thêm tiền rồi thử nhận đơn lại." — manifest **vẫn còn ở trạng thái OFFERED**, driver02 có thể bấm Accept lại sau khi có tiền (không mất offer).
+
+Đối chiếu bằng API nếu muốn chắc chắn:
 ```bash
-curl "http://localhost:8080/api/v1/orders/{orderId}/histories" -H "Authorization: Bearer <business01_token>"
+curl -X POST "http://localhost:8080/api/v1/manifests/{manifestId}/accept" -H "Authorization: Bearer <driver02_token>"
 ```
-Tìm dòng cảnh báo dạng "CẢNH BÁO: Không giữ được escrow ... cần kiểm tra thủ công." Nếu dùng **driver-app thật** thay vì simulator, bước xác nhận đến điểm lấy hàng sẽ bị **chặn ngay trên app** trước khi gọi API (kiểm tra `StopDetailScreen`).
+Kỳ vọng `HTTP 409` với message tương tự trên. Nếu dùng **driver-app thật**, hành vi tương tự — nút "Nhận đơn" sẽ báo lỗi ngay, không phải chờ tới bước lấy hàng như trước.
 
 ## Kịch bản 12 — Add-on offer vào manifest đang chạy
 Bước 1: cho **driver04** accept đơn `[12A-ADDON-BASE]` và hoàn tất stop pickup (đơn vào `IN_TRANSIT`, manifest `IN_PROGRESS`) nhưng **chưa** hoàn tất giao hàng.
@@ -167,6 +171,11 @@ curl -X POST http://localhost:8080/api/v1/orders \
   }'
 ```
 Đưa cả driver04 và driver05 Online. Nếu dispatcher tách được thành 2 manifest, hoàn tất giao 1 manifest trước — đơn sẽ hiện `PARTIALLY_DELIVERED` cho tới khi manifest còn lại cũng giao xong. Đây là kịch bản khó đảm bảo tái hiện 100% qua tham số vì phụ thuộc thuật toán VRP thực tế; nếu không tách, thử tăng trọng lượng hoặc xem trực tiếp code `splitLargeOrder`/`preprocessOrdersForSplitting` trong `dispatcher-service/src/dispatch/dispatch.service.ts` để biết ngưỡng chính xác đang cấu hình.
+
+**Cập nhật 2026-09-02 — kiểm tra tất toán chia theo tài xế:** 2 kiện trong đơn mẫu trên khai giá bằng nhau (500.000đ mỗi kiện) nên khi CẢ HAI manifest giao xong, kỳ vọng:
+- Ví driver04 và driver05 đều được cộng ký quỹ hoàn lại đúng phần kiện mình cầm (mỗi người +500.000đ vào `balance`, trừ khỏi `holdBalance`).
+- Phí ship của đơn chia đôi 50/50 cho driver04 và driver05 (vì declaredValue bằng nhau) — kiểm tra `GET /api/v1/wallets/transactions/{driverX_userId}` tìm 2 bút toán `GROSS_EARNING` riêng biệt, một cho mỗi tài xế, cộng lại đúng bằng `shippingFee` của đơn.
+- Trước đây (chưa sửa) chỉ MỘT trong hai tài xế được hoàn/trả — nếu thấy ví một trong hai người không đổi gì sau khi giao xong thì đó là dấu hiệu quay lại bug cũ.
 
 ---
 
