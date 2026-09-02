@@ -15,6 +15,7 @@ export interface AddonOfferStopSnapshot {
   weightKg?: number;
   volumeCbm?: number;
   codAmount?: number;
+  shippingFee?: number;
   paymentMethod?: string;
   declaredValue?: number;
   businessUserId?: string;

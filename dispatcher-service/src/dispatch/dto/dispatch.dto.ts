@@ -35,6 +35,8 @@ export interface OrderInputDto {
   delivery: LocationDto;
   /** Doanh nghiệp cần thu hộ bao nhiêu tiền hàng từ người nhận (0/undefined = không thu hộ). */
   codAmount?: number;
+  /** Phí ship của đơn — đơn COD thì tài xế thu tiền mặt trực tiếp từ khách cùng lúc với codAmount. */
+  shippingFee?: number;
   /** "COD" hay "PREPAID" — cách doanh nghiệp trả phí ship, không liên quan đến codAmount. */
   paymentMethod?: string;
   /** Tổng giá trị khai báo của kiện hàng — cơ sở giữ escrow ví tài xế lúc lấy hàng. */
@@ -55,6 +57,7 @@ export interface ManifestStopInputDto {
   weightKg?: number;
   volumeCbm?: number;
   codAmount?: number;
+  shippingFee?: number;
   paymentMethod?: string;
   declaredValue?: number;
   businessUserId?: string;

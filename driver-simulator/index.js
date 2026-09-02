@@ -163,6 +163,61 @@ function anyDriverAuthHeaders() {
   return {};
 }
 
+// Manifest statuses that still belong to a driver operationally (mirrors the
+// partial unique index in dispatcher-service's Manifest entity).
+const ACTIVE_MANIFEST_STATUSES = new Set(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']);
+
+async function fetchActiveManifestsByDriverId() {
+  try {
+    const response = await fetch(`${API_GATEWAY_URL}/api/v1/manifests`, { headers: anyDriverAuthHeaders() });
+    if (!response.ok) return new Map();
+    const payload = await response.json();
+    const manifests = Array.isArray(payload) ? payload : (payload.data || []);
+    return new Map(
+      manifests
+        .filter((manifest) => manifest.driverId && ACTIVE_MANIFEST_STATUSES.has(manifest.status))
+        .map((manifest) => [manifest.driverId, manifest]),
+    );
+  } catch (error) {
+    console.error('Could not rehydrate active manifests from dispatcher-service:', error.message);
+    return new Map();
+  }
+}
+
+async function fetchPendingAddonOfferForDriver(driver) {
+  if (!driverAccessTokensByEmail.has(driver.email)) return null;
+  try {
+    const response = await fetch(
+      `${API_GATEWAY_URL}/api/v1/drivers/${driver.driverId}/addon-offers?status=PENDING`,
+      { headers: { Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}` } },
+    );
+    if (!response.ok) return null;
+    const payload = await response.json();
+    const offers = payload?.data || [];
+    return offers[0] || null;
+  } catch (error) {
+    console.error(`Could not rehydrate add-on offer for ${driver.email}:`, error.message);
+    return null;
+  }
+}
+
+// The simulator process restarts far more often than a real driver's phone
+// reboots (nodemon, deploys, crashes). Without this, every restart wiped
+// activeManifest/addonOffer back to null even though dispatcher-service still
+// considered the manifest assigned to the driver, making in-flight test
+// orders vanish from the panel. Re-derive that state from dispatcher-service
+// instead of assuming a fresh start whenever a driver has no prior in-memory
+// state to carry forward.
+async function rehydrateManifestState(driversNeedingRehydration) {
+  if (driversNeedingRehydration.length === 0) return;
+
+  const activeManifestsByDriverId = await fetchActiveManifestsByDriverId();
+  await Promise.all(driversNeedingRehydration.map(async (driver) => {
+    driver.activeManifest = activeManifestsByDriverId.get(driver.driverId) || null;
+    driver.addonOffer = driver.activeManifest ? await fetchPendingAddonOfferForDriver(driver) : null;
+  }));
+}
+
 async function fetchDrivers() {
   try {
     const res = await fetch(`${API_GATEWAY_URL}/api/v1/drivers`, { headers: anyDriverAuthHeaders() });
@@ -173,6 +228,7 @@ async function fetchDrivers() {
       const fleetDriversByPhone = new Map(driverList.map(driver => [driver.phoneNumber, driver]));
       const simulatorStateByDriverId = new Map(drivers.map(driver => [driver.driverId, driver]));
       const missingAccounts = [];
+      const driversNeedingRehydration = [];
 
       drivers = MOCK_DRIVER_ACCOUNTS.flatMap(account => {
         const fleetDriver = fleetDriversByPhone.get(account.phoneNumber);
@@ -182,7 +238,7 @@ async function fetchDrivers() {
         }
 
         const existingState = simulatorStateByDriverId.get(fleetDriver.id);
-        return [{
+        const driver = {
           driverId: fleetDriver.id,
           userId: fleetDriver.userId,
           email: account.email,
@@ -195,13 +251,17 @@ async function fetchDrivers() {
           status: fleetDriver.status || existingState?.status || 'OFFLINE',
           activeManifest: existingState?.activeManifest || null,
           addonOffer: existingState?.addonOffer || null,
-        }];
+        };
+        if (!existingState) driversNeedingRehydration.push(driver);
+        return [driver];
       });
 
       drivers.forEach((driver) => {
         connectLocationSocket(driver);
         connectDispatchSocket(driver);
       });
+
+      await rehydrateManifestState(driversNeedingRehydration);
 
       if (missingAccounts.length > 0) {
         console.warn(`Mock driver Fleet profiles are not ready: ${missingAccounts.join(', ')}`);
@@ -275,6 +335,94 @@ app.post('/api/drivers/:id/status', async (req, res) => {
   } catch (error) {
     console.error(`Could not update status for ${driver.email}:`, error.message);
     return res.status(502).json({ error: 'Could not contact API Gateway' });
+  }
+});
+
+// "Xem đơn": full manifest history for a mock driver (including terminal
+// ones), so the panel can show past trips, not just the currently active one.
+app.get('/api/drivers/:id/orders', async (req, res) => {
+  const driver = drivers.find((d) => d.driverId === req.params.id);
+  if (!driver) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+
+  try {
+    const response = await fetch(`${API_GATEWAY_URL}/api/v1/manifests`, { headers: anyDriverAuthHeaders() });
+    if (!response.ok) {
+      return res.status(response.status).send(await response.text());
+    }
+    const payload = await response.json();
+    const manifests = Array.isArray(payload) ? payload : (payload.data || []);
+    res.json(manifests.filter((manifest) => manifest.driverId === driver.driverId));
+  } catch (error) {
+    console.error(`Could not fetch order history for ${driver.email}:`, error.message);
+    res.status(502).json({ error: 'Could not contact API Gateway' });
+  }
+});
+
+app.get('/api/drivers/:id/wallet', async (req, res) => {
+  const driver = drivers.find((d) => d.driverId === req.params.id);
+  if (!driver) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+
+  try {
+    if (!driverAccessTokensByEmail.has(driver.email)) {
+      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+    }
+
+    const response = await fetch(`${API_GATEWAY_URL}/api/v1/wallets/user/${driver.userId}`, {
+      headers: { Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}` },
+    });
+    if (!response.ok) {
+      return res.status(response.status).send(await response.text());
+    }
+    const payload = await response.json();
+    res.json(payload?.data || payload);
+  } catch (error) {
+    console.error(`Could not fetch wallet for ${driver.email}:`, error.message);
+    res.status(502).json({ error: 'Could not contact API Gateway' });
+  }
+});
+
+// "Nạp tiền giả lập": simulates a completed bank transfer so a tester can top
+// up a mock driver's wallet balance or ký quỹ (collateral) without a real
+// VietQR + Sepay webhook round trip. Backed by payment-service's dev-only
+// /simulate-deposit endpoint (needs payment-service running with the `dev`
+// Spring profile active, same as its existing /setup-mock endpoint).
+app.post('/api/drivers/:id/wallet/deposit', async (req, res) => {
+  const driver = drivers.find((d) => d.driverId === req.params.id);
+  if (!driver) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+
+  try {
+    if (!driverAccessTokensByEmail.has(driver.email)) {
+      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+    }
+
+    const send = async () => fetch(`${API_GATEWAY_URL}/api/v1/wallets/user/${driver.userId}/simulate-deposit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}`,
+      },
+      body: JSON.stringify({ amount: req.body.amount, type: req.body.type }),
+    });
+
+    let response = await send();
+    if (response.status === 401) {
+      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+      response = await send();
+    }
+
+    if (!response.ok) {
+      return res.status(response.status).send(await response.text());
+    }
+    res.json(await response.json());
+  } catch (error) {
+    console.error(`Could not simulate deposit for ${driver.email}:`, error.message);
+    res.status(502).json({ error: 'Could not contact API Gateway' });
   }
 });
 

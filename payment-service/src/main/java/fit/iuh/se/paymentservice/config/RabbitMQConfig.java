@@ -1,5 +1,7 @@
 package fit.iuh.se.paymentservice.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.Queue;
@@ -52,8 +54,14 @@ public class RabbitMQConfig {
         return BindingBuilder.bind(orderDeliveredQueue).to(vectorEventsExchange).with(ORDER_DELIVERED_ROUTING_KEY);
     }
 
+    // Không đăng ký JavaTimeModule thì mọi event mang field kiểu LocalDateTime
+    // (ví dụ OrderDeliveredEvent.deliveredAt) sẽ bị reject ngay ở bước convert
+    // message — trước khi chạm vào listener — nên escrow tài xế/COD/trip payout
+    // không bao giờ được tất toán dù order-service đã publish đúng.
     @Bean
     public MessageConverter jsonMessageConverter() {
-        return new Jackson2JsonMessageConverter();
+        ObjectMapper objectMapper = new ObjectMapper();
+        objectMapper.registerModule(new JavaTimeModule());
+        return new Jackson2JsonMessageConverter(objectMapper);
     }
 }
