@@ -221,14 +221,30 @@ bắn GPS → web thấy xe chạy → chụp POD → đơn `DELIVERED`.
 
 ## 4. Việc kế tiếp
 
+> **Cập nhật 28/08/2026.** Đã rà soát lại toàn bộ sau đợt merge 27/08 của Nhân
+> — kết quả và các lỗi còn treo nằm ở `.agents/CODE_REVIEW_2026-08-28.md`. Đọc
+> file đó trước file này.
+
 Còn lại của S4:
 
-- Danh sách COD chưa nộp cho admin (trang duyệt lệnh rút đã có, phần này là bảng riêng)
-- Cấu hình bảng giá — nằm ở `ai-routing-service`, hằng số `RATE_PER_KM`, hệ số
-  EXPRESS và hệ số giờ cao điểm đang cứng trong `pricing_service.py`
+- ~~Danh sách COD chưa nộp cho admin~~ — **xong 28/08**:
+  `GET /api/v1/wallets/cod-outstanding` + trang `/admin/cod-outstanding`.
+- ~~Cấu hình bảng giá~~ — **xong 28/08**: các hằng số trong `pricing_service.py`
+  chuyển sang `ai-routing-service/app/config/pricing_config.py`, đọc từ biến
+  môi trường `PRICING_*`. Đây là cấu hình theo môi trường, **không phải** bảng
+  giá admin sửa được trên web — muốn vậy phải có chỗ lưu (DB) và một trang
+  quản trị, chưa làm.
 
-Sau đó quay lại **S2 — đóng checklist mobile**: màn "Nhận đơn" cho tài xế (thanh
-tab đã có icon `Discovery` nhưng chưa có screen nào đăng ký), xác nhận đến nơi
-kiểm ở phía server thay vì chỉ tin khoảng cách app tự tính, bảng điều khiển sửa
-lat/lng cho môi trường dev, và bộ test cho luồng từ chối + bin-packing của
-dispatcher (service phức tạp nhất mà đang có 0 file spec).
+**S4 đã đóng.** Sprint kế tiếp là **S2 — đóng checklist mobile**: màn "Nhận đơn"
+cho tài xế (thanh tab đã có icon `Discovery` nhưng chưa có screen nào đăng ký),
+xác nhận đến nơi kiểm ở phía server thay vì chỉ tin khoảng cách app tự tính,
+bảng điều khiển sửa lat/lng cho môi trường dev, và bộ test cho luồng từ chối +
+bin-packing của dispatcher (service phức tạp nhất mà đang có 0 file spec).
+
+Hai việc nợ ngoài sprint đã dọn xong trong phiên 28/08: các mục 2.1–2.7 của
+`.agents/CODE_REVIEW_2026-08-28.md`, và đóng ánh xạ cổng 8081–8089 trong
+`docker-compose.yml`. Chỉ còn `api-gateway` (8080), redis và rabbitmq mở ra host.
+
+Việc còn lại **chỉ chạy được khi có môi trường thật** — xem mục 4 của file rà
+soát: dựng `docker compose up` rồi kiểm KYC qua gateway, tải giấy phép lúc đăng
+ký, và soát xem còn client nào ngầm gọi cổng nội bộ không.
