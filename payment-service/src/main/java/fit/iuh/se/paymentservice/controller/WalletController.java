@@ -179,6 +179,36 @@ public class WalletController {
         return ResponseEntity.ok(walletService.setupDemoWallet(userId, payload));
     }
 
+    /**
+     * Giả lập một khoản chuyển khoản Sepay đã báo có, để driver-simulator nạp
+     * tiền/ký quỹ thử nghiệm mà không cần quét QR và chờ webhook ngân hàng
+     * thật. Chỉ tồn tại ở profile {@code dev}; đi đúng đường ghi sổ
+     * (processSepayDeposit/processCollateralDeposit) nên vẫn tạo
+     * PaymentTransaction và hiện trong lịch sử giao dịch như một lần nạp thật.
+     * Dùng {@link WalletAccessGuard#assertCanAccessWallet} thay vì back-office
+     * vì đây là tài xế tự nạp ví của chính mình, giống mọi endpoint ví khác.
+     */
+    @Profile("dev")
+    @PostMapping("/user/{userId}/simulate-deposit")
+    public ResponseEntity<Wallet> simulateDeposit(@PathVariable String userId, @RequestBody Map<String, Object> payload) {
+        walletAccessGuard.assertCanAccessWallet(userId);
+
+        BigDecimal amount = new BigDecimal(String.valueOf(payload.get("amount")));
+        if (amount.signum() <= 0) {
+            throw new IllegalArgumentException("Số tiền nạp giả lập phải lớn hơn 0.");
+        }
+        boolean isCollateral = "COLLATERAL".equalsIgnoreCase(String.valueOf(payload.get("type")));
+        String referenceCode = "SIM-" + java.util.UUID.randomUUID();
+        String description = isCollateral ? "Nạp ký quỹ giả lập (driver-simulator)" : "Nạp tiền giả lập (driver-simulator)";
+
+        if (isCollateral) {
+            walletService.processCollateralDeposit(userId, amount, referenceCode, description);
+        } else {
+            walletService.processSepayDeposit(userId, amount, referenceCode, description);
+        }
+        return ResponseEntity.ok(walletService.getOrCreateWallet(userId));
+    }
+
     private void assertBackOffice() {
         if (!walletAccessGuard.isBackOffice()) {
             throw new AccessDeniedException("Chức năng này chỉ dành cho quản trị viên.");
