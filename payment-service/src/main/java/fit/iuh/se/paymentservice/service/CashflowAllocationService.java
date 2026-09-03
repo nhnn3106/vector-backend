@@ -13,6 +13,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.NumberFormat;
+import java.util.Locale;
 
 /**
  * Cấn trừ dòng tiền của một chuyến theo thứ tự ưu tiên (waterfall):
@@ -29,6 +31,8 @@ public class CashflowAllocationService {
 
     /** Tỉ lệ nền tảng giữ lại trên cước gộp khi không có tỉ lệ cụ thể được truyền vào. */
     private static final BigDecimal DEFAULT_PLATFORM_FEE_RATE = BigDecimal.valueOf(0.10);
+
+    private static final NumberFormat VND_FORMAT = NumberFormat.getInstance(new Locale("vi", "VN"));
 
     /** Cấn trừ dòng tiền dùng tỉ lệ phí nền tảng mặc định, không có mã đơn cụ thể (vd. gọi test thủ công). */
     @Transactional
@@ -62,28 +66,26 @@ public class CashflowAllocationService {
         // Mọi bút toán của waterfall này nhắc rõ đơn nào — orderCode dễ đọc hơn
         // orderId (UUID) khi có, không thì mới dùng lại tripId thô.
         String orderRef = orderCode != null ? orderCode : tripId;
-        BigDecimal remainingNet = grossEarnings;
 
-        // 1. Ghi nhận cước gộp. Chưa có pot nào đổi số dư ở bước này, nên mốc
-        //    trước/sau bám theo phần cước còn lại để đọc sổ thấy được dòng chảy.
-        recordTransaction(wallet, grossEarnings, BigDecimal.ZERO, remainingNet, tripId, "TRIP",
-                TransactionType.GROSS_EARNING, "Cước gộp đơn " + orderRef);
-
-        // 2. Phí nền tảng.
+        // 1+2. Cước gộp và phí nền tảng chỉ tính toán nội bộ, không ghi bút toán
+        //      riêng nữa: trước đây mỗi bước tạo 1 PaymentTransaction, mà
+        //      PaymentTransactionNotifyListener bắn 1 push notification cho MỖI
+        //      bút toán, nên tài xế nhận 3 thông báo/đơn dù ví chỉ thực sự đổi số
+        //      dư đúng 1 lần (ở bước 4). Gộp lại còn 1 bút toán, 1 thông báo.
         BigDecimal platformFee = grossEarnings.multiply(platformFeeRate).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal netBeforeFee = remainingNet;
-        remainingNet = remainingNet.subtract(platformFee);
         String feePercent = platformFeeRate.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString();
-        recordTransaction(wallet, platformFee, netBeforeFee, remainingNet, tripId, "TRIP",
-                TransactionType.PLATFORM_FEE_DEDUCTION, "Phí nền tảng (" + feePercent + "%) đơn " + orderRef);
+        BigDecimal remainingNet = grossEarnings.subtract(platformFee);
 
-        // 3. Trừ nợ vay ký quỹ, tối đa theo tỉ lệ cấn trừ đã thoả thuận.
+        // 3. Trừ nợ vay ký quỹ, tối đa theo tỉ lệ cấn trừ đã thoả thuận. Vẫn ghi
+        //    bút toán riêng vì đây là biến động thật trên một khoản khác
+        //    (marginLoanBalance), tài xế cần biết nợ vay vừa giảm.
+        BigDecimal loanDeduction = BigDecimal.ZERO;
         if (wallet.getMarginLoanBalance().compareTo(BigDecimal.ZERO) > 0 && remainingNet.compareTo(BigDecimal.ZERO) > 0) {
             BigDecimal loanBefore = wallet.getMarginLoanBalance();
             BigDecimal maxDeductibleByRate = remainingNet
                     .multiply(BigDecimal.valueOf(wallet.getAutoDeductRate()))
                     .setScale(2, RoundingMode.HALF_UP);
-            BigDecimal loanDeduction = maxDeductibleByRate.min(loanBefore);
+            loanDeduction = maxDeductibleByRate.min(loanBefore);
 
             if (loanDeduction.compareTo(BigDecimal.ZERO) > 0) {
                 wallet.setMarginLoanBalance(loanBefore.subtract(loanDeduction));
@@ -94,17 +96,31 @@ public class CashflowAllocationService {
             }
         }
 
-        // 4. Phần còn lại vào số dư khả dụng.
+        // 4. Phần còn lại vào số dư khả dụng — bút toán/thông báo DUY NHẤT cho
+        //    phần thực nhận, mô tả gộp đủ cước gộp + phí nền tảng (+ nợ vay nếu
+        //    có) để không mất thông tin dù không còn tách dòng riêng như trước.
         if (remainingNet.compareTo(BigDecimal.ZERO) > 0) {
             BigDecimal balanceBefore = wallet.getBalance();
             wallet.setBalance(balanceBefore.add(remainingNet));
 
+            StringBuilder desc = new StringBuilder("Thực nhận đơn ").append(orderRef).append(" sau cấn trừ")
+                    .append(" (cước gộp ").append(formatVnd(grossEarnings)).append(" đ")
+                    .append(", phí nền tảng ").append(feePercent).append("% -").append(formatVnd(platformFee)).append(" đ");
+            if (loanDeduction.compareTo(BigDecimal.ZERO) > 0) {
+                desc.append(", trừ nợ vay ký quỹ -").append(formatVnd(loanDeduction)).append(" đ");
+            }
+            desc.append(")");
+
             recordTransaction(wallet, remainingNet, balanceBefore, wallet.getBalance(), tripId, "TRIP",
-                    TransactionType.NET_PAYOUT, "Thực nhận đơn " + orderRef + " sau cấn trừ");
+                    TransactionType.NET_PAYOUT, desc.toString());
         }
 
         walletRepository.save(wallet);
         log.info("Cấn trừ xong cho tài xế {}. Thực nhận: {}", driverId, remainingNet);
+    }
+
+    private String formatVnd(BigDecimal amount) {
+        return VND_FORMAT.format(amount.longValue());
     }
 
     private Wallet createWallet(String canonicalUserId) {

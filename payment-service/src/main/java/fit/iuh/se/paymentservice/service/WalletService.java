@@ -535,15 +535,18 @@ public class WalletService {
 
         BigDecimal shippingFee = event.getShippingFee();
         if (shippingFee != null && shippingFee.compareTo(BigDecimal.ZERO) > 0) {
-            // GROSS_EARNING là bút toán đầu tiên waterfall ghi cho tripId=orderId
-            // này — dùng làm mốc chặn xử lý trùng lặp nếu event bị gửi lại.
+            // NET_PAYOUT (hoặc MARGIN_LOAN_REPAYMENT nếu cấn hết vào nợ vay) là bút
+            // toán waterfall ghi cho tripId=orderId này — dùng làm mốc chặn xử lý
+            // trùng lặp nếu event bị gửi lại. Trước đây khoá theo GROSS_EARNING,
+            // nhưng bước đó không còn tạo bút toán riêng nữa (gộp cước gộp + phí
+            // nền tảng vào 1 bút toán/thông báo duy nhất — xem CashflowAllocationService).
             // Loại trùng theo (orderId, ví tài xế) chứ không phải riêng orderId:
             // một đơn nhiều kiện có thể bị chia cho nhiều tài xế khác nhau, mỗi
             // người đều phải được trả phần phí ship của mình — nếu chỉ khoá theo
             // orderId thì tài xế thứ hai của cùng đơn sẽ bị bỏ qua vì "đã xử lý".
             Wallet driverWallet = getOrCreateWallet(event.getDriverId());
             boolean alreadyPaid = transactionRepository.existsByOrderIdAndWalletAndTransactionTypeIn(
-                    orderId, driverWallet, List.of(TransactionType.GROSS_EARNING));
+                    orderId, driverWallet, List.of(TransactionType.NET_PAYOUT, TransactionType.MARGIN_LOAN_REPAYMENT));
             if (alreadyPaid) {
                 log.info("Đơn {} đã cấn trừ trả tài xế {} trước đó, bỏ qua xử lý lại.", orderId, event.getDriverId());
             } else {
