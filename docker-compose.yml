@@ -5,6 +5,12 @@
 #
 # Can goi thang mot service khi dev (swagger, debug)? Bo comment khoi `ports`
 # cua service do trong ban local cua ban, dung commit.
+#
+# Toan bo bien moi truong doc tu DUY NHAT file `.env` o thu muc nay (Compose
+# tu nap no, khong can `--env-file`). Cac file `<service>/.env` rieng khong
+# con duoc docker-compose doc nua (khong con `env_file:` o service nao) - chi
+# con dung duoc khi chay service do truc tiep ngoai Docker (vd `mvnw spring-
+# boot:run`, `npm run start:dev`). Chay toan bo stack: `docker compose up -d --build`.
 x-infrastructure-healthcheck: &infrastructure-healthcheck
   interval: 5s
   timeout: 3s
@@ -55,8 +61,6 @@ services:
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8081:8081"
-    env_file:
-      - ./iam-service/.env
     environment:
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT}
@@ -111,8 +115,6 @@ services:
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8082:8082"
-    env_file:
-      - ./fleet-service/.env
     environment:
       - JWT_SECRET=${JWT_SECRET}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
@@ -147,8 +149,6 @@ services:
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8083:8083"
-    env_file:
-      - ./order-service/.env
     environment:
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - DB_HOST=${DB_HOST}
@@ -158,9 +158,7 @@ services:
       - DB_PASSWORD=${DB_PASSWORD}
       - SPRING_JPA_HIBERNATE_DDL_AUTO=${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
       - SPRING_DATASOURCE_URL=${ORDER_SPRING_DATASOURCE_URL}
-      # The Order MongoDB URI is supplied by ./order-service/.env. Defining it
-      # here with an unset root variable would override env_file with an empty
-      # value and prevent Spring from connecting to MongoDB.
+      - SPRING_DATA_MONGODB_URI=${SPRING_DATA_MONGODB_URI}
       - SPRING_DATASOURCE_USERNAME=${DB_USER}
       - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
@@ -235,16 +233,16 @@ services:
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8085:8085"
-    env_file:
-      - ./location-service/.env
     environment:
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_PASSWORD=${REDIS_PASSWORD}
-      # MongoDB connection values come from ./location-service/.env. Do not
-      # interpolate unset root variables here because Compose environment
-      # entries take precedence over env_file values.
+      - MONGODB_HOST=${MONGODB_HOST}
+      - MONGODB_PORT=${MONGODB_PORT:-27017}
+      - MONGODB_NAME=${LOCATION_MONGODB_NAME:-vector-location}
+      - MONGODB_USER=${MONGODB_USER}
+      - MONGODB_PASSWORD=${MONGODB_PASSWORD}
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
       - RABBITMQ_URL=amqp://${RABBITMQ_USERNAME:-admin}:${RABBITMQ_PASSWORD:-rabbit123}@rabbitmq:${RABBITMQ_PORT:-5672}
       - FLEET_SERVICE_URL=http://fleet-service:8082
@@ -269,8 +267,6 @@ services:
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8086:8086"
-    env_file:
-      - ./dispatcher-service/.env
     environment:
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - DB_HOST=${DB_HOST}
@@ -334,8 +330,6 @@ services:
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8087:8087"
-    env_file:
-      - ./ai-routing-service/.env
     environment:
       - OSRM_URL=http://osrm:5000
       - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
@@ -365,8 +359,6 @@ services:
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8088:8088"
-    env_file:
-      - ./storage-service/.env
     environment:
       - JWT_SECRET=${JWT_SECRET}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
@@ -439,8 +431,6 @@ services:
     container_name: vector_api_gateway
     ports:
       - "8080:8080"
-    env_file:
-      - ./api-gateway/.env
     environment:
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - SERVER_PORT=8080
