@@ -20,5 +20,14 @@ public enum TransactionType {
     // vì tài xế đã cầm tiền mặt tương đương từ khách (xem WalletService#settleOrderDelivery).
     DRIVER_ESCROW_REMITTED,
     COD_REMITTANCE_TO_BUSINESS,
-    SHIPPING_FEE_PAYOUT
+    SHIPPING_FEE_PAYOUT,
+    // Lịch sử: cơ chế nợ COD theo hạn mức (codHoldingBalance/codLimit/isCodLocked)
+    // đã bị xoá 2026-09-03 (gộp codAmount vào declaredValue), không code nào còn
+    // TẠO 3 giá trị này nữa. Vẫn phải giữ trong enum vì payment_transactions đã
+    // có sẵn các dòng lịch sử mang đúng giá trị này — xoá khỏi enum làm Hibernate
+    // không map được, sập cả câu truy vấn (500) mỗi khi đọc sổ giao dịch của một
+    // ví từng có bút toán COD kiểu cũ, không chỉ riêng dòng đó.
+    COD_COLLECTED,
+    COD_SETTLEMENT,
+    OVERDUE_COD_DEDUCTION
 }

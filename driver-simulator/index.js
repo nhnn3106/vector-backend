@@ -28,8 +28,10 @@ const LNG_MAX = 106.75;
 // These must stay aligned with IAM's development seed (DataSeeder). The
 // simulator resolves their Fleet profiles at startup instead of persisting
 // generated UUIDs, which change whenever the development database is reset.
+
+
+// { email: 'driver01@vector.test', fullName: 'Vector Driver 01', phoneNumber: '0900000201' },
 const MOCK_DRIVER_ACCOUNTS = Object.freeze([
-  { email: 'driver01@vector.test', fullName: 'Vector Driver 01', phoneNumber: '0900000201' },
   { email: 'driver02@vector.test', fullName: 'Vector Driver 02', phoneNumber: '0900000202' },
   { email: 'driver03@vector.test', fullName: 'Vector Driver 03', phoneNumber: '0900000203' },
   { email: 'driver04@vector.test', fullName: 'Vector Driver 04', phoneNumber: '0900000204' },
