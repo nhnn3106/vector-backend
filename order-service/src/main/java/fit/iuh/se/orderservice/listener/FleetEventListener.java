@@ -298,19 +298,16 @@ public class FleetEventListener {
      * {@code splitLargeOrder}/{@code preprocessOrdersForSplitting} bên
      * dispatcher-service), nên không thể gộp chung vào
      * {@code order.getDriverId()} — trường đó chỉ còn giữ được tài xế NHẬN
-     * SAU CÙNG, ghi đè tài xế nhận trước. Escrow hoàn 100% đúng phần
-     * declaredValue của các kiện mỗi tài xế đang/đã cầm (đối xứng với lúc giữ
-     * — xem {@link ShipmentUnit#getDriverId()}). Phí ship: nếu chỉ một tài xế
-     * xử lý cả đơn thì trả đủ 100%; nếu nhiều tài xế thì chia theo đúng tỉ lệ
-     * declaredValue phần mỗi người đang cầm trên tổng declaredValue cả đơn.
-     * Payment-service tự loại trùng lặp theo (orderId, ví tài xế) nên gọi
-     * nhiều lần cho các tài xế khác nhau của cùng một đơn là an toàn.
-     *
-     * codAmount (tiền thu hộ) chỉ gắn vào tài xế "chính" của đơn
-     * ({@code order.getDriverId()}) — hệ thống chưa có cách tách COD theo
-     * từng kiện khi nhiều tài xế cùng giao một đơn, nên cố tình không chia để
-     * tránh thu hộ trùng lặp; đây là khoảng trống nghiệp vụ còn lại, chưa xử
-     * lý ở đây.
+     * SAU CÙNG, ghi đè tài xế nhận trước. Escrow (= declaredValue = tiền thu
+     * hộ, hai khái niệm đã gộp làm một — xem payment-service#settleOrderDelivery)
+     * chia 100% đúng phần declaredValue của các kiện mỗi tài xế đang/đã cầm
+     * (đối xứng với lúc giữ — xem {@link ShipmentUnit#getDriverId()}), nên
+     * COD tự động được chia đúng theo từng tài xế mà không cần công thức
+     * riêng. Phí ship: nếu chỉ một tài xế xử lý cả đơn thì trả đủ 100%; nếu
+     * nhiều tài xế thì chia theo đúng tỉ lệ declaredValue phần mỗi người đang
+     * cầm trên tổng declaredValue cả đơn. Payment-service tự loại trùng lặp
+     * theo (orderId, ví tài xế) nên gọi nhiều lần cho các tài xế khác nhau
+     * của cùng một đơn là an toàn.
      */
     private void settleDeliveryPerDriver(Order order, List<ShipmentUnit> units) {
         BigDecimal shippingFee = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
@@ -318,7 +315,7 @@ public class FleetEventListener {
         if (units == null || units.isEmpty()) {
             // Đơn legacy (không có shipmentUnits) — không có khái niệm chia
             // nhiều tài xế, giữ nguyên hành vi cũ.
-            publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, order.getCodAmount());
+            publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee);
             return;
         }
 
@@ -346,8 +343,7 @@ public class FleetEventListener {
                 driverShippingFee = shippingFee.divide(BigDecimal.valueOf(unitsByDriver.size()), 2, RoundingMode.HALF_UP);
             }
 
-            BigDecimal codForThisDriver = driverId.equals(order.getDriverId()) ? order.getCodAmount() : null;
-            publishDeliveredEvent(order, driverId, driverDeclaredValue, driverShippingFee, codForThisDriver);
+            publishDeliveredEvent(order, driverId, driverDeclaredValue, driverShippingFee);
         }
     }
 
@@ -357,7 +353,7 @@ public class FleetEventListener {
                 : BigDecimal.ZERO;
     }
 
-    private void publishDeliveredEvent(Order order, UUID driverId, BigDecimal declaredValue, BigDecimal shippingFee, BigDecimal codAmount) {
+    private void publishDeliveredEvent(Order order, UUID driverId, BigDecimal declaredValue, BigDecimal shippingFee) {
         if (driverId == null) {
             return;
         }
@@ -368,7 +364,6 @@ public class FleetEventListener {
                     .driverId(driverId)
                     .businessUserId(order.getCustomerId())
                     .paymentMethod(order.getPaymentMethod())
-                    .codAmount(codAmount)
                     .declaredValue(declaredValue)
                     .shippingFee(shippingFee)
                     .deliveredAt(java.time.LocalDateTime.now())

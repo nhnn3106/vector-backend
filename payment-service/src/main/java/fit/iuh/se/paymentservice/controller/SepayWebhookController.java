@@ -5,7 +5,6 @@ import fit.iuh.se.paymentservice.service.WalletService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -21,20 +20,9 @@ import java.util.regex.Pattern;
 public class SepayWebhookController {
 
     private final WalletService walletService;
-    private final StringRedisTemplate stringRedisTemplate;
 
     @Value("${sepay.webhook.api-key}")
     private String sepayApiKey;
-
-    private static final Pattern STRICT_COD_PATTERN = Pattern.compile(
-            "^.*VEC\\s+COD\\s+([A-Z0-9_-]+).*$",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private static final Pattern LEGACY_COD_PATTERN = Pattern.compile(
-            "^.*COD\\s+([A-Z0-9_-]+).*$",
-            Pattern.CASE_INSENSITIVE
-    );
 
     private static final Pattern NAP_PATTERN = Pattern.compile(
             "^.*(?:VEC\\s+)?NAP\\s+([A-Z0-9_-]+).*$",
@@ -77,57 +65,7 @@ public class SepayWebhookController {
             String content = payload.getContent();
             BigDecimal amount = BigDecimal.valueOf(payload.getTransferAmount());
 
-            // 1. Format check for COD Settlement: "VEC COD [SESSION_CODE_OR_DRIVER_ID]" (e.g. "VEC COD S849201")
-            Matcher strictMatcher = STRICT_COD_PATTERN.matcher(content);
-            if (strictMatcher.find()) {
-                String code = strictMatcher.group(1).toUpperCase();
-                String driverId = code;
-
-                // Look up in Redis session cache (e.g., S849201 -> driverId)
-                try {
-                    String cachedDriverId = stringRedisTemplate.opsForValue().get("settlement:code:" + code);
-                    if (cachedDriverId != null && !cachedDriverId.trim().isEmpty()) {
-                        driverId = cachedDriverId;
-                        log.info("Resolved session code {} to driverId {}", code, driverId);
-                    }
-                } catch (Exception e) {
-                    log.warn("Redis error resolving session code {}: {}", code, e.getMessage());
-                }
-
-                walletService.processCodSettlement(
-                        driverId,
-                        amount,
-                        payload.getId(),
-                        "Nộp tiền COD (" + code + ") - " + payload.getGateway()
-                );
-                return ResponseEntity.ok("COD Settlement Processed");
-            }
-
-            // 2. Legacy fallback format check: "COD [SESSION_CODE_OR_DRIVER_ID]"
-            Matcher legacyMatcher = LEGACY_COD_PATTERN.matcher(content);
-            if (legacyMatcher.find()) {
-                String code = legacyMatcher.group(1).toUpperCase();
-                String driverId = code;
-
-                try {
-                    String cachedDriverId = stringRedisTemplate.opsForValue().get("settlement:code:" + code);
-                    if (cachedDriverId != null && !cachedDriverId.trim().isEmpty()) {
-                        driverId = cachedDriverId;
-                    }
-                } catch (Exception e) {
-                    log.warn("Redis error resolving legacy code {}: {}", code, e.getMessage());
-                }
-
-                walletService.processCodSettlement(
-                        driverId,
-                        amount,
-                        payload.getId(),
-                        "Nộp tiền COD (Legacy " + code + ") - " + payload.getGateway()
-                );
-                return ResponseEntity.ok("COD Settlement Processed");
-            }
-
-            // 3. Check for delivery goods-collection format: "VEC GIAO [ORDER_CODE]"
+            // 1. Check for delivery goods-collection format: "VEC GIAO [ORDER_CODE]"
             Matcher giaoMatcher = GIAO_PATTERN.matcher(content);
             if (giaoMatcher.find()) {
                 String orderCode = giaoMatcher.group(1).toUpperCase();
@@ -135,7 +73,7 @@ public class SepayWebhookController {
                 return ResponseEntity.ok("Delivery Collection Processed");
             }
 
-            // 4. Check for Collateral Deposit format: "VEC KYQUY [USER_ID]"
+            // 2. Check for Collateral Deposit format: "VEC KYQUY [USER_ID]"
             // Must run before the NAP check below: "VEC KYQUY x" would also
             // satisfy NAP_PATTERN's loose "(?:VEC )?NAP ..." only if it literally
             // contained "NAP", which it doesn't — kept ordered defensively anyway.
@@ -151,7 +89,7 @@ public class SepayWebhookController {
                 return ResponseEntity.ok("Collateral Deposit Processed");
             }
 
-            // 5. Check for Wallet Deposit format: "VEC NAP [USER_ID]" or "NAP [USER_ID]"
+            // 3. Check for Wallet Deposit format: "VEC NAP [USER_ID]" or "NAP [USER_ID]"
             Matcher napMatcher = NAP_PATTERN.matcher(content);
             if (napMatcher.find()) {
                 String userId = napMatcher.group(1);

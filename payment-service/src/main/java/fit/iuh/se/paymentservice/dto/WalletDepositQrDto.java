@@ -8,9 +8,8 @@ import lombok.NoArgsConstructor;
 import java.math.BigDecimal;
 
 /**
- * Thông tin chuyển khoản để nạp tiền vào ví. Cùng dạng với
- * {@link CodSettlementQrDto} nhưng nội dung chuyển khoản là "VEC NAP ...", khớp
- * với mẫu mà webhook Sepay đang nhận dạng.
+ * Thông tin chuyển khoản để nạp tiền vào ví — nội dung chuyển khoản là
+ * "VEC NAP ...", khớp với mẫu mà webhook Sepay đang nhận dạng.
  */
 @Data
 @NoArgsConstructor

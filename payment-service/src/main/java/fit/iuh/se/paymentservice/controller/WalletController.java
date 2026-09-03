@@ -1,8 +1,5 @@
 package fit.iuh.se.paymentservice.controller;
 
-import fit.iuh.se.paymentservice.dto.CodCollectionRequestDto;
-import fit.iuh.se.paymentservice.dto.CodOutstandingDto;
-import fit.iuh.se.paymentservice.dto.CodSettlementQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
@@ -72,23 +69,10 @@ public class WalletController {
             @RequestParam String orderCode,
             @RequestParam String driverId,
             @RequestParam String businessUserId,
-            @RequestParam BigDecimal codAmount,
-            @RequestParam(required = false) BigDecimal declaredValue) {
+            @RequestParam BigDecimal declaredValue) {
         walletAccessGuard.assertCanAccessWallet(driverId);
         return ResponseEntity.ok(walletService.generateDeliveryCollectionQr(
-                orderId, orderCode, driverId, businessUserId, codAmount, declaredValue));
-    }
-
-    @PostMapping("/cod/collect")
-    public ResponseEntity<Wallet> recordCodCollection(@RequestBody CodCollectionRequestDto requestDto) {
-        walletAccessGuard.assertCanAccessWallet(requestDto.getDriverId());
-        return ResponseEntity.ok(walletService.recordCodCollection(requestDto));
-    }
-
-    @GetMapping("/cod/qr/{driverId}")
-    public ResponseEntity<CodSettlementQrDto> getCodSettlementQr(@PathVariable String driverId) {
-        walletAccessGuard.assertCanAccessWallet(driverId);
-        return ResponseEntity.ok(walletService.generateCodSettlementQr(driverId));
+                orderId, orderCode, driverId, businessUserId, declaredValue));
     }
 
     @PostMapping("/advance-t0")
@@ -107,29 +91,6 @@ public class WalletController {
     public ResponseEntity<List<PaymentTransaction>> getTransactionsByUserId(@PathVariable String userId) {
         walletAccessGuard.assertCanAccessWallet(userId);
         return ResponseEntity.ok(walletService.getTransactionsByUserId(userId));
-    }
-
-    /**
-     * Dispatcher hỏi trước mỗi lượt điều phối để không giao đơn COD cho tài xế
-     * đang âm quỹ. Chỉ dành cho lời gọi nội bộ.
-     */
-    @PostMapping("/cod-locked")
-    public ResponseEntity<Map<String, Object>> findCodLockedDrivers(@RequestBody Map<String, List<String>> payload) {
-        assertBackOffice();
-        List<String> lockedDriverIds = walletService.findCodLockedDrivers(payload.get("driverIds"));
-        return ResponseEntity.ok(Map.of("lockedDriverIds", lockedDriverIds));
-    }
-
-    /**
-     * Bảng COD chưa nộp cho kế toán: ai đang giữ tiền thu hộ và treo bao lâu.
-     *
-     * <p>Trả về toàn bộ chủ ví nên bắt buộc vai trò back-office — đây là loại
-     * endpoint mà lộ ra là lộ cả sổ tài chính đội xe.
-     */
-    @GetMapping("/cod-outstanding")
-    public ResponseEntity<List<CodOutstandingDto>> getCodOutstanding() {
-        assertBackOffice();
-        return ResponseEntity.ok(walletService.getCodOutstanding());
     }
 
     /**

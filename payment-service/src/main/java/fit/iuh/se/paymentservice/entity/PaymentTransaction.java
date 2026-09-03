@@ -40,7 +40,7 @@ public class PaymentTransaction {
     private String referenceId;
 
     @Column(name = "reference_type", length = 50)
-    private String referenceType; // e.g. TRIP, MARGIN_LOAN, COD_SETTLEMENT, WITHDRAWAL
+    private String referenceType; // e.g. TRIP, MARGIN_LOAN, WITHDRAWAL
     // -----------------------------------
 
     @Enumerated(EnumType.STRING)

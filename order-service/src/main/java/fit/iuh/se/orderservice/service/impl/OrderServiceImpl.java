@@ -374,7 +374,12 @@ public class OrderServiceImpl implements OrderService {
 
         log.info("Cancellation requested for order {}: {} unit(s) cancelled, {} unit(s) returning", id,
                 cancelUnitIds.size(), returnUnitIds.size());
-        return orderMapper.toResponse(cancelledOrder);
+        OrderResponse response = orderMapper.toResponse(cancelledOrder);
+        // getOrderById/getOrderByCode đều trả kèm histories — thiếu ở đây khiến
+        // client nào merge thẳng response này đè lên bản ghi cũ sẽ mất trắng
+        // histories (vd. cột "Tài xế nhận đơn" trên dashboard rơi về rỗng).
+        response.setHistories(getOrderHistories(id));
+        return response;
     }
 
 /**
@@ -416,11 +421,6 @@ private void cancelLegacyOrder(
 ) {
     refundPrepaidHoldIfApplicable(order);
 
-private void cancelLegacyOrder(
-        Order order,
-        List<UUID> cancelUnitIds,
-        List<UUID> returnUnitIds
-) {
     // Xử lý trạng thái order legacy
     switch (order.getStatus()) {
         case CREATED,
@@ -543,7 +543,7 @@ private void cancelLegacyOrder(
                     .priorityType(order.getPriorityType())
                     .totalWeight(totalWeight)
                     .paymentMethod(order.getPaymentMethod())
-                    .codAmount(order.getCodAmount())
+                    .shippingFee(order.getShippingFee())
                     .totalDeclaredValue(computeTotalDeclaredValue(order))
                     .shipmentUnits(toShipmentUnitDispatchDtos(order))
                     .timestamp(java.time.LocalDateTime.now())

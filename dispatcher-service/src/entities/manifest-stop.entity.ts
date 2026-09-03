@@ -44,11 +44,7 @@ export class ManifestStop {
   @Column({ name: 'volume_cbm', type: 'float', default: 0 })
   volumeCbm: number;
 
-  /** Tiền hàng cần thu hộ từ người nhận (0/null = doanh nghiệp không cần thu hộ). */
-  @Column({ name: 'cod_amount', type: 'numeric', precision: 15, scale: 2, nullable: true })
-  codAmount: number | null;
-
-  /** Phí ship của đơn — đơn COD thì tài xế thu tiền mặt trực tiếp từ khách cùng lúc với codAmount. */
+  /** Phí ship của đơn — đơn COD thì tài xế thu tiền mặt trực tiếp từ khách cùng lúc với declaredValue. */
   @Column({ name: 'shipping_fee', type: 'numeric', precision: 15, scale: 2, nullable: true })
   shippingFee: number | null;
 
@@ -56,7 +52,7 @@ export class ManifestStop {
   @Column({ name: 'payment_method', type: 'varchar', nullable: true })
   paymentMethod: string | null;
 
-  /** Tổng giá trị khai báo của kiện hàng — hiển thị/tham chiếu phía app tài xế. */
+  /** Tổng giá trị khai báo của kiện hàng — cơ sở ký quỹ, và với đơn COD cũng chính là số tiền cần thu hộ từ người nhận. */
   @Column({ name: 'declared_value', type: 'numeric', precision: 15, scale: 2, nullable: true })
   declaredValue: number | null;
 

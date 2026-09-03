@@ -25,7 +25,6 @@ public class OrderResponse {
     private BigDecimal finalAmount;
     private String paymentMethod;
     private String paymentStatus;
-    private BigDecimal codAmount;
     private OrderStatus status;
     private ServiceType serviceType;
     private PriorityType priorityType;

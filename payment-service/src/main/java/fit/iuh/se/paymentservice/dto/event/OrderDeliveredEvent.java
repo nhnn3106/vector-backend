@@ -21,7 +21,6 @@ public class OrderDeliveredEvent {
     private String manifestId;
     private String businessUserId;
     private String paymentMethod; // "COD", "PREPAID", "WALLET", etc.
-    private BigDecimal codAmount;
     private BigDecimal declaredValue;
     private BigDecimal shippingFee;
     private String currency;

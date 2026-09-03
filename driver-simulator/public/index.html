@@ -61,13 +61,6 @@
                             <span>Đang giữ (escrow lấy hàng)</span>
                             <span class="font-semibold">{{ (wallets[driver.driverId].holdBalance || 0).toLocaleString('vi-VN') }} đ</span>
                         </div>
-                        <div class="flex justify-between">
-                            <span>COD đang giữ</span>
-                            <span class="font-semibold">
-                                {{ (wallets[driver.driverId].codHoldingBalance || 0).toLocaleString('vi-VN') }}
-                                / {{ (wallets[driver.driverId].codLimit || 0).toLocaleString('vi-VN') }} đ
-                            </span>
-                        </div>
                     </div>
                     <!-- Tạm tắt nạp tiền/ký quỹ giả lập: ví demo đang quá nhiều tiền,
                          tắt để không ai vô tình bơm thêm trong lúc kiểm tra luồng
