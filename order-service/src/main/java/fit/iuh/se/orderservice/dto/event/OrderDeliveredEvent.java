@@ -20,7 +20,6 @@ public class OrderDeliveredEvent implements Serializable {
     private UUID driverId;
     private UUID businessUserId;
     private String paymentMethod;
-    private BigDecimal codAmount;
     private BigDecimal declaredValue;
     private BigDecimal shippingFee;
     private LocalDateTime deliveredAt;

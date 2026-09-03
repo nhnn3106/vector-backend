@@ -21,6 +21,5 @@ public class DeliveryCollectionSessionDto {
     private String orderCode;
     private String driverId;
     private String businessUserId;
-    private BigDecimal codAmount;
     private BigDecimal declaredValue;
 }

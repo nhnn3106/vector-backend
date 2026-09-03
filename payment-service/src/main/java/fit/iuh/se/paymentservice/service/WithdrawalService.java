@@ -147,13 +147,6 @@ public class WithdrawalService {
             Wallet wallet = walletRepository.findByUserIdWithLock(userId)
                     .orElseThrow(() -> new IllegalStateException("Không tìm thấy ví của người dùng " + userId));
 
-            // Tiền COD là tiền của công ty đang nằm trong tay tài xế. Chưa nộp lại
-            // mà đã rút phần cước của mình là mở đường cho thất thoát.
-            if (wallet.getCodHoldingBalance().compareTo(BigDecimal.ZERO) > 0) {
-                throw new IllegalStateException(
-                        "Bạn còn " + wallet.getCodHoldingBalance().longValue()
-                                + " đ tiền thu hộ chưa nộp. Vui lòng quyết toán COD trước khi rút.");
-            }
             if (wallet.getBalance().compareTo(amount) < 0) {
                 throw new IllegalStateException("Số dư khả dụng không đủ. Hiện có: " + wallet.getBalance().longValue() + " đ.");
             }

@@ -34,7 +34,7 @@ public class OrderCreatedEvent implements Serializable {
     private PriorityType priorityType;
     private Double totalWeight;
     private String paymentMethod;
-    private java.math.BigDecimal codAmount;
+    private java.math.BigDecimal shippingFee;
     private java.math.BigDecimal totalDeclaredValue;
     private List<ShipmentUnitDispatchDto> shipmentUnits;
     

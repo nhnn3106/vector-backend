@@ -190,8 +190,6 @@ class FleetEventListenerReturnTest {
         assertEquals(0, BigDecimal.valueOf(300_000).compareTo(forDriverA.getDeclaredValue()));
         assertEquals(0, BigDecimal.valueOf(50_000).compareTo(forDriverB.getShippingFee()));
         assertEquals(0, BigDecimal.valueOf(100_000).compareTo(forDriverB.getDeclaredValue()));
-        // COD chỉ gắn vào tài xế "chính" của đơn (order.getDriverId() = driverB).
-        assertEquals(null, forDriverA.getCodAmount());
     }
 
     private Order order(UUID orderId, OrderStatus orderStatus, UUID unitId, ShipmentUnitStatus unitStatus) {

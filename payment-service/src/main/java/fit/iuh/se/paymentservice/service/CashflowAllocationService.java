@@ -16,7 +16,7 @@ import java.math.RoundingMode;
 
 /**
  * Cấn trừ dòng tiền của một chuyến theo thứ tự ưu tiên (waterfall):
- * cước gộp → phí nền tảng → nợ COD quá hạn → nợ vay ký quỹ → thực nhận.
+ * cước gộp → phí nền tảng → nợ vay ký quỹ → thực nhận.
  */
 @Service
 @RequiredArgsConstructor
@@ -77,23 +77,7 @@ public class CashflowAllocationService {
         recordTransaction(wallet, platformFee, netBeforeFee, remainingNet, tripId, "TRIP",
                 TransactionType.PLATFORM_FEE_DEDUCTION, "Phí nền tảng (" + feePercent + "%) đơn " + orderRef);
 
-        // 3. Trừ nợ COD. Mốc trước/sau là dư nợ COD, vì đó mới là pot bị thay đổi.
-        if (wallet.getCodHoldingBalance().compareTo(BigDecimal.ZERO) > 0 && remainingNet.compareTo(BigDecimal.ZERO) > 0) {
-            BigDecimal codBefore = wallet.getCodHoldingBalance();
-            BigDecimal codDeduction = remainingNet.min(codBefore);
-
-            wallet.setCodHoldingBalance(codBefore.subtract(codDeduction));
-            remainingNet = remainingNet.subtract(codDeduction);
-
-            if (wallet.getCodHoldingBalance().compareTo(wallet.getCodLimit()) < 0) {
-                wallet.setIsCodLocked(false);
-            }
-
-            recordTransaction(wallet, codDeduction, codBefore, wallet.getCodHoldingBalance(), tripId, "COD_SETTLEMENT",
-                    TransactionType.OVERDUE_COD_DEDUCTION, "Trừ nợ COD tồn đọng từ cước đơn " + orderRef);
-        }
-
-        // 4. Trừ nợ vay ký quỹ, tối đa theo tỉ lệ cấn trừ đã thoả thuận.
+        // 3. Trừ nợ vay ký quỹ, tối đa theo tỉ lệ cấn trừ đã thoả thuận.
         if (wallet.getMarginLoanBalance().compareTo(BigDecimal.ZERO) > 0 && remainingNet.compareTo(BigDecimal.ZERO) > 0) {
             BigDecimal loanBefore = wallet.getMarginLoanBalance();
             BigDecimal maxDeductibleByRate = remainingNet
@@ -110,7 +94,7 @@ public class CashflowAllocationService {
             }
         }
 
-        // 5. Phần còn lại vào số dư khả dụng.
+        // 4. Phần còn lại vào số dư khả dụng.
         if (remainingNet.compareTo(BigDecimal.ZERO) > 0) {
             BigDecimal balanceBefore = wallet.getBalance();
             wallet.setBalance(balanceBefore.add(remainingNet));
@@ -128,9 +112,6 @@ public class CashflowAllocationService {
                 .userId(canonicalUserId)
                 .balance(BigDecimal.ZERO)
                 .holdBalance(BigDecimal.ZERO)
-                .codHoldingBalance(BigDecimal.ZERO)
-                .codLimit(BigDecimal.valueOf(5000000))
-                .isCodLocked(false)
                 .currency("VND")
                 .build();
         return walletRepository.save(newWallet);

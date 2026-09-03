@@ -30,18 +30,6 @@ public class Wallet {
     @Builder.Default
     private BigDecimal holdBalance = BigDecimal.ZERO;
 
-    @Column(name = "cod_holding_balance", nullable = false, precision = 19, scale = 2, columnDefinition = "numeric(19,2) default 0.00")
-    @Builder.Default
-    private BigDecimal codHoldingBalance = BigDecimal.ZERO;
-
-    @Column(name = "cod_limit", nullable = false, precision = 19, scale = 2, columnDefinition = "numeric(19,2) default 5000000.00")
-    @Builder.Default
-    private BigDecimal codLimit = BigDecimal.valueOf(5000000); // 5,000,000 VND default limit
-
-    @Column(name = "is_cod_locked", nullable = false, columnDefinition = "boolean default false")
-    @Builder.Default
-    private Boolean isCodLocked = false;
-
     // --- NEW FIELDS FOR DRIVER FINANCIAL ECOSYSTEM ---
     
     @Column(name = "deposit_balance", nullable = false, precision = 19, scale = 2, columnDefinition = "numeric(19,2) default 0.00")

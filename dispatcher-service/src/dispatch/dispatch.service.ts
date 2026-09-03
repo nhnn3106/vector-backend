@@ -166,39 +166,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Tai xe con no COD vuot han muc thi khong duoc nhan chuyen moi.
-   *
-   * Tra ve tap id de loai khoi vong dieu phoi. Neu payment-service khong tra
-   * loi duoc thi tra ve tap rong: chan nham ca doi xe vi mot service phu
-   * khong phan hoi con te hon la bo sot mot tai xe.
-   */
-  private async fetchCodLockedDriverIds(driverIds: string[]): Promise<Set<string>> {
-    if (!driverIds.length) {
-      return new Set();
-    }
-    try {
-      const response = await fetch(`${this.paymentServiceUrl}/api/v1/wallets/cod-locked`, {
-        method: 'POST',
-        headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ driverIds }),
-      });
-      if (!response.ok) {
-        this.logger.warn(`Khong kiem tra duoc trang thai khoa COD (HTTP ${response.status}).`);
-        return new Set();
-      }
-      const payload = await response.json();
-      return new Set<string>(payload?.lockedDriverIds ?? []);
-    } catch (error: any) {
-      this.logger.warn(`Khong goi duoc payment-service de kiem tra khoa COD: ${error.message}`);
-      return new Set();
-    }
-  }
-
-  /**
    * Tai xe chua ky quy (deposit) thi khong duoc nhan chuyen moi.
    *
-   * Cung quy uoc voi fetchCodLockedDriverIds: neu payment-service khong tra
-   * loi duoc thi tra ve tap rong, chan nham ca doi xe con hon bo sot.
+   * Neu payment-service khong tra loi duoc thi tra ve tap rong: chan nham ca
+   * doi xe vi mot service phu khong phan hoi con te hon la bo sot mot tai xe.
    */
   private async fetchDepositInsufficientDriverIds(driverIds: string[]): Promise<Set<string>> {
     if (!driverIds.length) {
@@ -419,6 +390,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
 
       await this.stopRepo.save(manifest.stops);
+      // Đếm lại số đơn còn hiệu lực — không cập nhật thì app tài xế vẫn hiện
+      // "Quy mô" theo tổng lúc tạo manifest dù đơn vừa huỷ đã biến mất khỏi
+      // tuyến, gây hiểu nhầm là chưa huỷ thành công.
+      manifest.totalOrders = new Set(
+        manifest.stops.filter((stop) => stop.status !== 'CANCELED').map((stop) => stop.orderId),
+      ).size;
       const allStopsCanceled = manifest.stops.every((stop) => stop.status === 'CANCELED');
       const allStopsTerminal = manifest.stops.every((stop) => this.isStopTerminal(stop.status));
       if (allStopsCanceled) {
@@ -912,7 +889,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: stop.lng,
         weightKg: stop.weightKg || 0,
         volumeCbm: stop.volumeCbm || 0,
-        codAmount: stop.codAmount || null,
         shippingFee: stop.shippingFee || null,
         paymentMethod: stop.paymentMethod || null,
         declaredValue: stop.declaredValue || null,
@@ -978,7 +954,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: stop.lng,
         weightKg: order?.weightKg || pendingStop?.weightKg || 0,
         volumeCbm: order?.volumeCbm || pendingStop?.volumeCbm || 0,
-        codAmount: order?.codAmount,
         shippingFee: order?.shippingFee,
         paymentMethod: order?.paymentMethod,
         declaredValue: order?.declaredValue,
@@ -1064,7 +1039,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               lng: o.contact?.receiverLng || 106.6953,
               address: o.contact?.receiverAddress || 'Delivery Address',
             },
-            codAmount: o.codAmount || 0,
             shippingFee: o.shippingFee || 0,
             paymentMethod: o.paymentMethod,
             declaredValue: totalDeclaredValue,
@@ -1192,20 +1166,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           : [],
       );
       const activeDriverIds = drivers.map((driver: any) => driver.id).filter(Boolean);
-      const [codLockedDriverIds, depositInsufficientDriverIds] = await Promise.all([
-        this.fetchCodLockedDriverIds(activeDriverIds),
-        this.fetchDepositInsufficientDriverIds(activeDriverIds),
-      ]);
-      if (codLockedDriverIds.size) {
-        this.logger.log(`Bo qua ${codLockedDriverIds.size} tai xe dang bi khoa COD.`);
-      }
+      const depositInsufficientDriverIds = await this.fetchDepositInsufficientDriverIds(activeDriverIds);
       if (depositInsufficientDriverIds.size) {
         this.logger.log(`Bo qua ${depositInsufficientDriverIds.size} tai xe chua ky quy.`);
       }
 
       const driverById = new Map<string, any>(
         drivers
-          .filter((driver: any) => !codLockedDriverIds.has(driver.id) && !depositInsufficientDriverIds.has(driver.id))
+          .filter((driver: any) => !depositInsufficientDriverIds.has(driver.id))
           .map((driver: any) => [driver.id, driver]),
       );
 
@@ -1829,7 +1797,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: stop.lng,
         weightKg: stop.weightKg || 0,
         volumeCbm: stop.volumeCbm || 0,
-        codAmount: stop.codAmount || null,
         shippingFee: stop.shippingFee || null,
         paymentMethod: stop.paymentMethod || null,
         declaredValue: stop.declaredValue || null,

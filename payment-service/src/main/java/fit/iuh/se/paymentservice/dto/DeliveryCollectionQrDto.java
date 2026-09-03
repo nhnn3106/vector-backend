@@ -9,8 +9,8 @@ import java.math.BigDecimal;
 
 /**
  * Mã VietQR để khách nhận hàng chuyển khoản thanh toán tiền hàng thay vì trả
- * tiền mặt cho tài xế. Cùng dạng với {@link WalletDepositQrDto}/
- * {@link CodSettlementQrDto} nhưng nội dung chuyển khoản là "VEC GIAO {orderCode}".
+ * tiền mặt cho tài xế. Cùng dạng với {@link WalletDepositQrDto} nhưng nội
+ * dung chuyển khoản là "VEC GIAO {orderCode}".
  */
 @Data
 @NoArgsConstructor

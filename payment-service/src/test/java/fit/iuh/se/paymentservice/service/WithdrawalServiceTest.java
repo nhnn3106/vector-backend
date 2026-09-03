@@ -79,9 +79,6 @@ class WithdrawalServiceTest {
                 .userId(USER_ID)
                 .balance(BigDecimal.valueOf(1_000_000))
                 .holdBalance(BigDecimal.ZERO)
-                .codHoldingBalance(BigDecimal.ZERO)
-                .codLimit(BigDecimal.valueOf(5_000_000))
-                .isCodLocked(false)
                 .depositBalance(BigDecimal.ZERO)
                 .marginLoanBalance(BigDecimal.ZERO)
                 .creditLimit(BigDecimal.ZERO)
@@ -128,19 +125,6 @@ class WithdrawalServiceTest {
         verify(transactionRepository).save(captor.capture());
         assertThat(captor.getValue().getTransactionType()).isEqualTo(TransactionType.WITHDRAWAL);
         assertThat(captor.getValue().getStatus()).isEqualTo(TransactionStatus.PENDING);
-    }
-
-    @Test
-    @DisplayName("Còn nợ COD thì không cho rút")
-    void requestWithdrawal_blockedByOutstandingCod() {
-        wallet.setCodHoldingBalance(BigDecimal.valueOf(300_000));
-
-        assertThatThrownBy(() -> withdrawalService.requestWithdrawal(USER_ID, request(200_000)))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("thu hộ chưa nộp");
-
-        assertThat(wallet.getBalance()).isEqualByComparingTo(BigDecimal.valueOf(1_000_000));
-        verify(withdrawalRequestRepository, never()).save(any());
     }
 
     @Test

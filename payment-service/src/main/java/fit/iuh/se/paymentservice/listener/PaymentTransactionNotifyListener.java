@@ -46,7 +46,7 @@ public class PaymentTransactionNotifyListener {
             TransactionType.REFUND,
             TransactionType.DRIVER_ESCROW_REFUND,
             TransactionType.SHIPPING_FEE_PAYOUT,
-            TransactionType.COD_COLLECTED
+            TransactionType.COD_REMITTANCE_TO_BUSINESS
     );
 
     private static RabbitTemplate rabbitTemplate;
@@ -115,12 +115,10 @@ public class PaymentTransactionNotifyListener {
             case REFUND -> "Đã hoàn tiền phí ship";
             case DRIVER_ESCROW_HOLD -> "Đã giữ ký quỹ tiền hàng";
             case DRIVER_ESCROW_REFUND -> "Đã hoàn ký quỹ tiền hàng";
-            case COD_COLLECTED -> "Đã ghi nhận thu hộ tiền hàng";
-            case COD_SETTLEMENT -> "Đã quyết toán tiền thu hộ";
+            case DRIVER_ESCROW_REMITTED -> "Đã chuyển tiền hàng thu hộ cho doanh nghiệp";
             case COD_REMITTANCE_TO_BUSINESS -> "Đã nhận tiền hàng thu hộ";
             case GROSS_EARNING -> "Cước chuyến đã ghi nhận";
             case PLATFORM_FEE_DEDUCTION -> "Đã trừ phí nền tảng";
-            case OVERDUE_COD_DEDUCTION -> "Đã trừ nợ COD từ cước chuyến";
             case MARGIN_LOAN_DISBURSEMENT -> "Đã giải ngân vay ký quỹ";
             case MARGIN_LOAN_REPAYMENT -> "Đã trừ nợ vay ký quỹ";
             case NET_PAYOUT -> "Đã ghi nhận thực nhận";

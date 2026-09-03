@@ -53,9 +53,6 @@ public class Order {
     @Column(name = "payment_status")
     private String paymentStatus;
 
-    @Column(name = "cod_amount")
-    private BigDecimal codAmount;
-
     @Enumerated(EnumType.STRING)
     @Column(name = "status")
     private OrderStatus status;
