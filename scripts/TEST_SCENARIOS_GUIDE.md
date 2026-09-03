@@ -1,6 +1,6 @@
 # Hướng dẫn test luồng đặt đơn → giao hàng qua UI
 
-Đi kèm [`seed-test-scenarios.js`](./seed-test-scenarios.js). Script tạo sẵn tài khoản/ví/đơn hàng cho 9 trong 13 kịch bản; 4 kịch bản còn lại (4, 9, 12B, 13) cần thao tác live nên có lệnh thủ công riêng bên dưới.
+Đi kèm [`seed-test-scenarios.js`](./seed-test-scenarios.js). Script tạo sẵn tài khoản/ví/đơn hàng cho 9 trong 12 kịch bản; 3 kịch bản còn lại (4, 9, 12B) cần thao tác live nên có lệnh thủ công riêng bên dưới.
 
 ## 0. Chuẩn bị
 
@@ -30,16 +30,26 @@ Tài khoản demo (mật khẩu chung `VectorDemo123!`, riêng admin là `admin`
 | `business01@vector.test` | BUSINESS | chủ các đơn test, ví đã nạp 8.000.000đ |
 | `driver01@vector.test` | DRIVER | ví bình thường (3tr balance, 2tr ký quỹ) |
 | `driver02@vector.test` | DRIVER | có ký quỹ nhưng balance = 0đ (dùng cho KB11) |
-| `driver03@vector.test` | DRIVER | đã bị ép `isCodLocked=true` (dùng cho KB13) |
-| `driver04@vector.test` / `driver05@vector.test` | DRIVER | ví bình thường, dự phòng cho KB4/12 |
+| `driver03@vector.test` / `driver04@vector.test` / `driver05@vector.test` | DRIVER | ví bình thường, dự phòng cho KB4/12 |
+
+> **Cập nhật 2026-09-03 — gộp `codAmount` vào `declaredValue`:** đơn không còn nhận `codAmount` riêng khi tạo — với đơn COD, số tiền cần thu hộ từ người nhận **luôn bằng tổng `declaredValue` của các item** (giá trị khai báo cũng chính là ký quỹ tài xế phải giữ). Hệ quả quan trọng nhất lên luồng giao hàng: khi đơn COD giao **thành công**, khoản ký quỹ (`holdBalance`) tài xế đang giữ **không hoàn về ví tài xế nữa** — nó chuyển thẳng sang ví doanh nghiệp (coi như tài xế đã nộp lại đúng số tiền mặt vừa thu từ khách). Tài xế vẫn "lãi" đúng phần `shippingFee` (thu tiền mặt trực tiếp từ khách, không qua ví). Đơn PREPAID thì không đổi gì — ký quỹ vẫn hoàn về tài xế như trước. Toàn bộ cơ chế "khoá tài xế khi nợ COD vượt hạn mức" (`codHoldingBalance`/`codLimit`/`isCodLocked`, QR "Nộp COD") **đã bị xoá hoàn toàn** — hạn mức giờ tự nhiên nằm ở chỗ tài xế không đủ số dư để ký quỹ thì bị chặn ngay lúc nhận đơn (xem KB11). **Kịch bản 13 (khoá COD) vì vậy đã bị xoá khỏi tài liệu này**, không còn tính năng để test.
 
 ---
 
 ## Kịch bản 1 — Giao thành công, COD tiền mặt
-Đơn `[1-COD-CASH]`. Trên driver-simulator: chọn driver01 → Online → chờ `manifest.offered` → Accept → mở stop pickup → `ARRIVED` rồi `COMPLETED` → sang stop delivery → `ARRIVED` → `COMPLETED`. **Lưu ý:** driver-simulator **không có** nút chọn CASH hay QR — bấm "Giao hàng thành công" là mặc định đi thẳng theo đường tiền mặt (`remitCodToBusiness`), nên đây tự nhiên chính là kịch bản CASH, không cần thao tác gì thêm. Theo dõi trên admin-web (`business01`, trang lịch sử/tracking đơn) trạng thái chạy `ASSIGNED → PICKING_UP → PICKED_UP → IN_TRANSIT → DELIVERED`.
+Đơn `[1-COD-CASH]` (1 item `declaredValue=400.000đ` → tiền thu hộ = 400.000đ). Trên driver-simulator: chọn driver01 → Online → chờ `manifest.offered` → Accept (ký quỹ 400.000đ bị trừ khỏi `balance`, cộng vào `holdBalance` ngay lúc này) → mở stop pickup → `ARRIVED` rồi `COMPLETED` → sang stop delivery → `ARRIVED` → `COMPLETED`. **Lưu ý:** driver-simulator **không có** nút chọn CASH hay QR — bấm "Giao hàng thành công" là mặc định đi thẳng theo đường tiền mặt, nên đây tự nhiên chính là kịch bản CASH, không cần thao tác gì thêm. Theo dõi trên admin-web (`business01`, trang lịch sử/tracking đơn) trạng thái chạy `ASSIGNED → PICKING_UP → PICKED_UP → IN_TRANSIT → DELIVERED`.
+
+**Xác minh tất toán (khác hẳn trước 2026-09-03):**
+```bash
+curl http://localhost:8080/api/v1/wallets/transactions/{driver01_userId} -H "Authorization: Bearer <admin_token>"
+curl http://localhost:8080/api/v1/wallets/transactions/{business01_userId} -H "Authorization: Bearer <admin_token>"
+```
+Kỳ vọng ở ví driver01: bút toán `DRIVER_ESCROW_HOLD` (-400.000đ, lúc accept) rồi `DRIVER_ESCROW_REMITTED` (-400.000đ khỏi `holdBalance`, lúc giao xong) — **không có** `DRIVER_ESCROW_REFUND`. `holdBalance` sau cùng phải về lại 0, `balance` **thấp hơn** lúc đầu đúng 400.000đ (đây là điều khác biệt lớn nhất: trước đây ký quỹ luôn hoàn, giờ đơn COD thì mất hẳn khỏi ví — bù lại bằng tiền mặt tài xế đã cầm ngoài đời thật, không đi qua hệ thống). Kỳ vọng ở ví business01: bút toán `COD_REMITTANCE_TO_BUSINESS` +400.000đ trạng thái `SUCCESS` ngay lập tức (không `PENDING` như KB2). Cả hai driver01 cũng nhận thêm `GROSS_EARNING`/`NET_PAYOUT` cho phần `shippingFee` như bình thường (không đổi so với trước).
 
 ## Kịch bản 2 — Giao thành công, COD chuyển khoản QR
-Đơn `[2-COD-QR]`. **Khác với suy nghĩ ban đầu: driver-simulator không có lựa chọn QR trên giao diện.** Cơ chế QR chỉ được kích hoạt bởi 1 lệnh gọi API riêng (giống app tài xế thật gọi khi driver bấm "Thu qua QR") — phải gọi **trước khi** bấm hoàn tất stop delivery, nếu không hệ thống sẽ mặc định xử lý như tiền mặt (kịch bản 1).
+Đơn `[2-COD-QR]` (1 item `declaredValue=400.000đ` → tiền thu hộ = 400.000đ). **Khác với suy nghĩ ban đầu: driver-simulator không có lựa chọn QR trên giao diện.** Cơ chế QR chỉ được kích hoạt bởi 1 lệnh gọi API riêng (giống app tài xế thật gọi khi driver bấm "Thu qua QR") — phải gọi **trước khi** bấm hoàn tất stop delivery, nếu không hệ thống sẽ mặc định xử lý như tiền mặt (kịch bản 1).
+
+**Đây là trường hợp DUY NHẤT mà escrow COD vẫn hoàn về ví tài xế** (giống PREPAID) thay vì chuyển cho doanh nghiệp — vì khách đã tự trả tiền hàng thẳng vào tài khoản công ty qua QR, tài xế chưa từng cầm tiền mặt nào để "bù" cho phần ký quỹ bị trừ. `settleOrderDelivery` phát hiện điều này bằng cách kiểm tra xem đơn đã có bút toán `COD_REMITTANCE_TO_BUSINESS` (được lệnh QR ở bước 2 tạo sẵn) hay chưa.
 
 *(`<orderCode>` là mã thật của đơn `[2-COD-QR]`, lấy từ output của script hoặc `scripts/.seed-output.json` — không phải chuỗi cố định, mỗi lần seed lại sẽ khác.)*
 
@@ -52,16 +62,16 @@ Tài khoản demo (mật khẩu chung `VectorDemo123!`, riêng admin là `admin`
      --data-urlencode "orderCode=<orderCode>" \
      --data-urlencode "driverId=<driverX_userId>" \
      --data-urlencode "businessUserId=<business01_userId>" \
-     --data-urlencode "codAmount=500000"
+     --data-urlencode "declaredValue=400000"
    ```
    Lệnh này tạo ngay một giao dịch `PENDING` loại `COD_REMITTANCE_TO_BUSINESS` — đây chính là cờ đánh dấu "đơn này thu qua QR" mà `settleOrderDelivery` sẽ kiểm tra.
 3. Bây giờ mới bấm "Giao hàng thành công" trên driver-simulator để hoàn tất stop delivery.
-4. Kiểm tra `GET /api/v1/wallets/transactions/{business01_userId}` — sẽ thấy giao dịch `COD_REMITTANCE_TO_BUSINESS` ở trạng thái `PENDING` (chưa `SUCCESS`) vì hệ thống đang chờ webhook ngân hàng thật xác nhận, khác hẳn KB1 (tiền chuyển ngay lúc giao xong).
+4. Kiểm tra `GET /api/v1/wallets/transactions/{business01_userId}` — sẽ thấy giao dịch `COD_REMITTANCE_TO_BUSINESS` ở trạng thái `PENDING` (chưa `SUCCESS`) vì hệ thống đang chờ webhook ngân hàng thật xác nhận, khác hẳn KB1 (tiền chuyển ngay lúc giao xong). Kiểm tra thêm `GET /api/v1/wallets/transactions/{driverX_userId}` — phải thấy `DRIVER_ESCROW_REFUND` (không phải `DRIVER_ESCROW_REMITTED`), `holdBalance` về 0 và `balance` **quay lại y như trước lúc nhận đơn** (khác KB1, ở đây tài xế không mất tiền).
 5. (Tuỳ chọn) Giả lập webhook ngân hàng xác nhận đã chuyển khoản, để thấy giao dịch chuyển `SUCCESS`:
    ```bash
    curl -X POST http://localhost:8080/api/v1/payments/sepay-webhook \
      -H "Content-Type: application/json" -H "X-Sepay-Api-Key: X2LFARP3DHW5IU9YEKGGB6CSNRSCEY2HLZR07AJZXGY7VXFTKCTBUPNJARO4V1ZK" \
-     -d '{"id":"SEED-GIAO-1","gateway":"Test","transactionDate":"2026-09-02T00:00:00","accountNumber":"0","transferAmount":500000,"content":"VEC GIAO <orderCode>","transferType":1,"accumulated":0}'
+     -d '{"id":"SEED-GIAO-1","gateway":"Test","transactionDate":"2026-09-02T00:00:00","accountNumber":"0","transferAmount":400000,"content":"VEC GIAO <orderCode>","transferType":1,"accumulated":0}'
    ```
 
 ## Kịch bản 3 — Giao thành công, Prepaid
@@ -126,8 +136,8 @@ curl -X POST http://localhost:8080/api/v1/orders \
   -H "Authorization: Bearer <business01_token>" -H "Content-Type: application/json" \
   -d '{
     "enterpriseId": "<enterpriseId>",
-    "paymentMethod": "COD", "codAmount": 200000,
-    "notes": "[KB12B] Đơn add-on cho driver04",
+    "paymentMethod": "COD",
+    "notes": "[KB12B] Đơn add-on cho driver04 (tiền thu hộ = declaredValue = 200.000đ)",
     "contact": {
       "senderName": "Kho Vector Q1", "senderPhone": "0900000001",
       "senderAddress": "268 Lý Thường Kiệt, P.14, Q.10, TP.HCM", "senderLat": 10.7724, "senderLng": 106.6587,
@@ -143,9 +153,6 @@ curl -X POST http://localhost:8080/api/v1/dispatch/auto-plan -H "Authorization: 
 ```
 Trên driver-simulator, driver04 sẽ thấy offer add-on riêng (khác `manifest.offered`) — Accept/Reject qua nút tương ứng.
 
-## Kịch bản 13 — Tài xế bị khoá COD, bị loại khỏi điều phối
-driver03 đã bị script ép `isCodLocked=true`. Trên driver-simulator, đưa **chỉ driver03** Online (4 tài xế còn lại Offline), rồi tạo 1 đơn COD mới bằng business01 (dùng nguyên mẫu curl ở KB12B — đã sẵn `paymentMethod: COD`). Kỳ vọng: mặc dù driver03 đang online/AVAILABLE, đơn **không** được offer cho driver03 — sau khi hết bán kính tìm kiếm, hệ thống phát `dispatch.manual_intervention_required` (giống kịch bản 9), vì driver03 bị loại khỏi danh sách ứng viên ngay từ bước lọc COD-lock.
-
 ## Kịch bản 9 — Không tìm được tài xế nào
 Trên driver-simulator, chuyển **cả 5 tài xế** sang Offline. Tạo 1 đơn COD mới (mẫu curl ở KB12B). Kỳ vọng: không ai được offer, sau khi dò bán kính 3→50km, dispatcher phát `dispatch.manual_intervention_required` — xem cảnh báo trong admin-web (`admin@vector.com`, mục dispatch/incidents) hoặc log dispatcher-service. Đơn vẫn ở trạng thái `CREATED`.
 
@@ -156,8 +163,8 @@ curl -X POST http://localhost:8080/api/v1/orders \
   -H "Authorization: Bearer <business01_token>" -H "Content-Type: application/json" \
   -d '{
     "enterpriseId": "<enterpriseId>",
-    "paymentMethod": "COD", "codAmount": 500000,
-    "notes": "[KB4] Đơn siêu trường buộc tách nhiều xe",
+    "paymentMethod": "COD",
+    "notes": "[KB4] Đơn siêu trường buộc tách nhiều xe (tiền thu hộ = tổng declaredValue = 1.000.000đ)",
     "contact": {
       "senderName": "Kho Vector Q1", "senderPhone": "0900000001",
       "senderAddress": "268 Lý Thường Kiệt, P.14, Q.10, TP.HCM", "senderLat": 10.7724, "senderLng": 106.6587,
@@ -172,10 +179,10 @@ curl -X POST http://localhost:8080/api/v1/orders \
 ```
 Đưa cả driver04 và driver05 Online. Nếu dispatcher tách được thành 2 manifest, hoàn tất giao 1 manifest trước — đơn sẽ hiện `PARTIALLY_DELIVERED` cho tới khi manifest còn lại cũng giao xong. Đây là kịch bản khó đảm bảo tái hiện 100% qua tham số vì phụ thuộc thuật toán VRP thực tế; nếu không tách, thử tăng trọng lượng hoặc xem trực tiếp code `splitLargeOrder`/`preprocessOrdersForSplitting` trong `dispatcher-service/src/dispatch/dispatch.service.ts` để biết ngưỡng chính xác đang cấu hình.
 
-**Cập nhật 2026-09-02 — kiểm tra tất toán chia theo tài xế:** 2 kiện trong đơn mẫu trên khai giá bằng nhau (500.000đ mỗi kiện) nên khi CẢ HAI manifest giao xong, kỳ vọng:
-- Ví driver04 và driver05 đều được cộng ký quỹ hoàn lại đúng phần kiện mình cầm (mỗi người +500.000đ vào `balance`, trừ khỏi `holdBalance`).
-- Phí ship của đơn chia đôi 50/50 cho driver04 và driver05 (vì declaredValue bằng nhau) — kiểm tra `GET /api/v1/wallets/transactions/{driverX_userId}` tìm 2 bút toán `GROSS_EARNING` riêng biệt, một cho mỗi tài xế, cộng lại đúng bằng `shippingFee` của đơn.
-- Trước đây (chưa sửa) chỉ MỘT trong hai tài xế được hoàn/trả — nếu thấy ví một trong hai người không đổi gì sau khi giao xong thì đó là dấu hiệu quay lại bug cũ.
+**Cập nhật 2026-09-03 — kiểm tra tất toán COD chia theo tài xế:** 2 kiện trong đơn mẫu trên khai giá bằng nhau (500.000đ mỗi kiện) nên khi CẢ HAI manifest giao xong, kỳ vọng (đơn này là COD, nên áp dụng đúng hành vi mới ở KB1, **không phải** hành vi hoàn ký quỹ của KB2/PREPAID):
+- Ví driver04 và driver05 đều bị **trừ hẳn** đúng phần ký quỹ kiện mình cầm — mỗi người có bút toán `DRIVER_ESCROW_REMITTED` -500.000đ (không phải `DRIVER_ESCROW_REFUND`), `holdBalance` về 0 nhưng `balance` **không** được cộng lại. Kiểm tra `GET /api/v1/wallets/transactions/{driverX_userId}` cho cả 2 tài xế.
+- Ví business01 nhận đủ 2 bút toán `COD_REMITTANCE_TO_BUSINESS` riêng biệt (+500.000đ mỗi cái, tổng +1.000.000đ) — kiểm tra `GET /api/v1/wallets/transactions/{business01_userId}`. Đây là phép thử quan trọng nhất: **trước khi gộp `codAmount`/`declaredValue` (trước 2026-09-03), business01 chỉ nhận được MỘT khoản** (COD gán cứng cho "tài xế chính" của đơn, tài xế còn lại bị bỏ sót hoàn toàn) — nếu chỉ thấy 1 bút toán thay vì 2 thì đó là dấu hiệu quay lại bug cũ.
+- Phí ship của đơn vẫn chia đôi 50/50 cho driver04 và driver05 như trước (không đổi bởi lần cập nhật này) — mỗi người có 1 bút toán `GROSS_EARNING` riêng, cộng lại đúng bằng `shippingFee` của đơn.
 
 ---
 

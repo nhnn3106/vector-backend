@@ -17,11 +17,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { GATEWAY, login, http, topUpBalance, topUpDeposit, addCodHolding } = require('./lib/vectorApi');
-
-async function forceCodLock(driverToken, driverId, label) {
-  await addCodHolding(driverToken, driverId, 6000000, `${label} (ép vượt hạn mức 6.000.000đ >= 5.000.000đ -> isCodLocked=true)`);
-}
+const { GATEWAY, login, http, topUpBalance, topUpDeposit } = require('./lib/vectorApi');
 
 function baseContact(overrides = {}) {
   return {
@@ -47,7 +43,9 @@ async function createOrder(token, enterpriseId, spec, customerId) {
     // ví nào để giữ tiền). Với COD thì trường này không ảnh hưởng gì.
     customerId: spec.paymentMethod === 'PREPAID' ? customerId : undefined,
     paymentMethod: spec.paymentMethod,
-    codAmount: spec.codAmount ?? 0,
+    // Không còn codAmount riêng: với đơn COD, số tiền thu hộ = tổng declaredValue
+    // của các item bên dưới (gộp codAmount vào declaredValue, 2026-09-03 —
+    // xem TEST_SCENARIOS_GUIDE.md).
     serviceType: spec.serviceType || 'STANDARD',
     priorityType: spec.priorityType || 'NORMAL',
     notes: spec.notes,
@@ -89,20 +87,17 @@ async function createOrder(token, enterpriseId, spec, customerId) {
   // balance -> escrow sẽ fail khi lấy hàng khai giá trị cao (kịch bản 11).
   await topUpDeposit(drivers[2].profile.id, 2_000_000, 'driver02 (ký quỹ, KHÔNG nạp balance)');
 
-  console.log('\n== 3) Ép driver03 vượt hạn mức COD (kịch bản 13) ==');
-  await forceCodLock(drivers[3].token, drivers[3].profile.id, 'driver03');
-
-  console.log('\n== 4) Tạo đơn hàng cho từng kịch bản ==');
+  console.log('\n== 3) Tạo đơn hàng cho từng kịch bản ==');
   const orders = [];
   const specs = [
     ['1-COD-CASH', {
-      paymentMethod: 'COD', codAmount: 250000,
-      notes: '[KB1] Giao thành công - COD tiền mặt. Dùng driver-simulator: accept -> lấy hàng -> giao hàng, chọn thu CASH.',
+      paymentMethod: 'COD',
+      notes: '[KB1] Giao thành công - COD tiền mặt (tiền thu hộ = tổng declaredValue của item = 400.000đ). Dùng driver-simulator: accept -> lấy hàng -> giao hàng.',
       items: [{ itemName: 'Thùng hàng demo A', length: 30, width: 20, height: 20, weight: 3, quantity: 1, isFragile: false, declaredValue: 400000 }],
     }],
     ['2-COD-QR', {
-      paymentMethod: 'COD', codAmount: 500000,
-      notes: '[KB2] Giao thành công - COD QR chuyển khoản. Ở bước giao hàng, chọn thu qua QR thay vì CASH.',
+      paymentMethod: 'COD',
+      notes: '[KB2] Giao thành công - COD QR chuyển khoản (tiền thu hộ = tổng declaredValue của item = 400.000đ). Trước khi hoàn tất stop delivery, gọi API tạo QR thu hộ để chuyển sang luồng chuyển khoản thay vì tiền mặt.',
       items: [{ itemName: 'Thùng hàng demo B', length: 30, width: 20, height: 20, weight: 3, quantity: 1, isFragile: false, declaredValue: 400000 }],
     }],
     ['3-PREPAID', {
@@ -116,27 +111,27 @@ async function createOrder(token, enterpriseId, spec, customerId) {
       items: [{ itemName: 'Thùng hàng demo D (sẽ hủy sớm)', length: 20, width: 20, height: 20, weight: 2, quantity: 1, isFragile: false, declaredValue: 300000 }],
     }],
     ['6-CANCEL-AFTER-PICKUP', {
-      paymentMethod: 'COD', codAmount: 300000,
+      paymentMethod: 'COD',
       notes: '[KB6] Hủy SAU khi lấy hàng. Để tài xế lấy hàng xong (PICKED_UP) rồi mới hủy, quan sát trạng thái chuyển RETURNING.',
       items: [{ itemName: 'Thùng hàng demo E (hủy sau khi lấy)', length: 20, width: 20, height: 20, weight: 2, quantity: 1, isFragile: false, declaredValue: 300000 }],
     }],
     ['7-10-INCIDENT-THEN-CANCEL-BLOCKED', {
-      paymentMethod: 'COD', codAmount: 300000,
+      paymentMethod: 'COD',
       notes: '[KB10 rồi KB7] Sau khi tài xế accept + có task, gọi API report-incident (xem hướng dẫn) để đơn chuyển DELAYED, sau đó thử hủy để thấy bị chặn.',
       items: [{ itemName: 'Thùng hàng demo F (sự cố)', length: 20, width: 20, height: 20, weight: 2, quantity: 1, isFragile: false, declaredValue: 300000 }],
     }],
     ['8-REJECT-REDISPATCH', {
-      paymentMethod: 'COD', codAmount: 200000,
+      paymentMethod: 'COD',
       notes: '[KB8] Khi manifest được offer cho 1 tài xế trên driver-simulator, bấm Reject để xem hệ thống dispatch lại cho tài xế khác (tối đa 3 lần).',
       items: [{ itemName: 'Thùng hàng demo G', length: 20, width: 20, height: 20, weight: 2, quantity: 1, isFragile: false, declaredValue: 300000 }],
     }],
     ['11-ESCROW-INSUFFICIENT', {
-      paymentMethod: 'COD', codAmount: 1000000,
+      paymentMethod: 'COD',
       notes: '[KB11] Khai giá trị hàng cao trong khi ví driver02 = 0đ. Cho driver02 accept + lấy đơn này để escrow-hold thất bại (xem order history).',
       items: [{ itemName: 'Thùng hàng demo H (giá trị cao)', length: 40, width: 40, height: 40, weight: 8, quantity: 1, isFragile: true, declaredValue: 3000000 }],
     }],
     ['12A-ADDON-BASE', {
-      paymentMethod: 'COD', codAmount: 200000,
+      paymentMethod: 'COD',
       notes: '[KB12 - đơn nền] Cho driver04 accept đơn này trước. Trong lúc đang giao dở, tạo thêm đơn gần đó (xem hướng dẫn KB12B) để kích hoạt add-on offer.',
       items: [{ itemName: 'Thùng hàng demo I', length: 20, width: 20, height: 20, weight: 2, quantity: 1, isFragile: false, declaredValue: 300000 }],
     }],
@@ -171,7 +166,6 @@ async function createOrder(token, enterpriseId, spec, customerId) {
   console.log('  - Kịch bản 4  (đơn nhiều kiện / giao một phần)');
   console.log('  - Kịch bản 9  (không có tài xế nào online)');
   console.log('  - Kịch bản 12B (đơn thứ 2 để kích hoạt add-on offer)');
-  console.log('  - Kịch bản 13 (tạo đơn COD mới khi driver03 chỉ còn tài xế online, đã bị khoá COD)');
 })().catch((err) => {
   console.error('\n[LỖI]', err.message);
   process.exit(1);

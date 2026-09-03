@@ -67,22 +67,6 @@ async function topUpDeposit(userId, amount, label) {
   console.log(`  [+] depositBalance +${vnd(amount)} cho ${label}`);
 }
 
-/** Ghi nhận COD tài xế đang giữ (codHoldingBalance); tự khoá isCodLocked nếu vượt codLimit (mặc định 5.000.000đ). */
-async function addCodHolding(driverToken, driverId, amount, label) {
-  await http('POST', '/api/v1/wallets/cod/collect', {
-    token: driverToken,
-    body: {
-      driverId,
-      orderId: `SEED-COD-${Date.now()}`,
-      orderCode: 'SEED-COD',
-      amount,
-      customerName: 'Seed script',
-      notes: 'Seed: nạp dư nợ COD mẫu',
-    },
-  });
-  console.log(`  [+] codHoldingBalance +${vnd(amount)} cho ${label}`);
-}
-
 async function getWallet(token, userId) {
   const res = await http('GET', `/api/v1/wallets/user/${userId}`, { token });
   return res.data || res;
@@ -90,5 +74,5 @@ async function getWallet(token, userId) {
 
 module.exports = {
   GATEWAY, DEMO_PASSWORD, vnd, http, login, sepayWebhook,
-  topUpBalance, topUpDeposit, addCodHolding, getWallet,
+  topUpBalance, topUpDeposit, getWallet,
 };

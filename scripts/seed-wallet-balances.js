@@ -13,11 +13,12 @@
  * Chạy: node scripts/seed-wallet-balances.js
  */
 
-const { login, addCodHolding, topUpBalance, topUpDeposit, getWallet, vnd } = require('./lib/vectorApi');
+const { login, topUpBalance, topUpDeposit, getWallet, vnd } = require('./lib/vectorApi');
 
-// balance      = số dư khả dụng (doanh nghiệp: giữ tiền PREPAID; tài xế: giữ escrow khi lấy hàng)
-// deposit      = tiền ký quỹ (chỉ tài xế; ví depositBalance = 0 sẽ bị loại khỏi điều phối)
-// codHolding   = dư nợ COD tài xế đang cầm (chỉ tài xế; >= 5.000.000đ thì tự khoá isCodLocked)
+// balance = số dư khả dụng (doanh nghiệp: giữ tiền PREPAID; tài xế: giữ escrow
+//   khi nhận đơn — với đơn COD, khoản escrow này sẽ chuyển thẳng cho doanh
+//   nghiệp lúc giao xong thay vì hoàn lại, xem WalletService#settleOrderDelivery)
+// deposit = tiền ký quỹ (chỉ tài xế; ví depositBalance = 0 sẽ bị loại khỏi điều phối)
 const BUSINESS_WALLETS = {
   business01: { balance: 8_000_000, note: 'số dư khá, đủ giữ tiền PREPAID nhiều đơn' },
   business02: { balance: 3_500_000, note: 'số dư trung bình' },
@@ -29,7 +30,7 @@ const BUSINESS_WALLETS = {
 const DRIVER_WALLETS = {
   driver01: { balance: 3_000_000, deposit: 2_000_000, note: 'ví bình thường' },
   driver02: { balance: 0, deposit: 2_000_000, note: 'có ký quỹ nhưng balance=0 — dùng để test escrow-hold thất bại khi lấy hàng giá trị cao' },
-  driver03: { balance: 3_000_000, deposit: 2_000_000, codHolding: 6_000_000, note: 'bị ép vượt hạn mức COD -> isCodLocked=true, sẽ bị loại khỏi điều phối' },
+  driver03: { balance: 3_000_000, deposit: 2_000_000, note: 'ví bình thường, dự phòng' },
   driver04: { balance: 5_000_000, deposit: 3_000_000, note: 'ví rủng rỉnh, phù hợp đơn nặng/giá trị cao' },
   driver05: { balance: 1_200_000, deposit: 1_000_000, note: 'ví vừa phải' },
 };
@@ -55,7 +56,6 @@ const DRIVER_WALLETS = {
     const userId = accounts[key].profile.id;
     if (cfg.deposit) await topUpDeposit(userId, cfg.deposit, `${key}`);
     if (cfg.balance > 0) await topUpBalance(userId, cfg.balance, `${key}`);
-    if (cfg.codHolding) await addCodHolding(accounts[key].token, userId, cfg.codHolding, `${key}`);
   }
 
   console.log('\n== Xác nhận số dư sau khi seed ==');
@@ -67,7 +67,7 @@ const DRIVER_WALLETS = {
   console.log('Tài xế:');
   for (const key of Object.keys(DRIVER_WALLETS)) {
     const w = await getWallet(accounts[key].token, accounts[key].profile.id);
-    console.log(`  ${key}: balance=${vnd(w.balance)} | depositBalance=${vnd(w.depositBalance)} | codHoldingBalance=${vnd(w.codHoldingBalance)} | isCodLocked=${w.isCodLocked}`);
+    console.log(`  ${key}: balance=${vnd(w.balance)} | holdBalance=${vnd(w.holdBalance)} | depositBalance=${vnd(w.depositBalance)}`);
   }
 
   console.log('\n== HOÀN TẤT ==');
