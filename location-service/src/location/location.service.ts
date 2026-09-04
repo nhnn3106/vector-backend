@@ -118,6 +118,64 @@ export class LocationService {
     };
   }
 
+  /**
+   * Vi tri hien tai cua nhieu tai xe cung luc (dung cho ban do dispatcher —
+   * can nap toan bo doi xe dang active ngay khi mo trang, khong the cho tung
+   * lan cap nhat qua socket). Cung logic loc tuoi (60s) va don dep vi tri cu
+   * nhu getDriverCurrentLocation, chi khac o cho goi Redis theo lo.
+   */
+  async getDriversCurrentLocations(driverIds: string[]): Promise<
+    Array<{
+      driverId: string;
+      longitude: number;
+      latitude: number;
+      lastSeenAt: string;
+      ageSeconds: number;
+    }>
+  > {
+    if (driverIds.length === 0) return [];
+
+    const [positions, lastSeenValues] = await Promise.all([
+      this.redisClient.geopos(this.DRIVERS_LOCATION_KEY, ...driverIds),
+      this.redisClient.hmget(this.DRIVERS_LAST_SEEN_KEY, ...driverIds),
+    ]);
+
+    const now = Date.now();
+    const results: Array<{
+      driverId: string;
+      longitude: number;
+      latitude: number;
+      lastSeenAt: string;
+      ageSeconds: number;
+    }> = [];
+    const staleDriverIds: string[] = [];
+
+    driverIds.forEach((driverId, index) => {
+      const coordinates = (positions as Array<[string, string] | null>)[index];
+      const lastSeenRaw = lastSeenValues[index];
+      const lastSeenAt = lastSeenRaw ? Number.parseInt(lastSeenRaw, 10) : Number.NaN;
+
+      if (!coordinates || !Number.isFinite(lastSeenAt) || now - lastSeenAt > 60_000) {
+        if (coordinates || lastSeenRaw) staleDriverIds.push(driverId);
+        return;
+      }
+
+      results.push({
+        driverId,
+        longitude: Number.parseFloat(coordinates[0]),
+        latitude: Number.parseFloat(coordinates[1]),
+        lastSeenAt: new Date(lastSeenAt).toISOString(),
+        ageSeconds: Math.floor((now - lastSeenAt) / 1000),
+      });
+    });
+
+    if (staleDriverIds.length > 0) {
+      await Promise.all(staleDriverIds.map((driverId) => this.removeDriverCurrentLocation(driverId)));
+    }
+
+    return results;
+  }
+
   async getAllDriversLastSeen(): Promise<Record<string, string>> {
     return this.redisClient.hgetall(this.DRIVERS_LAST_SEEN_KEY);
   }

@@ -1,7 +1,7 @@
 import { Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
 import { DispatchService } from './dispatch.service';
-import { AddonOfferDecisionDto, AutoDispatchPlanRequest } from './dto/dispatch.dto';
+import { AddonOfferDecisionDto, AutoDispatchPlanRequest, ManualAssignRequest } from './dto/dispatch.dto';
 import { DriverAuthGuard } from './driver-auth.guard';
 import type { AuthenticatedDriverRequest } from './driver-auth.guard';
 
@@ -19,6 +19,21 @@ export class DispatchController {
   @ApiResponse({ status: 200, description: 'Auto-dispatch plan successfully created.' })
   async autoPlanDispatch(@Body() request: AutoDispatchPlanRequest) {
     return this.dispatchService.planAutoDispatch(request);
+  }
+
+  @Post('dispatch/manual-assign')
+  @ApiOperation({
+    summary: 'Manually assign one order to one chosen vehicle (Dispatch Board drag-and-drop)',
+    description:
+      'Bypasses the auto-expand-radius VRP search: creates a single-order Manifest directly against the vehicle the dispatcher dropped the order on, still going through the normal OFFERED -> driver accept/reject flow.',
+  })
+  @ApiResponse({ status: 200, description: 'Manifest offered to the chosen vehicle/driver.' })
+  @ApiResponse({ status: 400, description: 'Order does not fit the vehicle capacity/dimensions.' })
+  @ApiResponse({ status: 404, description: 'Order or vehicle not found.' })
+  @ApiResponse({ status: 409, description: 'Vehicle/driver already busy with another manifest.' })
+  async manualAssign(@Body() body: ManualAssignRequest) {
+    const manifest = await this.dispatchService.manualAssignOrder(body.orderId, body.vehicleId, body.driverId);
+    return { success: true, data: manifest };
   }
 
   @Get('manifests')

@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
@@ -1523,8 +1523,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   async acceptManifest(id: string) {
     const manifest = await this.manifestRepo.findOne({ where: { id }, relations: { stops: true } });
-    if (!manifest) throw new Error('Manifest not found');
-    if (manifest.status !== 'OFFERED') throw new Error('Manifest is not in OFFERED status');
+    if (!manifest) throw new NotFoundException('Manifest not found');
+    if (manifest.status !== 'OFFERED') throw new ConflictException('Manifest is not in OFFERED status');
     if (manifest.offerExpiresAt && manifest.offerExpiresAt.getTime() <= Date.now()) {
       await this.expireManifestOffer(id);
       throw new ConflictException('Manifest offer has expired');
@@ -1676,7 +1676,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .filter((stop) => stop.stopType === 'PICKUP')
       .map((stop) => stop.orderId)));
     const availableOrders = await this.gatherCandidateOrders({ orders: [], zoneId: manifest.zoneId || 'HCM-ALL' });
-    const targetOrders = availableOrders.filter((order) => orderIds.has(order.orderId));
+    // manifest.stops.orderId is the parent Order UUID (see buildStopSnapshots),
+    // but gatherCandidateOrders returns shipment-unit-level entries whose
+    // .orderId is the shipment-unit UUID with the parent UUID kept separately
+    // in .parentOrderId — compare against that, or this always comes up empty.
+    const targetOrders = availableOrders.filter((order) => orderIds.has(order.parentOrderId || order.orderId));
     if (!targetOrders.length) {
       await this.notifyManualInterventionRequired({
         orderIds: [...orderIds],
@@ -2092,6 +2096,179 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     return processedOrders;
+  }
+
+  /**
+   * Dispatch Board kéo-thả: điều phối viên tự chọn thẳng một xe cho một đơn
+   * (thường là đơn CANCELED/DELAYED cần điều phối lại ngay), bỏ qua vòng lặp
+   * VRP auto-expand-radius. Manifest vẫn được tạo ở trạng thái OFFERED và đi
+   * qua đúng luồng accept/reject/escrow sẵn có của tài xế — chỉ có bước chọn
+   * xe là thủ công.
+   */
+  async manualAssignOrder(orderId: string, vehicleId: string, driverIdInput?: string): Promise<Manifest> {
+    const orderRes = await fetch(`${this.orderServiceUrl}/api/v1/orders/${orderId}`, {
+      headers: this.internalHeaders(),
+    });
+    if (!orderRes.ok) {
+      throw new NotFoundException(`Order ${orderId} not found (order-service HTTP ${orderRes.status}).`);
+    }
+    const orderPayload = await orderRes.json();
+    const order = orderPayload?.data || orderPayload;
+    if (!order?.contact?.senderAddress || !order?.contact?.receiverAddress) {
+      throw new BadRequestException('Order is missing pickup/delivery contact details.');
+    }
+
+    const vehicleRes = await fetch(`${this.fleetServiceUrl}/api/v1/vehicles/${vehicleId}`, {
+      headers: this.internalHeaders(),
+    });
+    if (!vehicleRes.ok) {
+      throw new NotFoundException(`Vehicle ${vehicleId} not found (fleet-service HTTP ${vehicleRes.status}).`);
+    }
+    const vehicle = await vehicleRes.json();
+    const driverId = driverIdInput || vehicle.currentDriverId;
+    if (!driverId) {
+      throw new BadRequestException(`Vehicle ${vehicle.plateNumber} has no driver currently assigned.`);
+    }
+    if (vehicle.status !== 'ACTIVE') {
+      throw new ConflictException(`Vehicle ${vehicle.plateNumber} is not ACTIVE (current status: ${vehicle.status}).`);
+    }
+
+    const conflictingManifest = await this.manifestRepo.findOne({
+      where: [
+        { driverId, status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
+        { vehicleId, status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
+      ],
+    });
+    if (conflictingManifest) {
+      throw new ConflictException(
+        `Xe/tài xế đang bận với chuyến ${conflictingManifest.manifestCode}. Hãy chọn xe khác.`,
+      );
+    }
+
+    const items = order.items || [];
+    const totalWeightKg = items.reduce((sum: number, item: any) => sum + (item.weight || 0) * (item.quantity || 1), 0);
+    const totalVolumeCbm = items.reduce(
+      (sum: number, item: any) =>
+        sum + (((item.length || 0) * (item.width || 0) * (item.height || 0)) / 1_000_000) * (item.quantity || 1),
+      0,
+    );
+    const maxWeightKg = vehicle.maxWeight || 0;
+    const maxVolumeCbm = ((vehicle.boxLength || 0) * (vehicle.boxWidth || 0) * (vehicle.boxHeight || 0)) / 1_000_000;
+
+    if (maxWeightKg > 0 && totalWeightKg > maxWeightKg) {
+      throw new BadRequestException(
+        `Đơn hàng (${totalWeightKg.toFixed(1)}kg) vượt tải trọng xe ${vehicle.plateNumber} (${maxWeightKg}kg).`,
+      );
+    }
+    if (maxVolumeCbm > 0 && totalVolumeCbm > maxVolumeCbm) {
+      throw new BadRequestException(
+        `Đơn hàng (${totalVolumeCbm.toFixed(2)}m³) vượt thể tích thùng xe ${vehicle.plateNumber} (${maxVolumeCbm.toFixed(2)}m³).`,
+      );
+    }
+    if (vehicle.boxLength && vehicle.boxWidth && vehicle.boxHeight) {
+      const oversizedItem = items.find(
+        (item: any) => !this.itemFitsBox(item, vehicle.boxLength, vehicle.boxWidth, vehicle.boxHeight),
+      );
+      if (oversizedItem) {
+        throw new BadRequestException(
+          `Kiện "${oversizedItem.itemName || ''}" không vừa kích thước thùng xe ${vehicle.plateNumber}.`,
+        );
+      }
+    }
+
+    const totalDeclaredValue = items.reduce(
+      (sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0,
+    );
+    const distanceKm =
+      order.contact.senderLat && order.contact.receiverLat
+        ? this.haversineDistance(
+            order.contact.senderLat, order.contact.senderLng,
+            order.contact.receiverLat, order.contact.receiverLng,
+          )
+        : 0;
+
+    const manifestCode = `MNF-${Date.now().toString().slice(-6)}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+    const manifest = this.manifestRepo.create({
+      manifestCode,
+      driverId,
+      vehicleId,
+      zoneId: null,
+      status: 'OFFERED',
+      offerExpiresAt: new Date(Date.now() + this.manifestOfferTimeoutSeconds * 1_000),
+      offerAttempt: 1,
+      excludedVehicleIds: [],
+      excludedDriverIds: [],
+      offerResolution: null,
+      totalOrders: 1,
+      totalWeight: totalWeightKg,
+      totalVolume: totalVolumeCbm,
+      totalDistanceKm: Math.round(distanceKm * 10) / 10,
+      estimatedDurationMinutes: Math.round((distanceKm / 30) * 60) + 10,
+      weightUtilizationPercent: maxWeightKg > 0 ? Math.min(100, Math.round((totalWeightKg / maxWeightKg) * 100)) : 0,
+      volumeUtilizationPercent: maxVolumeCbm > 0 ? Math.min(100, Math.round((totalVolumeCbm / maxVolumeCbm) * 100)) : 0,
+    });
+
+    let savedManifest: Manifest;
+    try {
+      savedManifest = await this.manifestRepo.save(manifest);
+    } catch (error: any) {
+      if (error?.code === '23505') {
+        throw new ConflictException('Xe/tài xế vừa bị khoá bởi một chuyến khác. Vui lòng thử lại.');
+      }
+      throw error;
+    }
+
+    const stops = [
+      this.stopRepo.create({
+        manifestId: savedManifest.id,
+        orderId: order.id,
+        shipmentUnitIds: null,
+        orderCode: order.orderCode,
+        sequenceOrder: 1,
+        stopType: 'PICKUP',
+        address: order.contact.senderAddress,
+        lat: order.contact.senderLat ?? null,
+        lng: order.contact.senderLng ?? null,
+        weightKg: totalWeightKg,
+        volumeCbm: totalVolumeCbm,
+        shippingFee: order.shippingFee ?? null,
+        paymentMethod: order.paymentMethod ?? null,
+        declaredValue: totalDeclaredValue,
+        businessUserId: order.customerId ?? null,
+        status: 'PENDING',
+      }),
+      this.stopRepo.create({
+        manifestId: savedManifest.id,
+        orderId: order.id,
+        shipmentUnitIds: null,
+        orderCode: order.orderCode,
+        sequenceOrder: 2,
+        stopType: 'DELIVERY',
+        address: order.contact.receiverAddress,
+        lat: order.contact.receiverLat ?? null,
+        lng: order.contact.receiverLng ?? null,
+        weightKg: totalWeightKg,
+        volumeCbm: totalVolumeCbm,
+        shippingFee: order.shippingFee ?? null,
+        paymentMethod: order.paymentMethod ?? null,
+        declaredValue: totalDeclaredValue,
+        businessUserId: order.customerId ?? null,
+        status: 'PENDING',
+      }),
+    ];
+    await this.stopRepo.save(stops);
+    savedManifest.stops = stops;
+
+    this.dispatchGateway.emitManifestOffered(driverId, savedManifest);
+    this.logger.log(`Manual assign: order ${order.orderCode} -> vehicle ${vehicle.plateNumber} (manifest ${manifestCode}).`);
+
+    return savedManifest;
+  }
+
+  private itemFitsBox(item: any, boxLengthCm: number, boxWidthCm: number, boxHeightCm: number): boolean {
+    const dims = [item.length || 0, item.width || 0, item.height || 0].sort((a, b) => a - b);
+    const box = [boxLengthCm, boxWidthCm, boxHeightCm].sort((a, b) => a - b);
+    return dims[0] <= box[0] && dims[1] <= box[1] && dims[2] <= box[2];
   }
 
   async assertManifestOwner(manifestId: string, driverId: string): Promise<void> {
