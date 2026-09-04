@@ -47,6 +47,8 @@ public class UserEventListener {
                         .userId(event.getUserId())
                         .fullName(event.getDisplayName())
                         .phoneNumber(event.getPhoneNumber())
+                        .licenseNumber(event.getLicenseNumber())
+                        .licenseClass(event.getLicenseClass())
                         .status(DriverStatus.OFFLINE)
                         .build();
                 log.info("Created Fleet driver projection for userId: {}", event.getUserId());
@@ -62,10 +64,14 @@ public class UserEventListener {
 
     /**
      * Mirrors a driver's self-declared license/vehicle documents from
-     * iam-service. Purely an alias copy for ops visibility here — it never
-     * touches {@code currentDriverId}/{@code currentVehicleId}, since that
-     * link means "eligible for dispatch" and this data hasn't been reviewed
-     * by anyone yet.
+     * iam-service. Drivers here are freelancers who own the one vehicle they
+     * drive (not a shared company fleet assigned by ops), so the vehicle
+     * alias below links {@code currentDriverId}/{@code currentVehicleId} the
+     * moment it's declared — there's no separate fleet to pick from and
+     * nothing for ops to "assign". Ops still has the normal vehicle edit
+     * screen (with the certificate photo linked alongside it) to correct
+     * anything the driver declared or the OCR misread — that comparison, not
+     * a pre-dispatch review queue, is the verification step.
      */
     @RabbitListener(queues = RabbitMQConfig.FLEET_DRIVER_DOCUMENT_SUBMITTED_QUEUE)
     @Transactional
@@ -76,30 +82,20 @@ public class UserEventListener {
             driversRepository.findByUserId(event.getUserId()).ifPresentOrElse(driver -> {
                 if (event.getLicenseImageUrl() != null && !event.getLicenseImageUrl().isBlank()) {
                     driver.setLicenseFrontImageUrl(event.getLicenseImageUrl());
+                }
+                if (event.getVehiclePlateNumber() != null && !event.getVehiclePlateNumber().isBlank()) {
+                    upsertVehicleAlias(event, driver);
+                } else {
                     driversRepository.save(driver);
                 }
             }, () -> log.warn("No Fleet driver projection yet for userId: {}; license alias skipped.", event.getUserId()));
-
-            if (event.getVehiclePlateNumber() != null && !event.getVehiclePlateNumber().isBlank()) {
-                upsertVehicleAlias(event);
-            }
         } catch (Exception e) {
             log.error("Failed to process DriverDocumentSubmittedEvent for userId {}: {}", event.getUserId(), e.getMessage());
             throw e;
         }
     }
 
-    /**
-     * Drivers here are freelancers registering their own vehicle (not a
-     * shared company fleet), and a giấy đăng kiểm does print cargo-box
-     * dimensions and payload capacity — so this alias arrives fully
-     * dispatch-eligible, not a placeholder ops must classify first. Ops still
-     * has the normal vehicle edit screen (with the certificate photo linked
-     * alongside it) to correct anything the driver declared or the OCR
-     * misread — that comparison, not a separate review queue, is the
-     * verification step.
-     */
-    private void upsertVehicleAlias(DriverDocumentSubmittedEvent event) {
+    private void upsertVehicleAlias(DriverDocumentSubmittedEvent event, Drivers driver) {
         Vehicles vehicle = vehiclesRepository.findByPlateNumber(event.getVehiclePlateNumber())
                 .orElseGet(() -> Vehicles.builder()
                         .plateNumber(event.getVehiclePlateNumber())
@@ -107,6 +103,15 @@ public class UserEventListener {
                                 .name("driver-declared-" + event.getVehiclePlateNumber())
                                 .build()))
                         .build());
+
+        // Biển số trùng với xe một tài xế KHÁC đã khai (gõ nhầm/OCR đọc sai) —
+        // không được âm thầm cướp xe của người ta sang chủ mới; giữ nguyên chủ
+        // cũ, chỉ ghi log để ops đối chiếu qua ảnh đăng kiểm đã lưu.
+        if (vehicle.getCurrentDriverId() != null && !vehicle.getCurrentDriverId().equals(driver.getId())) {
+            log.warn("Plate {} already linked to a different driver ({}); skipping alias for driver {}.",
+                    event.getVehiclePlateNumber(), vehicle.getCurrentDriverId(), driver.getId());
+            return;
+        }
 
         VehicleCategories category = vehicle.getVehicleCategories();
         if (event.getVehicleType() != null) category.setVehicleType(guessVehicleType(event.getVehicleType()));
@@ -119,8 +124,12 @@ public class UserEventListener {
         vehicle.setBrand(event.getVehicleBrand());
         vehicle.setInspectionCertificateImageUrl(event.getVehicleImageUrl());
         vehicle.setInspectionExpiryDate(parseVietnameseDate(event.getVehicleInspectionExpiryDate()));
-        vehiclesRepository.save(vehicle);
-        log.info("Synced Fleet vehicle alias for self-declared plate: {}", event.getVehiclePlateNumber());
+        vehicle.setCurrentDriverId(driver.getId());
+        Vehicles savedVehicle = vehiclesRepository.save(vehicle);
+
+        driver.setCurrentVehicleId(savedVehicle.getId());
+        driversRepository.save(driver);
+        log.info("Linked Fleet vehicle {} to freelance driver {}", event.getVehiclePlateNumber(), driver.getId());
     }
 
     private VehicleType guessVehicleType(String declaredType) {

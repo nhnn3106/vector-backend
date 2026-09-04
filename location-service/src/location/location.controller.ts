@@ -36,4 +36,18 @@ export class LocationController {
     const location = await this.locationService.getDriverCurrentLocation(driverId);
     return { success: true, data: location };
   }
+
+  /**
+   * Snapshot vi tri cua nhieu tai xe cung luc, dung de nap ban dau cho ban do
+   * dispatcher (vd toan bo tai xe cua cac xe dang ACTIVE) — nhan cap nhat tiep
+   * theo qua socket 'watchDriver' cho tung tai xe.
+   */
+  @Get('drivers')
+  async getDriversCurrentLocations(@Query('ids') ids?: string) {
+    const driverIds = ids
+      ? [...new Set(ids.split(',').map((id) => id.trim()).filter(Boolean))]
+      : [];
+    const locations = await this.locationService.getDriversCurrentLocations(driverIds);
+    return { success: true, data: locations };
+  }
 }

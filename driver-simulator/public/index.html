@@ -151,7 +151,13 @@
                             </span>
                         </div>
                         <div v-if="!isStopTerminal(stop.status)" class="flex gap-2 mt-2">
-                            <button v-if="stop.status === 'PENDING' || stop.status === 'IN_PROGRESS'"
+                            <button v-if="stop.status === 'PENDING'"
+                                @click="advanceStop(driver, stop, 'IN_PROGRESS')"
+                                :disabled="isStopBusy(stop)"
+                                class="flex-1 bg-white border border-indigo-500 text-indigo-600 hover:bg-indigo-50 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">
+                                Bắt đầu di chuyển
+                            </button>
+                            <button v-if="stop.status === 'IN_PROGRESS'"
                                 @click="advanceStop(driver, stop, 'ARRIVED')"
                                 :disabled="isStopBusy(stop)"
                                 class="flex-1 bg-white border border-indigo-500 text-indigo-600 hover:bg-indigo-50 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">

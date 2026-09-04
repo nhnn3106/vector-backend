@@ -83,6 +83,14 @@ export class AutoDispatchPlanRequest {
   vehicles?: VehicleInputDto[];
 }
 
+/** Dispatcher board drag-and-drop: assign one order directly to one chosen vehicle. */
+export class ManualAssignRequest {
+  orderId: string;
+  vehicleId: string;
+  /** Optional override; defaults to the vehicle's currently assigned driver. */
+  driverId?: string;
+}
+
 export class AddonOfferDecisionDto {
   /**
    * Temporary ownership check until Dispatcher consumes the IAM JWT directly.

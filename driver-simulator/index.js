@@ -30,10 +30,11 @@ const LNG_MAX = 106.75;
 // generated UUIDs, which change whenever the development database is reset.
 
 
-// { email: 'driver01@vector.test', fullName: 'Vector Driver 01', phoneNumber: '0900000201' },
+//  { email: 'driver03@vector.test', fullName: 'Vector Driver 03', phoneNumber: '0900000203' },
 const MOCK_DRIVER_ACCOUNTS = Object.freeze([
+  { email: 'driver01@vector.test', fullName: 'Vector Driver 01', phoneNumber: '0900000201' },
   { email: 'driver02@vector.test', fullName: 'Vector Driver 02', phoneNumber: '0900000202' },
-  { email: 'driver03@vector.test', fullName: 'Vector Driver 03', phoneNumber: '0900000203' },
+ 
   { email: 'driver04@vector.test', fullName: 'Vector Driver 04', phoneNumber: '0900000204' },
   { email: 'driver05@vector.test', fullName: 'Vector Driver 05', phoneNumber: '0900000205' }
 ]);

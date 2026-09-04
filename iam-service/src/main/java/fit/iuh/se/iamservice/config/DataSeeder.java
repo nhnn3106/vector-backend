@@ -201,6 +201,8 @@ public class DataSeeder implements CommandLineRunner {
                 .email(driverUser.getEmail())
                 .phoneNumber(driverUser.getPhoneNumber())
                 .displayName(driver.getFullName())
+                .licenseNumber(driver.getLicenseNumber())
+                .licenseClass(driver.getLicenseClass())
                 .build());
     }
 }

@@ -9,12 +9,15 @@ import fit.iuh.se.iamservice.enums.DocumentType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +38,12 @@ public class GeminiDocumentVisionService {
             để chuỗi rỗng ("") cho trường nào không đọc được hoặc không có trên ảnh.
             Không suy đoán, không bịa thêm thông tin không xuất hiện trên ảnh.
             Định dạng ngày tháng dd/MM/yyyy. Nếu hạn sử dụng ghi "Không thời hạn" thì giữ nguyên chuỗi đó.
+
+            Lưu ý về licenseClass: một GPLX có thể liệt kê NHIỀU hạng (ví dụ thẻ ghi
+            cả "B2" và "C", hoặc "A1, A2"). Đọc kỹ toàn bộ mục "Hạng"/"Class" trên
+            thẻ — nếu có nhiều hơn một hạng, trả về TẤT CẢ, nối bằng dấu phẩy và
+            khoảng trắng theo đúng thứ tự in trên thẻ (ví dụ "B2, C"). Không chỉ lấy
+            hạng đầu tiên hoặc hạng in đậm/lớn nhất.
             """;
 
     private static final String VEHICLE_REGISTRATION_PROMPT = """
@@ -64,10 +73,19 @@ public class GeminiDocumentVisionService {
 
     public GeminiDocumentVisionService(
             @Value("${app.google.gemini.api-key:}") String apiKey,
-            @Value("${app.google.gemini.model:gemini-2.0-flash}") String model) {
+            @Value("${app.google.gemini.model:gemini-3.1-flash-lite}") String model) {
         this.apiKey = apiKey;
         this.model = model;
-        this.restClient = RestClient.create();
+        // RestClient.create() mặc định không đặt timeout — nếu kết nối tới Gemini
+        // bị treo (rớt gói tin, half-open connection) thì request-thread đợi vô
+        // thời hạn, không bao giờ vào catch (RestClientException) bên dưới để trả
+        // lỗi cho client, và cũng không bao giờ được giải phóng lại vào pool.
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .build();
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(Duration.ofSeconds(45));
+        this.restClient = RestClient.builder().requestFactory(requestFactory).build();
         this.objectMapper = new ObjectMapper();
     }
 
@@ -153,7 +171,12 @@ public class GeminiDocumentVisionService {
                 )),
                 "generationConfig", Map.of(
                         "responseMimeType", "application/json",
-                        "responseSchema", buildResponseSchema(documentType)
+                        "responseSchema", buildResponseSchema(documentType),
+                        // Model này mặc định "thinking" không giới hạn trước khi trả lời —
+                        // với input chỉ là "say hi" đã mất ~41s. 128 là budget dương nhỏ nhất
+                        // chấp nhận được (0 bị Gemini từ chối 400); giảm xuống còn ~9s mà vẫn
+                        // đọc đúng nội dung ảnh giấy tờ.
+                        "thinkingConfig", Map.of("thinkingBudget", 128)
                 )
         );
     }

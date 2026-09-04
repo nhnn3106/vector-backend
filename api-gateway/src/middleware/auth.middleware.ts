@@ -43,6 +43,11 @@ export class AuthMiddleware implements NestMiddleware {
     // lại nhận driverId từ client và bắt buộc có token.
     '/api/v1/upload/registration',
     '/v1/upload/registration',
+    // Quét GPLX/đăng kiểm bằng AI lúc đăng ký: người dùng chưa có tài khoản
+    // nên chưa có token. iam-service tự permitAll nhánh này (xem
+    // DocumentController), gateway phải mở cùng đường mới tới được service.
+    '/api/v1/documents',
+    '/v1/documents',
     '/api/v1/payments/sepay-webhook',
     '/api/v1/payments/webhook',
     '/v3/api-docs',

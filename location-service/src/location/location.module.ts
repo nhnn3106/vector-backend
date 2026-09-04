@@ -6,25 +6,11 @@ import { LocationHistory, LocationHistorySchema } from './schemas/location-histo
 import { RedisModule } from '../redis/redis.module';
 import { LocationGateway } from './location.gateway';
 import { LocationCron } from './location.cron';
-import { ClientsModule, Transport } from '@nestjs/microservices';
 
 @Module({
   imports: [
     MongooseModule.forFeature([{ name: LocationHistory.name, schema: LocationHistorySchema }]),
     RedisModule,
-    ClientsModule.register([
-      {
-        name: 'RABBITMQ_SERVICE',
-        transport: Transport.RMQ,
-        options: {
-          urls: [process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672'],
-          queue: 'location_driver_lost_queue',
-          queueOptions: {
-            durable: true,
-          },
-        },
-      },
-    ]),
   ],
   controllers: [LocationController],
   providers: [LocationService, LocationGateway, LocationCron],
