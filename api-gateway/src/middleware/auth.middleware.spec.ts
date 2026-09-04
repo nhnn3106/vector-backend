@@ -152,6 +152,8 @@ describe('AuthMiddleware', () => {
     '/dispatch/socket.io/',
     '/ws/orders/info',
     '/api/v1/upload/registration/business-license/presigned-url?fileName=a.pdf',
+    '/api/v1/documents/scan',
+    '/v1/documents/scan',
     '/',
   ])('cho qua đường dẫn công khai %s mà không cần token', (url) => {
     const req = makeReq(url);

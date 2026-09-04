@@ -291,6 +291,8 @@ public class AuthServiceImpl implements AuthService {
                 .email(user.getEmail())
                 .phoneNumber(user.getPhoneNumber())
                 .displayName(driver.getFullName())
+                .licenseNumber(driver.getLicenseNumber())
+                .licenseClass(driver.getLicenseClass())
                 .build());
 
         log.info("Driver registration completed for user: {}", user.getId());
@@ -492,6 +494,10 @@ public class AuthServiceImpl implements AuthService {
         }
         if (request.getEmail() != null && !request.getEmail().isEmpty() && userRepository.findByEmail(request.getEmail()).isPresent()) {
             return AuthResponse.builder().status(400).message("Email đã tồn tại").build();
+        }
+        if (request.getNationalId() != null && !request.getNationalId().isEmpty()
+                && driverRepository.findByNationalId(request.getNationalId()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Số CCCD đã được đăng ký").build();
         }
         return AuthResponse.builder().status(200).message("Tài khoản chưa tồn tại").build();
     }
