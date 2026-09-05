@@ -1,7 +1,23 @@
-import { Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Get,
+  Patch,
+  Body,
+  Param,
+  NotFoundException,
+  Query,
+  Req,
+  UseGuards,
+  ForbiddenException,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
 import { DispatchService } from './dispatch.service';
-import { AddonOfferDecisionDto, AutoDispatchPlanRequest, ManualAssignRequest } from './dto/dispatch.dto';
+import {
+  AddonOfferDecisionDto,
+  AutoDispatchPlanRequest,
+  ManualAssignRequest,
+} from './dto/dispatch.dto';
 import { DriverAuthGuard } from './driver-auth.guard';
 import type { AuthenticatedDriverRequest } from './driver-auth.guard';
 
@@ -16,30 +32,48 @@ export class DispatchController {
     description:
       'Gathers pending orders (CREATED) and available fleet vehicles/drivers, calls AI Routing VRP Engine, generates optimized Manifests and Stops with precedence constraints, persists to DB, and publishes events via RabbitMQ.',
   })
-  @ApiResponse({ status: 200, description: 'Auto-dispatch plan successfully created.' })
+  @ApiResponse({
+    status: 200,
+    description: 'Auto-dispatch plan successfully created.',
+  })
   async autoPlanDispatch(@Body() request: AutoDispatchPlanRequest) {
     return this.dispatchService.planAutoDispatch(request);
   }
 
   @Post('dispatch/manual-assign')
   @ApiOperation({
-    summary: 'Manually assign one order to one chosen vehicle (Dispatch Board drag-and-drop)',
+    summary:
+      'Manually assign one order to one chosen vehicle (Dispatch Board drag-and-drop)',
     description:
       'Bypasses the auto-expand-radius VRP search: creates a single-order Manifest directly against the vehicle the dispatcher dropped the order on, still going through the normal OFFERED -> driver accept/reject flow.',
   })
-  @ApiResponse({ status: 200, description: 'Manifest offered to the chosen vehicle/driver.' })
-  @ApiResponse({ status: 400, description: 'Order does not fit the vehicle capacity/dimensions.' })
+  @ApiResponse({
+    status: 200,
+    description: 'Manifest offered to the chosen vehicle/driver.',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Order does not fit the vehicle capacity/dimensions.',
+  })
   @ApiResponse({ status: 404, description: 'Order or vehicle not found.' })
-  @ApiResponse({ status: 409, description: 'Vehicle/driver already busy with another manifest.' })
+  @ApiResponse({
+    status: 409,
+    description: 'Vehicle/driver already busy with another manifest.',
+  })
   async manualAssign(@Body() body: ManualAssignRequest) {
-    const manifest = await this.dispatchService.manualAssignOrder(body.orderId, body.vehicleId, body.driverId);
+    const manifest = await this.dispatchService.manualAssignOrder(
+      body.orderId,
+      body.vehicleId,
+      body.driverId,
+    );
     return { success: true, data: manifest };
   }
 
   @Get('manifests')
   @ApiOperation({
     summary: 'Get all Manifests',
-    description: 'Retrieve all delivery manifests with associated stops and driver/vehicle assignments.',
+    description:
+      'Retrieve all delivery manifests with associated stops and driver/vehicle assignments.',
   })
   @ApiResponse({ status: 200, description: 'List of manifests.' })
   async getAllManifests() {
@@ -51,10 +85,34 @@ export class DispatchController {
     };
   }
 
+  @Get('manifests/by-order/:orderId')
+  @ApiOperation({
+    summary: 'Get manifest summaries for an order',
+    description:
+      'Returns the trip codes that carry an order or any of its shipment units.',
+  })
+  @ApiParam({ name: 'orderId', description: 'Parent order UUID' })
+  async getManifestSummariesByOrder(
+    @Param('orderId') orderId: string,
+    @Query('shipmentUnitIds') shipmentUnitIds?: string,
+  ) {
+    const unitIds =
+      shipmentUnitIds
+        ?.split(',')
+        .map((id) => id.trim())
+        .filter(Boolean) ?? [];
+    const manifests = await this.dispatchService.getManifestSummariesByOrderId(
+      orderId,
+      unitIds,
+    );
+    return { success: true, data: manifests };
+  }
+
   @Get('manifests/:id')
   @ApiOperation({
     summary: 'Get Manifest by ID',
-    description: 'Retrieve single manifest details including sequential stops and metrics.',
+    description:
+      'Retrieve single manifest details including sequential stops and metrics.',
   })
   @ApiParam({ name: 'id', description: 'Manifest UUID' })
   @ApiResponse({ status: 200, description: 'Manifest details.' })
@@ -74,11 +132,15 @@ export class DispatchController {
   @UseGuards(DriverAuthGuard)
   @ApiOperation({
     summary: 'Driver accepts manifest',
-    description: 'Updates manifest status to ASSIGNED and triggers downstream events.',
+    description:
+      'Updates manifest status to ASSIGNED and triggers downstream events.',
   })
   @ApiParam({ name: 'id', description: 'Manifest UUID' })
   @ApiResponse({ status: 200, description: 'Manifest accepted.' })
-  async acceptManifest(@Param('id') id: string, @Req() request: AuthenticatedDriverRequest) {
+  async acceptManifest(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedDriverRequest,
+  ) {
     await this.dispatchService.assertManifestOwner(id, request.driver.id);
     const manifest = await this.dispatchService.acceptManifest(id);
     return { success: true, data: manifest };
@@ -88,11 +150,15 @@ export class DispatchController {
   @UseGuards(DriverAuthGuard)
   @ApiOperation({
     summary: 'Driver rejects manifest',
-    description: 'Updates manifest status to REJECTED, cancels stops, and triggers re-dispatch for the next driver.',
+    description:
+      'Updates manifest status to REJECTED, cancels stops, and triggers re-dispatch for the next driver.',
   })
   @ApiParam({ name: 'id', description: 'Manifest UUID' })
   @ApiResponse({ status: 200, description: 'Manifest rejected.' })
-  async rejectManifest(@Param('id') id: string, @Req() request: AuthenticatedDriverRequest) {
+  async rejectManifest(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedDriverRequest,
+  ) {
     await this.dispatchService.assertManifestOwner(id, request.driver.id);
     const manifest = await this.dispatchService.rejectManifest(id);
     return { success: true, data: manifest };
@@ -118,25 +184,42 @@ export class DispatchController {
     @Req() request?: AuthenticatedDriverRequest,
   ) {
     this.assertRequestedDriver(driverId, request!.driver.id);
-    const offers = await this.dispatchService.getDriverAddonOffers(driverId, status);
+    const offers = await this.dispatchService.getDriverAddonOffers(
+      driverId,
+      status,
+    );
     return { success: true, data: offers };
   }
 
   @Post('addon-offers/:id/accept')
   @UseGuards(DriverAuthGuard)
   @ApiOperation({ summary: 'Driver accepts an add-on route proposal' })
-  async acceptAddonOffer(@Param('id') id: string, @Body() body: AddonOfferDecisionDto, @Req() request: AuthenticatedDriverRequest) {
+  async acceptAddonOffer(
+    @Param('id') id: string,
+    @Body() body: AddonOfferDecisionDto,
+    @Req() request: AuthenticatedDriverRequest,
+  ) {
     this.assertRequestedDriver(body.driverId, request.driver.id);
-    const manifest = await this.dispatchService.acceptAddonOffer(id, body.driverId);
+    const manifest = await this.dispatchService.acceptAddonOffer(
+      id,
+      body.driverId,
+    );
     return { success: true, data: manifest };
   }
 
   @Post('addon-offers/:id/reject')
   @UseGuards(DriverAuthGuard)
   @ApiOperation({ summary: 'Driver rejects an add-on route proposal' })
-  async rejectAddonOffer(@Param('id') id: string, @Body() body: AddonOfferDecisionDto, @Req() request: AuthenticatedDriverRequest) {
+  async rejectAddonOffer(
+    @Param('id') id: string,
+    @Body() body: AddonOfferDecisionDto,
+    @Req() request: AuthenticatedDriverRequest,
+  ) {
     this.assertRequestedDriver(body.driverId, request.driver.id);
-    const offer = await this.dispatchService.rejectAddonOffer(id, body.driverId);
+    const offer = await this.dispatchService.rejectAddonOffer(
+      id,
+      body.driverId,
+    );
     return { success: true, data: offer };
   }
 
@@ -144,26 +227,41 @@ export class DispatchController {
   @UseGuards(DriverAuthGuard)
   @ApiOperation({
     summary: 'Update manifest stop status',
-    description: 'Advances a stop through IN_PROGRESS, ARRIVED, SUCCESS, or FAILED.',
+    description:
+      'Advances a stop through IN_PROGRESS, ARRIVED, SUCCESS, or FAILED.',
   })
   @ApiParam({ name: 'stopId', description: 'Manifest Stop UUID' })
   @ApiResponse({ status: 200, description: 'Stop status updated.' })
   async updateStopStatus(
     @Param('stopId') stopId: string,
-    @Body() body: { status: 'IN_PROGRESS' | 'ARRIVED' | 'SUCCESS' | 'COMPLETED' | 'FAILED', notes?: string, evidenceImageUrl?: string },
+    @Body()
+    body: {
+      status: 'IN_PROGRESS' | 'ARRIVED' | 'SUCCESS' | 'COMPLETED' | 'FAILED';
+      notes?: string;
+      evidenceImageUrl?: string;
+    },
     @Req() request: AuthenticatedDriverRequest,
   ) {
     await this.dispatchService.assertStopOwner(stopId, request.driver.id);
-    const manifest = await this.dispatchService.updateStopStatus(stopId, body.status, {
-      notes: body.notes,
-      evidenceImageUrl: body.evidenceImageUrl,
-    });
+    const manifest = await this.dispatchService.updateStopStatus(
+      stopId,
+      body.status,
+      {
+        notes: body.notes,
+        evidenceImageUrl: body.evidenceImageUrl,
+      },
+    );
     return { success: true, data: manifest };
   }
 
-  private assertRequestedDriver(requestedDriverId: string, authenticatedDriverId: string): void {
+  private assertRequestedDriver(
+    requestedDriverId: string,
+    authenticatedDriverId: string,
+  ): void {
     if (requestedDriverId !== authenticatedDriverId) {
-      throw new ForbiddenException('You can only act on your own driver resources.');
+      throw new ForbiddenException(
+        'You can only act on your own driver resources.',
+      );
     }
   }
 }

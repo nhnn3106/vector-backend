@@ -43,4 +43,16 @@ export class AppController {
     console.log(`[Dispatcher] Received IncidentReportedEvent:`, data);
     await this.appService.handleIncidentReported(data);
   }
+
+  @EventPattern('driver.status.changed')
+  async handleDriverStatusChanged(@Payload() data: any, @Ctx() context: RmqContext) {
+    console.log(`[Dispatcher] Received DriverStatusChangedEvent:`, data);
+    await this.appService.handleDriverBecameAvailable(data);
+  }
+
+  @EventPattern('driver.location.recovered')
+  async handleDriverLocationRecovered(@Payload() data: any, @Ctx() context: RmqContext) {
+    console.log(`[Dispatcher] Received DriverLocationRecoveredEvent:`, data);
+    await this.appService.handleDriverLocationRecovered(data);
+  }
 }
