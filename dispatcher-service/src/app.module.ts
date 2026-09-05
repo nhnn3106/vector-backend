@@ -26,6 +26,15 @@ if (!dbHost || !dbUser || !dbPassword || !dbName) {
 }
 const isSsl = process.env.DB_SSL === 'true' || dbHost.includes('neon.tech');
 const synchronizeSchema = process.env.TYPEORM_SYNCHRONIZE !== 'false';
+const readPositiveIntegerEnv = (name: string, fallback: number): number => {
+  const value = Number.parseInt(process.env[name] || '', 10);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+};
+const dbConnectTimeoutMs = readPositiveIntegerEnv('DB_CONNECT_TIMEOUT_MS', 10_000);
+const dbPoolSize = readPositiveIntegerEnv('DB_POOL_SIZE', 10);
+const dbIdleTimeoutMs = readPositiveIntegerEnv('DB_IDLE_TIMEOUT_MS', 30_000);
+const dbRetryAttempts = readPositiveIntegerEnv('DB_RETRY_ATTEMPTS', 20);
+const dbRetryDelayMs = readPositiveIntegerEnv('DB_RETRY_DELAY_MS', 5_000);
 
 import { ScheduleModule } from '@nestjs/schedule';
 
@@ -42,6 +51,21 @@ import { ScheduleModule } from '@nestjs/schedule';
       ssl: isSsl ? { rejectUnauthorized: false } : false,
       entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer],
       synchronize: synchronizeSchema,
+      // Neon can briefly fail DNS/TLS or terminate an idle pooled socket. Bound
+      // each attempt, reuse healthy connections and let Nest retry startup long
+      // enough for transient provider/network recovery without retrying writes.
+      connectTimeoutMS: dbConnectTimeoutMs,
+      retryAttempts: dbRetryAttempts,
+      retryDelay: dbRetryDelayMs,
+      verboseRetryLog: true,
+      extra: {
+        max: dbPoolSize,
+        idleTimeoutMillis: dbIdleTimeoutMs,
+        connectionTimeoutMillis: dbConnectTimeoutMs,
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 10_000,
+        maxUses: 7_500,
+      },
     }),
     TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer]),
   ],

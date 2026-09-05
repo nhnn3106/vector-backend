@@ -1,0 +1,13 @@
+# Giam build context - build da chay trong image, khong can gui target/ va rac IDE
+target
+.git
+.gitignore
+.idea
+*.iml
+.vscode
+.env
+.env.*
+*.md
+*.log
+Dockerfile
+.dockerignore

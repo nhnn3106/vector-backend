@@ -137,23 +137,35 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
   }
 
   async handleEnterpriseCreated(data: any) {
+    if (!data?.enterpriseId) {
+      console.error('[Dispatcher] Ignoring enterprise-created event without an enterpriseId.');
+      return;
+    }
     try {
-      const existingMerchant = await this.merchantRepo.findOne({ where: { id: data.enterpriseId } });
-      if (existingMerchant) {
-        console.log(`[Dispatcher] Merchant ${data.enterpriseId} is already projected.`);
-        return;
+      // Idempotent: một verification event bị RabbitMQ giao lại (hoặc Neon giữ
+      // dữ liệu qua `down -v`) không được ném duplicate key. INSERT ... ON
+      // CONFLICT DO NOTHING vừa chống trùng vừa không hạ cấp một merchant đã
+      // ACTIVE (verified đến trước) trở lại INACTIVE.
+      const result = await this.merchantRepo
+        .createQueryBuilder()
+        .insert()
+        .values({
+          id: data.enterpriseId,
+          merchantName: data.companyLegalName,
+          phoneNumber: data.phoneNumber,
+          status: 'INACTIVE', // Step 1: Create as INACTIVE
+          address: data.streetAddress ?? null,
+          lat: data.latitude ?? null,
+          lng: data.longitude ?? null,
+        })
+        .orIgnore()
+        .execute();
+
+      if (result.identifiers.length > 0) {
+        console.log(`[Dispatcher] Created INACTIVE Merchant from enterprise ${data.enterpriseId}`);
+      } else {
+        console.log(`[Dispatcher] Merchant ${data.enterpriseId} is already projected; skipping.`);
       }
-      const merchant = this.merchantRepo.create({
-        id: data.enterpriseId,
-        merchantName: data.companyLegalName,
-        phoneNumber: data.phoneNumber,
-        status: 'INACTIVE', // Step 1: Create as INACTIVE
-        address: data.streetAddress,
-        lat: data.latitude,
-        lng: data.longitude,
-      });
-      await this.merchantRepo.save(merchant);
-      console.log(`[Dispatcher] Created INACTIVE Merchant from enterprise ${data.enterpriseId}`);
     } catch (error) {
       console.error(`[Dispatcher] Error creating merchant:`, error);
     }
@@ -181,16 +193,21 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
           console.error(`[Dispatcher] Cannot create verified Merchant ${data.enterpriseId}: verification event lacks merchant snapshot.`);
           return;
         }
-        await this.merchantRepo.save(this.merchantRepo.create({
-          id: data.enterpriseId,
-          merchantName: data.companyLegalName,
-          phoneNumber: data.phoneNumber,
-          status: 'ACTIVE',
-          address: data.streetAddress ?? null,
-          lat: data.latitude ?? null,
-          lng: data.longitude ?? null,
-        }));
-        console.log(`[Dispatcher] Created ACTIVE Merchant ${data.enterpriseId} from out-of-order verification event.`);
+        // Idempotent: nếu một CREATED event chạy song song vừa chèn hàng, upsert
+        // theo id nâng thẳng lên ACTIVE thay vì ném duplicate key.
+        await this.merchantRepo.upsert(
+          {
+            id: data.enterpriseId,
+            merchantName: data.companyLegalName,
+            phoneNumber: data.phoneNumber,
+            status: 'ACTIVE',
+            address: data.streetAddress ?? null,
+            lat: data.latitude ?? null,
+            lng: data.longitude ?? null,
+          },
+          { conflictPaths: ['id'], skipUpdateIfNoValuesChanged: true },
+        );
+        console.log(`[Dispatcher] Upserted ACTIVE Merchant ${data.enterpriseId} from out-of-order verification event.`);
       }
     } catch (error) {
       console.error(`[Dispatcher] Error verifying merchant:`, error);

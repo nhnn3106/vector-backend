@@ -18,6 +18,7 @@ import java.util.UUID;
 @AllArgsConstructor
 @Builder
 public class CreateOrderRequest {
+    @NotNull(message = "Customer IAM user ID is required")
     private UUID customerId;
 
     @NotNull(message = "Enterprise ID is required for a business order")

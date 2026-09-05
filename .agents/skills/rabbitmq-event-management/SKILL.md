@@ -39,5 +39,6 @@ Khi làm việc với hệ thống messaging (RabbitMQ) giữa các service tron
 | **`TaskStatusChangedEvent`** | `vector.events` | `task.status.changed` | `dispatcher-service` | `order-service` | 🟢 Đang sử dụng — carries parent `orderId`, `shipmentUnitIds`, stop lifecycle, POD URL and notes. |
 | **`IncidentReportedEvent`** | `vector.events` | `incident.reported` | `fleet-service` | `order-service` | 🟢 Đang sử dụng |
 | **`OrderCreatedEvent`** | `vector.events` | `order.created` | `order-service` | `dispatcher-service` | 🟢 Đang sử dụng |
+| **`OrderDeliveredEvent`** | `vector.events` | `order.delivered` | `order-service` | `payment-service` | 🟢 Đang sử dụng — includes the verified IAM `businessUserId` for COD remittance. No new event was added by the COD ownership repair. |
 | **`ManifestCreatedEvent`** | `vector.events` | `manifest.created` | `dispatcher-service` | `fleet-service` | 🟢 Đang sử dụng — canonical, idempotent Fleet task snapshot after manifest acceptance. |
 | **`OrderAssignedEvent`** | `vector.events` | `order.assigned` | *(legacy)* | *(none)* | 🔴 Retired — do not recreate Fleet tasks from this event. |

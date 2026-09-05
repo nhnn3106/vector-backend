@@ -357,6 +357,15 @@ public class FleetEventListener {
         if (driverId == null) {
             return;
         }
+        if ("COD".equalsIgnoreCase(order.getPaymentMethod()) && order.getCustomerId() == null) {
+            // Do not emit a poison settlement event that payment-service would
+            // mark as handled while silently skipping the remittance. Historical
+            // rows require an audited owner correction before their delivery
+            // event can be replayed safely.
+            log.error("COD order {} has no business wallet owner; delivery remittance was not published and requires manual reconciliation.",
+                    order.getId());
+            return;
+        }
         try {
             OrderDeliveredEvent event = OrderDeliveredEvent.builder()
                     .orderId(order.getId())

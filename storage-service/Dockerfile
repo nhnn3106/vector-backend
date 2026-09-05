@@ -11,6 +11,8 @@ RUN --mount=type=cache,id=vector-maven-repository,target=/root/.m2,sharing=locke
 # Run stage
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
-COPY --from=builder /app/target/*.jar app.jar
-EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "app.jar"]
+RUN addgroup -S app && adduser -S app -G app
+COPY --from=builder --chown=app:app /app/target/*.jar app.jar
+USER app
+EXPOSE 8088
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar app.jar"]

@@ -18,7 +18,8 @@ Khi làm việc với `api-gateway`, lưu ý đây là cổng giao tiếp tập 
 
 4. **Service Context Paths Map:**
    Để gateway hoạt động trơn tru với các service, bắt buộc `proxy.middleware.ts` phải phân giải đúng context path như sau:
-   - `iam-service`: Nổi bật là service này cấu hình tiền tố `/api` một cách tự động thông qua `WebMvcConfig.java`. Do đó, mặc dù Controller khai báo là `@RequestMapping("/v1/auth")` thì thực tế URL sẽ là `/api/v1/auth`. Các endpoint: `/api/v1/auth`, `/api/v1/admin/kyc`.
+   - `iam-service`: Controller khai báo `/v1/...`; `WebMvcConfig.java` không thêm tiền tố `/api`. Gateway dùng `iamProxy.pathRewrite: { '^/api/v1': '/v1' }`. Các context: `/api/v1/auth`, `/api/v1/admin/kyc`, `/api/v1/documents`, `/api/v1/enterprises`.
+   - **Enterprise ownership (05/09/2026):** `GET /api/v1/enterprises/{enterpriseId}/owner` → IAM `/v1/enterprises/{enterpriseId}/owner`; alias `/v1/enterprises/...` cũng đi qua Gateway. `src/middleware/proxy.middleware.ts` khớp nguyên segment `enterprises` trước các route dùng substring để ID sai không bị gửi sang service khác. Route không nằm trong danh sách public; Gateway kiểm JWT và giữ Bearer token cho IAM tự xác minh. IAM chỉ cho BUSINESS tra doanh nghiệp của mình hoặc SUPER_ADMIN/DISPATCHER tra để tạo thay. Test proxy thật với upstream giả lập xác minh path rewrite, token forwarding, chặn request không token và ranh giới segment.
    - `storage-service`: `/v1/upload` (Lưu ý: Không có tiền tố `/api`. Vì vậy CẦN sử dụng `pathRewrite` trong Gateway để cắt bỏ `/api` từ Frontend Next.js truyền xuống).
    - `order-service`: `/api/v1/orders` (Cấu hình cứng trong @RequestMapping).
    - `fleet-service`: `/api/v1/drivers`, `/api/v1/vehicles`, `/api/v1/tasks`, `/api/v1/incidents`, `/api/v1/vehicle-bookings`, v.v. (Cấu hình cứng trong @RequestMapping).

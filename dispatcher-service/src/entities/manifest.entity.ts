@@ -9,6 +9,7 @@ import { ManifestStop } from './manifest-stop.entity';
   unique: true,
   where: '"vehicle_id" IS NOT NULL AND "status" IN (\'OFFERED\', \'ASSIGNED\', \'IN_PROGRESS\')',
 })
+@Index('idx_manifest_terminal_status_driver', ['status', 'driverId'])
 @Entity('manifests')
 export class Manifest {
   @PrimaryGeneratedColumn('uuid')
