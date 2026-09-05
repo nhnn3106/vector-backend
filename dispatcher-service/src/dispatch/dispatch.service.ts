@@ -42,6 +42,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private publisherConnectionInFlight: Promise<Channel | null> | null = null;
   private publisherReconnectTimer: NodeJS.Timeout | null = null;
   private isShuttingDown = false;
+  private fleetStatusReconciliationRunning = false;
   private readonly dispatchAttentionNotifiedAt = new Map<string, number>();
 
   private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
@@ -51,6 +52,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly manifestOfferTimeoutSeconds = this.readPositiveIntegerEnv('MANIFEST_OFFER_TIMEOUT_SECONDS', 60);
   private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv('MANIFEST_MAX_REDISPATCH_ATTEMPTS', 3);
   private readonly pickupClusterRadiusKm = this.readPositiveNumberEnv('DISPATCH_PICKUP_CLUSTER_RADIUS_KM', 3);
+  private readonly fleetRequestTimeoutMs = this.readPositiveIntegerEnv('FLEET_REQUEST_TIMEOUT_MS', 10_000);
 
   constructor(
     @InjectRepository(Manifest)
@@ -533,11 +535,83 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       method: 'PATCH',
       headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ status }),
+      signal: AbortSignal.timeout(this.fleetRequestTimeoutMs),
     });
     if (!response.ok) {
       throw new Error(`Fleet status update returned HTTP ${response.status}`);
     }
     this.logger.log(`Fleet driver ${driverId} set to ${status} (${reason}).`);
+  }
+
+  /**
+   * Repairs a failed terminal-state Fleet update without releasing a driver
+   * who has since accepted another manifest. The immediate completion/cancel
+   * path remains the fast path; this is its bounded recovery net.
+   */
+  @Cron('30 */5 * * * *')
+  async reconcileTerminalManifestFleetStatus(): Promise<void> {
+    if (this.fleetStatusReconciliationRunning) {
+      this.logger.warn('Skipping Fleet-status reconciliation because the previous run is still active.');
+      return;
+    }
+    this.fleetStatusReconciliationRunning = true;
+    try {
+      const terminalManifests = await this.manifestRepo.find({
+        where: { status: In(['COMPLETED', 'CANCELED']) },
+        select: { id: true, manifestCode: true, driverId: true, vehicleId: true, status: true },
+      });
+      const candidates = new Map<string, Manifest>();
+      for (const manifest of terminalManifests) {
+        if (manifest.driverId && manifest.vehicleId) {
+          candidates.set(manifest.driverId, manifest);
+        }
+      }
+
+      for (const [driverId, terminalManifest] of candidates) {
+        const activeManifestCount = await this.manifestRepo.count({
+          where: [
+            { driverId, status: 'OFFERED' },
+            { driverId, status: 'ASSIGNED' },
+            { driverId, status: 'IN_PROGRESS' },
+          ],
+        });
+        if (activeManifestCount > 0) {
+          continue;
+        }
+        await this.restoreFleetAvailabilityIfSafe(terminalManifest);
+      }
+    } catch (error: any) {
+      this.logger.error(`Fleet-status reconciliation failed: ${error.message}`);
+    } finally {
+      this.fleetStatusReconciliationRunning = false;
+    }
+  }
+
+  private async restoreFleetAvailabilityIfSafe(terminalManifest: Manifest): Promise<void> {
+    const { driverId, vehicleId } = terminalManifest;
+    if (!driverId || !vehicleId) return;
+    try {
+      const response = await fetch(`${this.fleetServiceUrl}/api/v1/drivers/${driverId}`, {
+        headers: this.internalHeaders(),
+        signal: AbortSignal.timeout(this.fleetRequestTimeoutMs),
+      });
+      if (!response.ok) {
+        throw new Error(`Fleet returned HTTP ${response.status}`);
+      }
+      const driver = await response.json();
+      if (driver.status !== 'BUSY') {
+        return;
+      }
+      // Do not overwrite a valid BUSY state associated with a changed vehicle.
+      if (driver.currentVehicleId !== vehicleId) {
+        this.logger.warn(`Fleet driver ${driverId} remains BUSY on a different vehicle; skipping reconciliation.`);
+        return;
+      }
+      await this.synchronizeFleetDriverStatus(driverId, 'AVAILABLE',
+        `reconciled terminal ${terminalManifest.manifestCode}`);
+    } catch (error: any) {
+      this.logger.error(`Fleet availability reconciliation failed for manifest ${terminalManifest.manifestCode}: ${error.message}`);
+    }
   }
 
   private resolveRetryContext(
@@ -2105,7 +2179,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * qua đúng luồng accept/reject/escrow sẵn có của tài xế — chỉ có bước chọn
    * xe là thủ công.
    */
-  async manualAssignOrder(orderId: string, vehicleId: string, driverIdInput?: string): Promise<Manifest> {
+  async manualAssignOrder(
+    orderId: string,
+    vehicleId: string,
+    driverIdInput?: string,
+    shipmentUnitIds?: string[],
+  ): Promise<Manifest> {
     const orderRes = await fetch(`${this.orderServiceUrl}/api/v1/orders/${orderId}`, {
       headers: this.internalHeaders(),
     });
@@ -2145,13 +2224,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    const items = order.items || [];
-    const totalWeightKg = items.reduce((sum: number, item: any) => sum + (item.weight || 0) * (item.quantity || 1), 0);
-    const totalVolumeCbm = items.reduce(
-      (sum: number, item: any) =>
-        sum + (((item.length || 0) * (item.width || 0) * (item.height || 0)) / 1_000_000) * (item.quantity || 1),
-      0,
-    );
+    // Cả đơn (unitIds = null) hay chỉ tập kiện được kéo — dùng chung một cách
+    // tính để chặn cứng quá tải/quá khổ nhất quán giữa hai trường hợp.
+    const payload = this.resolveManualAssignUnits(order, shipmentUnitIds);
+    const totalWeightKg = payload.weightKg;
+    const totalVolumeCbm = payload.volumeCbm;
+    const totalDeclaredValue = payload.declaredValue;
     const maxWeightKg = vehicle.maxWeight || 0;
     const maxVolumeCbm = ((vehicle.boxLength || 0) * (vehicle.boxWidth || 0) * (vehicle.boxHeight || 0)) / 1_000_000;
 
@@ -2166,7 +2244,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
     }
     if (vehicle.boxLength && vehicle.boxWidth && vehicle.boxHeight) {
-      const oversizedItem = items.find(
+      const oversizedItem = payload.dimItems.find(
         (item: any) => !this.itemFitsBox(item, vehicle.boxLength, vehicle.boxWidth, vehicle.boxHeight),
       );
       if (oversizedItem) {
@@ -2176,9 +2254,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const totalDeclaredValue = items.reduce(
-      (sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0,
-    );
     const distanceKm =
       order.contact.senderLat && order.contact.receiverLat
         ? this.haversineDistance(
@@ -2222,7 +2297,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.stopRepo.create({
         manifestId: savedManifest.id,
         orderId: order.id,
-        shipmentUnitIds: null,
+        shipmentUnitIds: payload.unitIds,
         orderCode: order.orderCode,
         sequenceOrder: 1,
         stopType: 'PICKUP',
@@ -2240,7 +2315,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.stopRepo.create({
         manifestId: savedManifest.id,
         orderId: order.id,
-        shipmentUnitIds: null,
+        shipmentUnitIds: payload.unitIds,
         orderCode: order.orderCode,
         sequenceOrder: 2,
         stopType: 'DELIVERY',
@@ -2269,6 +2344,319 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const dims = [item.length || 0, item.width || 0, item.height || 0].sort((a, b) => a - b);
     const box = [boxLengthCm, boxWidthCm, boxHeightCm].sort((a, b) => a - b);
     return dims[0] <= box[0] && dims[1] <= box[1] && dims[2] <= box[2];
+  }
+
+  /**
+   * Resolve tải trọng/thể tích/giá trị khai báo + danh sách kiện cho một lần gán
+   * thủ công. Kéo cả đơn (không truyền shipmentUnitIds) giữ hành vi cũ: tổng theo
+   * item × quantity, stop cấp đơn (`unitIds = null`). Kéo một tập kiện thì chỉ
+   * tính đúng các kiện đó và stop mang chính các kiện — nhờ đó `task.status.changed`
+   * và POD cập nhật đúng từng kiện ở order-service.
+   */
+  private resolveManualAssignUnits(
+    order: any,
+    shipmentUnitIds?: string[],
+  ): { unitIds: string[] | null; weightKg: number; volumeCbm: number; declaredValue: number; dimItems: any[] } {
+    const items: any[] = order.items || [];
+    const itemById = new Map<string, any>(items.map((item: any) => [item.id, item]));
+
+    if (shipmentUnitIds && shipmentUnitIds.length > 0) {
+      const requested = new Set(shipmentUnitIds);
+      const allUnits: any[] = order.shipmentUnits || [];
+      const selected = allUnits.filter((unit) => requested.has(unit.id));
+
+      const foundIds = new Set(selected.map((unit) => unit.id));
+      const missing = shipmentUnitIds.filter((id) => !foundIds.has(id));
+      if (missing.length) {
+        throw new NotFoundException(`Không tìm thấy kiện trên đơn ${order.orderCode}: ${missing.join(', ')}.`);
+      }
+
+      const notCreated = selected.filter((unit) => unit.status !== 'CREATED');
+      if (notCreated.length) {
+        throw new ConflictException(
+          `Kiện ${notCreated.map((unit) => unit.unitCode || unit.id).join(', ')} đã được điều phối hoặc không còn ở trạng thái chờ.`,
+        );
+      }
+
+      let weightKg = 0;
+      let volumeCbm = 0;
+      let declaredValue = 0;
+      const dimItems: any[] = [];
+      for (const unit of selected) {
+        const item = itemById.get(unit.orderItemId) || {};
+        weightKg += item.weight || 0;
+        volumeCbm += ((item.length || 0) * (item.width || 0) * (item.height || 0)) / 1_000_000;
+        declaredValue += item.declaredValue || 0;
+        dimItems.push(item);
+      }
+      return { unitIds: selected.map((unit) => unit.id), weightKg, volumeCbm, declaredValue, dimItems };
+    }
+
+    const weightKg = items.reduce((sum: number, item: any) => sum + (item.weight || 0) * (item.quantity || 1), 0);
+    const volumeCbm = items.reduce(
+      (sum: number, item: any) => sum + (((item.length || 0) * (item.width || 0) * (item.height || 0)) / 1_000_000) * (item.quantity || 1),
+      0,
+    );
+    const declaredValue = items.reduce((sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0);
+    return { unitIds: null, weightKg, volumeCbm, declaredValue, dimItems: items };
+  }
+
+  /**
+   * Dựng OrderInputDto cấp kiện cho VRP khi chèn thủ công vào một chuyến đang
+   * chạy. Mỗi kiện là một routing order riêng (orderId = shipmentUnitId,
+   * parentOrderId = đơn cha) — đúng khuôn `gatherCandidateOrders`, để
+   * `buildStopSnapshots` gộp lại đúng đơn và giữ đủ id kiện.
+   */
+  private buildUnitOrderInputs(order: any, shipmentUnitIds?: string[]): OrderInputDto[] {
+    const items: any[] = order.items || [];
+    const itemById = new Map<string, any>(items.map((item: any) => [item.id, item]));
+    const base = {
+      orderCode: order.orderCode,
+      pickup: {
+        lat: order.contact?.senderLat,
+        lng: order.contact?.senderLng,
+        address: order.contact?.senderAddress,
+      },
+      delivery: {
+        lat: order.contact?.receiverLat,
+        lng: order.contact?.receiverLng,
+        address: order.contact?.receiverAddress,
+      },
+      shippingFee: order.shippingFee || 0,
+      paymentMethod: order.paymentMethod,
+      businessUserId: order.customerId,
+    };
+
+    const allUnits: any[] = order.shipmentUnits || [];
+    if (allUnits.length === 0) {
+      // Đơn kiểu cũ không có shipment unit — route ở cấp đơn.
+      const weightKg = items.reduce((sum: number, item: any) => sum + (item.weight || 0) * (item.quantity || 1), 0);
+      const volumeCbm = items.reduce(
+        (sum: number, item: any) => sum + (((item.length || 0) * (item.width || 0) * (item.height || 0)) / 1_000_000) * (item.quantity || 1),
+        0,
+      );
+      const declaredValue = items.reduce((sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0);
+      return [{ ...base, orderId: order.id, weightKg, volumeCbm, declaredValue } as OrderInputDto];
+    }
+
+    const requested = shipmentUnitIds && shipmentUnitIds.length > 0 ? new Set(shipmentUnitIds) : null;
+    const selected = allUnits.filter((unit) => (requested ? requested.has(unit.id) : unit.status === 'CREATED'));
+    if (requested) {
+      const missing = [...requested].filter((id) => !selected.some((unit) => unit.id === id));
+      if (missing.length) {
+        throw new NotFoundException(`Không tìm thấy kiện trên đơn ${order.orderCode}: ${missing.join(', ')}.`);
+      }
+      const notCreated = selected.filter((unit) => unit.status !== 'CREATED');
+      if (notCreated.length) {
+        throw new ConflictException(
+          `Kiện ${notCreated.map((unit) => unit.unitCode || unit.id).join(', ')} đã được điều phối hoặc không còn ở trạng thái chờ.`,
+        );
+      }
+    }
+    if (selected.length === 0) {
+      throw new BadRequestException(`Đơn ${order.orderCode} không còn kiện nào ở trạng thái chờ để điều phối.`);
+    }
+
+    return selected.map((unit) => {
+      const item: any = itemById.get(unit.orderItemId) || {};
+      const lengthCm = item.length || 0;
+      const widthCm = item.width || 0;
+      const heightCm = item.height || 0;
+      return {
+        ...base,
+        orderId: unit.id,
+        parentOrderId: order.id,
+        shipmentUnitId: unit.id,
+        orderCode: unit.unitCode || order.orderCode,
+        weightKg: item.weight || 0,
+        volumeCbm: (lengthCm * widthCm * heightCm) / 1_000_000,
+        lengthCm,
+        widthCm,
+        heightCm,
+        declaredValue: item.declaredValue || 0,
+      } as OrderInputDto;
+    });
+  }
+
+  /** Vị trí GPS hiện tại của một tài xế, dùng làm điểm xuất phát khi tính lại
+   * tuyến add-on. Không có thì trả null để bên gọi tự chọn điểm dự phòng. */
+  private async fetchDriverCurrentLocation(driverId: string): Promise<{ lat: number; lng: number } | null> {
+    const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
+    try {
+      const response = await fetch(`${locationUrl}/api/v1/locations/drivers/${encodeURIComponent(driverId)}`, {
+        headers: this.internalHeaders(),
+      });
+      if (!response.ok) return null;
+      const payload = await response.json();
+      const location = payload?.data ?? payload;
+      const lat = Number(location?.latitude);
+      const lng = Number(location?.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+      return { lat, lng };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Dựng VehicleInputDto cho xe của một manifest đang chạy: tải đang chở, các
+   * điểm dừng chưa xong, và điểm xuất phát = GPS hiện tại. Tách từ chính logic
+   * trong gatherAvailableVehicles để nhánh chèn add-on thủ công dùng lại.
+   */
+  private buildActiveVehicleInput(manifest: Manifest, vehicle: any, currentLocation: { lat: number; lng: number }): VehicleInputDto {
+    const boxLengthCm = Number(vehicle.boxLength);
+    const boxWidthCm = Number(vehicle.boxWidth);
+    const boxHeightCm = Number(vehicle.boxHeight);
+    const maxWeightKg = Number(vehicle.maxWeight);
+    const maxVolumeCbm = (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000;
+
+    let currentWeightKg = 0;
+    let currentVolumeCbm = 0;
+    const pendingStops: ManifestStopInputDto[] = [];
+    const sortedStops = [...(manifest.stops || [])].sort((left, right) => left.sequenceOrder - right.sequenceOrder);
+    for (const stop of sortedStops) {
+      if (['SUCCESS', 'COMPLETED'].includes(stop.status)) {
+        if (stop.stopType === 'PICKUP') {
+          currentWeightKg += stop.weightKg;
+          currentVolumeCbm += stop.volumeCbm;
+        } else if (stop.stopType === 'DELIVERY') {
+          currentWeightKg -= stop.weightKg;
+          currentVolumeCbm -= stop.volumeCbm;
+        }
+      } else if (stop.status === 'PENDING' || stop.status === 'IN_PROGRESS' || stop.status === 'ARRIVED') {
+        pendingStops.push({
+          sequence: stop.sequenceOrder,
+          orderId: stop.orderId,
+          shipmentUnitIds: stop.shipmentUnitIds || undefined,
+          orderCode: stop.orderCode || '',
+          type: stop.stopType as 'PICKUP' | 'DELIVERY',
+          address: stop.address || '',
+          lat: stop.lat || 0,
+          lng: stop.lng || 0,
+          weightKg: stop.weightKg,
+          volumeCbm: stop.volumeCbm,
+        });
+      }
+    }
+
+    return {
+      vehicleId: manifest.vehicleId!,
+      driverId: manifest.driverId!,
+      plateNumber: vehicle.plateNumber,
+      maxWeightKg,
+      maxVolumeCbm,
+      boxLengthM: boxLengthCm / 100,
+      boxWidthM: boxWidthCm / 100,
+      boxHeightM: boxHeightCm / 100,
+      currentLocation: { lat: currentLocation.lat, lng: currentLocation.lng },
+      currentWeightKg: Math.max(0, currentWeightKg),
+      currentVolumeCbm: Math.max(0, currentVolumeCbm),
+      pendingStops,
+    };
+  }
+
+  /**
+   * Dispatch Board kéo-thả vào một chuyến ĐANG CHẠY: chèn (đơn hoặc kiện) vào
+   * manifest ASSIGNED/IN_PROGRESS dưới dạng add-on offer thủ công. Tính lại
+   * tuyến qua đúng VRP như nhánh auto, rồi tái dùng nguyên luồng
+   * accept/reject/expire/redispatch của ManifestAddonOffer. Chặn cứng nếu kiện
+   * không vừa năng lực còn lại của xe.
+   */
+  async manualAppendToManifest(targetManifestId: string, orderId: string, shipmentUnitIds?: string[]): Promise<ManifestAddonOffer> {
+    const manifest = await this.manifestRepo.findOne({
+      where: { id: targetManifestId },
+      relations: { stops: true },
+    });
+    if (!manifest) {
+      throw new NotFoundException(`Manifest ${targetManifestId} not found.`);
+    }
+    if (!['ASSIGNED', 'IN_PROGRESS'].includes(manifest.status)) {
+      throw new ConflictException(
+        `Chỉ chèn được vào chuyến đang chạy (ASSIGNED/IN_PROGRESS). Chuyến ${manifest.manifestCode} đang ở trạng thái ${manifest.status}.`,
+      );
+    }
+    if (!manifest.driverId || !manifest.vehicleId) {
+      throw new ConflictException(`Chuyến ${manifest.manifestCode} thiếu tài xế hoặc xe.`);
+    }
+
+    const existingOffer = await this.addonOfferRepo.findOne({
+      where: { manifestId: manifest.id, status: 'PENDING' },
+    });
+    if (existingOffer) {
+      throw new ConflictException(`Chuyến ${manifest.manifestCode} đang có một đề xuất bổ sung chờ tài xế phản hồi.`);
+    }
+
+    const orderRes = await fetch(`${this.orderServiceUrl}/api/v1/orders/${orderId}`, {
+      headers: this.internalHeaders(),
+    });
+    if (!orderRes.ok) {
+      throw new NotFoundException(`Order ${orderId} not found (order-service HTTP ${orderRes.status}).`);
+    }
+    const orderPayload = await orderRes.json();
+    const order = orderPayload?.data || orderPayload;
+    if (!order?.contact?.senderAddress || !order?.contact?.receiverAddress) {
+      throw new BadRequestException('Order is missing pickup/delivery contact details.');
+    }
+
+    const vehicleRes = await fetch(`${this.fleetServiceUrl}/api/v1/vehicles/${manifest.vehicleId}`, {
+      headers: this.internalHeaders(),
+    });
+    if (!vehicleRes.ok) {
+      throw new NotFoundException(`Vehicle ${manifest.vehicleId} not found (fleet-service HTTP ${vehicleRes.status}).`);
+    }
+    const vehicle = await vehicleRes.json();
+
+    const newOrderInputs = this.buildUnitOrderInputs(order, shipmentUnitIds);
+    const fallbackLocation = { lat: order.contact.senderLat ?? 10.8225, lng: order.contact.senderLng ?? 106.6881 };
+    const currentLocation = (await this.fetchDriverCurrentLocation(manifest.driverId)) || fallbackLocation;
+    const vehicleInput = this.buildActiveVehicleInput(manifest, vehicle, currentLocation);
+
+    const vrpResult = await this.callAiRoutingVrp(newOrderInputs, [vehicleInput]);
+    const plan = vrpResult?.manifests?.find((candidate: any) => candidate.vehicleId === manifest.vehicleId);
+    const newPlanOrderIds = plan ? this.getNewPlanOrderIds(plan.orderIds, newOrderInputs) : [];
+    if (!plan || newPlanOrderIds.length === 0) {
+      throw new BadRequestException(
+        `Không xếp được kiện vào xe ${vehicle.plateNumber}: vượt tải trọng, thể tích hoặc kích thước thùng còn lại của chuyến.`,
+      );
+    }
+
+    const offer = this.addonOfferRepo.create({
+      manifestId: manifest.id,
+      driverId: manifest.driverId,
+      vehicleId: manifest.vehicleId,
+      baseManifestVersion: manifest.version,
+      newOrderIds: newPlanOrderIds,
+      newOrderSnapshots: this.getSourceOrdersForPlan(newPlanOrderIds, newOrderInputs),
+      proposedStops: this.buildStopSnapshots(plan, newOrderInputs, [vehicleInput]),
+      proposedMetrics: this.buildAddonOfferMetrics(plan, manifest),
+      status: 'PENDING',
+      expiresAt: new Date(Date.now() + this.manifestOfferTimeoutSeconds * 1_000),
+    });
+
+    let savedOffer: ManifestAddonOffer;
+    try {
+      savedOffer = await this.addonOfferRepo.save(offer);
+    } catch (error: any) {
+      // Ràng buộc unique một add-on PENDING mỗi manifest — hai điều phối viên
+      // chèn cùng lúc thì người sau nhận 409 thay vì tạo offer chồng.
+      if (error?.code === '23505') {
+        throw new ConflictException(`Chuyến ${manifest.manifestCode} vừa có một đề xuất bổ sung khác. Vui lòng thử lại.`);
+      }
+      throw error;
+    }
+
+    this.dispatchGateway.emitManifestAddonOffered(manifest.driverId, savedOffer);
+    this.logger.log(`Manual add-on: order ${order.orderCode} -> manifest ${manifest.manifestCode} (offer ${savedOffer.id}).`);
+    return savedOffer;
+  }
+
+  /** Các chuyến đang chào (OFFERED) chưa ai nhận — nguồn cho màn "Nhận đơn". */
+  async getOpenManifests(): Promise<Manifest[]> {
+    return this.manifestRepo.find({
+      where: { status: 'OFFERED', offerExpiresAt: MoreThan(new Date()) },
+      relations: { stops: true },
+      order: { createdAt: 'DESC' },
+    });
   }
 
   async assertManifestOwner(manifestId: string, driverId: string): Promise<void> {

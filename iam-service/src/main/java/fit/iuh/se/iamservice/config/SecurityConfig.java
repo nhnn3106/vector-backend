@@ -15,6 +15,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.Http403ForbiddenEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -78,6 +79,22 @@ public class SecurityConfig {
             );
 
         http.authenticationProvider(authenticationProvider());
+        // Keep the ownership API authenticated with a stable 401 response even
+        // when no controller is reached. Preserve entry points for other APIs.
+        http.exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
+                (request, response, exception) -> {
+                    response.setStatus(401);
+                    response.setContentType("application/json");
+                    response.setCharacterEncoding("UTF-8");
+                    response.getWriter().write(
+                            "{\"status\":401,\"message\":\"Authentication is required\",\"data\":null}");
+                },
+                request -> {
+                    String basePath = request.getContextPath() + "/v1/enterprises";
+                    return request.getRequestURI().equals(basePath)
+                            || request.getRequestURI().startsWith(basePath + "/");
+                })
+                .defaultAuthenticationEntryPointFor(new Http403ForbiddenEntryPoint(), request -> true));
         http.addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();

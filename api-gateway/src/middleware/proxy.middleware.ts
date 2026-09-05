@@ -23,7 +23,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly notificationServiceUrl = process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:8090';
 
   /**
-   * IAM khai báo `/v1/auth` và `/v1/admin/kyc`, không có tiền tố `/api`.
+   * IAM khai báo `/v1/auth`, `/v1/admin/kyc` và `/v1/enterprises`, không có tiền tố `/api`.
    * Client dùng `/api/...` cho mọi lời gọi cùng gốc, nên cửa ngõ phải cắt
    * tiền tố đó đúng như `storageProxy` đang làm — nếu không `/api/v1/auth/*`
    * và `/api/v1/admin/kyc/*` đều rơi vào 404 của IAM.
@@ -174,6 +174,13 @@ export class ProxyMiddleware implements NestMiddleware {
     // Nest's route matcher can strip a prefix. Preserve the complete path for
     // every downstream service and for pathRewrite rules below.
     req.url = req.originalUrl;
+
+    // Match the full path segment before generic substring routes. Ownership
+    // requests must reach IAM, including malformed IDs that IAM will reject.
+    if (/^\/(?:api\/)?v1\/enterprises(?:\/|$)/.test(pathname)) {
+      console.log(`[API Gateway] Routing enterprise lookup to IAM Service: ${this.iamServiceUrl}`);
+      return this.iamProxy(req, res, next);
+    }
 
     if (pathname.startsWith('/chat-socket.io')) {
       console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);

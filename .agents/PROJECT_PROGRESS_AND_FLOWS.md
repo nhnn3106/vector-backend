@@ -54,11 +54,13 @@ Hệ thống xử lý thanh toán qua `payment-service` kết hợp thực thể
   - Cước phí vận chuyển bị trừ trực tiếp từ Ví của doanh nghiệp (`PaymentService.processOrderPayment`).
   - Nạp tiền tự động qua Sepay. Trừ tiền thành công, trạng thái thanh toán chuyển thành `PAID` và đơn bắt đầu được điều phối.
 
-* **Thanh toán COD (Tiền mặt / Thu hộ)**:
-  - Doanh nghiệp chọn `paymentMethod = "COD"` và khai báo thêm `codAmount` (tiền thu hộ hàng hóa). Trạng thái thanh toán của đơn là `UNPAID`.
-  - Tài xế sẽ đi thu tiền mặt từ người nhận cuối (Bao gồm phí vận chuyển và tiền hàng `codAmount`).
-  - **Đối soát**: Sau khi giao hàng thành công (`DELIVERED`), hệ thống sẽ trừ số tiền này (codAmount + cước phí nếu có) từ **Ví ký quỹ của tài xế** và cộng hoàn trả lại vào **Ví của doanh nghiệp**. 
-  - Nếu số dư ví tài xế không đủ, tài xế sẽ bị ghi nhận công nợ âm và buộc phải nạp thêm tiền qua ngân hàng (Sepay) trước khi có thể nhận các chuyến tiếp theo.
+* **Thanh toán COD (Tiền mặt / Thu hộ)** — *đổi thiết kế 03/09/2026, commit `877182a`*:
+  - Doanh nghiệp chọn `paymentMethod = "COD"`; **không còn khai `codAmount` riêng** — số tiền thu hộ chính là tổng `declaredValue` của các kiện hàng (hai khái niệm đã gộp làm một). Trạng thái thanh toán của đơn là `UNPAID`.
+  - Tài xế thu tiền mặt từ người nhận cuối (cước phí + `declaredValue`).
+  - **Ký quỹ tài xế**: khi tài xế nhận đơn COD, hệ thống giữ một khoản ký quỹ (`holdBalance`) đúng bằng `declaredValue` của phần kiện mình phụ trách (`WalletService.holdDriverEscrow`). Đơn nhiều tài xế được chia ký quỹ theo đúng phần `declaredValue` của từng người — trước đây cộng 100% cho một tài xế "chính", có thể sai người.
+  - **Đối soát khi `DELIVERED`**: khoản ký quỹ `holdBalance` được **chuyển thẳng vào Ví doanh nghiệp** (bút toán `COD_REMITTANCE_TO_BUSINESS`), vì tài xế đã cầm tiền mặt của khách. Nguồn sự thật: `OrderDeliveredEventListener` → `WalletService.settleOrderDelivery` → `remitEscrowToBusiness`; an toàn khi gọi trùng (redeliver). Đơn không-COD (prepaid) thì escrow hoàn về ví tài xế (`refundDriverEscrow`).
+  - **⚠️ Đã GỠ BỎ (03/09)**: toàn bộ hệ thống nợ COD của tài xế — các trường `codHoldingBalance`/`codLimit`/`isCodLocked` trên `Wallet`, luồng QR/webhook nộp COD, và cổng chặn điều phối theo COD. Tài xế **không còn** bị ghi công nợ âm hay phải tự chuyển khoản nộp lại tiền hàng.
+  - **Bảo vệ chủ ví (05/09)**: khi tạo đơn, order-service gọi IAM với Bearer token gốc để xác minh `enterpriseId → userId` và chỉ lưu khi `customerId` đúng bằng IAM user ID chủ doanh nghiệp. Nhờ đó `OrderDeliveredEvent.businessUserId` cho COD không thể là null hoặc bị client thay bằng ID khác. Đơn lịch sử COD thiếu chủ ví không tự đoán lại; order-service không phát settlement event cho chúng và ghi lỗi để đối soát/chỉnh dữ liệu có kiểm toán rồi replay an toàn.
 
 ## 5. Xác thực và phân quyền
 - **Tiến độ**: Đã triển khai (26/08/2026). Chi tiết đầy đủ ở `.agents/AGENT_HANDOVER.md`.
@@ -77,8 +79,43 @@ Hệ thống xử lý thanh toán qua `payment-service` kết hợp thực thể
 
 ## 7. Rút tiền và tài chính tài xế
 - **Vòng đời lệnh rút**: tạo lệnh thì `balance` → `holdBalance` (tiền chưa rời ví); duyệt thì trừ `holdBalance`; từ chối thì trả lại `balance`.
-- **Chặn**: còn dư nợ COD thì không được rút; tối thiểu 50.000 đ; phí 5.500 đ; mỗi lúc chỉ một lệnh chờ duyệt; khoá Redis chống bấm liên tục.
+- **Chặn**: tối thiểu 50.000 đ; phí 5.500 đ; mỗi lúc chỉ một lệnh chờ duyệt; khoá Redis chống bấm liên tục. *(Điều kiện "còn dư nợ COD thì không được rút" đã bỏ từ 03/09 cùng đợt gỡ hệ thống nợ COD — xem mục 4.)*
 - **Vay ký quỹ**: điều kiện xét theo số liệu thật từ `GET /api/v1/drivers/:id/stats` của `dispatcher-service` (số manifest `COMPLETED` và số ngày kể từ chuyến đầu). Ngưỡng mặc định 30 ngày / 50 chuyến.
-- **Điều phối**: `dispatcher-service` gọi `POST /api/v1/wallets/cod-locked` mỗi lượt để loại tài xế đang bị khoá COD khỏi vòng chọn.
+- **Điều phối (~~cod-locked~~ — GỠ BỎ 03/09)**: cổng `POST /api/v1/wallets/cod-locked` và bước loại tài xế bị khoá COD khỏi vòng chọn **đã bị gỡ** cùng đợt bỏ hệ thống nợ COD. Nay COD được chuyển thẳng về ví doanh nghiệp khi giao xong nên không còn khái niệm tài xế bị khoá vì ôm tiền hàng.
 - **Bảng giá cước (28/08/2026)**: `ai-routing-service/app/config/pricing_config.py`. Cước mở cửa, đơn giá/km, hệ số EXPRESS, hệ số giờ cao điểm và các khung giờ cao điểm đều đọc từ biến `PRICING_*` (khai báo ở `.env` **gốc** của `vector-backend`, không phải `.env` của service — khối `environment` trong compose ghi đè `env_file`). Giá trị sai định dạng làm service không khởi động được, có chủ ý. Xem bảng đang áp dụng bằng `GET /api/v1/pricing/config`. Đây là cấu hình theo môi trường, chưa phải bảng giá sửa được từ giao diện admin.
-- **Đối soát COD (28/08/2026)**: `GET /api/v1/wallets/cod-outstanding` trả danh sách ví còn giữ tiền thu hộ, kèm cột tuổi nợ. Chỉ vai trò back-office gọi được. Tuổi nợ tính bằng đối trừ FIFO giữa bút toán `COD_COLLECTED` và `COD_SETTLEMENT` — nộp từng phần chỉ xoá được khoản cũ nhất, không làm mới tuổi của phần còn treo. Giao diện ở `vector-admin-web` `/admin/cod-outstanding`; tên và số điện thoại tài xế do admin-web tự ghép từ `Driver.userId` của fleet-service, payment-service không gọi chéo.
+- **~~Đối soát COD~~ (thêm 28/08, GỠ BỎ 03/09)**: endpoint `GET /api/v1/wallets/cod-outstanding` và trang `/admin/cod-outstanding` **đã bị gỡ** khi hệ thống nợ COD được thay bằng cơ chế chuyển thẳng escrow về ví doanh nghiệp (mục 4). Không còn "ví còn giữ tiền thu hộ" để đối soát vì tiền được quyết toán ngay lúc `DELIVERED`.
+
+## 8. Tiến độ theo lộ trình 7 giai đoạn (cập nhật 05/09/2026)
+
+Đối chiếu kế hoạch P0–P6 trong `Lộ Trình Hoàn Thiện Vector.html` (lập 26/08) với
+mã nguồn thật trên nhánh `develop` (HEAD: backend `06783c0`, admin-web `d4ab99b`,
+driver-app `ffc2165`). Nhóm đã làm **P2 (bảo mật) và P4 (tài chính) sớm hơn lịch**
+ngay từ 26/08, nên thứ tự thực tế lệch với kế hoạch.
+
+| GĐ | Nội dung | Kế hoạch | Trạng thái | Ghi chú |
+| :--- | :--- | :--- | :--- | :--- |
+| **P0** | Gỡ chặn & đồng bộ nền | 26–28/08 | ✅ **Xong** | admin-web build lại được (`admin/finance` + `paymentApi`), driver-simulator dời khỏi 8089 (nay 9091). |
+| **P1** | Đóng checklist mobile | 29/08–11/09 | 🔶 **Đang làm** | Xem chi tiết bên dưới. |
+| **P2** | Bảo mật & phân quyền | 12–25/09 | ✅ **Xong sớm** (26/08, "S1") | Gateway JWT + 4 filter Spring + khoá nội bộ + phòng socket theo tài xế + **chat-service đã xác thực bắt tay**. Còn hở: RBAC bị nới cho demo (SUPER_ADMIN/DISPATCHER vào được cổng doanh nghiệp), location HTTP chưa tự kiểm JWT. |
+| **P3** | Offline-first & thông báo | 26/09–09/10 | 🔶 **Một phần** | **Thông báo: XONG** (khác kế hoạch: dùng **Expo Push** thay Firebase FCM) — có `DeviceToken` registry, `ExpoPushService`, consumer RabbitMQ bind `vector.events` (`notification.consumer.ts`). **Offline-first: CHƯA** — driver-app không có NetInfo/outbox/MMKV. |
+| **P4** | Khép vòng tài chính | 10–23/10 | ✅ **Xong sớm** (26/08, "S4") **+ đổi thiết kế COD 03/09** | Rút tiền đầu-cuối (`WithdrawalController`), vay ký quỹ dùng số liệu thật, ví doanh nghiệp trên web, bảng giá cấu hình qua `PRICING_*`. ⚠️ **COD đã đổi mô hình** — xem mục 4: gộp `codAmount`→`declaredValue`, escrow chuyển thẳng về ví doanh nghiệp, **gỡ** nợ COD/cod-locked/cod-outstanding. |
+| **P5** | Trải nghiệm B2B | 24/10–06/11 | 🔴 **Chưa (trừ Sổ địa chỉ)** | **Sổ địa chỉ: đã có** trong admin-web (`SavedAddressBookCard`, `SavedAddressQuickPick`, `EnterpriseAddressCard`). Chưa có: ETA từng điểm, **đánh giá tài xế (rating — chưa có entity nào)**, nhập đơn hàng loạt (Excel/CSV), giao diện chat khách↔tài xế (backend chat có + đã authed, thiếu API lịch sử + UI). |
+| **P6** | Ổn định, đo lường & bảo vệ | 07–20/11 | 🔴 **Chưa** | **Chưa có CI** (không có `.github/workflows`). Test còn mỏng nhưng **dispatcher đã có spec đầu tiên** (`dispatch.service.spec.ts`, 15 test — 05/09); order-service có test huỷ/hoàn; payment có 11 test. Chưa có dashboard thống kê / đo hiệu năng VRP / kịch bản seed một lệnh hoàn chỉnh. |
+
+### Chi tiết P1 (đang làm)
+- 🔶 Màn **"Nhận đơn"** cho tài xế: `AppNavigator.tsx` vẫn chỉ có tab Home/Wallet/History/Profile — icon `Discovery` có nhưng **không có `Tab.Screen`**. Backend **đã có** `GET /api/v1/manifests/open` (05/09 — trả các manifest `OFFERED` chưa hết hạn); còn thiếu tab + màn mobile để tài xế chủ động nhận.
+- ❌ **Xác nhận đến nơi phía server**: chưa thấy `updateStopStatus` đối chiếu toạ độ Redis GEO với điểm dừng — vẫn tin khoảng cách app tự tính.
+- ❌ **Test luồng từ chối + bin-packing của dispatcher**: chưa có file spec nào.
+- ✅ **Đối chiếu evidence POD**: URL ảnh chảy đủ vào `order_histories`, hiện trên timeline (xem mục 2).
+
+### Việc đã làm NGOÀI kế hoạch (02/09–05/09)
+Những mục này không có trong lộ trình gốc nhưng đã vào code:
+- **Điều phối thủ công**: kéo-thả gán tài xế trên dispatch board, panel re-dispatch, live fleet map, batch driver-location lookup (`f4707c4`, admin `e6fa9d5`).
+- **Điều phối linh hoạt hơn (05/09)** — xem `DESIGN_DISPATCH_FLEXIBLE_2026-09-05.md`. `POST /api/v1/dispatch/manual-assign` mở rộng: (a) nhận `shipmentUnitIds[]` để gán **từng kiện** thay vì cả đơn (stop mang đúng id kiện, chặn cứng quá tải/khổ); (b) nhận `targetManifestId` để **thả vào chuyến đang chạy** — tạo add-on offer thủ công tính lại tuyến qua VRP rồi dùng lại nguyên luồng `ManifestAddonOffer` (accept/reject/expire/redispatch); (c) chỉ `DISPATCHER`/`SUPER_ADMIN` gọi được (`DispatcherAuthGuard` — trước đó không kiểm vai trò). **Không thêm** RabbitMQ event mới, **không** đổi gateway (đã route sẵn). Merchant projection nay **idempotent** (upsert / `ON CONFLICT DO NOTHING`) — hết log "duplicate key" khi nhận trùng verification event. Dispatcher có **spec đầu tiên** (`dispatch.service.spec.ts`, 15 test).
+- **Khả năng phục hồi vận hành (05/09)**: dispatcher giới hạn timeout gọi Fleet, đối soát mỗi 5 phút các manifest terminal để trả `AVAILABLE` chỉ khi không có manifest active và Fleet vẫn `BUSY` trên đúng xe cũ. TypeORM/pg pool cho Neon có timeout, keepalive, xoay connection và retry khởi động giới hạn; Docker dành 120 giây cho dispatcher phục hồi DNS/TLS tạm thời trước khi đánh dấu healthcheck fail. Không retry thao tác ghi nghiệp vụ ở application layer.
+- **Siết đăng ký tài xế**: check trùng SĐT/CCCD, quét/chọn ảnh giấy tờ từ thư viện, tự chữa `vehicle` sau đăng ký (`2e03d36`, `b135f25`).
+- **Hạ tầng**: gộp toàn bộ env vào `.env` gốc cho docker compose (`1752ff6`); driver-app nâng **Expo SDK 54 → 57**; gộp waterfall thành 1 bút toán payout/chuyến (`53f9e00`); nâng đơn giá 2.000→5.000đ/km (`f178d14`).
+
+> **Lưu ý cập nhật tài liệu**: mục "3 file `.env` local phải kiểm" trong `DEMO_RUNBOOK.md`
+> đã lỗi thời sau khi env được gộp về `.env` gốc (03/09). Xem ghi chú bổ sung ở cuối
+> `DEMO_RUNBOOK.md`.

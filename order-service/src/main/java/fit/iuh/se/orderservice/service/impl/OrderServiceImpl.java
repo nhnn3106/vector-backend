@@ -30,6 +30,8 @@ import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
 import fit.iuh.se.orderservice.service.OrderService;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
+import fit.iuh.se.orderservice.service.EnterpriseOwnershipResolver;
+import fit.iuh.se.orderservice.exception.ForbiddenException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -64,6 +66,7 @@ public class OrderServiceImpl implements OrderService {
     private final SimpMessagingTemplate messagingTemplate;
     private final RestTemplate restTemplate;
     private final DriverEscrowService driverEscrowService;
+    private final EnterpriseOwnershipResolver enterpriseOwnershipResolver;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -75,8 +78,14 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     @Transactional
-    public OrderResponse createOrder(CreateOrderRequest request) {
+    public OrderResponse createOrder(CreateOrderRequest request, String authorizationHeader) {
         log.info("Creating new order for customer: {}", request.getCustomerId());
+
+        UUID ownerUserId = enterpriseOwnershipResolver.resolveOwnerUserId(
+                request.getEnterpriseId(), authorizationHeader);
+        if (!ownerUserId.equals(request.getCustomerId())) {
+            throw new ForbiddenException("customerId must be the IAM owner of the selected enterprise.");
+        }
 
         Order order = orderMapper.toEntity(request);
         orderMapper.linkRelationships(order); // Explicitly link relationships because MapStruct builder bypasses @AfterMapping

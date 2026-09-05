@@ -221,6 +221,13 @@ bắn GPS → web thấy xe chạy → chụp POD → đơn `DELIVERED`.
 
 ## 4. Việc kế tiếp
 
+> **Cập nhật 05/09/2026.** Tiến độ theo 7 giai đoạn P0–P6 của lộ trình đã được
+> đối soát lại với code `develop` hiện tại — xem **mục 8 mới trong
+> `PROJECT_PROGRESS_AND_FLOWS.md`**. Tóm tắt: P0/P2/P4 xong (P2, P4 làm sớm),
+> P1 đang làm, P3 mới xong phần thông báo (Expo Push), P5/P6 gần như chưa. ⚠️ Mô
+> hình COD đã đổi 03/09 (gộp `codAmount`→`declaredValue`, gỡ nợ COD) — các mục
+> nói về COD/cod-locked/cod-outstanding bên dưới đã lỗi thời.
+
 > **Cập nhật 28/08/2026.** Đã rà soát lại toàn bộ sau đợt merge 27/08 của Nhân
 > — kết quả và các lỗi còn treo nằm ở `.agents/CODE_REVIEW_2026-08-28.md`. Đọc
 > file đó trước file này.

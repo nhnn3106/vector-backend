@@ -83,12 +83,21 @@ export class AutoDispatchPlanRequest {
   vehicles?: VehicleInputDto[];
 }
 
-/** Dispatcher board drag-and-drop: assign one order directly to one chosen vehicle. */
+/**
+ * Dispatcher board drag-and-drop. Exactly one destination must be provided:
+ * - `vehicleId`: drop an order (or a subset of its shipment units) onto a
+ *   vehicle to create a brand-new OFFERED manifest.
+ * - `targetManifestId`: drop onto an ASSIGNED/IN_PROGRESS manifest to stage a
+ *   manual add-on offer against that active route.
+ */
 export class ManualAssignRequest {
   orderId: string;
-  vehicleId: string;
-  /** Optional override; defaults to the vehicle's currently assigned driver. */
+  vehicleId?: string;
+  targetManifestId?: string;
+  /** Optional override; defaults to the vehicle's currently assigned driver. Path A only. */
   driverId?: string;
+  /** Selected physical units; empty/absent means the whole order (backward compatible). */
+  shipmentUnitIds?: string[];
 }
 
 export class AddonOfferDecisionDto {

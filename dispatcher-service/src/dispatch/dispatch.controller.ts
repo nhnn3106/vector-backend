@@ -1,9 +1,10 @@
-import { Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
 import { DispatchService } from './dispatch.service';
 import { AddonOfferDecisionDto, AutoDispatchPlanRequest, ManualAssignRequest } from './dto/dispatch.dto';
 import { DriverAuthGuard } from './driver-auth.guard';
 import type { AuthenticatedDriverRequest } from './driver-auth.guard';
+import { DispatcherAuthGuard } from './dispatcher-auth.guard';
 
 @ApiTags('Dispatch & Manifests')
 @Controller('api/v1')
@@ -22,18 +23,31 @@ export class DispatchController {
   }
 
   @Post('dispatch/manual-assign')
+  @UseGuards(DispatcherAuthGuard)
   @ApiOperation({
-    summary: 'Manually assign one order to one chosen vehicle (Dispatch Board drag-and-drop)',
+    summary: 'Manually dispatch an order or its shipment units (Dispatch Board drag-and-drop)',
     description:
-      'Bypasses the auto-expand-radius VRP search: creates a single-order Manifest directly against the vehicle the dispatcher dropped the order on, still going through the normal OFFERED -> driver accept/reject flow.',
+      'Exactly one destination. Drop onto a vehicle (`vehicleId`) to create a new OFFERED manifest for the chosen order or subset of shipment units. Drop onto a running manifest (`targetManifestId`) to stage a manual add-on offer against that active route. Both keep the normal OFFERED / add-on accept/reject flow. DISPATCHER or SUPER_ADMIN only.',
   })
-  @ApiResponse({ status: 200, description: 'Manifest offered to the chosen vehicle/driver.' })
-  @ApiResponse({ status: 400, description: 'Order does not fit the vehicle capacity/dimensions.' })
-  @ApiResponse({ status: 404, description: 'Order or vehicle not found.' })
-  @ApiResponse({ status: 409, description: 'Vehicle/driver already busy with another manifest.' })
+  @ApiResponse({ status: 200, description: 'Manifest offered, or add-on offer staged for the driver.' })
+  @ApiResponse({ status: 400, description: 'Order/unit does not fit the vehicle capacity/dimensions, or invalid destination.' })
+  @ApiResponse({ status: 403, description: 'Caller is not a DISPATCHER/SUPER_ADMIN.' })
+  @ApiResponse({ status: 404, description: 'Order, vehicle, manifest, or shipment unit not found.' })
+  @ApiResponse({ status: 409, description: 'Vehicle/driver already busy, unit already dispatched, or a pending add-on exists.' })
   async manualAssign(@Body() body: ManualAssignRequest) {
-    const manifest = await this.dispatchService.manualAssignOrder(body.orderId, body.vehicleId, body.driverId);
-    return { success: true, data: manifest };
+    const hasVehicle = Boolean(body.vehicleId);
+    const hasManifest = Boolean(body.targetManifestId);
+    if (hasVehicle === hasManifest) {
+      throw new BadRequestException('Provide exactly one of vehicleId (drop onto a vehicle) or targetManifestId (drop onto a running manifest).');
+    }
+
+    if (hasManifest) {
+      const offer = await this.dispatchService.manualAppendToManifest(body.targetManifestId!, body.orderId, body.shipmentUnitIds);
+      return { success: true, kind: 'addon-offer', data: offer };
+    }
+
+    const manifest = await this.dispatchService.manualAssignOrder(body.orderId, body.vehicleId!, body.driverId, body.shipmentUnitIds);
+    return { success: true, kind: 'manifest', data: manifest };
   }
 
   @Get('manifests')
@@ -49,6 +63,17 @@ export class DispatchController {
       count: manifests.length,
       data: manifests,
     };
+  }
+
+  @Get('manifests/open')
+  @ApiOperation({
+    summary: 'Get open manifest offers',
+    description: 'Manifests still OFFERED and not yet expired — the pool a driver can browse and claim ("Nhận đơn").',
+  })
+  @ApiResponse({ status: 200, description: 'List of open manifest offers.' })
+  async getOpenManifests() {
+    const manifests = await this.dispatchService.getOpenManifests();
+    return { success: true, count: manifests.length, data: manifests };
   }
 
   @Get('manifests/:id')

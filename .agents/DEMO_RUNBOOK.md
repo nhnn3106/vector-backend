@@ -77,6 +77,15 @@ commit**.
 
 ### Ba file `.env` local phải kiểm trước khi `up` *(bổ sung 28/08, sau lần dựng thật)*
 
+> **⚠️ Cập nhật 05/09/2026 — mục này đã lỗi thời một phần.** Commit `1752ff6` (03/09)
+> đã **gộp toàn bộ biến môi trường của các service về `.env` gốc** của
+> `vector-backend` cho docker compose. Bảng "hai file làm service chết" bên dưới
+> viết cho cấu hình cũ (mỗi service một `.env`). Nay chỉ cần bảo đảm **`.env` gốc**
+> đủ biến (bao gồm `SPRING_DATA_MONGODB_URI`, các `MONGODB_*` của location, cùng
+> `JWT_SECRET` / `INTERNAL_API_KEY` / `SEPAY_WEBHOOK_API_KEY`). Kiểm lại
+> `docker-compose.yml` để biết biến nào compose truyền xuống, biến nào còn đọc từ
+> file service.
+
 Các `.env` của từng service đều **gitignore**, nên bản trên máy này đã cũ so với
 compose. Hai file làm service chết hẳn khi dựng lần đầu:
 
@@ -163,6 +172,12 @@ Diễn theo đúng thứ tự này; mỗi bước là một chức năng chính.
    chưa nộp — **mới 28/08**, chưa chạy thật lần nào).
 7. **Huỷ đơn và trả hàng** — chức năng mới của Nhân: huỷ đơn chưa lấy thì hàng
    được huỷ và hoàn tiền; huỷ đơn đã lên xe thì sinh điểm trả hàng về kho.
+
+> **⚠️ Cập nhật 05/09/2026 — mô hình COD đã đổi (commit `877182a`, 03/09).** Bước 6
+> không còn màn "quyết toán COD / nộp tiền hàng qua QR" và trang `/admin/cod-outstanding`
+> (đã gỡ). Nay khi đơn COD `DELIVERED`, ký quỹ tài xế được chuyển thẳng vào ví
+> doanh nghiệp. Không khai `codAmount` riêng khi đặt đơn COD nữa — tiền thu hộ = tổng
+> `declaredValue`. Xem `PROJECT_PROGRESS_AND_FLOWS.md` mục 4 khi giải thích cho hội đồng.
 
 Bảng ánh xạ trạng thái task → trạng thái đơn nằm ở
 `PROJECT_PROGRESS_AND_FLOWS.md` mục 2.4 — cần khi giải thích timeline trên màn

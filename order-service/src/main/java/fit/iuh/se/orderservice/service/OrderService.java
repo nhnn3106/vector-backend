@@ -16,7 +16,7 @@ import java.util.UUID;
 public interface OrderService {
     PricingQuoteResponse getPricingQuote(PricingQuoteRequest request);
 
-    OrderResponse createOrder(CreateOrderRequest request);
+    OrderResponse createOrder(CreateOrderRequest request, String authorizationHeader);
 
     OrderResponse getOrderById(UUID id);
 

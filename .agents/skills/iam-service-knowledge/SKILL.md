@@ -136,6 +136,38 @@ description: Knowledge about database tables, entities, controllers, and service
   - `PUT /v1/admin/kyc/drivers/{id}/verify`
   - `PUT /v1/admin/kyc/enterprises/{id}/verify`
 
+## Ownership response contract (COD repair, in progress)
+
+- `dto/response/EnterpriseOwnerResponse`: immutable response containing non-null
+  `enterpriseId` and `userId` (both UUIDs).
+- Source: `Enterprise.id` and `Enterprise.user.id`. The IAM user ID is the wallet
+  key; it must not be replaced by the dispatcher/admin caller ID.
+- `EnterpriseOwnershipService.getOwner(enterpriseId, authentication)` is implemented
+  by `EnterpriseOwnershipServiceImpl` with constructor injection and a read-only
+  transaction. It accepts only authenticated IAM UUID identities.
+- `BUSINESS` can resolve only its own enterprise via `findByUserId`; `SUPER_ADMIN`
+  and `DISPATCHER` can resolve a selected enterprise via `findById`. IAM authorities
+  use their existing unprefixed names. Other roles are denied before database lookup.
+- Missing/anonymous/invalid identity returns 401; unauthorized ownership access 403;
+  missing enterprise ID 400; an absent enterprise queried by staff 404; an unresolved
+  owner 503. `EnterpriseOwnershipExceptionHandler`, scoped to the ownership controller,
+  maps database/transaction failures to sanitized 503 responses and unexpected failures
+  to 500. Invalid UUID path parameters return 400.
+- `EnterpriseOwnershipServiceImplTest`: 11 tests pass (2026-09-05), covering caller
+  identity, role/ownership isolation, delegated wallet ownership, and missing data.
+- `EnterpriseOwnershipController`: `GET /v1/enterprises/{enterpriseId}/owner`, exposed
+  through Gateway at `/api/v1/enterprises/{enterpriseId}/owner`. Response uses the existing
+  `AuthResponse` wrapper: `{status, message, data: {enterpriseId, userId}}`; errors have
+  `data: null`. IAM verifies the original Bearer token and the service checks ownership.
+- `SecurityConfig` returns a JSON 401 for unauthenticated ownership requests while
+  retaining the existing entry point for other protected routes. No public auth prefix
+  was extended. Gateway routing and its context map are synchronized.
+- HTTP tests use the real IAM JWT filter, signed tokens, security chain and service
+  with a mocked repository. Gateway tests use its real auth middleware and HTTP proxy
+  against local stub upstreams. This is not a Docker E2E run.
+- Order-service integration is not implemented yet; the COD repair remains incomplete.
+  No RabbitMQ publisher/consumer or event contract changed in this component.
+
 ## 3. Services
 
 ### Service: `UserEventPublisherService`

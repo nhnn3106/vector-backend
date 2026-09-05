@@ -1,0 +1,19 @@
+# Khong dong goi source rac / secret vao build context & image (Dockerfile dung `COPY . .`)
+__pycache__
+*.py[cod]
+*.egg-info
+.venv
+venv
+env
+.env
+.env.*
+.pytest_cache
+.mypy_cache
+.ruff_cache
+tests
+.git
+.gitignore
+Dockerfile
+.dockerignore
+*.md
+*.log
