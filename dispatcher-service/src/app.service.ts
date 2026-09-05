@@ -214,6 +214,26 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async handleDriverBecameAvailable(data: any) {
+    if (!data?.driverId) {
+      console.error('[Dispatcher] Ignoring driver.status.changed without a driverId.');
+      return;
+    }
+    this.dispatchService.triggerFastRecoveryCheck(
+      `driver ${data.driverId} became AVAILABLE (was ${data.previousStatus || 'unknown'})`,
+    );
+  }
+
+  async handleDriverLocationRecovered(data: any) {
+    if (!data?.driverId) {
+      console.error('[Dispatcher] Ignoring driver.location.recovered without a driverId.');
+      return;
+    }
+    this.dispatchService.triggerFastRecoveryCheck(
+      `driver ${data.driverId} location became fresh again`,
+    );
+  }
+
   async handleIncidentReported(data: any) {
     try {
       console.log(`[Dispatcher] Processing IncidentReported:`, data);

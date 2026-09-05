@@ -26,4 +26,13 @@ public interface IncidentsService {
     List<IncidentResponse> findByTaskId(UUID taskId);
 
     List<IncidentResponse> findByVehicleId(UUID vehicleId);
+
+    /**
+     * Called when location-service reports a driver's GPS is fresh again.
+     * Moves any of that driver's open NETWORK_ISSUE incidents from REPORTED
+     * to PROCESSING and appends an auto-recovery note - it never resolves
+     * them outright, since an ops person still needs to confirm there's
+     * nothing else going on before closing the ticket.
+     */
+    void markNetworkIncidentsRecovering(UUID driverId);
 }

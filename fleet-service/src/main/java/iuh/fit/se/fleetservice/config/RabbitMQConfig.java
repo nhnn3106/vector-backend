@@ -24,6 +24,12 @@ public class RabbitMQConfig {
     
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String INCIDENT_REPORTED_ROUTING_KEY = "incident.reported";
+
+    // Fleet -> Dispatcher: lets Dispatcher retry WAITING_FOR_DRIVER orders the
+    // moment a driver becomes AVAILABLE, instead of waiting for its next
+    // periodic recovery tick.
+    public static final String DRIVER_STATUS_CHANGED_ROUTING_KEY = "driver.status.changed";
+    public static final String DISPATCHER_DRIVER_STATUS_CHANGED_QUEUE = "dispatcher.driver_status_changed.queue";
     
     // External events from iam-service
     public static final String USER_EXCHANGE = "user.exchange";
@@ -34,6 +40,7 @@ public class RabbitMQConfig {
     
     // External events from location-service
     public static final String LOCATION_DRIVER_LOST_QUEUE = "location_driver_lost_queue";
+    public static final String LOCATION_DRIVER_RECOVERED_QUEUE = "fleet.driver_location_recovered.queue";
 
     @Bean
     public TopicExchange driverExchange() {
@@ -93,6 +100,21 @@ public class RabbitMQConfig {
     @Bean
     public Queue locationDriverLostQueue() {
         return new Queue(LOCATION_DRIVER_LOST_QUEUE, true);
+    }
+
+    @Bean
+    public Queue locationDriverRecoveredQueue() {
+        return new Queue(LOCATION_DRIVER_RECOVERED_QUEUE, true);
+    }
+
+    @Bean
+    public Queue dispatcherDriverStatusChangedQueue() {
+        return new Queue(DISPATCHER_DRIVER_STATUS_CHANGED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherDriverStatusChangedBinding(Queue dispatcherDriverStatusChangedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherDriverStatusChangedQueue).to(eventExchange).with(DRIVER_STATUS_CHANGED_ROUTING_KEY);
     }
 
     @Bean
