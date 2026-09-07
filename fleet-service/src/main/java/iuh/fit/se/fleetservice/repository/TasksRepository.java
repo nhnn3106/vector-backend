@@ -21,4 +21,7 @@ public interface TasksRepository extends JpaRepository<Tasks, UUID> {
     List<Tasks> findByTaskType(TaskType taskType);
 
     long countByStatus(TaskStatus status);
+
+    /** Tasks not yet finished for a driver — used to find what an accident interrupts. */
+    List<Tasks> findByDriverIdAndStatusNotIn(UUID driverId, List<TaskStatus> statuses);
 }

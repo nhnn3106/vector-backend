@@ -4,6 +4,7 @@ import { LocationService } from './location.service';
 import { connect, ChannelModel, Channel } from 'amqplib';
 
 const DRIVER_LOST_QUEUE = 'location_driver_lost_queue';
+const DRIVER_LOST_CRITICAL_QUEUE = 'location_driver_lost_critical_queue';
 
 @Injectable()
 export class LocationCron implements OnModuleDestroy {
@@ -11,6 +12,10 @@ export class LocationCron implements OnModuleDestroy {
 
   // Timeout threshold: 60 seconds (for testing, easily adjustable)
   private readonly TIMEOUT_MS = 60 * 1000;
+  // Suspected-accident threshold while BUSY: 5 minutes of total silence.
+  // Independent of TIMEOUT_MS above — see LocationService.DRIVERS_SILENCE_STARTED_KEY
+  // for why this can't just reuse drivers:last_seen past the 60s mark.
+  private readonly CRITICAL_TIMEOUT_MS = 5 * 60 * 1000;
 
   private connection: ChannelModel | null = null;
   private channel: Channel | null = null;
@@ -32,13 +37,46 @@ export class LocationCron implements OnModuleDestroy {
 
           await this.publishDriverConnectionLost(driverId);
 
+          // Stash lastSeen before it's wiped below — the hard timeout check
+          // still needs it to measure total silence past this point.
+          await this.locationService.markSilenceStarted(driverId, lastSeen);
+
           // Remove both the heartbeat and GEO point. Keeping only the GEO
           // member would make an offline driver appear dispatchable forever.
           await this.locationService.removeDriverCurrentLocation(driverId);
         }
       }
+
+      await this.handleCriticalDriverTimeout(now);
     } catch (error) {
       this.logger.error('Error checking driver timeouts', error);
+    }
+  }
+
+  /**
+   * Separate 5-minute tier on top of the 60s soft timeout above: if a driver
+   * is still silent this long while BUSY, fleet-service should stop treating
+   * it as "probably just a network blip" and open a suspected-accident
+   * confirmation window. Reads its own silence-started tracker (not
+   * drivers:last_seen, which the soft timeout already deleted by this point)
+   * and is deduped so it fires once per silence episode.
+   */
+  private async handleCriticalDriverTimeout(now: number) {
+    const silenceStartedAt = await this.locationService.getAllSilenceStartedAt();
+
+    for (const [driverId, timestampStr] of Object.entries(silenceStartedAt)) {
+      const silentSince = parseInt(timestampStr, 10);
+      if (now - silentSince <= this.CRITICAL_TIMEOUT_MS) {
+        continue;
+      }
+      const alreadyReported = await this.locationService.hasReportedAccidentSuspicion(driverId);
+      if (alreadyReported) {
+        continue;
+      }
+
+      this.logger.warn(`Driver ${driverId} silent for over 5 minutes. Raising suspected-accident check.`);
+      await this.publishDriverConnectionLostCritical(driverId);
+      await this.locationService.markAccidentSuspicionReported(driverId);
     }
   }
 
@@ -57,6 +95,20 @@ export class LocationCron implements OnModuleDestroy {
     }
     channel.sendToQueue(
       DRIVER_LOST_QUEUE,
+      Buffer.from(JSON.stringify({ driverId, timestamp: new Date().toISOString() })),
+      { persistent: true },
+    );
+  }
+
+  /** Same direct-queue convention as publishDriverConnectionLost above, separate queue for the 5-minute tier. */
+  private async publishDriverConnectionLostCritical(driverId: string): Promise<void> {
+    const channel = await this.ensurePublisherChannel();
+    if (!channel) {
+      this.logger.warn(`Không publish được driver.connection.lost.critical cho ${driverId}: RabbitMQ publisher chưa sẵn sàng.`);
+      return;
+    }
+    channel.sendToQueue(
+      DRIVER_LOST_CRITICAL_QUEUE,
       Buffer.from(JSON.stringify({ driverId, timestamp: new Date().toISOString() })),
       { persistent: true },
     );
@@ -94,6 +146,7 @@ export class LocationCron implements OnModuleDestroy {
       // Idempotent: fleet-service da khai bao queue nay (durable: true), assert
       // lai o day chi de an toan neu location-service khoi dong truoc.
       await channel.assertQueue(DRIVER_LOST_QUEUE, { durable: true });
+      await channel.assertQueue(DRIVER_LOST_CRITICAL_QUEUE, { durable: true });
 
       if (this.isShuttingDown) {
         await channel.close();

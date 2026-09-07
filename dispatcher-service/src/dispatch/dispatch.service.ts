@@ -2348,6 +2348,164 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return activeManifest;
   }
 
+  /**
+   * Called from AppService when fleet-service confirms a driver's accident
+   * (accident.confirmed). Aborts whatever route that driver still had open
+   * and hands the not-yet-picked-up orders to a fresh driver, same pipeline
+   * `redispatchClosedManifestOffer` already uses for a rejected/expired
+   * manifest offer.
+   *
+   * Orders whose pickup stop was already completed are deliberately NOT
+   * auto-redispatched here: the goods are physically wherever the crashed
+   * vehicle is, not at the original merchant address, and this service has
+   * no reliable signal for that location (the driver app doesn't currently
+   * capture GPS on an incident report). Auto-generating a route to the old
+   * merchant address for those would send a new driver somewhere the goods
+   * no longer are, which is worse than surfacing it to ops. Those go through
+   * notifyManualInterventionRequired instead, same as the "no eligible
+   * driver" case below.
+   */
+  async abortManifestForAccident(
+    driverId: string,
+    vehicleId: string | null,
+    orderIds: string[],
+  ): Promise<void> {
+    if (!driverId) {
+      this.logger.warn('abortManifestForAccident called without a driverId.');
+      return;
+    }
+
+    const manifest = await this.manifestRepo.findOne({
+      where: { driverId, status: In(['ASSIGNED', 'IN_PROGRESS']) },
+      relations: { stops: true },
+    });
+
+    if (!manifest) {
+      this.logger.warn(
+        `No active manifest found for driver ${driverId}; nothing to abort for orders ${orderIds.join(', ')}.`,
+      );
+      return;
+    }
+
+    const incompleteStops = manifest.stops.filter(
+      (stop) => !this.isStopTerminal(stop.status),
+    );
+    if (incompleteStops.length === 0) {
+      manifest.status = 'ABORTED_INCIDENT';
+      await this.manifestRepo.save(manifest);
+      this.logger.log(
+        `Manifest ${manifest.manifestCode} had no incomplete stops when driver ${driverId}'s accident was confirmed.`,
+      );
+      return;
+    }
+
+    const now = new Date();
+    for (const stop of incompleteStops) {
+      stop.status = 'CANCELED';
+      stop.completionNotes = 'Manifest aborted: driver reported an accident.';
+    }
+    await this.stopRepo.save(incompleteStops);
+    manifest.status = 'ABORTED_INCIDENT';
+    await this.manifestRepo.save(manifest);
+
+    const { redispatchable, needsManualIntervention } =
+      this.splitAccidentStopsByPickupState(manifest.stops, incompleteStops);
+
+    this.logger.warn(
+      `Manifest ${manifest.manifestCode} aborted after driver ${driverId}'s accident at ${now.toISOString()}: ` +
+        `${redispatchable.length} order unit(s) auto-redispatchable, ${needsManualIntervention.length} need manual handoff.`,
+    );
+
+    if (needsManualIntervention.length > 0) {
+      await this.notifyManualInterventionRequired({
+        orderIds: this.uniqueIds(needsManualIntervention.map((o) => o.parentOrderId || o.orderId)),
+        zoneId: manifest.zoneId || 'HCM-ALL',
+        reason: `Goods already picked up by driver ${driverId} before their accident on manifest ${manifest.manifestCode} — needs manual handoff to a new driver.`,
+      });
+    }
+
+    if (redispatchable.length === 0) {
+      return;
+    }
+
+    const retryContext: DispatchRetryContext = {
+      attempt: 1,
+      excludedVehicleIds: this.uniqueIds([vehicleId, manifest.vehicleId]),
+      excludedDriverIds: this.uniqueIds([driverId, manifest.driverId]),
+    };
+    await this.planAutoDispatch(
+      { orders: redispatchable, zoneId: manifest.zoneId || 'HCM-ALL' },
+      retryContext.excludedVehicleIds,
+      retryContext,
+    );
+  }
+
+  /**
+   * Rebuilds OrderInputDto entries directly from the manifest's own stop
+   * snapshots instead of gatherCandidateOrders — those orders left CREATED
+   * status the moment this manifest was made, so the status=CREATED fetch
+   * gatherCandidateOrders normally does against order-service would never
+   * find them.
+   */
+  private splitAccidentStopsByPickupState(
+    allStops: ManifestStop[],
+    canceledStops: ManifestStop[],
+  ): { redispatchable: OrderInputDto[]; needsManualIntervention: OrderInputDto[] } {
+    const groupKey = (stop: ManifestStop) =>
+      `${stop.orderId}:${(stop.shipmentUnitIds || []).slice().sort().join(',')}`;
+
+    const canceledGroupKeys = this.uniqueIds(canceledStops.map(groupKey));
+    const redispatchable: OrderInputDto[] = [];
+    const needsManualIntervention: OrderInputDto[] = [];
+
+    for (const key of canceledGroupKeys) {
+      const groupStops = allStops.filter((stop) => groupKey(stop) === key);
+      const pickupStop = groupStops.find((stop) => stop.stopType === 'PICKUP');
+      const deliveryStop = groupStops.find((stop) => stop.stopType === 'DELIVERY');
+      if (!pickupStop || !deliveryStop) {
+        this.logger.error(
+          `Cannot rebuild order input for group ${key}: pickup or delivery stop is missing.`,
+        );
+        continue;
+      }
+
+      // OrderInputDto is per shipment-unit (see gatherCandidateOrders' own
+      // fan-out), but a stop only carries aggregate weight/volume/value for
+      // every unit it covers — split evenly across units of a batched stop.
+      // Approximate, but this only feeds a capacity check on a fallback
+      // re-dispatch path, not the original assignment.
+      const unitIds = deliveryStop.shipmentUnitIds && deliveryStop.shipmentUnitIds.length > 0
+        ? deliveryStop.shipmentUnitIds
+        : [deliveryStop.orderId];
+      const unitCount = unitIds.length;
+
+      for (const unitId of unitIds) {
+        const orderInput: OrderInputDto = {
+          orderId: unitId,
+          shipmentUnitId: unitId !== deliveryStop.orderId ? unitId : undefined,
+          parentOrderId: deliveryStop.orderId,
+          orderCode: deliveryStop.orderCode || undefined,
+          weightKg: (deliveryStop.weightKg || 0) / unitCount,
+          volumeCbm: (deliveryStop.volumeCbm || 0) / unitCount,
+          pickup: { lat: pickupStop.lat ?? 0, lng: pickupStop.lng ?? 0, address: pickupStop.address || undefined },
+          delivery: { lat: deliveryStop.lat ?? 0, lng: deliveryStop.lng ?? 0, address: deliveryStop.address || undefined },
+          shippingFee: (deliveryStop.shippingFee || 0) / unitCount,
+          paymentMethod: deliveryStop.paymentMethod || undefined,
+          declaredValue: (deliveryStop.declaredValue || 0) / unitCount,
+          businessUserId: deliveryStop.businessUserId || undefined,
+        };
+
+        if (this.isStopTerminal(pickupStop.status)) {
+          needsManualIntervention.push(orderInput);
+        } else {
+          redispatchable.push(orderInput);
+        }
+      }
+    }
+
+    return { redispatchable, needsManualIntervention };
+  }
+
   async rejectManifest(id: string) {
     const manifest = await this.closeOfferedManifest(id, 'DRIVER_REJECTED');
     if (!manifest) {

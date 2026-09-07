@@ -143,6 +143,17 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     this.server.emit('incidentAlert', payload);
   }
 
+  /** Pushes the "are you OK?" prompt to a single driver's socket — this one must never go to every client. */
+  emitAccidentCheckRequired(driverId: string, payload: any) {
+    const socketId = this.driverSockets.get(driverId);
+    if (socketId) {
+      this.logger.warn(`Emitting accident.check_required to driver ${driverId} (socket: ${socketId})`);
+      this.server.to(socketId).emit('accident.check_required', payload);
+    } else {
+      this.logger.warn(`Driver ${driverId} is not connected to DispatchGateway for accident.check_required`);
+    }
+  }
+
   private getAccessToken(client: Socket): string {
     const authToken = client.handshake.auth?.token;
     if (typeof authToken === 'string' && authToken) {

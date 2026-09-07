@@ -1,6 +1,7 @@
 package fit.iuh.se.orderservice.listener;
 
 import fit.iuh.se.orderservice.config.RabbitMQConfig;
+import fit.iuh.se.orderservice.dto.event.AccidentConfirmedEvent;
 import fit.iuh.se.orderservice.dto.event.IncidentReportedEvent;
 import fit.iuh.se.orderservice.dto.event.OrderDeliveredEvent;
 import fit.iuh.se.orderservice.dto.event.OrderStatusChangedEvent;
@@ -405,6 +406,11 @@ public class FleetEventListener {
      * bước chuyển trạng thái nội bộ.
      */
     private void notifyCustomerOfStatus(Order order, OrderStatus status) {
+        notifyCustomerOfStatus(order, status, describeStatusForCustomer(status));
+    }
+
+    /** Same push, with an explicit description instead of the generic per-status one — see handleAccidentConfirmed. */
+    private void notifyCustomerOfStatus(Order order, OrderStatus status, String description) {
         if (order.getCustomerId() == null || !CUSTOMER_NOTIFIABLE_STATUSES.contains(status)) {
             return;
         }
@@ -414,7 +420,7 @@ public class FleetEventListener {
                     .orderCode(order.getOrderCode())
                     .customerId(order.getCustomerId())
                     .status(status)
-                    .description(describeStatusForCustomer(status))
+                    .description(description)
                     .timestamp(java.time.LocalDateTime.now())
                     .build());
         } catch (Exception e) {
@@ -483,6 +489,102 @@ public class FleetEventListener {
             log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
         }
         notifyCustomerOfStatus(order, OrderStatus.DELAYED);
+    }
+
+    /**
+     * A confirmed accident (self-reported ACCIDENT, or auto-confirmed after
+     * the driver app's 30s "are you OK?" window went unanswered) — separate
+     * from {@link #handleIncidentReported} because that generic handler is
+     * shared with low-severity incident types (BREAKDOWN, WEATHER, ...) that
+     * don't need reassignment or an escrow refund, just the plain "delayed"
+     * notice. dispatcher-service reassigns the not-yet-picked-up units to a
+     * new driver off this same event; this only needs to reflect that on the
+     * order and settle the accident driver's escrow for what they won't
+     * deliver.
+     */
+    @RabbitListener(queues = RabbitMQConfig.ACCIDENT_CONFIRMED_QUEUE)
+    @Transactional
+    public void handleAccidentConfirmed(AccidentConfirmedEvent event) {
+        log.warn("Received AccidentConfirmedEvent for driverId: {}, orders: {}", event.getDriverId(), event.getOrderIds());
+        if (event.getOrderIds() == null || event.getOrderIds().isEmpty()) {
+            return;
+        }
+        for (UUID orderId : event.getOrderIds()) {
+            applyAccidentToOrder(orderId, event);
+        }
+    }
+
+    private void applyAccidentToOrder(UUID orderId, AccidentConfirmedEvent event) {
+        Optional<Order> orderOpt = orderRepository.findById(orderId);
+        if (orderOpt.isEmpty()) {
+            log.warn("Order not found for accident confirmation: {}", orderId);
+            return;
+        }
+
+        Order order = orderOpt.get();
+        if (order.getStatus().isTerminal()) {
+            log.info("Order {} is already terminal ({}); accident has no impact.", order.getId(), order.getStatus());
+            return;
+        }
+
+        order.setStatus(OrderStatus.DELAYED);
+        orderRepository.save(order);
+
+        orderHistoryRepository.save(OrderHistory.builder()
+                .orderId(order.getId())
+                .status(OrderStatus.DELAYED)
+                .driverId(event.getDriverId())
+                .description("[TAI NẠN] Tài xế gặp tai nạn, đơn đang được điều phối lại cho tài xế khác.")
+                .updatedByUserId(event.getDriverId())
+                .build());
+
+        refundEscrowForAccidentDriver(order, event.getDriverId());
+
+        try {
+            Map<String, String> payload = Map.of(
+                    "orderId", order.getId().toString(),
+                    "status", OrderStatus.DELAYED.name(),
+                    "driverId", event.getDriverId() != null ? event.getDriverId().toString() : ""
+            );
+            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), (Object) payload);
+            if (order.getCustomerId() != null) {
+                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", (Object) payload);
+            }
+        } catch (Exception e) {
+            log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
+        }
+
+        notifyCustomerOfStatus(order, OrderStatus.DELAYED,
+                "Đơn hàng gặp sự cố ngoài ý muốn với tài xế, đang được điều phối cho tài xế khác để tiếp tục giao.");
+    }
+
+    /**
+     * Refunds only the accident driver's share of an order that may be split
+     * across several drivers (see {@link #settleDeliveryPerDriver}) — and
+     * only for units they hadn't delivered yet. {@link DriverEscrowService#refundForCancellation}
+     * can't be reused here: it derives the driver from
+     * {@code order.getDriverId()}, which only ever holds the last driver to
+     * accept a split order.
+     */
+    private void refundEscrowForAccidentDriver(Order order, UUID driverId) {
+        if (driverId == null) {
+            return;
+        }
+        List<ShipmentUnit> units = shipmentUnitRepository.findByOrderId(order.getId());
+        BigDecimal amount;
+        if (units.isEmpty()) {
+            if (!driverId.equals(order.getDriverId())) {
+                return;
+            }
+            amount = computeTotalDeclaredValue(order);
+        } else {
+            amount = units.stream()
+                    .filter(unit -> driverId.equals(unit.getDriverId() != null ? unit.getDriverId() : order.getDriverId()))
+                    .filter(unit -> unit.getStatus() != ShipmentUnitStatus.DELIVERED)
+                    .map(this::unitDeclaredValue)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+        }
+        driverEscrowService.refundForDriver(order, driverId, amount);
     }
 
     private OrderStatus mapTaskStatusToOrderStatus(String taskType, String taskStatus) {

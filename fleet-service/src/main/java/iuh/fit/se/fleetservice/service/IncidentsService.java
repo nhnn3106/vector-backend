@@ -35,4 +35,15 @@ public interface IncidentsService {
      * nothing else going on before closing the ticket.
      */
     void markNetworkIncidentsRecovering(UUID driverId);
+
+    /**
+     * Called when location-service reports a driver has been silent for 5
+     * minutes while BUSY. Opens a PENDING confirmation window (30s) on the
+     * driver's app instead of declaring the accident outright — a dead phone
+     * or a dropped connection is more common than a real accident.
+     */
+    void createSuspectedAccident(UUID driverId);
+
+    /** Driver taps "I'm OK" within the confirmation window — cancels the suspicion, no heavy flow. */
+    IncidentResponse confirmDriverSafe(UUID incidentId, UUID driverId);
 }

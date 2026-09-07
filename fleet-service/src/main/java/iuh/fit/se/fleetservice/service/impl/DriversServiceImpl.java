@@ -88,6 +88,14 @@ public class DriversServiceImpl implements DriversService {
     @Override
     public DriverResponse updateStatus(UUID id, DriverStatusUpdateRequest request) {
         Drivers driver = getDriver(id);
+        if (driver.getStatus() == DriverStatus.INCIDENT) {
+            throw new BusinessRuleViolationException(
+                    "Driver has an open accident incident — resolve the incident before changing status");
+        }
+        if (request.getStatus() == DriverStatus.INCIDENT) {
+            throw new BusinessRuleViolationException(
+                    "Driver status INCIDENT can only be set by the accident-handling flow, not via this endpoint");
+        }
         if (driver.getCurrentVehicleId() == null && request.getStatus() == DriverStatus.BUSY) {
             throw new BusinessRuleViolationException("Driver cannot be BUSY without an assigned vehicle");
         }

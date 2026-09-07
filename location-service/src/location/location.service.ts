@@ -23,6 +23,16 @@ export class LocationService implements OnModuleDestroy {
   private readonly logger = new Logger(LocationService.name);
   private readonly DRIVERS_LOCATION_KEY = 'drivers:locations';
   private readonly DRIVERS_LAST_SEEN_KEY = 'drivers:last_seen';
+  /**
+   * The soft (60s) timeout wipes DRIVERS_LAST_SEEN_KEY for a driver so the
+   * 30s cron doesn't keep re-publishing the same driver.connection.lost.
+   * That means it can't be reused to measure the 5-minute hard timeout — this
+   * hash stashes the lastSeen value at the moment the soft timeout fires, and
+   * survives until the driver pings again or the hard timeout fires.
+   */
+  private readonly DRIVERS_SILENCE_STARTED_KEY = 'drivers:silence_started_at';
+  /** Dedup set so the 5-minute hard timeout is only published once per silence episode. */
+  private readonly DRIVERS_ACCIDENT_SUSPECTED_KEY = 'drivers:accident_suspected_reported';
   /** Only fresh positions may be used to select a driver for a new order. */
   private readonly dispatchFreshnessMs = 60_000;
   /** Retain the last successful GPS fix for tracking during a temporary outage. */
@@ -56,6 +66,18 @@ export class LocationService implements OnModuleDestroy {
 
       // 1b. Update last_seen timestamp in Redis Hash
       await this.redisClient.hset(this.DRIVERS_LAST_SEEN_KEY, driverId, now.toString());
+
+      // The driver is pinging again — any silence episode being tracked for
+      // the soft/hard timeouts is over. Fire-and-forget: must never delay
+      // the location-ping response.
+      this.redisClient
+        .multi()
+        .hdel(this.DRIVERS_SILENCE_STARTED_KEY, driverId)
+        .srem(this.DRIVERS_ACCIDENT_SUSPECTED_KEY, driverId)
+        .exec()
+        .catch((error: any) =>
+          this.logger.warn(`Could not clear silence tracking for ${driverId}: ${error.message}`),
+        );
 
       // 2. Save history in MongoDB (can be optimized by batching later)
       const history = new this.locationHistoryModel({
@@ -316,6 +338,24 @@ export class LocationService implements OnModuleDestroy {
 
   async getAllDriversLastSeen(): Promise<Record<string, string>> {
     return this.redisClient.hgetall(this.DRIVERS_LAST_SEEN_KEY);
+  }
+
+  /** Stash the lastSeen value the soft timeout is about to wipe, so the hard timeout can still measure total silence. */
+  async markSilenceStarted(driverId: string, lastSeenAt: number): Promise<void> {
+    await this.redisClient.hset(this.DRIVERS_SILENCE_STARTED_KEY, driverId, lastSeenAt.toString());
+  }
+
+  async getAllSilenceStartedAt(): Promise<Record<string, string>> {
+    return this.redisClient.hgetall(this.DRIVERS_SILENCE_STARTED_KEY);
+  }
+
+  async hasReportedAccidentSuspicion(driverId: string): Promise<boolean> {
+    const result = await this.redisClient.sismember(this.DRIVERS_ACCIDENT_SUSPECTED_KEY, driverId);
+    return result === 1;
+  }
+
+  async markAccidentSuspicionReported(driverId: string): Promise<void> {
+    await this.redisClient.sadd(this.DRIVERS_ACCIDENT_SUSPECTED_KEY, driverId);
   }
 
   async removeDriverCurrentLocation(driverId: string): Promise<void> {

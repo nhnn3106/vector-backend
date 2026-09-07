@@ -5,6 +5,7 @@ import java.util.UUID;
 
 import org.hibernate.annotations.CreationTimestamp;
 
+import iuh.fit.se.fleetservice.enums.DriverConfirmationStatus;
 import iuh.fit.se.fleetservice.enums.IncidentStatus;
 import iuh.fit.se.fleetservice.enums.IncidentType;
 import iuh.fit.se.fleetservice.enums.Severity;
@@ -73,4 +74,16 @@ public class Incidents {
 
     @Column(name = "resolved_at")
     private LocalDateTime resolvedAt;
+
+    /**
+     * Null = reported directly by the driver (ReportIncidentScreen), no
+     * confirmation window applied. Non-null = auto-created after 5 minutes of
+     * silence while BUSY; see IncidentsServiceImpl#createSuspectedAccident.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "driver_confirmation_status")
+    private DriverConfirmationStatus driverConfirmationStatus;
+
+    @Column(name = "driver_confirmation_deadline")
+    private LocalDateTime driverConfirmationDeadline;
 }

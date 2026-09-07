@@ -79,6 +79,30 @@ public class DriverEscrowService {
     }
 
     /**
+     * Hoàn escrow cho một tài xế cụ thể trên một đơn — dùng khi đơn bị chia
+     * nhiều tài xế và chỉ MỘT trong số họ cần hoàn (vd. tài xế gặp tai nạn,
+     * xem FleetEventListener#handleAccidentConfirmed), nên không thể tái
+     * dùng {@link #refundForCancellation} (nó suy driverId từ
+     * {@code order.getDriverId()} — chỉ còn giữ tài xế nhận sau cùng). Gọi
+     * nơi này tường minh driverId + amount thay vì suy từ order.
+     */
+    public void refundForDriver(Order order, UUID driverId, BigDecimal amount) {
+        if (driverId == null || amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/refund"
+                + "?driverId=" + driverId
+                + "&orderId=" + order.getId()
+                + "&orderCode=" + order.getOrderCode()
+                + "&amount=" + amount;
+        if (!postWithRetry(url, "hoàn escrow do tài xế gặp tai nạn", order.getId())) {
+            recordFailure(order,
+                    "CẢNH BÁO: Không hoàn được escrow " + amount
+                            + " cho tài xế " + driverId + " sau tai nạn — cần kiểm tra thủ công.");
+        }
+    }
+
+    /**
      * Thử gọi POST tối đa 3 lần, nghỉ ngắn giữa các lần — chịu được mạng chập
      * chờn nhất thời giữa order-service và payment-service mà không cần hàng
      * đợi/retry queue riêng cho một cuộc gọi vốn đã đồng bộ.

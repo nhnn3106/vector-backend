@@ -24,6 +24,9 @@ public class RabbitMQConfig {
     public static final String INCIDENT_REPORTED_ROUTING_KEY = "incident.reported";
     public static final String INCIDENT_QUEUE = "order.incident.queue";
 
+    public static final String ACCIDENT_CONFIRMED_ROUTING_KEY = "accident.confirmed";
+    public static final String ACCIDENT_CONFIRMED_QUEUE = "order.accident_confirmed.queue";
+
     @Bean
     public TopicExchange eventExchange() {
         return new TopicExchange(EXCHANGE_NAME);
@@ -37,6 +40,16 @@ public class RabbitMQConfig {
     @Bean
     public Queue incidentQueue() {
         return new Queue(INCIDENT_QUEUE, true);
+    }
+
+    @Bean
+    public Queue accidentConfirmedQueue() {
+        return new Queue(ACCIDENT_CONFIRMED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding accidentConfirmedBinding(Queue accidentConfirmedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(accidentConfirmedQueue).to(eventExchange).with(ACCIDENT_CONFIRMED_ROUTING_KEY);
     }
 
     // --- New Queues for Dispatcher ---

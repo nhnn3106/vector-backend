@@ -60,12 +60,15 @@ async function bootstrap() {
     });
   };
 
+  createRmqMicroservice('dispatcher.incident_reported.queue', 'incident.reported');
   createRmqMicroservice('dispatcher.order_created.queue', 'order.created');
   createRmqMicroservice('dispatcher.order_cancellation.queue', 'order.cancellation.requested');
   createRmqMicroservice('dispatcher.enterprise_created.queue', 'enterprise.created');
   createRmqMicroservice('dispatcher.user_business_verified.queue', 'user.business.verified');
   createRmqMicroservice('dispatcher.driver_status_changed.queue', 'driver.status.changed');
   createRmqMicroservice('dispatcher.driver_location_recovered.queue', 'driver.location.recovered');
+  createRmqMicroservice('dispatcher.accident_check_required.queue', 'accident.check_required');
+  createRmqMicroservice('dispatcher.accident_confirmed.queue', 'accident.confirmed');
 
   const serverPort = process.env.PORT ?? 8086;
   await app.listen(serverPort);

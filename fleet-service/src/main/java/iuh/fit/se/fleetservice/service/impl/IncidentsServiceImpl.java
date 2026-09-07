@@ -8,8 +8,13 @@ import iuh.fit.se.fleetservice.entity.Drivers;
 import iuh.fit.se.fleetservice.entity.Incidents;
 import iuh.fit.se.fleetservice.entity.Tasks;
 import iuh.fit.se.fleetservice.entity.Vehicles;
+import iuh.fit.se.fleetservice.enums.DriverConfirmationStatus;
+import iuh.fit.se.fleetservice.enums.DriverStatus;
 import iuh.fit.se.fleetservice.enums.IncidentStatus;
 import iuh.fit.se.fleetservice.enums.IncidentType;
+import iuh.fit.se.fleetservice.enums.Severity;
+import iuh.fit.se.fleetservice.enums.TaskStatus;
+import iuh.fit.se.fleetservice.enums.VehicleStatus;
 import iuh.fit.se.fleetservice.exception.BusinessRuleViolationException;
 import iuh.fit.se.fleetservice.exception.ResourceNotFoundException;
 import iuh.fit.se.fleetservice.mapper.IncidentMapper;
@@ -18,16 +23,21 @@ import iuh.fit.se.fleetservice.repository.IncidentsRepository;
 import iuh.fit.se.fleetservice.repository.TasksRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
 import iuh.fit.se.fleetservice.service.IncidentsService;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import iuh.fit.se.fleetservice.publisher.FleetEventPublisher;
+import iuh.fit.se.fleetservice.dto.event.AccidentCheckRequiredEvent;
+import iuh.fit.se.fleetservice.dto.event.AccidentConfirmedEvent;
 import iuh.fit.se.fleetservice.dto.event.IncidentReportedEvent;
 
 @Slf4j
@@ -35,6 +45,9 @@ import iuh.fit.se.fleetservice.dto.event.IncidentReportedEvent;
 @Transactional
 @RequiredArgsConstructor
 public class IncidentsServiceImpl implements IncidentsService {
+
+    /** How long a driver has to answer the "are you OK?" prompt before a suspected accident is confirmed. */
+    private static final long DRIVER_CONFIRMATION_WINDOW_SECONDS = 30;
 
     private final IncidentsRepository incidentsRepository;
     private final DriversRepository driversRepository;
@@ -61,7 +74,14 @@ public class IncidentsServiceImpl implements IncidentsService {
 
         Incidents savedIncident = incidentsRepository.save(incident);
 
-        publishIncidentReportedEvent(savedIncident);
+        if (savedIncident.getIncidentType() == IncidentType.ACCIDENT) {
+            // The richer AccidentConfirmedEvent (below) drives order impact,
+            // driver/vehicle lockout and redispatch for this type — publishing
+            // the generic event too would double-write order history.
+            declareAccident(savedIncident);
+        } else {
+            publishIncidentReportedEvent(savedIncident);
+        }
 
         return incidentMapper.toResponse(savedIncident);
     }
@@ -99,8 +119,175 @@ public class IncidentsServiceImpl implements IncidentsService {
         incident.setStatus(request.getIncidentStatus());
         if (request.getIncidentStatus() == IncidentStatus.RESOLVED) {
             incident.setResolvedAt(LocalDateTime.now());
+            if (incident.getIncidentType() == IncidentType.ACCIDENT) {
+                releaseDriverAndVehicleAfterAccident(incident);
+            }
         }
         return incidentMapper.toResponse(incidentsRepository.save(incident));
+    }
+
+    /**
+     * Ops confirms the accident is handled: driver goes back to OFFLINE (not
+     * AVAILABLE — they should explicitly go online again) and the vehicle
+     * back to ACTIVE. Ops can still flip the vehicle to MAINTENANCE
+     * afterwards through the normal vehicle endpoint if it truly needs repair.
+     */
+    private void releaseDriverAndVehicleAfterAccident(Incidents incident) {
+        Drivers driver = incident.getDriver();
+        if (driver != null && driver.getStatus() == DriverStatus.INCIDENT) {
+            driver.setStatus(DriverStatus.OFFLINE);
+            driversRepository.save(driver);
+        }
+        Vehicles vehicle = incident.getVehicle();
+        if (vehicle != null && vehicle.getStatus() == VehicleStatus.BROKEN) {
+            vehicle.setStatus(VehicleStatus.ACTIVE);
+            vehiclesRepository.save(vehicle);
+        }
+    }
+
+    @Override
+    public void createSuspectedAccident(UUID driverId) {
+        boolean alreadyOpen = incidentsRepository
+                .existsByDriver_IdAndIncidentTypeAndStatusNot(driverId, IncidentType.ACCIDENT, IncidentStatus.RESOLVED);
+        if (alreadyOpen) {
+            log.info("Driver {} already has an open accident incident; skipping duplicate suspicion.", driverId);
+            return;
+        }
+
+        Drivers driver = driversRepository.findById(driverId)
+                .orElseThrow(() -> new ResourceNotFoundException("Driver not found: " + driverId));
+        if (driver.getStatus() != DriverStatus.BUSY) {
+            log.info("Driver {} is no longer BUSY (status: {}); skipping accident suspicion.", driverId, driver.getStatus());
+            return;
+        }
+
+        Vehicles vehicle = driver.getCurrentVehicleId() != null
+                ? vehiclesRepository.findById(driver.getCurrentVehicleId()).orElse(null)
+                : null;
+        Tasks activeTask = findActiveTask(driverId);
+        LocalDateTime deadline = LocalDateTime.now().plusSeconds(DRIVER_CONFIRMATION_WINDOW_SECONDS);
+
+        Incidents incident = Incidents.builder()
+                .driver(driver)
+                .vehicle(vehicle)
+                .task(activeTask)
+                .incidentType(IncidentType.ACCIDENT)
+                .severity(Severity.CRITICAL)
+                .status(IncidentStatus.REPORTED)
+                .description("[Tự động] Nghi vấn tai nạn — tài xế mất tín hiệu quá 5 phút khi đang giao hàng.")
+                .driverConfirmationStatus(DriverConfirmationStatus.PENDING)
+                .driverConfirmationDeadline(deadline)
+                .build();
+        Incidents savedIncident = incidentsRepository.save(incident);
+
+        try {
+            fleetEventPublisher.publishAccidentCheckRequired(
+                    AccidentCheckRequiredEvent.builder()
+                            .incidentId(savedIncident.getId())
+                            .driverId(driverId)
+                            .deadline(deadline)
+                            .timestamp(LocalDateTime.now())
+                            .build()
+            );
+        } catch (Exception e) {
+            log.error("Failed to publish AccidentCheckRequiredEvent for driver {}: {}", driverId, e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public IncidentResponse confirmDriverSafe(UUID incidentId, UUID driverId) {
+        Incidents incident = getIncident(incidentId);
+        if (incident.getDriver() == null || !incident.getDriver().getId().equals(driverId)) {
+            throw new BusinessRuleViolationException("Incident does not belong to this driver");
+        }
+        if (incident.getDriverConfirmationStatus() != DriverConfirmationStatus.PENDING) {
+            throw new BusinessRuleViolationException("This incident is no longer awaiting driver confirmation");
+        }
+
+        incident.setDriverConfirmationStatus(DriverConfirmationStatus.CONFIRMED_OK);
+        incident.setStatus(IncidentStatus.RESOLVED);
+        incident.setResolvedAt(LocalDateTime.now());
+        incident.setDescription(incident.getDescription() + "\n[Tự động] Tài xế xác nhận an toàn, huỷ nghi vấn tai nạn.");
+        return incidentMapper.toResponse(incidentsRepository.save(incident));
+    }
+
+    /**
+     * Runs every 5s (same cadence dispatcher-service already uses for its own
+     * offer-expiry cron) looking for confirmation windows nobody answered —
+     * silence is treated as confirmation of the worst case, not dismissed.
+     */
+    @Scheduled(fixedDelay = 5000)
+    @Transactional
+    public void expireUnansweredAccidentChecks() {
+        LocalDateTime now = LocalDateTime.now();
+        List<Incidents> pending = incidentsRepository.findByDriverConfirmationStatus(DriverConfirmationStatus.PENDING);
+        for (Incidents incident : pending) {
+            if (incident.getDriverConfirmationDeadline() != null && incident.getDriverConfirmationDeadline().isBefore(now)) {
+                incident.setDriverConfirmationStatus(DriverConfirmationStatus.CONFIRMED_ACCIDENT);
+                incidentsRepository.save(incident);
+                declareAccident(incident);
+            }
+        }
+    }
+
+    /**
+     * Shared heavy flow for a confirmed accident, whichever door it came
+     * through (driver self-report, or an unanswered 30s confirmation window):
+     * lock the driver and vehicle out of dispatch, and hand every order this
+     * driver still had in flight to dispatcher-service/order-service so they
+     * can be reassigned and communicated to the customer.
+     */
+    private void declareAccident(Incidents incident) {
+        Drivers driver = incident.getDriver();
+        if (driver == null) {
+            log.error("Cannot declare accident for incident {}: no driver attached.", incident.getId());
+            return;
+        }
+        if (driver.getStatus() != DriverStatus.INCIDENT) {
+            driver.setStatus(DriverStatus.INCIDENT);
+            driversRepository.save(driver);
+        }
+
+        Vehicles vehicle = incident.getVehicle() != null
+                ? incident.getVehicle()
+                : (driver.getCurrentVehicleId() != null
+                        ? vehiclesRepository.findById(driver.getCurrentVehicleId()).orElse(null)
+                        : null);
+        if (vehicle != null && vehicle.getStatus() != VehicleStatus.BROKEN) {
+            vehicle.setStatus(VehicleStatus.BROKEN);
+            vehiclesRepository.save(vehicle);
+        }
+
+        List<UUID> orderIds = tasksRepository
+                .findByDriverIdAndStatusNotIn(driver.getId(), List.of(TaskStatus.SUCCESS, TaskStatus.FAILED, TaskStatus.CANCELLED))
+                .stream()
+                .map(Tasks::getOrderId)
+                .distinct()
+                .collect(Collectors.toList());
+
+        try {
+            fleetEventPublisher.publishAccidentConfirmed(
+                    AccidentConfirmedEvent.builder()
+                            .incidentId(incident.getId())
+                            .driverId(driver.getId())
+                            .vehicleId(vehicle != null ? vehicle.getId() : null)
+                            .orderIds(orderIds)
+                            .description(incident.getDescription())
+                            .timestamp(LocalDateTime.now())
+                            .build()
+            );
+        } catch (Exception e) {
+            log.error("Failed to publish AccidentConfirmedEvent for incident {}: {}", incident.getId(), e.getMessage(), e);
+        }
+    }
+
+    /** Best-effort: the task this driver is currently working, for incident context. Null is fine — not every incident maps to one task. */
+    private Tasks findActiveTask(UUID driverId) {
+        return tasksRepository
+                .findByDriverIdAndStatusNotIn(driverId, List.of(TaskStatus.SUCCESS, TaskStatus.FAILED, TaskStatus.CANCELLED))
+                .stream()
+                .min(Comparator.comparing(Tasks::getSequenceOrder, Comparator.nullsLast(Comparator.naturalOrder())))
+                .orElse(null);
     }
 
     @Override

@@ -24,6 +24,11 @@ public class RabbitMQConfig {
     
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String INCIDENT_REPORTED_ROUTING_KEY = "incident.reported";
+    // Fleet -> Dispatcher: admin real-time alert for driver-reported incidents
+    // (BREAKDOWN/WEATHER/TRAFFIC_JAM/...). Was missing — dispatcher-service's
+    // @EventPattern('incident.reported') had no queue registered for it in
+    // main.ts, so this event never actually reached dispatcher-service.
+    public static final String DISPATCHER_INCIDENT_REPORTED_QUEUE = "dispatcher.incident_reported.queue";
 
     // Fleet -> Dispatcher: lets Dispatcher retry WAITING_FOR_DRIVER orders the
     // moment a driver becomes AVAILABLE, instead of waiting for its next
@@ -41,6 +46,16 @@ public class RabbitMQConfig {
     // External events from location-service
     public static final String LOCATION_DRIVER_LOST_QUEUE = "location_driver_lost_queue";
     public static final String LOCATION_DRIVER_RECOVERED_QUEUE = "fleet.driver_location_recovered.queue";
+    // 5-minute hard timeout while BUSY, published directly by location-service alongside the 60s soft one.
+    public static final String LOCATION_DRIVER_LOST_CRITICAL_QUEUE = "location_driver_lost_critical_queue";
+
+    // Fleet -> Dispatcher: push the "are you OK?" prompt down the driver's socket.
+    public static final String ACCIDENT_CHECK_REQUIRED_ROUTING_KEY = "accident.check_required";
+    public static final String DISPATCHER_ACCIDENT_CHECK_REQUIRED_QUEUE = "dispatcher.accident_check_required.queue";
+
+    // Fleet -> Dispatcher + Order: accident confirmed (reported or auto-confirmed after timeout).
+    public static final String ACCIDENT_CONFIRMED_ROUTING_KEY = "accident.confirmed";
+    public static final String DISPATCHER_ACCIDENT_CONFIRMED_QUEUE = "dispatcher.accident_confirmed.queue";
 
     @Bean
     public TopicExchange driverExchange() {
@@ -103,8 +118,43 @@ public class RabbitMQConfig {
     }
 
     @Bean
+    public Queue locationDriverLostCriticalQueue() {
+        return new Queue(LOCATION_DRIVER_LOST_CRITICAL_QUEUE, true);
+    }
+
+    @Bean
     public Queue locationDriverRecoveredQueue() {
         return new Queue(LOCATION_DRIVER_RECOVERED_QUEUE, true);
+    }
+
+    @Bean
+    public Queue dispatcherAccidentCheckRequiredQueue() {
+        return new Queue(DISPATCHER_ACCIDENT_CHECK_REQUIRED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherAccidentCheckRequiredBinding(Queue dispatcherAccidentCheckRequiredQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherAccidentCheckRequiredQueue).to(eventExchange).with(ACCIDENT_CHECK_REQUIRED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue dispatcherAccidentConfirmedQueue() {
+        return new Queue(DISPATCHER_ACCIDENT_CONFIRMED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherAccidentConfirmedBinding(Queue dispatcherAccidentConfirmedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherAccidentConfirmedQueue).to(eventExchange).with(ACCIDENT_CONFIRMED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue dispatcherIncidentReportedQueue() {
+        return new Queue(DISPATCHER_INCIDENT_REPORTED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherIncidentReportedBinding(Queue dispatcherIncidentReportedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherIncidentReportedQueue).to(eventExchange).with(INCIDENT_REPORTED_ROUTING_KEY);
     }
 
     @Bean
