@@ -16,7 +16,11 @@ shipment unit** để điều phối. Người dùng đã chốt:
 - FE: **thêm `@dnd-kit/core`**.
 
 ## 2. Đã làm xong (8/8 hạng mục) — trạng thái code
-Không tạo git commit (D:\KLTN không phải git repo). Mọi thay đổi nằm trên cây làm việc.
+> **Cập nhật 05/09 (phiên sau):** feature ĐÃ được commit và **merge vào `develop` cả 3 repo**
+> (commit `merge: flexible dispatch feature` — backend `a818155`, admin-web `2aadb6a`;
+> driver-app không đụng, HEAD `ffc2165`). Working tree cả 3 repo **sạch**, đồng bộ
+> `origin/develop`. Nhánh local `feature/flexible-dispatch` vẫn còn nhưng nội dung đã nằm
+> trong develop. (Đoạn "không tạo git commit" bên dưới là trạng thái tại thời điểm viết bàn giao.)
 
 **Backend `vector-backend/dispatcher-service`** — `tsc --noEmit` sạch, `jest` 15/15 pass:
 - `src/dispatch/dto/dispatch.dto.ts`: `ManualAssignRequest` thêm `vehicleId?`,
@@ -61,22 +65,35 @@ Trả `{ success, kind: 'manifest'|'addon-offer', data }`. Lỗi: 400 (không v�
 `GET /api/v1/manifests/open` → `{ success, count, data: Manifest[] }`.
 Gateway KHÔNG đổi (đã route `/dispatch`,`/manifests`,`/addon-offers`). RabbitMQ KHÔNG thêm event.
 
-## 4. Việc CÒN LẠI / nợ (cho phiên sau)
-1. **Smoke-test E2E runtime** — CHƯA chạy `docker compose up`. Cần kiểm Path A (kéo kiện →
-   xe → tài xế accept → order kiện `ASSIGNED`) và Path B (kéo → manifest chạy → tài xế nhận
-   add-on → tuyến đổi). Dùng `driver-simulator` (cổng 9091) + `seed-test-scenarios.js`.
-   Nghiệm thu nền: `curl -i localhost:8080/api/v1/wallets/user/1` phải ra 401.
-2. **Nợ COD `businessUserId` null** — gốc ở order-service (đơn COD `customerId` null →
-   OrderDeliveredEvent.businessUserId null → payment bỏ remit COD). Chưa sửa, tách đợt.
-3. **Màn "Nhận đơn" mobile** — BE đã có `GET /manifests/open`; driver-app còn thiếu
-   `Tab.Screen` + màn dùng endpoint này (P1).
-4. **Đối soát Fleet-status** (đề xuất) — nếu thấy "tài xế bận" sau chuyến xong, gốc là
-   `synchronizeFleetDriverStatus(AVAILABLE)` fail-và-chỉ-log (dispatch.service ~dòng 2324);
-   cân nhắc cron đối soát. KHÔNG phải rò từ RETRY_EXHAUSTED (đã kiểm chứng).
-5. **git** — D:\KLTN chưa init git; nếu cần commit theo từng repo con thì hỏi người dùng
-   (scope `(dispatcher)` / admin-web).
+## 4. Việc CÒN LẠI / nợ — cập nhật trạng thái 05/09 (phiên sau)
+1. **Smoke-test E2E runtime** — ✅ **ĐÃ CHẠY (một phần), 05/09.** `docker compose up` →
+   14/14 container **healthy**; cổng nền `curl -i localhost:8080/api/v1/wallets/user/1` = **401**.
+   Xác minh feature ở runtime: `GET /manifests/open` → **200** `{success,count,data}`;
+   `manual-assign` không token → **401**, vai trò BUSINESS → **403** (DispatcherAuthGuard chạy),
+   admin thiếu đích → **400** ("Provide exactly one of vehicleId or targetManifestId").
+   **CHƯA** chạy happy-path đầy đủ Path A/B (cần seed order+vehicle qua
+   `scripts/seed-test-scenarios.js` + `driver-simulator` cổng 9091) — người dùng dừng ở mức này.
+   ⚠️ **Lưu ý**: login dùng field `username` (KHÔNG phải `email`); giá trị là email/SĐT.
+2. **Nợ COD `businessUserId` null** — ✅ **ĐÃ XỬ LÝ (order-service).** `FleetEventListener`
+   (~dòng 361): đơn COD mà `customerId == null` thì `log.error` + `return`, **không** phát
+   poison `OrderDeliveredEvent`; đồng thời order-service xác minh `enterpriseId→userId` qua IAM
+   khi tạo đơn nên `businessUserId` COD không thể null/giả (xem PROJECT_PROGRESS mục 4). Đơn
+   lịch sử thiếu chủ ví cần đối soát tay có kiểm toán rồi replay.
+3. **Màn "Nhận đơn" mobile** — ❌ **CÒN NỢ (P1).** BE đã có `GET /manifests/open`; driver-app
+   vẫn thiếu `Tab.Screen "Discovery"` + màn dùng endpoint này (icon Discovery đã có sẵn trong
+   tab bar nhưng chưa nối screen). **Người dùng đã yêu cầu TẠM BỎ QUA (05/09).**
+4. **Đối soát Fleet-status** — ✅ **ĐÃ XỬ LÝ (dispatcher).** `@Cron('30 */5 * * * *')
+   reconcileTerminalManifestFleetStatus()` (`dispatch.service.ts:551`): quét manifest
+   COMPLETED/CANCELED, trả `AVAILABLE` chỉ khi không còn manifest active và Fleet vẫn `BUSY`
+   trên đúng xe cũ; có cờ chống chạy chồng + spec test. KHÔNG phải rò từ RETRY_EXHAUSTED
+   (đã kiểm chứng).
+5. **git** — ✅ Đã commit + merge vào `develop` cả 3 repo (xem mục 2). `D:\KLTN` vẫn không
+   phải git repo; commit theo từng repo con.
 6. 2 lỗi `tsc` `.next/**/validator.ts` trỏ route `cod-outstanding` (đã gỡ 03/09) là **rác
    build cũ**, không liên quan; biến mất khi `next build` lại.
+
+**Tóm lại:** trong các nợ code, đã xong #2 và #4; #1 smoke-test đã chạy tới mức API-level; chỉ
+còn **#3 màn "Nhận đơn" mobile** (đã được yêu cầu tạm bỏ qua).
 
 ## 5. Lệnh kiểm nhanh
 ```bash

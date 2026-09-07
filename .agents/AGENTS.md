@@ -1,21 +1,65 @@
-# Vector Backend Global Rules
+# Vector Backend — Quy tắc bắt buộc (Global Rules)
 
-## IAM Service Rules
+> Các quy tắc dưới đây **BẮT BUỘC** với mọi phiên làm việc trên `vector-backend`.
+> Chúng ưu tiên cao hơn thói quen mặc định. Đọc trước khi sửa bất cứ gì; nếu một
+> thay đổi chạm tới nhiều mục, phải thoả tất cả các mục liên quan.
 
-You must strictly follow these rules when working in the `iam-service` project:
+## 0. Đọc trước khi vào việc
+1. `.agents/PROJECT_PROGRESS_AND_FLOWS.md` — luồng nghiệp vụ + tiến độ P0–P6 (nguồn đối soát).
+2. `.agents/HANDOVER_DISPATCH_FLEXIBLE_2026-09-05.md` — bàn giao đợt điều phối linh hoạt gần nhất.
+3. Skill của service đang sửa trong `.agents/skills/` và `.agents/<service>/skills/`.
 
-1. **Tech Convention Compliance**: All new code, refactoring, and directory structure modifications MUST adhere to the `Tech Convention` skill defined in `.agents/iam-service/skills/tech-convention/SKILL.md`. Before creating any new classes or modifying the project structure, review this skill to ensure naming, packaging, and architectural rules are strictly maintained. Do not deviate from these conventions under any circumstances unless explicitly requested by the user.
+## 1. Git Workflow (BẮT BUỘC)
+- Tuân thủ skill `Git Workflow` ở `.agents/skills/git-workflow/SKILL.md`.
+- **Nhánh**: đặt theo tiền tố `<loại>/<service>/<mô-tả-ngắn>`, ví dụ `feature/iam-service/...`,
+  `feature/dispatcher-service/...`, `fix/order-service/...`. Đợt gộp nhiều service dùng
+  tiền tố `*/global/*`.
+- **Commit scope**: khớp service — `(iam-service)`, `(dispatcher)`, `(order-service)`,
+  `(payment-service)`, `(admin-web)`… Một commit chỉ nên gói một mối quan tâm.
+- **KHÔNG** commit `.env` của service (đã gitignore), file build (`.next/**`, `dist/**`,
+  `target/**`), hay khối `ports` service mở tạm để debug local (xem mục 4).
+- Ba repo (`vector-backend`, `vector-admin-web`, `vector-driver-app`) là **git repo độc lập**;
+  `D:\KLTN` KHÔNG phải git repo. Commit theo từng repo con, không gộp chéo.
+- Nếu người dùng chưa yêu cầu commit thì **không tự commit/push**; hỏi trước khi tạo commit.
 
-2. **Git Workflow Compliance**: When creating branches or writing commit messages for this service, you MUST adhere to the `Git Workflow` skill loaded from the global directory (`.agents/skills/git-workflow/SKILL.md`). Ensure the branch prefix is `*/iam-service/*` and the commit scope is `(iam-service)`.
+## 2. Đồng bộ SKILL & tài liệu (Architecture & Doc Sync — BẮT BUỘC)
+Khi có bất kỳ thay đổi nào về:
+- **Cấu trúc service** (thêm/sửa DB entity, đổi luồng Controller/Service, đổi hợp đồng API), hoặc
+- **Cấu hình RabbitMQ** (đổi tên Exchange/Queue/Routing Key, đổi payload sự kiện),
 
-## Cập nhật Tài Liệu & Kiến Trúc (Architecture & Event Sync Rule)
+bạn **PHẢI** chủ động cập nhật tài liệu SKILL tương ứng trong `.agents/skills/`
+(và `.agents/<service>/skills/`) **trong cùng đợt sửa**, để tài liệu luôn phản ánh
+đúng source code. Không để tài liệu trôi khỏi code.
 
-- **Đồng bộ Tài liệu:** Khi có bất kỳ chỉnh sửa nào về cấu trúc service (thêm/sửa DB entity, thay đổi luồng Controller/Service) hoặc cấu hình RabbitMQ (đổi tên Exchange, Queue, Routing Key, hoặc payload sự kiện), bạn **PHẢI** chủ động cập nhật lại các tài liệu SKILL tương ứng trong thư mục `.agents/skills/` để đảm bảo tài liệu luôn phản ánh chính xác source code.
+- Mã mới, refactor, và cấu trúc thư mục phải tuân `Tech Convention` skill của service
+  (ví dụ `.agents/iam-service/skills/tech-convention/SKILL.md`): quy ước đặt tên,
+  đóng gói package, kiến trúc. Không lệch trừ khi người dùng yêu cầu rõ.
 
-## API Gateway Routing Rule
+## 3. Đồng bộ API Gateway — `proxy.middleware.ts` (BẮT BUỘC)
+Khi **tạo hoặc sửa bất kỳ controller/endpoint** ở các microservice (iam, fleet, order,
+storage, dispatcher, payment, location, ai-routing, notification, chat), bạn **BẮT BUỘC**
+kiểm tra và cập nhật `api-gateway/src/proxy.middleware.ts` để frontend/mobile giao tiếp
+được qua Gateway (cổng 8080) mà không dính 404.
+- Tuân đúng bảng ánh xạ path (Context Paths Map) định nghĩa trong skill
+  `api-gateway-management`.
+- Lưu ý `pathRewrite`: IAM dùng `pathRewrite: { '^/api/v1': '/v1' }` (IAM khai `/v1/...`);
+  thêm endpoint IAM mới phải khớp quy ước này, nếu không sẽ 404.
+- Chỉ `api-gateway` mở cổng ra host (8080). Các cổng nội bộ 8081–8089 đã đóng trong
+  `docker-compose.yml`. Nếu cần gọi thẳng một service để debug, mở khối `ports` trong bản
+  local nhưng **KHÔNG commit**.
 
-- **API Gateway Sync:** Khi t?o ho?c ch?nh s?a b?t k? controller/endpoint n�o ? c�c microservices (nh� iam-service, leet-service, order-service, storage-service), b?n **B?T BU?C** ph?i ki?m tra v� c?p nh?t file proxy.middleware.ts trong pi-gateway �? �?m b?o Next.js frontend c� th? giao ti?p ��?c th�ng qua Gateway m� kh�ng b? l?i 404. Ph?i tu�n th? danh s�ch �nh x? path (Context Paths Map) ��?c �?nh ngh?a trong skill pi-gateway-management.
+## 4. RabbitMQ Event Registry (BẮT BUỘC)
+Khi phát triển tính năng liên quan RabbitMQ (**thêm/sửa Publisher hoặc Consumer**), bạn
+**BẮT BUỘC** đọc và cập nhật bảng **Event Registry** ở **mục 5** của
+`.agents/skills/rabbitmq-event-management/SKILL.md`, để tài liệu luôn đồng bộ với code.
+- Ghi rõ: tên event/routing key, exchange, publisher, (các) consumer, payload.
+- Nếu một thay đổi **không** thêm event mới (chỉ tái dùng event sẵn có), ghi chú "no-op"
+  vào phần liên quan để phiên sau khỏi phải rà lại.
 
-## RabbitMQ Event Registry Rule
-
-- **�?ng b? Event Registry:** Khi ph�t tri?n t�nh n�ng li�n quan �?n RabbitMQ (th�m Publisher/Consumer), B?N B?T BU?C ph?i �?c v� c?p nh?t b?ng Event Registry n?m trong m?c 5 c?a .agents/skills/rabbitmq-event-management/SKILL.md �? �?m b?o t�i li?u lu�n �?ng b? v?i code.
+## 5. Nghiệm thu tối thiểu trước khi coi là xong
+- Backend service (NestJS): `npx tsc --noEmit` sạch; test liên quan xanh
+  (`npx jest <spec> --runInBand --forceExit`).
+- Backend service (Spring): build + test module liên quan xanh.
+- Sau khi dựng lại stack: `curl -i http://localhost:8080/api/v1/wallets/user/1` phải trả **401**
+  (chứng tỏ lớp xác thực còn nguyên). Ra 200 = auth hỏng, dừng sửa trước khi đi tiếp.
+- Cập nhật tài liệu (mục 2/3/4) trước khi đóng đợt việc.

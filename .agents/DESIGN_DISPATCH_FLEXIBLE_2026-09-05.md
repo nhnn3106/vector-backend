@@ -5,8 +5,13 @@
 > phía FE `vector-admin-web/src/app/(admin)/admin/dispatch/page.tsx` +
 > `store/api/dispatchApi.ts` + `types/dispatch.ts`.
 >
-> **Trạng thái: BẢN THIẾT KẾ CHỜ DUYỆT — chưa viết code.** Sau khi chốt, mỗi mục
-> trong §7 là một PR nhỏ.
+> **Trạng thái (cập nhật 05/09): ĐÃ TRIỂN KHAI XONG — code đã merge vào `develop`.**
+> Cả 8 hạng mục §7 đã ✅ Xong (backend `a818155`, admin-web `2aadb6a`). Working tree sạch,
+> đồng bộ `origin/develop`. Đã **smoke-test runtime một phần** (docker up 14/14 healthy;
+> `GET /manifests/open`→200; guard 401/403; validation 400) — xem §7. Nợ liên quan §6.2 (cron
+> Fleet-status) và §6.4 (COD `businessUserId`) nay **đã xử lý** — xem chi tiết tại chỗ.
+> Tài liệu này giữ lại nội dung thiết kế gốc làm nguồn đối soát; các dòng "chưa viết code"
+> bên dưới là ngữ cảnh lúc lập thiết kế.
 
 ## 0. Phạm vi đã chốt (hỏi-đáp 05/09)
 
@@ -203,6 +208,11 @@ manifest đã *accept* rồi COMPLETED nhưng `synchronizeFleetDriverStatus(AVAI
 và chỉ được log** (dòng ~2324). Đề xuất tách việc: thêm cron đối soát Fleet-status định kỳ,
 không nằm trong đợt này.
 
+> **✅ Cập nhật 05/09 — ĐÃ LÀM.** Cron đối soát đã có: `@Cron('30 */5 * * * *')
+> `reconcileTerminalManifestFleetStatus()` (`dispatch.service.ts:551`) quét manifest
+> COMPLETED/CANCELED, trả `AVAILABLE` chỉ khi driver không còn manifest active và Fleet vẫn
+> `BUSY` trên đúng xe cũ; có cờ chống chạy chồng + spec test (`dispatch.service.spec.ts:312`).
+
 ### 6.3 Test dispatcher (P1/P6 — hiện 0 file)
 Thêm `dispatch.service.spec.ts` bao ít nhất: `manualAssignOrder` (đơn/kiện, vừa/không vừa),
 `manualAppendToManifest`, chuỗi reject→redispatch→exhausted (§6.2), `clusterOrdersByPickup`,
@@ -213,6 +223,11 @@ Path A/B **giữ** map `businessUserId = order.customerId`. Bug gốc (đơn COD
 nằm ở order-service (§ brief). Ghi rõ đây là **phụ thuộc chéo**: nếu order-service chưa set
 `customerId` cho đơn COD thì tất toán COD vẫn hở — **không** giải trong đợt dispatcher này,
 nêu ở §8 để chốt phạm vi.
+
+> **✅ Cập nhật 05/09 — nợ gốc order-service ĐÃ XỬ LÝ.** `FleetEventListener` (~dòng 361):
+> đơn COD `customerId == null` → `log.error` + `return`, không phát poison `OrderDeliveredEvent`.
+> Order-service còn xác minh `enterpriseId→userId` qua IAM khi tạo đơn nên `businessUserId` COD
+> không thể null/giả (PROJECT_PROGRESS mục 4). Path A/B không phải sửa gì thêm.
 
 ## 7. Kế hoạch triển khai (PR nhỏ, nhánh `*/dispatcher-service/*`, scope `(dispatcher)`)
 
@@ -232,6 +247,12 @@ nêu ở §8 để chốt phạm vi.
 **Đã kiểm chứng FE:** `admin-web` `tsc --noEmit` sạch cho code mới (chỉ còn 2 lỗi rác
 `.next/**/validator.ts` trỏ route `cod-outstanding` đã gỡ 03/09 — không liên quan, biến mất
 khi build lại). Thêm dependency `@dnd-kit/core@^6.3.1`.
+
+**Đã kiểm chứng RUNTIME (05/09, smoke-test một phần):** `docker compose up` → 14/14 container
+healthy; cổng nền `wallets/user/1` = 401. Feature: `GET /manifests/open` → 200
+`{success:true,count:0,data:[]}`; `POST /dispatch/manual-assign` không token → 401, vai trò
+BUSINESS → 403, admin thiếu đích → 400 (message đúng). CHƯA chạy happy-path Path A/B đầy đủ
+(cần seed order+vehicle + `driver-simulator` 9091). Ghi chú: login field là `username`.
 
 ## 9. Việc FE đã làm (PR #7)
 `dispatch/page.tsx` chuyển từ HTML5 drag thô sang **@dnd-kit**:

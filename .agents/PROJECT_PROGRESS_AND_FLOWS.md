@@ -88,9 +88,10 @@ Hệ thống xử lý thanh toán qua `payment-service` kết hợp thực thể
 ## 8. Tiến độ theo lộ trình 7 giai đoạn (cập nhật 05/09/2026)
 
 Đối chiếu kế hoạch P0–P6 trong `Lộ Trình Hoàn Thiện Vector.html` (lập 26/08) với
-mã nguồn thật trên nhánh `develop` (HEAD: backend `06783c0`, admin-web `d4ab99b`,
-driver-app `ffc2165`). Nhóm đã làm **P2 (bảo mật) và P4 (tài chính) sớm hơn lịch**
-ngay từ 26/08, nên thứ tự thực tế lệch với kế hoạch.
+mã nguồn thật trên nhánh `develop` (HEAD cập nhật 05/09: backend `a818155`, admin-web
+`2aadb6a`, driver-app `ffc2165` — cả 3 sạch, đồng bộ `origin/develop`, đã merge
+`merge: flexible dispatch feature`). Nhóm đã làm **P2 (bảo mật) và P4 (tài chính) sớm hơn
+lịch** ngay từ 26/08, nên thứ tự thực tế lệch với kế hoạch.
 
 | GĐ | Nội dung | Kế hoạch | Trạng thái | Ghi chú |
 | :--- | :--- | :--- | :--- | :--- |
@@ -103,7 +104,7 @@ ngay từ 26/08, nên thứ tự thực tế lệch với kế hoạch.
 | **P6** | Ổn định, đo lường & bảo vệ | 07–20/11 | 🔴 **Chưa** | **Chưa có CI** (không có `.github/workflows`). Test còn mỏng nhưng **dispatcher đã có spec đầu tiên** (`dispatch.service.spec.ts`, 15 test — 05/09); order-service có test huỷ/hoàn; payment có 11 test. Chưa có dashboard thống kê / đo hiệu năng VRP / kịch bản seed một lệnh hoàn chỉnh. |
 
 ### Chi tiết P1 (đang làm)
-- 🔶 Màn **"Nhận đơn"** cho tài xế: `AppNavigator.tsx` vẫn chỉ có tab Home/Wallet/History/Profile — icon `Discovery` có nhưng **không có `Tab.Screen`**. Backend **đã có** `GET /api/v1/manifests/open` (05/09 — trả các manifest `OFFERED` chưa hết hạn); còn thiếu tab + màn mobile để tài xế chủ động nhận.
+- 🔶 Màn **"Nhận đơn"** cho tài xế: `AppNavigator.tsx` vẫn chỉ có tab Home/Wallet/History/Profile — icon `Discovery` có nhưng **không có `Tab.Screen`**. Backend **đã có** `GET /api/v1/manifests/open` (05/09 — trả các manifest `OFFERED` chưa hết hạn); còn thiếu tab + màn mobile để tài xế chủ động nhận. **Người dùng đã yêu cầu TẠM BỎ QUA hạng mục này (05/09).**
 - ❌ **Xác nhận đến nơi phía server**: chưa thấy `updateStopStatus` đối chiếu toạ độ Redis GEO với điểm dừng — vẫn tin khoảng cách app tự tính.
 - ❌ **Test luồng từ chối + bin-packing của dispatcher**: chưa có file spec nào.
 - ✅ **Đối chiếu evidence POD**: URL ảnh chảy đủ vào `order_histories`, hiện trên timeline (xem mục 2).
@@ -115,6 +116,16 @@ Những mục này không có trong lộ trình gốc nhưng đã vào code:
 - **Khả năng phục hồi vận hành (05/09)**: dispatcher giới hạn timeout gọi Fleet, đối soát mỗi 5 phút các manifest terminal để trả `AVAILABLE` chỉ khi không có manifest active và Fleet vẫn `BUSY` trên đúng xe cũ. TypeORM/pg pool cho Neon có timeout, keepalive, xoay connection và retry khởi động giới hạn; Docker dành 120 giây cho dispatcher phục hồi DNS/TLS tạm thời trước khi đánh dấu healthcheck fail. Không retry thao tác ghi nghiệp vụ ở application layer.
 - **Siết đăng ký tài xế**: check trùng SĐT/CCCD, quét/chọn ảnh giấy tờ từ thư viện, tự chữa `vehicle` sau đăng ký (`2e03d36`, `b135f25`).
 - **Hạ tầng**: gộp toàn bộ env vào `.env` gốc cho docker compose (`1752ff6`); driver-app nâng **Expo SDK 54 → 57**; gộp waterfall thành 1 bút toán payout/chuyến (`53f9e00`); nâng đơn giá 2.000→5.000đ/km (`f178d14`).
+
+### Smoke-test runtime (05/09 — một phần)
+Đã dựng lại toàn hệ thống bằng `docker compose up`: **14/14 container healthy**; cổng nghiệm thu
+`curl -i localhost:8080/api/v1/wallets/user/1` = **401** (auth còn nguyên). Xác minh feature điều
+phối linh hoạt ở mức API: `GET /api/v1/manifests/open` → **200** `{success,count,data}`;
+`POST /api/v1/dispatch/manual-assign` không token → **401**, vai trò BUSINESS → **403**
+(`DispatcherAuthGuard`), admin thiếu đích → **400** (đúng thông điệp 1-đích). **CHƯA** chạy
+happy-path Path A/B đầy đủ (cần seed order+vehicle qua `scripts/seed-test-scenarios.js` +
+`driver-simulator` cổng 9091). ⚠️ Đăng nhập dùng field **`username`** (không phải `email`);
+tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
 
 > **Lưu ý cập nhật tài liệu**: mục "3 file `.env` local phải kiểm" trong `DEMO_RUNBOOK.md`
 > đã lỗi thời sau khi env được gộp về `.env` gốc (03/09). Xem ghi chú bổ sung ở cuối
