@@ -49,6 +49,20 @@ public class PaymentTransactionNotifyListener {
             TransactionType.COD_REMITTANCE_TO_BUSINESS
     );
 
+    /**
+     * But toan tao ra o trang thai PENDING nhung tien DA roi khoi so du kha
+     * dung ngay luc do va se khong bao gio duoc cap nhat sang trang thai cuoi
+     * cung — DRIVER_ESCROW_HOLD chi duoc "dong lai" bang mot but toan
+     * DRIVER_ESCROW_REFUND rieng (xem WalletService#refundDriverEscrow).
+     *
+     * Bo qua chung nhu moi PENDING khac se khien tai xe khong bao gio nhan
+     * duoc thong bao giu ky quy, va so du tren app chi cap nhat o vong poll 20s
+     * thay vi ngay sau khi nhan don.
+     */
+    private static final Set<TransactionType> NOTIFY_WHILE_PENDING = EnumSet.of(
+            TransactionType.DRIVER_ESCROW_HOLD
+    );
+
     private static RabbitTemplate rabbitTemplate;
 
     public PaymentTransactionNotifyListener(RabbitTemplate rabbitTemplate) {
@@ -67,9 +81,13 @@ public class PaymentTransactionNotifyListener {
 
     private void publish(PaymentTransaction tx) {
         TransactionStatus status = tx.getStatus();
-        // PENDING nghia la tien chua thuc su di/den dau ca (vd lenh rut vua tao,
-        // escrow vua giu) — cho toi khi co trang thai cuoi cung moi bao cho nguoi dung.
-        if (status == null || status == TransactionStatus.PENDING || rabbitTemplate == null) {
+        if (status == null || rabbitTemplate == null) {
+            return;
+        }
+        // PENDING thuong nghia la tien chua thuc su di/den dau ca (vd lenh rut
+        // vua tao) — cho toi khi co trang thai cuoi cung moi bao cho nguoi dung.
+        // Tru cac loai trong NOTIFY_WHILE_PENDING: tien da tru that roi.
+        if (status == TransactionStatus.PENDING && !NOTIFY_WHILE_PENDING.contains(tx.getTransactionType())) {
             return;
         }
         if (tx.getWallet() == null || tx.getWallet().getUserId() == null) {

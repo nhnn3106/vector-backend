@@ -12,9 +12,12 @@ import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.service.DriversService;
 import iuh.fit.se.fleetservice.service.DriverEventPublisherService;
 import iuh.fit.se.fleetservice.dto.event.DriverSetupCompletedEvent;
+import iuh.fit.se.fleetservice.dto.event.DriverStatusChangedEvent;
+import iuh.fit.se.fleetservice.publisher.FleetEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,10 +27,12 @@ public class DriversServiceImpl implements DriversService {
 
     private final DriversRepository driversRepository;
     private final DriverEventPublisherService driverEventPublisherService;
+    private final FleetEventPublisher fleetEventPublisher;
 
-    public DriversServiceImpl(DriversRepository driversRepository, DriverEventPublisherService driverEventPublisherService) {
+    public DriversServiceImpl(DriversRepository driversRepository, DriverEventPublisherService driverEventPublisherService, FleetEventPublisher fleetEventPublisher) {
         this.driversRepository = driversRepository;
         this.driverEventPublisherService = driverEventPublisherService;
+        this.fleetEventPublisher = fleetEventPublisher;
     }
 
     @Override
@@ -87,8 +92,25 @@ public class DriversServiceImpl implements DriversService {
             throw new BusinessRuleViolationException("Driver cannot be BUSY without an assigned vehicle");
         }
 
+        DriverStatus previousStatus = driver.getStatus();
         driver.setStatus(request.getStatus());
-        return toResponse(driversRepository.save(driver));
+        DriverResponse response = toResponse(driversRepository.save(driver));
+
+        // Dispatcher keeps a WAITING_FOR_DRIVER queue for orders it couldn't
+        // assign; this is the signal that lets it retry immediately instead
+        // of waiting for its next periodic recovery tick.
+        if (previousStatus != DriverStatus.AVAILABLE && request.getStatus() == DriverStatus.AVAILABLE) {
+            fleetEventPublisher.publishDriverStatusChanged(
+                    DriverStatusChangedEvent.builder()
+                            .driverId(driver.getId())
+                            .previousStatus(previousStatus.name())
+                            .newStatus(request.getStatus().name())
+                            .timestamp(LocalDateTime.now())
+                            .build()
+            );
+        }
+
+        return response;
     }
 
     private Drivers getDriver(UUID id) {

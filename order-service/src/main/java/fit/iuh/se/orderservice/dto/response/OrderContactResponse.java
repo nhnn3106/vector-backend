@@ -13,6 +13,7 @@ public class OrderContactResponse {
     private UUID id;
 
     // Sender Information
+    private String senderLabel;
     private String senderName;
     private String senderPhone;
     private String senderAddress;
@@ -23,6 +24,7 @@ public class OrderContactResponse {
     private Double senderLng;
 
     // Receiver Information
+    private String receiverLabel;
     private String receiverName;
     private String receiverPhone;
     private String receiverAddress;

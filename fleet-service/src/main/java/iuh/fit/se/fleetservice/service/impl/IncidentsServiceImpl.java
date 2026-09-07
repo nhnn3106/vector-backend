@@ -148,6 +148,30 @@ public class IncidentsServiceImpl implements IncidentsService {
         return incidentsRepository.findByVehicle_Id(vehicleId).stream().map(incidentMapper::toResponse).toList();
     }
 
+    @Override
+    public void markNetworkIncidentsRecovering(UUID driverId) {
+        List<Incidents> openNetworkIncidents = incidentsRepository
+                .findByDriver_IdAndIncidentTypeAndStatusNot(driverId, IncidentType.NETWORK_ISSUE, IncidentStatus.RESOLVED);
+
+        if (openNetworkIncidents.isEmpty()) {
+            return;
+        }
+
+        String note = "[Tự động] Tài xế đã kết nối lại lúc " + LocalDateTime.now() + ".";
+        for (Incidents incident : openNetworkIncidents) {
+            if (incident.getStatus() == IncidentStatus.REPORTED) {
+                incident.setStatus(IncidentStatus.PROCESSING);
+            }
+            incident.setDescription(
+                    incident.getDescription() != null && !incident.getDescription().isBlank()
+                            ? incident.getDescription() + "\n" + note
+                            : note
+            );
+            incidentsRepository.save(incident);
+            log.info("Auto-marked NETWORK_ISSUE incident {} as recovering for driver {}", incident.getId(), driverId);
+        }
+    }
+
     private Incidents getIncident(UUID id) {
         return incidentsRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Incident not found: " + id));

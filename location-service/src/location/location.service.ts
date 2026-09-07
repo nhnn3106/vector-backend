@@ -1,14 +1,37 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { LocationHistory } from './schemas/location-history.schema';
 import Redis from 'ioredis';
+import { connect, ChannelModel, Channel } from 'amqplib';
+
+const DRIVER_LOCATION_RECOVERED_QUEUE = 'dispatcher.driver_location_recovered.queue';
+/** fleet-service uses this same recovery signal to auto-clear NETWORK_ISSUE incidents. */
+const FLEET_DRIVER_LOCATION_RECOVERED_QUEUE = 'fleet.driver_location_recovered.queue';
+
+type DriverLocationSnapshot = {
+  driverId: string;
+  longitude: number;
+  latitude: number;
+  lastSeenAt: string;
+  ageSeconds: number;
+  isStale: boolean;
+};
 
 @Injectable()
-export class LocationService {
+export class LocationService implements OnModuleDestroy {
   private readonly logger = new Logger(LocationService.name);
   private readonly DRIVERS_LOCATION_KEY = 'drivers:locations';
   private readonly DRIVERS_LAST_SEEN_KEY = 'drivers:last_seen';
+  /** Only fresh positions may be used to select a driver for a new order. */
+  private readonly dispatchFreshnessMs = 60_000;
+  /** Retain the last successful GPS fix for tracking during a temporary outage. */
+  private readonly lastKnownRetentionMs = 24 * 60 * 60 * 1000;
+
+  private connection: ChannelModel | null = null;
+  private channel: Channel | null = null;
+  private publisherConnectionInFlight: Promise<Channel | null> | null = null;
+  private isShuttingDown = false;
 
   constructor(
     @InjectModel(LocationHistory.name) private locationHistoryModel: Model<LocationHistory>,
@@ -17,11 +40,22 @@ export class LocationService {
 
   async updateLocation(driverId: string, longitude: number, latitude: number): Promise<void> {
     try {
+      // Read the previous fix BEFORE overwriting it, so we can tell whether
+      // this ping is the moment the driver's location becomes dispatchable
+      // again (was missing/stale, is now fresh) - Dispatcher's
+      // WAITING_FOR_DRIVER queue only needs to hear about that transition,
+      // not every single ping.
+      const previousLastSeenRaw = await this.redisClient.hget(this.DRIVERS_LAST_SEEN_KEY, driverId);
+      const previousLastSeenAt = previousLastSeenRaw ? Number.parseInt(previousLastSeenRaw, 10) : Number.NaN;
+      const now = Date.now();
+      const wasFresh =
+        Number.isFinite(previousLastSeenAt) && now - previousLastSeenAt <= this.dispatchFreshnessMs;
+
       // 1. Update real-time location in Redis
       await this.redisClient.geoadd(this.DRIVERS_LOCATION_KEY, longitude, latitude, driverId);
 
       // 1b. Update last_seen timestamp in Redis Hash
-      await this.redisClient.hset(this.DRIVERS_LAST_SEEN_KEY, driverId, Date.now().toString());
+      await this.redisClient.hset(this.DRIVERS_LAST_SEEN_KEY, driverId, now.toString());
 
       // 2. Save history in MongoDB (can be optimized by batching later)
       const history = new this.locationHistoryModel({
@@ -33,9 +67,112 @@ export class LocationService {
         timestamp: new Date(),
       });
       await history.save();
+
+      if (!wasFresh) {
+        // Fire-and-forget: a slow/unavailable RabbitMQ must never delay the
+        // location-ping response. Dispatcher's own 20s recovery tick is the
+        // safety net if this publish is lost.
+        this.publishDriverLocationRecovered(driverId).catch((error: any) =>
+          this.logger.warn(
+            `Could not publish driver.location.recovered for ${driverId}: ${error.message}`,
+          ),
+        );
+      }
     } catch (error) {
       this.logger.error(`Failed to update location for driver ${driverId}`, error);
       throw error;
+    }
+  }
+
+  private async publishDriverLocationRecovered(driverId: string): Promise<void> {
+    const channel = await this.ensurePublisherChannel();
+    if (!channel) {
+      this.logger.warn(`Không publish được driver.location.recovered cho ${driverId}: RabbitMQ publisher chưa sẵn sàng.`);
+      return;
+    }
+    const payload = Buffer.from(JSON.stringify({ driverId, timestamp: new Date().toISOString() }));
+    // Two consumers, two direct queues (same convention as the driver-lost
+    // signal): dispatcher-service retries WAITING_FOR_DRIVER orders,
+    // fleet-service clears the NETWORK_ISSUE incident this driver's outage
+    // may have opened.
+    channel.sendToQueue(DRIVER_LOCATION_RECOVERED_QUEUE, payload, { persistent: true });
+    channel.sendToQueue(FLEET_DRIVER_LOCATION_RECOVERED_QUEUE, payload, { persistent: true });
+  }
+
+  private async ensurePublisherChannel(): Promise<Channel | null> {
+    if (this.channel) {
+      return this.channel;
+    }
+    if (this.isShuttingDown) {
+      return null;
+    }
+
+    const connectionAttempt =
+      this.publisherConnectionInFlight ?? (this.publisherConnectionInFlight = this.connectRabbitPublisher());
+
+    try {
+      return await connectionAttempt;
+    } finally {
+      if (this.publisherConnectionInFlight === connectionAttempt) {
+        this.publisherConnectionInFlight = null;
+      }
+    }
+  }
+
+  private async connectRabbitPublisher(): Promise<Channel | null> {
+    try {
+      const host = process.env.RABBITMQ_HOST || 'localhost';
+      const port = process.env.RABBITMQ_PORT || '5672';
+      const user = process.env.RABBITMQ_USERNAME || 'admin';
+      const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
+      const rmqUrl = `amqp://${user}:${pass}@${host}:${port}`;
+      const connection = await connect(rmqUrl);
+      const channel = await connection.createChannel();
+      // Both consuming services declare these queues too (durable: true);
+      // assert them here as well in case location-service starts first.
+      await channel.assertQueue(DRIVER_LOCATION_RECOVERED_QUEUE, { durable: true });
+      await channel.assertQueue(FLEET_DRIVER_LOCATION_RECOVERED_QUEUE, { durable: true });
+
+      if (this.isShuttingDown) {
+        await channel.close();
+        await (connection as any).close();
+        return null;
+      }
+
+      connection.on('error', (error) => {
+        this.logger.warn(`[LocationService] RabbitMQ publisher connection error: ${error.message}`);
+      });
+      connection.on('close', () => this.invalidateRabbitPublisher(connection));
+      channel.on('error', (error) => {
+        this.logger.warn(`[LocationService] RabbitMQ publisher channel error: ${error.message}`);
+      });
+      channel.on('close', () => this.invalidateRabbitPublisher(connection, channel));
+
+      this.connection = connection;
+      this.channel = channel;
+      this.logger.log('[LocationService] RabbitMQ publisher channel connected successfully.');
+      return channel;
+    } catch (error: any) {
+      this.logger.warn(`[LocationService] Could not connect to RabbitMQ broker: ${error.message}`);
+      return null;
+    }
+  }
+
+  private invalidateRabbitPublisher(connection: ChannelModel, channel?: Channel): void {
+    if (this.connection !== connection || (channel && this.channel !== channel)) {
+      return;
+    }
+    this.connection = null;
+    this.channel = null;
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.isShuttingDown = true;
+    try {
+      await this.channel?.close();
+      await (this.connection as any)?.close();
+    } catch {
+      // Best-effort cleanup on shutdown.
     }
   }
 
@@ -57,7 +194,6 @@ export class LocationService {
       );
 
       const now = Date.now();
-      const freshnessWindowMs = 60 * 1000;
       const nearestDrivers = [];
 
       for (const result of results as any[]) {
@@ -65,10 +201,19 @@ export class LocationService {
         const lastSeenRaw = await this.redisClient.hget(this.DRIVERS_LAST_SEEN_KEY, driverId);
         const lastSeenAt = lastSeenRaw ? Number.parseInt(lastSeenRaw, 10) : Number.NaN;
 
-        if (!Number.isFinite(lastSeenAt) || now - lastSeenAt > freshnessWindowMs) {
-          // A stale GEO member would otherwise look close forever after the
-          // device disconnects. Remove both pieces of the transient state.
-          await this.removeDriverCurrentLocation(driverId);
+        if (
+          !Number.isFinite(lastSeenAt) ||
+          now - lastSeenAt > this.dispatchFreshnessMs
+        ) {
+          // A stale coordinate must never be dispatchable, but it remains a
+          // useful last-known point for the enterprise tracking screen. Only
+          // discard it after the longer tracking-retention period.
+          if (
+            !Number.isFinite(lastSeenAt) ||
+            now - lastSeenAt > this.lastKnownRetentionMs
+          ) {
+            await this.removeDriverCurrentLocation(driverId);
+          }
           continue;
         }
 
@@ -89,13 +234,9 @@ export class LocationService {
     }
   }
 
-  async getDriverCurrentLocation(driverId: string): Promise<{
-    driverId: string;
-    longitude: number;
-    latitude: number;
-    lastSeenAt: string;
-    ageSeconds: number;
-  } | null> {
+  async getDriverCurrentLocation(
+    driverId: string,
+  ): Promise<DriverLocationSnapshot | null> {
     const [positions, lastSeenRaw] = await Promise.all([
       this.redisClient.geopos(this.DRIVERS_LOCATION_KEY, driverId),
       this.redisClient.hget(this.DRIVERS_LAST_SEEN_KEY, driverId),
@@ -104,7 +245,10 @@ export class LocationService {
     const lastSeenAt = lastSeenRaw ? Number.parseInt(lastSeenRaw, 10) : Number.NaN;
     const now = Date.now();
 
-    if (!coordinates || !Number.isFinite(lastSeenAt) || now - lastSeenAt > 60_000) {
+    if (!coordinates || !Number.isFinite(lastSeenAt)) {
+      return null;
+    }
+    if (now - lastSeenAt > this.lastKnownRetentionMs) {
       await this.removeDriverCurrentLocation(driverId);
       return null;
     }
@@ -115,24 +259,19 @@ export class LocationService {
       latitude: Number.parseFloat(coordinates[1]),
       lastSeenAt: new Date(lastSeenAt).toISOString(),
       ageSeconds: Math.floor((now - lastSeenAt) / 1000),
+      isStale: now - lastSeenAt > this.dispatchFreshnessMs,
     };
   }
 
   /**
    * Vi tri hien tai cua nhieu tai xe cung luc (dung cho ban do dispatcher —
    * can nap toan bo doi xe dang active ngay khi mo trang, khong the cho tung
-   * lan cap nhat qua socket). Cung logic loc tuoi (60s) va don dep vi tri cu
-   * nhu getDriverCurrentLocation, chi khac o cho goi Redis theo lo.
+   * lan cap nhat qua socket). Du lieu qua 60 giay duoc tra ve dang stale de
+   * theo doi last-known location, va chi bi don sau thoi han luu tru.
    */
-  async getDriversCurrentLocations(driverIds: string[]): Promise<
-    Array<{
-      driverId: string;
-      longitude: number;
-      latitude: number;
-      lastSeenAt: string;
-      ageSeconds: number;
-    }>
-  > {
+  async getDriversCurrentLocations(
+    driverIds: string[],
+  ): Promise<DriverLocationSnapshot[]> {
     if (driverIds.length === 0) return [];
 
     const [positions, lastSeenValues] = await Promise.all([
@@ -141,13 +280,7 @@ export class LocationService {
     ]);
 
     const now = Date.now();
-    const results: Array<{
-      driverId: string;
-      longitude: number;
-      latitude: number;
-      lastSeenAt: string;
-      ageSeconds: number;
-    }> = [];
+    const results: DriverLocationSnapshot[] = [];
     const staleDriverIds: string[] = [];
 
     driverIds.forEach((driverId, index) => {
@@ -155,8 +288,12 @@ export class LocationService {
       const lastSeenRaw = lastSeenValues[index];
       const lastSeenAt = lastSeenRaw ? Number.parseInt(lastSeenRaw, 10) : Number.NaN;
 
-      if (!coordinates || !Number.isFinite(lastSeenAt) || now - lastSeenAt > 60_000) {
+      if (!coordinates || !Number.isFinite(lastSeenAt)) {
         if (coordinates || lastSeenRaw) staleDriverIds.push(driverId);
+        return;
+      }
+      if (now - lastSeenAt > this.lastKnownRetentionMs) {
+        staleDriverIds.push(driverId);
         return;
       }
 
@@ -166,6 +303,7 @@ export class LocationService {
         latitude: Number.parseFloat(coordinates[1]),
         lastSeenAt: new Date(lastSeenAt).toISOString(),
         ageSeconds: Math.floor((now - lastSeenAt) / 1000),
+        isStale: now - lastSeenAt > this.dispatchFreshnessMs,
       });
     });
 

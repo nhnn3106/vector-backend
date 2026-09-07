@@ -2,6 +2,7 @@ package iuh.fit.se.fleetservice.listener;
 
 import iuh.fit.se.fleetservice.config.RabbitMQConfig;
 import iuh.fit.se.fleetservice.dto.event.DriverConnectionLostEvent;
+import iuh.fit.se.fleetservice.dto.event.DriverLocationRecoveredEvent;
 import iuh.fit.se.fleetservice.dto.event.IncidentReportedEvent;
 import iuh.fit.se.fleetservice.entity.Drivers;
 import iuh.fit.se.fleetservice.entity.Incidents;
@@ -12,6 +13,7 @@ import iuh.fit.se.fleetservice.enums.Severity;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.IncidentsRepository;
 import iuh.fit.se.fleetservice.publisher.FleetEventPublisher;
+import iuh.fit.se.fleetservice.service.IncidentsService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -28,11 +30,13 @@ public class LocationEventListener {
     private final DriversRepository driversRepository;
     private final IncidentsRepository incidentsRepository;
     private final FleetEventPublisher eventPublisher;
+    private final IncidentsService incidentsService;
 
-    public LocationEventListener(DriversRepository driversRepository, IncidentsRepository incidentsRepository, FleetEventPublisher eventPublisher) {
+    public LocationEventListener(DriversRepository driversRepository, IncidentsRepository incidentsRepository, FleetEventPublisher eventPublisher, IncidentsService incidentsService) {
         this.driversRepository = driversRepository;
         this.incidentsRepository = incidentsRepository;
         this.eventPublisher = eventPublisher;
+        this.incidentsService = incidentsService;
     }
 
     @RabbitListener(queues = RabbitMQConfig.LOCATION_DRIVER_LOST_QUEUE)
@@ -86,5 +90,27 @@ public class LocationEventListener {
         } else {
             logger.error("Driver not found for connection lost event: {}", event.getDriverId());
         }
+    }
+
+    @RabbitListener(queues = RabbitMQConfig.LOCATION_DRIVER_RECOVERED_QUEUE)
+    @Transactional
+    public void handleDriverLocationRecovered(DriverLocationRecoveredEvent event) {
+        logger.info("Received driver.location.recovered for driverId: {}", event.getDriverId());
+
+        UUID driverUuid = UUID.fromString(event.getDriverId());
+        Optional<Drivers> driverOpt = driversRepository.findByUserId(driverUuid);
+        if (driverOpt.isEmpty()) {
+            driverOpt = driversRepository.findById(driverUuid);
+        }
+
+        if (driverOpt.isEmpty()) {
+            logger.error("Driver not found for location recovered event: {}", event.getDriverId());
+            return;
+        }
+
+        // Only clears the ticket enough for ops to see the driver is back -
+        // never auto-resolves. A driver toggling connectivity on purpose, or
+        // a real device/network problem, still needs a human to close it.
+        incidentsService.markNetworkIncidentsRecovering(driverOpt.get().getId());
     }
 }
