@@ -46,6 +46,7 @@ public class FleetAnalyticsServiceImpl implements FleetAnalyticsService {
         long activeDrivers = driversRepository.countByStatus(DriverStatus.BUSY);
         long idleDrivers = driversRepository.countByStatus(DriverStatus.AVAILABLE);
         long suspendedDrivers = driversRepository.countByStatus(DriverStatus.OFFLINE);
+        long incidentDrivers = driversRepository.countByStatus(DriverStatus.INCIDENT);
 
         long totalVehicles = vehiclesRepository.count();
         long activeVehicles = vehiclesRepository.countByStatus(VehicleStatus.ACTIVE);
@@ -57,6 +58,7 @@ public class FleetAnalyticsServiceImpl implements FleetAnalyticsService {
                 .activeDrivers(activeDrivers)
                 .idleDrivers(idleDrivers)
                 .suspendedDrivers(suspendedDrivers)
+                .incidentDrivers(incidentDrivers)
                 .totalVehicles(totalVehicles)
                 .activeVehicles(activeVehicles)
                 .availableVehicles(idleDrivers)
