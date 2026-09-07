@@ -309,6 +309,37 @@ app.get('/api/drivers', async (req, res) => {
   res.json(drivers);
 });
 
+function emitDriverLocation(driver) {
+  const socket = locationSocketsByDriverId.get(driver.driverId);
+  if (socket?.connected) {
+    socket.emit('updateLocation', {
+      driverId: driver.driverId,
+      latitude: driver.lat,
+      longitude: driver.lng,
+    });
+  }
+}
+
+// Test-only "teleport": lets the simulator map's drag-and-drop move a driver
+// to an arbitrary point instead of waiting on the random-walk tick, so a
+// tester can place a driver at a pickup/delivery without physically moving.
+app.post('/api/drivers/:id/target', (req, res) => {
+  const driver = drivers.find((d) => d.driverId === req.params.id);
+  if (!driver) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+
+  const { lat, lng } = req.body;
+  if (typeof lat !== 'number' || typeof lng !== 'number') {
+    return res.status(400).json({ error: 'lat and lng must be numbers' });
+  }
+
+  driver.lat = lat;
+  driver.lng = lng;
+  emitDriverLocation(driver);
+  return res.json(driver);
+});
+
 app.post('/api/drivers/:id/status', async (req, res) => {
   const driver = drivers.find(d => d.driverId === req.params.id);
   if (!driver) {
@@ -540,23 +571,14 @@ app.post('/api/addon-offers/:id/accept', (req, res) =>
 app.post('/api/addon-offers/:id/reject', (req, res) =>
   forwardDispatcherAction(req, res, `/api/v1/addon-offers/${req.params.id}/reject`));
 
+// Position now only changes when the map UI drags a driver to a new spot
+// (see /api/drivers/:id/target). This tick just re-emits the current fix as
+// a heartbeat so location-service's 60s dispatch-freshness window never
+// expires while a driver sits still between drags.
 setInterval(() => {
   drivers.forEach((driver) => {
     if (driver.status === 'OFFLINE') return;
-
-    driver.lat += (Math.random() - 0.5) * 0.002;
-    driver.lng += (Math.random() - 0.5) * 0.002;
-    driver.lat = Math.max(LAT_MIN, Math.min(LAT_MAX, driver.lat));
-    driver.lng = Math.max(LNG_MIN, Math.min(LNG_MAX, driver.lng));
-
-    const socket = locationSocketsByDriverId.get(driver.driverId);
-    if (socket?.connected) {
-      socket.emit('updateLocation', {
-        driverId: driver.driverId,
-        latitude: driver.lat,
-        longitude: driver.lng,
-      });
-    }
+    emitDriverLocation(driver);
   });
 }, 3000);
 

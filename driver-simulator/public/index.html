@@ -6,11 +6,28 @@
     <title>Driver Simulator Web UI</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+    <style>
+        .driver-pin {
+            width: 28px; height: 28px; border-radius: 50%;
+            border: 2px solid white; box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-size: 11px; font-weight: 700; cursor: grab;
+        }
+    </style>
 </head>
 <body class="bg-gray-100 p-8 font-sans">
     <div id="app" class="max-w-6xl mx-auto">
         <h1 class="text-3xl font-bold mb-6 text-gray-800">Driver Simulator Panel</h1>
-        
+
+        <div class="bg-white rounded-xl shadow-md p-4 mb-6 border border-gray-200">
+            <p class="text-sm text-gray-500 mb-2">
+                Kéo icon tài xế trên bản đồ để di chuyển vị trí giả lập (không cần GPS thật). Đường nét đứt là chặng còn lại của đơn đang giao.
+            </p>
+            <div id="map" class="rounded-lg" style="height: 480px;"></div>
+        </div>
+
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             <div v-for="driver in drivers" :key="driver.driverId" class="bg-white rounded-xl shadow-md p-6 border border-gray-200">
                 <div class="flex justify-between items-start mb-4">
@@ -226,17 +243,136 @@
                 }
             },
             async mounted() {
+                this.initMap();
                 await this.fetchDrivers();
                 // Poll for location updates
                 setInterval(this.fetchDrivers, 3000);
                 setInterval(() => { this.now = Date.now(); }, 1000);
             },
             methods: {
+                initMap() {
+                    // markers/routeLines/draggingDriverIds are plain (non-reactive)
+                    // instance state: Leaflet manages these DOM objects itself, and
+                    // Vue's reactivity proxy would only get in the way.
+                    this.map = L.map('map').setView([10.775, 106.665], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                        attribution: '&copy; OpenStreetMap contributors',
+                        maxZoom: 19,
+                    }).addTo(this.map);
+                    this.markers = {};
+                    this.routeLines = {};
+                    this.draggingDriverIds = new Set();
+                    // Tailwind's CDN script applies its stylesheet asynchronously, so
+                    // the #map div is still mid-layout (wrong width) at the instant
+                    // Leaflet measures it above. A fixed setTimeout guess is racy —
+                    // watch the container itself and re-measure on every real resize.
+                    new ResizeObserver(() => this.map.invalidateSize()).observe(document.getElementById('map'));
+                },
+                driverColor(status) {
+                    if (status === 'AVAILABLE') return '#16a34a';
+                    if (status === 'BUSY') return '#d97706';
+                    return '#6b7280';
+                },
+                driverIcon(driver) {
+                    return L.divIcon({
+                        className: '',
+                        html: `<div class="driver-pin" style="background:${this.driverColor(driver.status)}">${driver.displayName.replace(/[^0-9]/g, '') || '?'}</div>`,
+                        iconSize: [28, 28],
+                        iconAnchor: [14, 14],
+                    });
+                },
+                syncMap() {
+                    if (!this.map) return;
+                    this.drivers.forEach((driver) => {
+                        this.syncDriverMarker(driver);
+                        this.syncDriverRoute(driver);
+                    });
+                },
+                syncDriverMarker(driver) {
+                    let marker = this.markers[driver.driverId];
+                    if (!marker) {
+                        // Capture only the id, not this `driver` object: fetchDrivers()
+                        // replaces `this.drivers` with brand-new objects every poll, so
+                        // closing over the object itself would silently mutate a
+                        // detached copy on the next drag after any poll tick.
+                        const driverId = driver.driverId;
+                        marker = L.marker([driver.lat, driver.lng], {
+                            icon: this.driverIcon(driver),
+                            draggable: true,
+                        }).addTo(this.map);
+                        marker.on('dragstart', () => this.draggingDriverIds.add(driverId));
+                        marker.on('dragend', (event) => this.onMarkerDragEnd(driverId, event));
+                        marker.bindTooltip(driver.displayName);
+                        this.markers[driver.driverId] = marker;
+                        return;
+                    }
+
+                    marker.setIcon(this.driverIcon(driver));
+                    // Don't overwrite the marker while the user is mid-drag, or it
+                    // snaps back to the last-polled position before dragend fires.
+                    if (!this.draggingDriverIds.has(driver.driverId)) {
+                        marker.setLatLng([driver.lat, driver.lng]);
+                    }
+                },
+                async onMarkerDragEnd(driverId, event) {
+                    const { lat, lng } = event.target.getLatLng();
+                    // Re-resolve the live driver object: `this.drivers` gets replaced
+                    // wholesale by fetchDrivers() every 3s, so any object reference
+                    // captured earlier (e.g. at marker-creation time) may already be
+                    // a detached copy that Vue no longer renders.
+                    const driver = this.drivers.find((d) => d.driverId === driverId);
+                    if (driver) {
+                        // Optimistic local update so a poll response already in flight
+                        // (fetched before this drag finished) can't overwrite this with
+                        // the pre-drag position for one tick.
+                        driver.lat = lat;
+                        driver.lng = lng;
+                    }
+                    try {
+                        await fetch(`/api/drivers/${driverId}/target`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ lat, lng }),
+                        });
+                    } catch (error) {
+                        console.error('Failed to move driver', error);
+                    } finally {
+                        this.draggingDriverIds.delete(driverId);
+                    }
+                },
+                syncDriverRoute(driver) {
+                    const stops = driver.activeManifest?.stops;
+                    const points = Array.isArray(stops)
+                        ? this.sortedStops(driver.activeManifest)
+                            .filter((stop) => !this.isStopTerminal(stop.status) && typeof stop.lat === 'number' && typeof stop.lng === 'number')
+                            .map((stop) => [stop.lat, stop.lng])
+                        : [];
+
+                    const existingLine = this.routeLines[driver.driverId];
+                    if (points.length < 1) {
+                        if (existingLine) {
+                            this.map.removeLayer(existingLine);
+                            delete this.routeLines[driver.driverId];
+                        }
+                        return;
+                    }
+
+                    const path = [[driver.lat, driver.lng], ...points];
+                    if (existingLine) {
+                        existingLine.setLatLngs(path);
+                    } else {
+                        this.routeLines[driver.driverId] = L.polyline(path, {
+                            color: '#4f46e5',
+                            weight: 3,
+                            dashArray: '6,6',
+                        }).addTo(this.map);
+                    }
+                },
                 async fetchDrivers() {
                     try {
                         const res = await fetch('/api/drivers');
                         const data = await res.json();
-                        
+
                         // Preserve active offer state while the polling request refreshes.
                         data.forEach(newDriver => {
                             const existing = this.drivers.find(d => d.driverId === newDriver.driverId);
@@ -246,14 +382,22 @@
                             if (!newDriver.addonOffer && existing && existing.addonOffer) {
                                 newDriver.addonOffer = existing.addonOffer;
                             }
+                            // A drag in flight (or just-finished) already knows the
+                            // truth for this driver's position better than a poll that
+                            // may have been fetched before the target POST landed.
+                            if (existing && this.draggingDriverIds.has(newDriver.driverId)) {
+                                newDriver.lat = existing.lat;
+                                newDriver.lng = existing.lng;
+                            }
                             // Wallet balances move on their own (escrow hold on pickup,
                             // COD collection, trip payout, ...) independent of anything
                             // the simulator itself does, so keep polling it alongside the
                             // driver list instead of fetching it once and going stale.
                             this.fetchWallet(newDriver);
                         });
-                        
+
                         this.drivers = data;
+                        this.syncMap();
                     } catch (error) {
                         console.error('Failed to fetch drivers:', error);
                     }
