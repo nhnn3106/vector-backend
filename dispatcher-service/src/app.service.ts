@@ -6,6 +6,7 @@ import { Manifest } from './entities/manifest.entity';
 import { Merchant } from './entities/merchant.entity';
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { DispatchService } from './dispatch/dispatch.service';
+import { DispatchGateway } from './dispatch/dispatch.gateway';
 
 @Injectable()
 export class AppService implements OnModuleInit, OnModuleDestroy {
@@ -20,6 +21,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
     @InjectRepository(Merchant)
     private merchantRepo: Repository<Merchant>,
     private readonly dispatchService: DispatchService,
+    private readonly dispatchGateway: DispatchGateway,
   ) {}
 
   async onModuleInit() {
@@ -237,19 +239,61 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
   async handleIncidentReported(data: any) {
     try {
       console.log(`[Dispatcher] Processing IncidentReported:`, data);
-      
+
+      // NETWORK_ISSUE is background telemetry (driver went silent while BUSY),
+      // not something ops needs a popup for on every occurrence — it happens
+      // routinely on flaky connections, and anything serious enough to matter
+      // already escalates on its own via the 5-minute accident-suspicion path
+      // (accident.check_required / accident.confirmed) with its own alert.
+      // Real driver-reported incidents (BREAKDOWN/WEATHER/TRAFFIC_JAM/...)
+      // still get the immediate admin alert here.
+      if (data.incidentType === 'NETWORK_ISSUE') {
+        return;
+      }
+
       // We broadcast it to the Admin Web so they can show an alert immediately
       const alertPayload = {
         title: '⚠️ Báo Cáo Sự Cố',
         message: `Tài xế ${data.driverId || 'N/A'} gặp sự cố: ${data.description || 'Không rõ'}`,
         incidentId: data.incidentId,
         severity: data.severity,
-        type: data.type,
+        type: data.incidentType,
       };
-      
-      this.dispatchService['dispatchGateway'].emitIncidentAlert(alertPayload);
+
+      this.dispatchGateway.emitIncidentAlert(alertPayload);
     } catch (error) {
       console.error(`[Dispatcher] Error handling incident reported:`, error);
+    }
+  }
+
+  async handleAccidentCheckRequired(data: any) {
+    if (!data?.driverId) {
+      console.error('[Dispatcher] Ignoring accident.check_required without a driverId.');
+      return;
+    }
+    this.dispatchGateway.emitAccidentCheckRequired(data.driverId, {
+      incidentId: data.incidentId,
+      deadline: data.deadline,
+    });
+  }
+
+  async handleAccidentConfirmed(data: any) {
+    if (!data?.driverId) {
+      console.error('[Dispatcher] Ignoring accident.confirmed without a driverId.');
+      return;
+    }
+    console.log(`[Dispatcher] Processing AccidentConfirmed for driver ${data.driverId}:`, data);
+    try {
+      this.dispatchGateway.emitIncidentAlert({
+        title: '🚨 TAI NẠN',
+        message: `Tài xế ${data.driverId} gặp tai nạn — đang điều phối lại ${(data.orderIds || []).length} đơn cho tài xế khác.`,
+        incidentId: data.incidentId,
+        severity: 'CRITICAL',
+        type: 'ACCIDENT',
+      });
+      await this.dispatchService.abortManifestForAccident(data.driverId, data.vehicleId, data.orderIds || []);
+    } catch (error) {
+      console.error(`[Dispatcher] Error handling accident confirmed:`, error);
     }
   }
 }

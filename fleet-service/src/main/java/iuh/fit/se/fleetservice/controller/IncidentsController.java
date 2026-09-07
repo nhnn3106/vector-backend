@@ -55,6 +55,12 @@ public class IncidentsController {
         return ResponseEntity.ok(incidentsService.updateStatus(id, request));
     }
 
+    @PostMapping("/{id}/confirm-safe")
+    @Operation(summary = "Driver confirms they are safe", description = "Cancels a suspected-accident confirmation window (auto-opened after 5 minutes of silence while BUSY) before it times out.")
+    public ResponseEntity<IncidentResponse> confirmSafe(@PathVariable UUID id, @RequestParam UUID driverId) {
+        return ResponseEntity.ok(incidentsService.confirmDriverSafe(id, driverId));
+    }
+
     @GetMapping
     @Operation(summary = "Search incidents", description = "Query incident reports using filters like status, type, driverId, taskId, or vehicleId.")
     public ResponseEntity<List<IncidentResponse>> findAll(

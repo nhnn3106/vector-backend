@@ -92,6 +92,25 @@ public class LocationEventListener {
         }
     }
 
+    @RabbitListener(queues = RabbitMQConfig.LOCATION_DRIVER_LOST_CRITICAL_QUEUE)
+    @Transactional
+    public void handleDriverConnectionLostCritical(DriverConnectionLostEvent event) {
+        logger.warn("Received driver.connection.lost.critical (5min) for driverId: {}", event.getDriverId());
+
+        UUID driverUuid = UUID.fromString(event.getDriverId());
+        Optional<Drivers> driverOpt = driversRepository.findByUserId(driverUuid);
+        if (driverOpt.isEmpty()) {
+            driverOpt = driversRepository.findById(driverUuid);
+        }
+
+        if (driverOpt.isEmpty()) {
+            logger.error("Driver not found for critical connection lost event: {}", event.getDriverId());
+            return;
+        }
+
+        incidentsService.createSuspectedAccident(driverOpt.get().getId());
+    }
+
     @RabbitListener(queues = RabbitMQConfig.LOCATION_DRIVER_RECOVERED_QUEUE)
     @Transactional
     public void handleDriverLocationRecovered(DriverLocationRecoveredEvent event) {
