@@ -19,12 +19,8 @@ public class UploadController {
 
     private static final Logger log = LoggerFactory.getLogger(UploadController.class);
 
-    /** Giấy tờ đăng ký chỉ có thể là ảnh chụp hoặc bản PDF. */
+    /** Giấy phép kinh doanh nộp lúc đăng ký doanh nghiệp bắt buộc phải là PDF. */
     private static final Set<String> ALLOWED_REGISTRATION_CONTENT_TYPES = Set.of(
-            "image/jpeg",
-            "image/jpg",
-            "image/png",
-            "image/webp",
             "application/pdf");
 
     private final S3Service s3Service;
@@ -130,7 +126,7 @@ public class UploadController {
         if (!ALLOWED_REGISTRATION_CONTENT_TYPES.contains(normalizedContentType)) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
-                    "Giấy phép kinh doanh chỉ nhận ảnh JPEG/PNG/WebP hoặc PDF.");
+                    "Giấy phép kinh doanh chỉ nhận file PDF.");
         }
 
         log.info("Request registration presigned URL, contentType: {}", normalizedContentType);
