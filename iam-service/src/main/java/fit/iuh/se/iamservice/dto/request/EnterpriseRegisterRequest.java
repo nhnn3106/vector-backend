@@ -28,6 +28,7 @@ public class EnterpriseRegisterRequest {
     @Pattern(regexp = "^\\d{10}(-\\d{3})?$", message = "Tax code must be 10 digits, optionally followed by a hyphen and 3 digits for branches")
     private String taxCode;
 
+    @NotBlank(message = "Vui lòng nộp giấy phép kinh doanh (PDF)")
     private String businessLicenseUrl;
 
     private Double longitude;
