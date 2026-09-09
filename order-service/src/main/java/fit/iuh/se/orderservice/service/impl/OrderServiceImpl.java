@@ -5,7 +5,6 @@ import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
 import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
-import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
 import fit.iuh.se.orderservice.dto.event.ShipmentUnitDispatchDto;
 import fit.iuh.se.orderservice.dto.event.OrderCancellationRequestedEvent;
@@ -286,26 +285,6 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     @Transactional
-    public OrderResponse updateOrderDetails(UUID id, UpdateOrderRequest request) {
-        Order order = orderRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
-
-        if (order.getStatus() == OrderStatus.DELIVERED || order.getStatus() == OrderStatus.CANCELED) {
-            throw new BadRequestException("Cannot update completed or cancelled order");
-        }
-
-        orderMapper.updateEntityFromRequest(request, order);
-
-        if (request.getShippingFee() != null && order.getTotalAmount() != null) {
-            order.setFinalAmount(order.getTotalAmount().add(request.getShippingFee()));
-        }
-
-        Order updatedOrder = orderRepository.save(order);
-        return orderMapper.toResponse(updatedOrder);
-    }
-
-    @Override
-    @Transactional
     public OrderResponse cancelOrder(UUID id, String reason, UUID cancelledByUserId) {
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
@@ -542,9 +521,13 @@ private void cancelLegacyOrder(
                     .orderCode(order.getOrderCode())
                     .customerId(order.getCustomerId())
                     .enterpriseId(order.getEnterpriseId())
+                    .senderName(contact != null ? contact.getSenderName() : null)
+                    .senderPhone(contact != null ? contact.getSenderPhone() : null)
                     .senderAddress(contact != null ? contact.getSenderAddress() : null)
                     .senderLat(contact != null ? contact.getSenderLat() : null)
                     .senderLng(contact != null ? contact.getSenderLng() : null)
+                    .receiverName(contact != null ? contact.getReceiverName() : null)
+                    .receiverPhone(contact != null ? contact.getReceiverPhone() : null)
                     .receiverAddress(contact != null ? contact.getReceiverAddress() : null)
                     .receiverLat(contact != null ? contact.getReceiverLat() : null)
                     .receiverLng(contact != null ? contact.getReceiverLng() : null)
