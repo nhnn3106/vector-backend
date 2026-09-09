@@ -22,10 +22,14 @@ public class OrderCreatedEvent implements Serializable {
     private UUID customerId;
     private UUID enterpriseId;
     
+    private String senderName;
+    private String senderPhone;
     private String senderAddress;
     private Double senderLat;
     private Double senderLng;
-    
+
+    private String receiverName;
+    private String receiverPhone;
     private String receiverAddress;
     private Double receiverLat;
     private Double receiverLng;

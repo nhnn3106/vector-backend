@@ -18,6 +18,8 @@ export interface AddonOfferStopSnapshot {
   paymentMethod?: string;
   declaredValue?: number;
   businessUserId?: string;
+  customerName?: string;
+  customerPhone?: string;
 }
 
 export interface AddonOfferMetrics {

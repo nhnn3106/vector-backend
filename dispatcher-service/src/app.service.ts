@@ -73,12 +73,16 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       const pickup = {
         lat: data.senderLat || 10.8,
         lng: data.senderLng || 106.6,
-        address: data.senderAddress || 'Unknown Pickup'
+        address: data.senderAddress || 'Unknown Pickup',
+        contactName: data.senderName,
+        contactPhone: data.senderPhone,
       };
       const delivery = {
         lat: data.receiverLat || 10.8,
         lng: data.receiverLng || 106.6,
-        address: data.receiverAddress || 'Unknown Delivery'
+        address: data.receiverAddress || 'Unknown Delivery',
+        contactName: data.receiverName,
+        contactPhone: data.receiverPhone,
       };
       const orderInputs = Array.isArray(data.shipmentUnits) && data.shipmentUnits.length > 0
         ? data.shipmentUnits.map((unit: any) => ({
