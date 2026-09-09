@@ -89,7 +89,7 @@ class VrpService:
         if ORTOOLS_AVAILABLE and len(orders) > 0:
             try:
                 result = await self._solve_with_ortools(orders, vehicles)
-                if result is not None and result.totalManifests > 0:
+                if result is not None:
                     logger.info(f"OR-Tools solver successfully optimized {result.totalManifests} manifests.")
                     return result
             except Exception as e:
@@ -254,8 +254,25 @@ class VrpService:
                 distance_matrix.append(dist_row)
                 time_matrix.append(time_row)
 
-        vehicle_weight_capacities = [max(100, int(v.maxWeightKg - (v.currentWeightKg or 0))) for v in vehicles]
-        vehicle_volume_capacities = [max(100, int((self.get_vehicle_max_volume(v) - (v.currentVolumeCbm or 0)) * 1000)) for v in vehicles]
+        # Demands are rounded up while capacities are rounded down, so the
+        # integer model remains conservative and never creates payload room
+        # that the physical vehicle does not have. A full vehicle must keep a
+        # zero remaining capacity; the old 100 kg / 100 L floor allowed real
+        # overloads on small or already-loaded vehicles.
+        vehicle_weight_capacities = [
+            max(0, math.floor(v.maxWeightKg - (v.currentWeightKg or 0)))
+            for v in vehicles
+        ]
+        vehicle_volume_capacities = [
+            max(
+                0,
+                math.floor(
+                    (self.get_vehicle_max_volume(v) - (v.currentVolumeCbm or 0))
+                    * 1000
+                ),
+            )
+            for v in vehicles
+        ]
 
         manager = pywrapcp.RoutingIndexManager(num_nodes, num_vehicles, starts, ends)
         routing = pywrapcp.RoutingModel(manager)
@@ -331,6 +348,12 @@ class VrpService:
 
             routing.AddPickupAndDelivery(pickup_index, delivery_index)
             routing.solver().Add(
+                routing.VehicleVar(pickup_index) == routing.VehicleVar(delivery_index)
+            )
+            routing.solver().Add(
+                routing.ActiveVar(pickup_index) == routing.ActiveVar(delivery_index)
+            )
+            routing.solver().Add(
                 distance_dimension.CumulVar(pickup_index) <= distance_dimension.CumulVar(delivery_index)
             )
             routing.solver().Add(
@@ -349,7 +372,43 @@ class VrpService:
                     int(order.deliveryTimeWindow.endMin)
                 )
 
-            # Both pickup and delivery share the same disjunction pair
+            # Restrict the pair to vehicles that can carry the order and whose
+            # box dimensions pass the current screening logic. Aggregate
+            # weight and volume remain enforced by the OR-Tools dimensions at
+            # every route point.
+            allowed_vehicle_indices = []
+            for vehicle_index, vehicle in enumerate(vehicles):
+                remaining_weight = (
+                    vehicle.maxWeightKg - (vehicle.currentWeightKg or 0)
+                )
+                remaining_volume = (
+                    self.get_vehicle_max_volume(vehicle)
+                    - (vehicle.currentVolumeCbm or 0)
+                )
+                packing_eval = BinPackingService().evaluate_packing([order], vehicle)
+                if (
+                    (order.weightKg or 0.0) <= remaining_weight
+                    and self.get_order_volume(order) <= remaining_volume
+                    and packing_eval.get("is_feasible", False)
+                ):
+                    allowed_vehicle_indices.append(vehicle_index)
+
+            if allowed_vehicle_indices:
+                disallowed_vehicle_indices = (
+                    set(range(num_vehicles)) - set(allowed_vehicle_indices)
+                )
+                for vehicle_index in disallowed_vehicle_indices:
+                    routing.solver().Add(
+                        routing.VehicleVar(pickup_index) != vehicle_index
+                    )
+                    routing.solver().Add(
+                        routing.VehicleVar(delivery_index) != vehicle_index
+                    )
+            else:
+                routing.solver().Add(routing.ActiveVar(pickup_index) == 0)
+                routing.solver().Add(routing.ActiveVar(delivery_index) == 0)
+
+            # Both pickup and delivery share the same disjunction pair.
             routing.AddDisjunction([pickup_index, delivery_index], penalty, 2)
 
         # Pending Stops Constraints (En-route Insertion Logic)
