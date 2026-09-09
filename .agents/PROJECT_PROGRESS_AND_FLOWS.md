@@ -85,29 +85,31 @@ Hệ thống xử lý thanh toán qua `payment-service` kết hợp thực thể
 - **Bảng giá cước (28/08/2026)**: `ai-routing-service/app/config/pricing_config.py`. Cước mở cửa, đơn giá/km, hệ số EXPRESS, hệ số giờ cao điểm và các khung giờ cao điểm đều đọc từ biến `PRICING_*` (khai báo ở `.env` **gốc** của `vector-backend`, không phải `.env` của service — khối `environment` trong compose ghi đè `env_file`). Giá trị sai định dạng làm service không khởi động được, có chủ ý. Xem bảng đang áp dụng bằng `GET /api/v1/pricing/config`. Đây là cấu hình theo môi trường, chưa phải bảng giá sửa được từ giao diện admin.
 - **~~Đối soát COD~~ (thêm 28/08, GỠ BỎ 03/09)**: endpoint `GET /api/v1/wallets/cod-outstanding` và trang `/admin/cod-outstanding` **đã bị gỡ** khi hệ thống nợ COD được thay bằng cơ chế chuyển thẳng escrow về ví doanh nghiệp (mục 4). Không còn "ví còn giữ tiền thu hộ" để đối soát vì tiền được quyết toán ngay lúc `DELIVERED`.
 
-## 8. Tiến độ theo lộ trình 7 giai đoạn (cập nhật 05/09/2026)
+## 8. Tiến độ theo lộ trình 7 giai đoạn (đối chiếu code 09/09/2026)
 
 Đối chiếu kế hoạch P0–P6 trong `Lộ Trình Hoàn Thiện Vector.html` (lập 26/08) với
-mã nguồn thật trên nhánh `develop` (HEAD cập nhật 05/09: backend `a818155`, admin-web
-`2aadb6a`, driver-app `ffc2165` — cả 3 sạch, đồng bộ `origin/develop`, đã merge
-`merge: flexible dispatch feature`). Nhóm đã làm **P2 (bảo mật) và P4 (tài chính) sớm hơn
+mã nguồn thật trên nhánh `develop`: backend `2a7aa19`, admin-web `53fad11`, driver-app
+`e92712f`. Đã fetch cả ba repo và xác nhận local `develop` khớp `origin/develop` ngày
+09/09; không có PR mở. Kết quả kiểm thử mới và phạm vi còn thiếu được ghi ở mục 9.
+Nhóm đã làm **P2 (bảo mật) và P4 (tài chính) sớm hơn
 lịch** ngay từ 26/08, nên thứ tự thực tế lệch với kế hoạch.
 
 | GĐ | Nội dung | Kế hoạch | Trạng thái | Ghi chú |
 | :--- | :--- | :--- | :--- | :--- |
-| **P0** | Gỡ chặn & đồng bộ nền | 26–28/08 | ✅ **Xong** | admin-web build lại được (`admin/finance` + `paymentApi`), driver-simulator dời khỏi 8089 (nay 9091). |
+| **P0** | Gỡ chặn & đồng bộ nền | 26–28/08 | ✅ **Theo nghiệm thu trước** | `paymentApi`/payment types đã có, driver-simulator dùng 9091. Đợt 09/09 chưa build lại cả ba repo; không coi rà source là nghiệm thu build. |
 | **P1** | Đóng checklist mobile | 29/08–11/09 | 🔶 **Đang làm** | Xem chi tiết bên dưới. |
-| **P2** | Bảo mật & phân quyền | 12–25/09 | ✅ **Xong sớm** (26/08, "S1") | Gateway JWT + 4 filter Spring + khoá nội bộ + phòng socket theo tài xế + **chat-service đã xác thực bắt tay**. Còn hở: RBAC bị nới cho demo (SUPER_ADMIN/DISPATCHER vào được cổng doanh nghiệp), location HTTP chưa tự kiểm JWT. |
-| **P3** | Offline-first & thông báo | 26/09–09/10 | 🔶 **Một phần** | **Thông báo: XONG** (khác kế hoạch: dùng **Expo Push** thay Firebase FCM) — có `DeviceToken` registry, `ExpoPushService`, consumer RabbitMQ bind `vector.events` (`notification.consumer.ts`). **Offline-first: CHƯA** — driver-app không có NetInfo/outbox/MMKV. |
+| **P2** | Bảo mật & phân quyền | 12–25/09 | 🔶 **Nền đã có, còn nợ** | Gateway JWT + 4 filter Spring + khoá nội bộ + phòng socket theo tài xế + **chat-service đã xác thực bắt tay**. Web hiện giới hạn cổng doanh nghiệp cho `BUSINESS`, cổng admin cho `SUPER_ADMIN`/`DISPATCHER`; ghi chú cũ về admin vào cổng doanh nghiệp đã lỗi thời. Còn cần rà quyền từng chức năng admin và xác thực HTTP tại location-service. |
+| **P3** | Offline-first & thông báo | 26/09–09/10 | 🔶 **Một phần** | **Thông báo đã có code Expo Push** thay Firebase FCM: `DeviceToken`, `ExpoPushService`, consumer RabbitMQ. Mobile đã lưu **một GPS fix lỗi gần nhất/tài xế** bằng AsyncStorage để gửi lại; chưa có chuỗi GPS offline hoặc outbox bền vững cho trạng thái chuyến/POD. Chưa kiểm chứng push trên thiết bị trong đợt 09/09. |
 | **P4** | Khép vòng tài chính | 10–23/10 | ✅ **Xong sớm** (26/08, "S4") **+ đổi thiết kế COD 03/09** | Rút tiền đầu-cuối (`WithdrawalController`), vay ký quỹ dùng số liệu thật, ví doanh nghiệp trên web, bảng giá cấu hình qua `PRICING_*`. ⚠️ **COD đã đổi mô hình** — xem mục 4: gộp `codAmount`→`declaredValue`, escrow chuyển thẳng về ví doanh nghiệp, **gỡ** nợ COD/cod-locked/cod-outstanding. |
-| **P5** | Trải nghiệm B2B | 24/10–06/11 | 🔴 **Chưa (trừ Sổ địa chỉ)** | **Sổ địa chỉ: đã có** trong admin-web (`SavedAddressBookCard`, `SavedAddressQuickPick`, `EnterpriseAddressCard`). Chưa có: ETA từng điểm, **đánh giá tài xế (rating — chưa có entity nào)**, nhập đơn hàng loạt (Excel/CSV), giao diện chat khách↔tài xế (backend chat có + đã authed, thiếu API lịch sử + UI). |
-| **P6** | Ổn định, đo lường & bảo vệ | 07–20/11 | 🔴 **Chưa** | **Chưa có CI** (không có `.github/workflows`). Test còn mỏng nhưng **dispatcher đã có spec đầu tiên** (`dispatch.service.spec.ts`, 15 test — 05/09); order-service có test huỷ/hoàn; payment có 11 test. Chưa có dashboard thống kê / đo hiệu năng VRP / kịch bản seed một lệnh hoàn chỉnh. |
+| **P5** | Trải nghiệm B2B | 24/10–06/11 | 🔶 **Một phần** | **Sổ địa chỉ đã có**. Backend chat đã có API lịch sử `GET /api/v1/chat/orders/:orderId/messages` và đánh dấu đã đọc, có kiểm tra người tham gia. Còn thiếu UI chat web/mobile, ETA từng điểm, đánh giá tài xế và nhập đơn Excel/CSV. Web đã tính tuyến Mapbox nhưng chưa hiển thị ETA từng stop khi theo dõi đơn. |
+| **P6** | Ổn định, đo lường & bảo vệ | 07–20/11 | 🔶 **Một phần** | **Chưa có CI** trong ba repo. Dispatcher có **19 test**; AI Routing có **20 test** screening/capacity/fallback và **6 test chạy OR-Tools thật** trong image Python 3.11 ngày 09/09 (mục 9). Order/payment đã có test, chưa chạy lại trong đợt này. Dashboard tài nguyên/incident đã có; chưa có bộ báo cáo doanh thu, đúng hạn, hiệu suất tài xế, benchmark VRP hoặc kịch bản demo một lệnh đã được kiểm chứng trọn vẹn. |
 
 ### Chi tiết P1 (đang làm)
 - 🔶 Màn **"Nhận đơn"** cho tài xế: `AppNavigator.tsx` vẫn chỉ có tab Home/Wallet/History/Profile — icon `Discovery` có nhưng **không có `Tab.Screen`**. Backend **đã có** `GET /api/v1/manifests/open` (05/09 — trả các manifest `OFFERED` chưa hết hạn); còn thiếu tab + màn mobile để tài xế chủ động nhận. **Người dùng đã yêu cầu TẠM BỎ QUA hạng mục này (05/09).**
 - ❌ **Xác nhận đến nơi phía server**: chưa thấy `updateStopStatus` đối chiếu toạ độ Redis GEO với điểm dừng — vẫn tin khoảng cách app tự tính.
-- ❌ **Test luồng từ chối + bin-packing của dispatcher**: chưa có file spec nào.
-- ✅ **Đối chiếu evidence POD**: URL ảnh chảy đủ vào `order_histories`, hiện trên timeline (xem mục 2).
+- 🔶 **Test luồng từ chối**: dispatcher đã có `dispatch.service.spec.ts` (19 test), gồm nhánh hết retry và đối soát Fleet. Còn thiếu chuỗi reject/expire/redispatch đầy đủ, xử lý cạnh tranh và event trùng; chưa hoàn thành E2E.
+- 🔶 **Test capacity/VRP**: `test_capacity_constraints.py` có 20 test cho screening kích thước/thể tích, fallback kg/m³ và validation; `test_ortools_routing.py` có 6 test chạy solver OR-Tools thật, khóa fallback và kiểm tra pairing, precedence, tải trọng/thể tích tại từng stop, unassigned và không gán trùng. `dispatcher-service` vẫn thiếu test `splitLargeOrder`; chưa chứng minh xếp hàng hình học 3D không chồng lấn.
+- ✅ **Hiển thị evidence POD trên Admin Web (09/09)**: backend lưu và trả một URL ảnh qua `OrderHistoryResponse.evidenceImageUrl`; ghi chú POD nằm trong `description`. `OrderProgressDetails.tsx` nay hiển thị thumbnail, trạng thái tải/lỗi và dialog xem ảnh lớn, đồng thời giữ nguyên timeline khi history không có evidence. Đã type-check, build, kiểm tra component bằng fixture local và kiểm tra runtime qua Gateway với dữ liệu thật. Ảnh delivery mẫu tải/mở được; object S3 pickup lưu bằng URL không ký hiện trả **403**, UI cô lập lỗi đúng một thumbnail. Chưa chạy lại trọn chuỗi upload→RabbitMQ→timeline trong đợt này.
 
 ### Việc đã làm NGOÀI kế hoạch (02/09–05/09)
 Những mục này không có trong lộ trình gốc nhưng đã vào code:
@@ -130,3 +132,113 @@ tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
 > **Lưu ý cập nhật tài liệu**: mục "3 file `.env` local phải kiểm" trong `DEMO_RUNBOOK.md`
 > đã lỗi thời sau khi env được gộp về `.env` gốc (03/09). Xem ghi chú bổ sung ở cuối
 > `DEMO_RUNBOOK.md`.
+
+## 9. Rà soát ba repo và đợt kiểm thử AI Routing — 09/09/2026
+
+### Nguồn kiểm tra và tránh trùng công việc
+
+- Đã đọc các `AGENTS.md`, tài liệu tiến độ/bàn giao/thiết kế điều phối và Git Workflow.
+  Không có skill riêng cho `ai-routing-service` trong `.agents/skills/` ở snapshot này.
+- Đã `git fetch origin` thành công ở **cả ba repo độc lập**. `develop` bằng
+  `origin/develop`: backend `2a7aa19`, admin-web `53fad11`, driver-app `e92712f`.
+  Working tree cả ba sạch trước khi bắt đầu. GitHub không có PR mở; không thấy commit
+  từ 01/09 trên các nhánh remote nằm ngoài `origin/develop` tại thời điểm kiểm tra.
+- Dựa trên tác giả `nhnn3106` và các commit 05–08/09, tạm tránh các phần Nhân vừa sửa:
+  giấy phép PDF/KYC (`888c6c6`, `b3678b6`, `6c88d1c`), tai nạn/INCIDENT
+  (`e2b4977`, `e28e3f5`, `d542158`, `8333836`), dispatch recovery/vị trí
+  (`298fff3`, `380fec8`, `938cd35`) và thông báo mobile (`19fb309`).
+  Lịch sử push không chứng minh được công việc chưa push trên máy Nhân.
+- Chọn test AI Routing vì chưa có regression suite cho bin-packing và ít trùng các
+  vùng sửa gần đây: `bin_packing_service.py` đổi lần cuối ở `fc81c63` (22/08,
+  DarkThinh); `vrp_service.py` ở `7a2ec6e` (28/08, nhnn3106).
+
+### Hiện trạng đã đối chiếu với source
+
+| Phần việc | Kết luận và source tham chiếu |
+| :--- | :--- |
+| Dispatcher | Đã có 19 test tại `dispatcher-service/src/dispatch/dispatch.service.spec.ts`. Còn thiếu test trực tiếp cho `splitLargeOrder`, reject/expire/add-on, cạnh tranh và retry/duplicate resolution; `updateStopStatus` chưa kiểm tra khoảng cách/GPS freshness phía server. |
+| Mobile offline | `vector-driver-app/src/services/locationService.ts` lưu một GPS fix lỗi gần nhất để gửi lại. `src/store/useTaskStore.ts` và `src/screens/manifest/ProofOfDeliveryScreen.tsx` chưa có outbox bền vững cho trạng thái/POD. |
+| Mobile nhận đơn | `src/navigation/AppNavigator.tsx` chưa có `Tab.Screen` Discovery. Giữ quyết định tạm bỏ qua từ bàn giao 05/09. |
+| Chat | `chat-service/src/chat/chat.controller.ts` đã có API lịch sử và đánh dấu đã đọc, kiểm tra người tham gia. Chưa có UI chat tương ứng trong web/mobile; không tạo lại endpoint đã có. |
+| Web phân quyền | `vector-admin-web/src/app/dashboard/layout.tsx` chỉ nhận `BUSINESS`; admin layout nhận `SUPER_ADMIN`/`DISPATCHER`. Chưa coi gate trang là bằng chứng quyền mọi hành động backend. |
+| Evidence POD | `order-service` đã lưu/trả `evidenceImageUrl`. `vector-admin-web/src/components/ui/OrderProgressDetails.tsx` chưa render ảnh evidence. |
+| B2B và vận hành | Sổ địa chỉ, ví và dashboard tài nguyên/incident đã có. Còn thiếu ETA từng stop, rating, nhập CSV/Excel, báo cáo doanh thu/đúng hạn/hiệu suất, CI và benchmark VRP. Route Mapbox hiện có chưa đồng nghĩa đã có ETA khi tracking. |
+| Casing mobile | Git theo dõi cả `src/services/LocationService.ts` và `src/services/locationService.ts`, cùng blob tại snapshot này. Đây là nợ tính di động Windows/Linux cần xử lý phối hợp với Nhân; chưa sửa hoặc chạy type-check mobile để kết luận lỗi build. |
+
+### Thay đổi đã thực hiện trong đợt này
+
+- Nhánh backend: `chore/ai-routing-service/bin-packing-regression-tests`, từ
+  `develop` `2a7aa19`. Thay đổi đang ở working tree, **chưa commit/push/merge**.
+- Đổi tên suite cũ thành `ai-routing-service/test_capacity_constraints.py`: **20 test methods**
+  dùng stdlib `unittest` và model/service thật; một số method có nhiều ca qua `subTest`.
+  Bao phủ cm→m, xoay kiện, biên vừa khít, quá khổ dù thể tích nhỏ, tổng thể tích vượt
+  thùng, tải rỗng, kg/m³ còn lại khi xe đã có hàng, hàng nhẹ cồng kềnh/nặng gọn,
+  không xe phù hợp, không mất/gán trùng đơn giữa nhiều xe, pickup trước delivery và
+  validation âm/zero theo schema hiện hành. Tên file không còn ngụ ý đây là solver xếp 3D.
+- Thêm `ai-routing-service/test_ortools_routing.py`: **6 test** chạy OR-Tools thật trong
+  image Python 3.11; chỉ mock OSRM matrix để kết quả ổn định, không mock `pywrapcp`,
+  `RoutingModel` hoặc `_solve_with_ortools`, đồng thời khóa fallback để suite không thể pass
+  nhờ heuristic.
+- Sửa `VrpService`: bỏ sàn capacity 100 kg/100 L, làm tròn demand lên và capacity xuống;
+  buộc pickup/delivery cùng xe và cùng active state; loại xe không vừa kích thước của kiện;
+  giữ kết quả OR-Tools khi toàn bộ đơn hợp lệ nằm trong `unassignedOrders` thay vì chạy fallback
+  rồi gán lại sai. Không đổi DTO, trạng thái nghiệp vụ hoặc cơ chế tài chính.
+- **Migration/DTO/API: no-op. API Gateway: no-op. RabbitMQ/Event Registry: no-op.**
+  Không có thay đổi publisher/consumer hay service runtime nào. Tài liệu service
+  trong các SKILL khác không cần sửa vì không đổi entity/API/luồng nghiệp vụ.
+
+### Kiểm thử thực tế và giới hạn
+
+| Lệnh / phạm vi | Kết quả ngày 09/09 |
+| :--- | :--- |
+| `docker compose run --rm --no-deps ai-routing-service python -m unittest test_capacity_constraints test_ortools_routing -v` | **26/26 pass**, Python 3.11, OR-Tools 9.15.6755, exit 0; 20 test capacity/fallback và 6 test OR-Tools thật. |
+| `npx --no-install tsc --noEmit` tại `dispatcher-service` | **Pass**, exit 0; kiểm tra nền trước thay đổi. |
+| `npx --no-install jest dispatch.service.spec --runInBand --forceExit` tại `dispatcher-service` | **19/19 pass**, exit 0; repo/external collaborators được mock trong suite có sẵn. |
+
+- Chỉ `FallbackRoutingCapacityTests` ép `ORTOOLS_AVAILABLE=False`. Suite OR-Tools xác nhận
+  import `ortools.constraint_solver.pywrapcp`, theo dõi `_solve_with_ortools` được await và
+  làm test fail ngay nếu `_solve_with_heuristic` chạy. OSRM được thay bằng matrix xác định;
+  chưa benchmark solver hoặc kiểm tra chất lượng tuyến với OSRM thật.
+- `BinPackingService` chỉ screening kích thước từng kiện và tổng thể tích, **không
+  chứng minh bố trí 3D không chồng lấn**. OR-Tools nay không gán một kiện có kích thước
+  không vừa thùng, và vẫn chặn tổng thể tích tại từng điểm, nhưng đây chưa phải bài toán
+  geometric bin-packing chính xác cho nhiều khối.
+- Không có event hoặc dữ liệu lưu trữ mới nên không có bài toán duplicate event,
+  transaction/concurrency mới trong đợt test này. Kiểm tra không gán trùng đơn ở
+  fallback không thay thế test redelivery RabbitMQ hoặc tranh chấp DB.
+- Không sửa Spring Boot/web/mobile nên không chạy lại build/test các phần đó trong đợt
+  OR-Tools. Đã build lại image và recreate riêng `vector_ai_routing_service`; container healthy,
+  import OR-Tools 9.15.6755. Smoke API thật qua Gateway trả **200**: hai kiện 60 kg được một xe
+  100 kg phục vụ tuần tự `pickup→delivery→pickup→delivery` mà không vượt tải; ca 101 kg và kiện
+  dài 2,5 m với thùng dài 2 m trả `totalManifests=0` và cả hai ID trong `unassignedOrders`.
+
+### Admin Web — evidence POD trên timeline
+
+- Contract nguồn giữ nguyên: `GET /api/v1/orders/{id}/histories` trả
+  `ApiResponse<List<OrderHistoryResponse>>`; mỗi history có tối đa một
+  `evidenceImageUrl`, còn ghi chú evidence được map vào `description`. API chi tiết đơn
+  cũng nhúng danh sách histories nên các màn hiện tại không cần gọi endpoint mới.
+- `vector-admin-web/src/types/order.ts` đã đồng bộ các field history nullable theo DTO.
+  `OrderProgressDetails.tsx` chỉ tạo vùng ảnh khi URL khác rỗng và dùng component mới
+  `EvidenceImage.tsx`: thumbnail cố định tỉ lệ 4:3, skeleton, fallback cục bộ, alt text,
+  dialog xem lớn, đóng bằng nút/backdrop/Escape và trả focus về đúng thumbnail.
+- Ảnh được tải trực tiếp từ URL S3 trong history với `referrerPolicy="no-referrer"`;
+  không dùng `authFetch`, không gửi Bearer của Vector sang S3 và không đổi public access.
+  Repository tạo `fileUrl` không ký; bucket policy không nằm trong source nên quyền GET
+  thực tế vẫn cần xác minh ở runtime.
+- `npx --no-install tsc --noEmit --incremental false`: pass.
+  `npm run build`: pass, Next.js 16.3.4 tạo 23 static routes. Targeted ESLint chưa chạy
+  được vì cấu hình có sẵn không resolve được `eslint-config-next/core-web-vitals` dưới
+  ESLint 10.10.0; không đổi dependency/config trong task POD.
+- Fixture local dùng component production đã kiểm: history không evidence; một/hai ảnh;
+  ghi chú; loading chậm; URL 404/không hợp lệ; mở đúng ảnh của từng history; đổi URL cùng
+  history; refetch không nhân bản mốc; dialog bằng chuột/Escape và viewport 375 px.
+  Đây là kiểm thử UI cô lập, không phải E2E backend hoặc S3 thật.
+- Runtime 09/09: Docker **14/14 healthy**; wallet không token qua Gateway trả **401**.
+  Đăng nhập BUSINESS trên Admin Web, mở đơn `ORD-22990-74ED` có 6 history và 2 evidence:
+  ảnh delivery `placehold.co` tải đúng 640×480, mở dialog và trả focus sau Escape; ảnh pickup
+  ở `vector-iam-bucket.s3.ap-southeast-2.amazonaws.com` trả **403** và hiển thị fallback cục bộ.
+  Sau refetch 10 giây vẫn đúng 6 mốc/2 evidence; đơn `ORD-701980-FD4C` không evidence không
+  tạo vùng ảnh. Bề mặt Browser plugin đã dùng để kiểm tra; provider Microsoft Edge không được
+  cấp trong phiên Codex (`Browser is not available: edge`), vì vậy không tuyên bố đã chạy bằng Edge.
+- **Migration: no-op. API: no-op. Gateway: no-op. RabbitMQ/Event Registry: no-op.**
