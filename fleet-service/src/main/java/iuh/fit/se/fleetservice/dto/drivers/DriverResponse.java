@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.DriverStatus;
+import iuh.fit.se.fleetservice.enums.DriverVerifyStatus;
 import lombok.Builder;
 import lombok.Value;
 
@@ -22,4 +23,5 @@ public class DriverResponse {
     String licenseBackImageUrl;
     UUID currentVehicleId;
     DriverStatus status;
+    DriverVerifyStatus verifyStatus;
 }

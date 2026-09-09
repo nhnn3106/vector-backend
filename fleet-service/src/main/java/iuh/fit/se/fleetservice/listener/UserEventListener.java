@@ -4,10 +4,12 @@ import iuh.fit.se.fleetservice.config.RabbitMQConfig;
 import iuh.fit.se.fleetservice.config.DemoFleetFixture;
 import iuh.fit.se.fleetservice.dto.event.DriverDocumentSubmittedEvent;
 import iuh.fit.se.fleetservice.dto.event.DriverUserCreatedEvent;
+import iuh.fit.se.fleetservice.dto.event.DriverVerifiedEvent;
 import iuh.fit.se.fleetservice.entity.Drivers;
 import iuh.fit.se.fleetservice.entity.VehicleCategories;
 import iuh.fit.se.fleetservice.entity.Vehicles;
 import iuh.fit.se.fleetservice.enums.DriverStatus;
+import iuh.fit.se.fleetservice.enums.DriverVerifyStatus;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
@@ -91,6 +93,30 @@ public class UserEventListener {
             }, () -> log.warn("No Fleet driver projection yet for userId: {}; license alias skipped.", event.getUserId()));
         } catch (Exception e) {
             log.error("Failed to process DriverDocumentSubmittedEvent for userId {}: {}", event.getUserId(), e.getMessage());
+            throw e;
+        }
+    }
+
+    /**
+     * iam-service only publishes this after an admin approves a driver's KYC
+     * (see AdminKycServiceImpl#verifyDriver). Until this lands, the driver
+     * projection stays at its default PENDING verifyStatus and
+     * DriversServiceImpl#updateStatus refuses to let the driver go
+     * AVAILABLE/BUSY — closing the gap where an unverified driver could self
+     * register and immediately start receiving real dispatch.
+     */
+    @RabbitListener(queues = RabbitMQConfig.FLEET_DRIVER_VERIFIED_QUEUE)
+    @Transactional
+    public void handleDriverVerifiedEvent(DriverVerifiedEvent event) {
+        log.info("Received DriverVerifiedEvent from iam-service for userId: {}", event.getUserId());
+
+        try {
+            driversRepository.findByUserId(event.getUserId()).ifPresentOrElse(driver -> {
+                driver.setVerifyStatus(DriverVerifyStatus.valueOf(event.getVerifyStatus()));
+                driversRepository.save(driver);
+            }, () -> log.warn("No Fleet driver projection yet for userId: {}; verify status skipped.", event.getUserId()));
+        } catch (Exception e) {
+            log.error("Failed to process DriverVerifiedEvent for userId {}: {}", event.getUserId(), e.getMessage());
             throw e;
         }
     }

@@ -42,7 +42,12 @@ public class RabbitMQConfig {
     public static final String FLEET_DRIVER_CREATED_QUEUE = "fleet.driver.created.queue";
     public static final String DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY = "user.driver.document_submitted";
     public static final String FLEET_DRIVER_DOCUMENT_SUBMITTED_QUEUE = "fleet.driver.document_submitted.queue";
-    
+
+    // iam-service publishes this only after an admin approves a driver's KYC —
+    // fleet must mirror it before that driver may go AVAILABLE/BUSY.
+    public static final String DRIVER_VERIFIED_ROUTING_KEY = "user.driver.verified";
+    public static final String FLEET_DRIVER_VERIFIED_QUEUE = "fleet.driver.verified.queue";
+
     // External events from location-service
     public static final String LOCATION_DRIVER_LOST_QUEUE = "location_driver_lost_queue";
     public static final String LOCATION_DRIVER_RECOVERED_QUEUE = "fleet.driver_location_recovered.queue";
@@ -110,6 +115,16 @@ public class RabbitMQConfig {
     @Bean
     public Binding fleetDriverDocumentSubmittedBinding(Queue fleetDriverDocumentSubmittedQueue, TopicExchange userExchange) {
         return BindingBuilder.bind(fleetDriverDocumentSubmittedQueue).to(userExchange).with(DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue fleetDriverVerifiedQueue() {
+        return new Queue(FLEET_DRIVER_VERIFIED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding fleetDriverVerifiedBinding(Queue fleetDriverVerifiedQueue, TopicExchange userExchange) {
+        return BindingBuilder.bind(fleetDriverVerifiedQueue).to(userExchange).with(DRIVER_VERIFIED_ROUTING_KEY);
     }
 
     @Bean
