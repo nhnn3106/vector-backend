@@ -1,7 +1,6 @@
 package fit.iuh.se.orderservice.mapper;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
-import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.entities.Order;
 import org.mapstruct.AfterMapping;
@@ -21,8 +20,6 @@ public interface OrderMapper {
     OrderResponse toResponse(Order entity);
 
     Order toEntity(CreateOrderRequest request);
-
-    void updateEntityFromRequest(UpdateOrderRequest request, @MappingTarget Order entity);
 
     @AfterMapping
     default void linkRelationships(@MappingTarget Order order) {

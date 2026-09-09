@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.DriverStatus;
+import iuh.fit.se.fleetservice.enums.DriverVerifyStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -61,4 +62,10 @@ public class Drivers {
     @Enumerated(EnumType.STRING)
     @Builder.Default
     private DriverStatus status = DriverStatus.AVAILABLE;
+
+    /** Mirrors iam-service KYC state; gates whether the driver may go AVAILABLE/BUSY. */
+    @Column(name = "verify_status")
+    @Enumerated(EnumType.STRING)
+    @Builder.Default
+    private DriverVerifyStatus verifyStatus = DriverVerifyStatus.PENDING;
 }

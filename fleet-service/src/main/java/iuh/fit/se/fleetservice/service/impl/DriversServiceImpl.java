@@ -6,6 +6,7 @@ import iuh.fit.se.fleetservice.dto.drivers.DriverStatusUpdateRequest;
 import iuh.fit.se.fleetservice.dto.drivers.DriverUpdateRequest;
 import iuh.fit.se.fleetservice.entity.Drivers;
 import iuh.fit.se.fleetservice.enums.DriverStatus;
+import iuh.fit.se.fleetservice.enums.DriverVerifyStatus;
 import iuh.fit.se.fleetservice.exception.BusinessRuleViolationException;
 import iuh.fit.se.fleetservice.exception.ResourceNotFoundException;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
@@ -41,10 +42,14 @@ public class DriversServiceImpl implements DriversService {
             throw new BusinessRuleViolationException("Driver profile already exists for this user");
         });
 
+        // Starts OFFLINE/PENDING regardless of who creates the row — only the
+        // iam-service KYC approval event (see UserEventListener) may flip
+        // verifyStatus to APPROVED, which is what updateStatus requires
+        // before this driver can go AVAILABLE/BUSY and receive dispatch.
         Drivers driver = Drivers.builder()
                 .userId(request.getUserId())
                 .licenseNumber(request.getLicenseNumber())
-                .status(DriverStatus.AVAILABLE)
+                .status(DriverStatus.OFFLINE)
                 .build();
 
         Drivers savedDriver = driversRepository.save(driver);
@@ -99,6 +104,11 @@ public class DriversServiceImpl implements DriversService {
         if (driver.getCurrentVehicleId() == null && request.getStatus() == DriverStatus.BUSY) {
             throw new BusinessRuleViolationException("Driver cannot be BUSY without an assigned vehicle");
         }
+        if (request.getStatus() != DriverStatus.OFFLINE
+                && driver.getVerifyStatus() != DriverVerifyStatus.APPROVED) {
+            throw new BusinessRuleViolationException(
+                    "Driver KYC has not been approved yet — cannot go online or receive dispatch");
+        }
 
         DriverStatus previousStatus = driver.getStatus();
         driver.setStatus(request.getStatus());
@@ -140,6 +150,7 @@ public class DriversServiceImpl implements DriversService {
                 .licenseBackImageUrl(driver.getLicenseBackImageUrl())
                 .currentVehicleId(driver.getCurrentVehicleId())
                 .status(driver.getStatus())
+                .verifyStatus(driver.getVerifyStatus())
                 .build();
     }
 }

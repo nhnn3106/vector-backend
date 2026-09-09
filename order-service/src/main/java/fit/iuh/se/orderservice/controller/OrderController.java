@@ -2,7 +2,6 @@ package fit.iuh.se.orderservice.controller;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
-import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
 import fit.iuh.se.orderservice.dto.response.ApiResponse;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
@@ -98,15 +97,6 @@ public class OrderController {
             @Valid @RequestBody UpdateOrderStatusRequest request) {
         OrderResponse response = orderService.updateOrderStatus(id, request);
         return ResponseEntity.ok(ApiResponse.success("Order status updated successfully", response));
-    }
-
-    @Operation(summary = "Update order details", description = "Updates shipping fee, payment method/status, notes, service type, or priority type")
-    @PutMapping("/{id}")
-    public ResponseEntity<ApiResponse<OrderResponse>> updateOrderDetails(
-            @PathVariable UUID id,
-            @RequestBody UpdateOrderRequest request) {
-        OrderResponse response = orderService.updateOrderDetails(id, request);
-        return ResponseEntity.ok(ApiResponse.success("Order details updated successfully", response));
     }
 
     @Operation(summary = "Cancel order", description = "Cancels an active order with an optional reason")

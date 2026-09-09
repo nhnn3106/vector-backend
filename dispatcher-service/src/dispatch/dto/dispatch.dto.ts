@@ -2,6 +2,9 @@ export interface LocationDto {
   lat: number;
   lng: number;
   address?: string;
+  /** Tên/SĐT người liên hệ thật tại điểm này (order_contacts.sender_name|receiver_name) — không phải alias sổ địa chỉ. */
+  contactName?: string;
+  contactPhone?: string;
 }
 
 export interface OrderItemDto {

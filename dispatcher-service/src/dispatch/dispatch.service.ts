@@ -573,6 +573,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               address: pickupStop.address,
               lat: pickupStop.lat,
               lng: pickupStop.lng,
+              customerName: pickupStop.customerName,
+              customerPhone: pickupStop.customerPhone,
               weightKg: deliveryStops.reduce(
                 (total, stop) => total + (stop.weightKg || 0),
                 0,
@@ -1374,6 +1376,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           paymentMethod: stop.paymentMethod || null,
           declaredValue: stop.declaredValue || null,
           businessUserId: stop.businessUserId || null,
+          customerName: stop.customerName || null,
+          customerPhone: stop.customerPhone || null,
           status: 'PENDING',
         }),
       );
@@ -1474,6 +1478,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const pendingStop = vehicle?.pendingStops?.find(
         (item) => item.orderId === stop.orderId,
       );
+      const contactPoint =
+        stop.type === 'PICKUP' ? order?.pickup : order?.delivery;
 
       return {
         // AI routes by a shipment-unit UUID. Persist the parent order UUID
@@ -1495,6 +1501,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         paymentMethod: order?.paymentMethod,
         declaredValue: order?.declaredValue,
         businessUserId: order?.businessUserId,
+        customerName: contactPoint?.contactName,
+        customerPhone: contactPoint?.contactPhone,
       };
     });
 
@@ -1592,11 +1600,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               lat: o.contact?.senderLat || 10.8225,
               lng: o.contact?.senderLng || 106.6881,
               address: o.contact?.senderAddress || 'Pickup Address',
+              contactName: o.contact?.senderName,
+              contactPhone: o.contact?.senderPhone,
             },
             delivery: {
               lat: o.contact?.receiverLat || 10.7769,
               lng: o.contact?.receiverLng || 106.6953,
               address: o.contact?.receiverAddress || 'Delivery Address',
+              contactName: o.contact?.receiverName,
+              contactPhone: o.contact?.receiverPhone,
             },
             shippingFee: o.shippingFee || 0,
             paymentMethod: o.paymentMethod,
@@ -2827,6 +2839,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             paymentMethod: stop.paymentMethod || null,
             declaredValue: stop.declaredValue || null,
             businessUserId: stop.businessUserId || null,
+            customerName: stop.customerName || null,
+            customerPhone: stop.customerPhone || null,
             status: 'PENDING',
           }),
         );
@@ -3427,6 +3441,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         paymentMethod: order.paymentMethod ?? null,
         declaredValue: totalDeclaredValue,
         businessUserId: order.customerId ?? null,
+        customerName: order.contact.senderName ?? null,
+        customerPhone: order.contact.senderPhone ?? null,
         status: 'PENDING',
       }),
       this.stopRepo.create({
@@ -3445,6 +3461,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         paymentMethod: order.paymentMethod ?? null,
         declaredValue: totalDeclaredValue,
         businessUserId: order.customerId ?? null,
+        customerName: order.contact.receiverName ?? null,
+        customerPhone: order.contact.receiverPhone ?? null,
         status: 'PENDING',
       }),
     ];
@@ -3542,11 +3560,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lat: order.contact?.senderLat,
         lng: order.contact?.senderLng,
         address: order.contact?.senderAddress,
+        contactName: order.contact?.senderName,
+        contactPhone: order.contact?.senderPhone,
       },
       delivery: {
         lat: order.contact?.receiverLat,
         lng: order.contact?.receiverLng,
         address: order.contact?.receiverAddress,
+        contactName: order.contact?.receiverName,
+        contactPhone: order.contact?.receiverPhone,
       },
       shippingFee: order.shippingFee || 0,
       paymentMethod: order.paymentMethod,

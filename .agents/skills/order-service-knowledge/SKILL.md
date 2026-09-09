@@ -98,6 +98,5 @@ description: Knowledge about database tables, entities, controllers, and service
   - `getOrdersByStatus`
   - `getOrderHistories`
   - `updateOrderStatus`
-  - `updateOrderDetails`
   - `cancelOrder`
 

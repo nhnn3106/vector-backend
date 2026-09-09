@@ -2,7 +2,6 @@ package fit.iuh.se.orderservice.service;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
-import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
@@ -31,8 +30,6 @@ public interface OrderService {
     List<OrderHistoryResponse> getOrderHistories(UUID orderId);
 
     OrderResponse updateOrderStatus(UUID id, UpdateOrderStatusRequest request);
-
-    OrderResponse updateOrderDetails(UUID id, UpdateOrderRequest request);
 
     OrderResponse cancelOrder(UUID id, String reason, UUID cancelledByUserId);
 }

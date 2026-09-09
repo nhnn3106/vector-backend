@@ -60,6 +60,14 @@ export class ManifestStop {
   @Column({ name: 'business_user_id', type: 'varchar', nullable: true })
   businessUserId: string | null;
 
+  /** Tên người liên hệ thật tại điểm dừng (order_contacts.sender_name/receiver_name) — không phải alias sổ địa chỉ. */
+  @Column({ name: 'customer_name', type: 'varchar', nullable: true })
+  customerName: string | null;
+
+  /** SĐT người liên hệ thật tại điểm dừng (order_contacts.sender_phone/receiver_phone). */
+  @Column({ name: 'customer_phone', type: 'varchar', nullable: true })
+  customerPhone: string | null;
+
   // PENDING -> IN_PROGRESS -> ARRIVED -> SUCCESS is the operational lifecycle.
   // COMPLETED remains readable for records created by older mobile clients.
   @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, ARRIVED, SUCCESS, FAILED, CANCELED
