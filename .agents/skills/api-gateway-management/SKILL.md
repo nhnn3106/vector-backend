@@ -24,3 +24,4 @@ Khi làm việc với `api-gateway`, lưu ý đây là cổng giao tiếp tập 
    - `order-service`: `/api/v1/orders` (Cấu hình cứng trong @RequestMapping).
    - `fleet-service`: `/api/v1/drivers`, `/api/v1/vehicles`, `/api/v1/tasks`, `/api/v1/incidents`, `/api/v1/vehicle-bookings`, v.v. (Cấu hình cứng trong @RequestMapping).
    - `dispatcher-service`: `/api/v1/dispatch`, `/api/v1/manifests`, `/api/v1/addon-offers`, and `/api/v1/drivers/:driverId/addon-offers`. Add-on offer paths must be routed to Dispatcher before the generic Fleet `/api` fallback.
+   - `ai-routing-service`: `/api/v1/routing`, `/api/v1/routes`, and `/api/v1/pricing`. The stop-ETA duration boundary `/api/v1/routing/route-durations` is covered by the existing `/routing` matcher, so adding it requires no proxy code change.

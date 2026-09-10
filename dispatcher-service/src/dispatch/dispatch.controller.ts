@@ -9,11 +9,19 @@ import {
 import { DriverAuthGuard } from './driver-auth.guard';
 import type { AuthenticatedDriverRequest } from './driver-auth.guard';
 import { DispatcherAuthGuard } from './dispatcher-auth.guard';
+import { ManifestEtaService } from './manifest-eta.service';
+import {
+  ManifestViewerAuthGuard,
+  type ManifestViewerRequest,
+} from './manifest-viewer-auth.guard';
 
 @ApiTags('Dispatch & Manifests')
 @Controller('api/v1')
 export class DispatchController {
-  constructor(private readonly dispatchService: DispatchService) {}
+  constructor(
+    private readonly dispatchService: DispatchService,
+    private readonly manifestEtaService: ManifestEtaService,
+  ) {}
 
   @Post('dispatch/auto-plan')
   @ApiOperation({
@@ -105,6 +113,30 @@ export class DispatchController {
       unitIds,
     );
     return { success: true, data: manifests };
+  }
+
+  @Get('manifests/:id/etas')
+  @UseGuards(ManifestViewerAuthGuard)
+  @ApiOperation({
+    summary: 'Get per-stop ETA for the current manifest route',
+    description:
+      'Calculates ETA on demand from the latest trusted driver position and the official stop sequence. Results are cached by manifest route version. BUSINESS callers only receive their own stops; DISPATCHER and SUPER_ADMIN callers receive the full route.',
+  })
+  @ApiParam({ name: 'id', description: 'Manifest UUID' })
+  @ApiResponse({ status: 200, description: 'Current route-version ETA.' })
+  @ApiResponse({ status: 400, description: 'Invalid manifest UUID.' })
+  @ApiResponse({ status: 401, description: 'Missing or invalid access token.' })
+  @ApiResponse({ status: 403, description: 'Caller role cannot view manifest ETA.' })
+  @ApiResponse({ status: 404, description: 'Manifest not found or not visible to this business.' })
+  async getManifestEtas(
+    @Param('id') id: string,
+    @Req() request: ManifestViewerRequest,
+  ) {
+    const eta = await this.manifestEtaService.getManifestEtas(
+      id,
+      request.manifestViewer,
+    );
+    return { success: true, data: eta };
   }
 
   @Get('manifests/:id')

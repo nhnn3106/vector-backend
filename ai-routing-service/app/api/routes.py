@@ -11,6 +11,7 @@ osrm_service = OsrmService()
 mapbox_service = MapboxService()
 pricing_service = PricingService()
 vrp_service = VrpOptimizationService()
+MAX_ETA_ROUTE_LOCATIONS = 100
 
 @router.post("/routes/calculate")
 async def calculate_route(request: RouteRequest):
@@ -38,6 +39,39 @@ async def calculate_route(request: RouteRequest):
             }
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Routing calculation failed: {str(e)}")
+
+
+@router.post("/routing/route-durations")
+async def calculate_route_durations(request: RouteRequest):
+    """Return one OSRM duration per consecutive route leg for stop ETA.
+
+    This endpoint intentionally has no external Mapbox fallback: callers must
+    label their own degraded estimate when local OSRM is unavailable.
+    """
+    location_count = len(request.locations)
+    if location_count < 2:
+        raise HTTPException(status_code=400, detail="At least two locations are required")
+    if location_count > MAX_ETA_ROUTE_LOCATIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {MAX_ETA_ROUTE_LOCATIONS} locations are supported",
+        )
+
+    coords = [(location.longitude, location.latitude) for location in request.locations]
+    try:
+        route_data = await osrm_service.get_route(coords)
+        return {
+            "success": True,
+            "data": {
+                "durationsSeconds": route_data["leg_durations_seconds"],
+            },
+            "provider": "osrm",
+        }
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Local routing service is unavailable",
+        ) from error
 
 @router.get("/pricing/config")
 async def get_pricing_config():
