@@ -242,3 +242,47 @@ tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
   tạo vùng ảnh. Bề mặt Browser plugin đã dùng để kiểm tra; provider Microsoft Edge không được
   cấp trong phiên Codex (`Browser is not available: edge`), vì vậy không tuyên bố đã chạy bằng Edge.
 - **Migration: no-op. API: no-op. Gateway: no-op. RabbitMQ/Event Registry: no-op.**
+
+### Benchmark VRP-PDP OR-Tools (09/09/2026)
+
+- Bộ benchmark được phát triển trên nhánh `test/ai-routing-service/vrp-benchmark`,
+  tách từ `develop` sạch `2e87d3f`. Chỉ **thêm** bộ benchmark, **không sửa** production.
+- Bộ benchmark ở `ai-routing-service/benchmarks/vrp/` (dataset xác định theo seed
+  `20260909`, matrix adapter tách thời gian, kiểm bất biến, xuất JSON+CSV). Gọi
+  thẳng code production: OR-Tools qua `_solve_with_ortools` thật (có pass xác minh
+  spy `optimize_routes` để chắc chắn không rơi fallback), fallback qua
+  `_solve_with_heuristic` thật. Không gọi Mapbox.
+- **Hai mode tách biệt.** `solver-only` dùng matrix haversine cục bộ xác định;
+  `local-integration` dùng OSRM thật (`vector_osrm`). OSRM `max-table-size=100` nên
+  chỉ kịch bản 10 đơn (26 node) chạy được integration; 50 đơn (120 node) và 100 đơn
+  (240 node) bị đánh **SKIPPED** đúng lý do, không giả pass, không âm thầm rơi về
+  haversine nội bộ.
+- **Time limit OR-Tools giữ nguyên 3s** (`vrp_service.py`), không sửa để làm đẹp số.
+  Hệ quả: thời gian solver bị chặn ~3s bất kể số đơn; điểm khác biệt theo quy mô là
+  **chất lượng lời giải**, không phải thời gian.
+- **Kết quả thật đã chạy** (Python 3.11.16, OR-Tools 9.15.6755, trong container
+  `vector_ai_routing_service`, warmup 2 + 10 lượt đo, seed 20260909):
+
+  | Đơn | Mode | Solver | solver p50 (ms) | matrix p50 (ms) | assigned | unassigned | manifests | tổng km | valid |
+  | ---: | :-- | :-- | ---: | ---: | ---: | ---: | ---: | ---: | :-- |
+  | 10 | solver-only | ortools | 3002 | 1.1 | 8 | 2 | 1 | 53.6 | yes |
+  | 10 | solver-only | fallback | 0.29 | 0 | 9 | 1 | 2 | 103.4 | yes |
+  | 10 | local-integration | ortools | 3002 | 48.0 | 8 | 2 | 1 | 85.7 | yes |
+  | 50 | solver-only | ortools | 3017 | 23.1 | 42 | 8 | 5 | 163.7 | yes |
+  | 50 | solver-only | fallback | 1.86 | 0 | 46 | 4 | 8 | 443.0 | yes |
+  | 50 | local-integration | ortools | SKIPPED (OSRM 120>100) | | | | | | |
+  | 100 | solver-only | ortools | 3064 | 92.4 | 85 | 15 | 10 | 363.9 | yes |
+  | 100 | solver-only | fallback | 3.64 | 0 | 92 | 8 | 16 | 942.0 | yes |
+  | 100 | local-integration | ortools | SKIPPED (OSRM 240>100) | | | | | | |
+
+  Nhận xét: OR-Tools gán ít đơn hơn fallback nhưng tổng quãng đường ngắn hơn nhiều
+  (100 đơn: 364 km / 10 xe so với 942 km / 16 xe) và dùng ít manifest hơn — đánh đổi
+  tối ưu quãng đường lấy độ phủ. **Không** khẳng định solver nào tốt hơn từ một lần chạy.
+  Mọi lượt đều qua kiểm bất biến (0 vi phạm capacity/precedence/trùng/tách cặp).
+- Kết quả mẫu (đã lược timestamp/hostname) ở `benchmarks/vrp/sample_results/`; kết quả
+  chạy sống ghi vào `benchmarks/vrp/output/` (đã gitignore). Đây là **sample**, chưa phải
+  baseline chính thức; p50/p95 không phải SLA; một máy không đại diện production.
+- Regression sau khi thêm benchmark: `python -m unittest test_capacity_constraints
+  test_ortools_routing -v` trong container → **26/26 pass**, không đổi (không sửa production).
+- **Đây là benchmark solver-only + local-integration (chỉ 10 đơn), CHƯA phải E2E qua
+  Gateway/Dispatcher.** Migration/API/Gateway/RabbitMQ/Event Registry: **no-op**.
