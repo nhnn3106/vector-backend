@@ -1,9 +1,9 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Literal, Optional
 
 class Location(BaseModel):
-    longitude: float
-    latitude: float
+    longitude: float = Field(ge=-180, le=180)
+    latitude: float = Field(ge=-90, le=90)
 
 class RouteRequest(BaseModel):
     locations: List[Location]

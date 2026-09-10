@@ -286,3 +286,53 @@ tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
   test_ortools_routing -v` trong container → **26/26 pass**, không đổi (không sửa production).
 - **Đây là benchmark solver-only + local-integration (chỉ 10 đơn), CHƯA phải E2E qua
   Gateway/Dispatcher.** Migration/API/Gateway/RabbitMQ/Event Registry: **no-op**.
+
+### ETA từng điểm dừng của manifest (10/09/2026)
+
+- Nhánh backend `feature/dispatcher-service/stop-eta` từ `develop` `8812091`; nhánh
+  Admin Web `feature/admin-web/stop-eta` từ `develop` `57c74f6`.
+- **Mô hình:** Dispatcher tính ETA on-demand, cache 30 giây theo
+  `manifestId:Manifest.version` và gộp request đồng thời. Sau network call service đọc lại
+  version; route đổi giữa lúc tính thì kết quả cũ bị bỏ và tính lại một lần, không thể ghi
+  đè/cache dưới version mới. Không gọi OSRM ở mỗi GPS heartbeat.
+- **Nguồn route:** `ManifestStop.sequenceOrder` là thứ tự chính thức;
+  `Manifest.version` là route version. Add-on `PENDING/REJECTED/EXPIRED` không đổi ETA;
+  chỉ `ACCEPTED` thay pending stops trong transaction và tăng version.
+- **Nguồn vị trí:** ưu tiên snapshot Redis GEO của Location Service, gồm
+  `lastSeenAt/isStale`. GPS cũ được đánh dấu `FALLBACK` + stale. Thiếu GPS chỉ dùng stop
+  `ARRIVED/SUCCESS/COMPLETED` gần nhất làm origin `ROUTE_PLAN`; nếu chưa có origin đáng tin
+  cậy thì trả ETA `UNAVAILABLE`, không giả pickup/delivery là vị trí tài xế.
+- **Nguồn duration:** endpoint AI Routing mới
+  `POST /api/v1/routing/route-durations` đọc duration từng `leg` từ OSRM local và không gọi
+  Mapbox. Dispatcher có timeout riêng; OSRM lỗi thì dùng Haversine theo tốc độ cấu hình,
+  trả rõ `etaSource=FALLBACK`, `routingProvider=HAVERSINE`, `etaStale=true`. Đây không phải
+  ETA có live traffic.
+- **Service duration cấu hình:** pickup 600 giây, delivery/return 300 giây mặc định;
+  cấu hình bằng `ETA_*` trong `.env` gốc/docker compose. Duration của stop trước được cộng
+  vào ETA stop sau; stop `ARRIVED` không còn countdown đến nơi; stop terminal không có ETA
+  mới; stop `CANCELED` bị loại khỏi response.
+- **API public qua Gateway:** `GET /api/v1/manifests/{manifestId}/etas` →
+  `{success,data:{manifestId,routeVersion,etaCalculatedAt,etaSource,etaStale,
+  routingProvider,gpsLastSeenAt,stops[]}}`. `DISPATCHER/SUPER_ADMIN` xem toàn tuyến;
+  `BUSINESS` chỉ nhận stop có `businessUserId` đúng JWT `sub`. Dispatcher tự kiểm chữ ký
+  JWT, không tin identity header từ client.
+- **Admin Web:** component `ManifestEtaTimeline` dùng RTK Query, polling 30 giây và dừng
+  khi tab mất focus. Hiển thị ETA/remaining time, nhãn ước tính, GPS/route/fallback/stale,
+  trạng thái đã đến; có skeleton và lỗi cục bộ không làm mất stop list. Được dùng tại
+  Dispatch Board và Order Tracking của doanh nghiệp.
+- **Kiểm thử thực tế:** Dispatcher `tsc --noEmit` pass; 3 Jest suites liên quan
+  **42/42 pass**. Python 3.12 `test_eta_routing`: **3/3 pass** và `compileall` pass.
+  Admin Web `tsc --noEmit --incremental false` pass; `next build` pass, tạo 23 static
+  routes. Docker Compose **14/14 service healthy** sau khi rebuild Dispatcher/AI Routing;
+  bộ test trong container gồm ETA, capacity constraints và OR-Tools **29/29 pass**.
+- **Runtime smoke qua Gateway:** request không token trả `401`; route-durations dùng OSRM
+  local trả 2 leg dương. Manifest thật khi thiếu GPS trả `UNAVAILABLE/NONE/stale`; sau GPS
+  update trả `CURRENT_GPS/OSRM`, 2 ETA tăng nghiêm ngặt và request lặp dùng lại cache.
+  Business chỉ thấy 2 stop thuộc mình và manifest không thuộc quyền trả `404`.
+- **UI smoke:** Admin Dispatch hiển thị timeline ETA cạnh thứ tự stop; Business Order
+  Tracking hiển thị timeline của manifest đang theo dõi trên desktop và viewport mobile
+  390x844. Khi GPS hết freshness, cả hai UI chuyển sang nhãn `DỮ LIỆU CŨ`/không đủ dữ
+  liệu, không dựng ETA giả.
+- **Migration: no-op. API Gateway code: no-op** (matcher `/manifests` và `/routing` đã có).
+  **RabbitMQ/Event Registry: no-op. Driver App: no-op.** Không có publisher/consumer/event
+  mới và không thay shared mobile contract.

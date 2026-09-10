@@ -37,11 +37,18 @@ class OsrmService:
                 route = data["routes"][0]
                 distance_km = route["distance"] / 1000.0
                 duration_minutes = route["duration"] / 60.0
+                legs = route.get("legs", [])
+                if len(legs) != len(coordinates) - 1:
+                    raise Exception("OSRM returned an invalid number of route legs")
+                leg_durations_seconds = [
+                    max(0, round(float(leg["duration"]))) for leg in legs
+                ]
 
                 return {
                     "distance_km": round(distance_km, 2),
                     "duration_minutes": round(duration_minutes, 2),
-                    "geometry": route["geometry"]
+                    "geometry": route["geometry"],
+                    "leg_durations_seconds": leg_durations_seconds,
                 }
             except Exception as e:
                 logger.error(f"Error fetching route from OSRM: {e}")

@@ -13,6 +13,8 @@ import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
 import { DriverAuthGuard } from './dispatch/driver-auth.guard';
+import { ManifestEtaService } from './dispatch/manifest-eta.service';
+import { ManifestViewerAuthGuard } from './dispatch/manifest-viewer-auth.guard';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
@@ -70,6 +72,13 @@ import { ScheduleModule } from '@nestjs/schedule';
     TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer]),
   ],
   controllers: [AppController, DispatchController],
-  providers: [AppService, DispatchService, DispatchGateway, DriverAuthGuard],
+  providers: [
+    AppService,
+    DispatchService,
+    DispatchGateway,
+    DriverAuthGuard,
+    ManifestEtaService,
+    ManifestViewerAuthGuard,
+  ],
 })
 export class AppModule {}
