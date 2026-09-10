@@ -1,0 +1,715 @@
+{
+  "sample": true,
+  "config": {
+    "orders": [
+      10,
+      50,
+      100
+    ],
+    "runs": 10,
+    "warmup": 2,
+    "seed": 20260909,
+    "mode": "both",
+    "solver": "both"
+  },
+  "captured_environment": {
+    "python_version": "3.11.16",
+    "ortools_version": "9.15.6755",
+    "ortools_available": true,
+    "ortools_time_limit_seconds": 3,
+    "osrm_url": "http://osrm:5000",
+    "note": "Captured on a dev laptop inside the vector_ai_routing_service container. Absolute timings are machine-dependent; treat as illustrative, not an SLA. Volatile fields (timestamp, hostname, CPU model) intentionally stripped from this committed sample."
+  },
+  "results": [
+    {
+      "scenario": 10,
+      "num_vehicles": 3,
+      "mode": "solver-only",
+      "solver": "ortools",
+      "status": "OK",
+      "seed": 20260909,
+      "warmup": 2,
+      "runs": 10,
+      "dataset_fingerprint": "9cf3a3bb4d749fceeb56bef2be0a35253a642c0a5c4c84bc216db47b72246f4a",
+      "dataset_class_counts": {
+        "infeasible_weight": 1,
+        "infeasible_dim": 1,
+        "near_full": 2,
+        "small": 6
+      },
+      "ortools_path_verification": {
+        "ortools_called": true,
+        "fallback_called": false,
+        "produced_manifests": 1
+      },
+      "aggregate": {
+        "total_ms": {
+          "n": 10,
+          "min": 3002.539288,
+          "max": 3004.493639,
+          "mean": 3003.6240723,
+          "median_p50": 3003.5674005,
+          "p95": 3004.3432679
+        },
+        "solver_ms": {
+          "n": 10,
+          "min": 3001.437369,
+          "max": 3003.422089,
+          "mean": 3002.4903310000004,
+          "median_p50": 3002.4934865,
+          "p95": 3003.2703868
+        },
+        "matrix_ms": {
+          "n": 10,
+          "min": 1.06686,
+          "max": 1.583475,
+          "mean": 1.1337413,
+          "median_p50": 1.083387,
+          "p95": 1.3700849999999996
+        },
+        "timeouts": 0,
+        "errors": 0,
+        "has_invalid_runs": false,
+        "invalid_run_count": 0,
+        "quality": {
+          "assignedOrders": {
+            "median": 8.0,
+            "min": 8,
+            "max": 8
+          },
+          "unassignedOrders": {
+            "median": 2.0,
+            "min": 2,
+            "max": 2
+          },
+          "num_manifests": {
+            "median": 1.0,
+            "min": 1,
+            "max": 1
+          },
+          "total_distance_km": {
+            "median": 53.55,
+            "min": 53.55,
+            "max": 53.55
+          },
+          "total_route_minutes": {
+            "median": 187.1,
+            "min": 187.1,
+            "max": 187.1
+          },
+          "assignment_rate": {
+            "median": 0.8,
+            "min": 0.8,
+            "max": 0.8
+          },
+          "max_vehicle_peak_weight_kg": {
+            "median": 535.8,
+            "min": 535.8,
+            "max": 535.8
+          },
+          "max_vehicle_peak_volume_cbm": {
+            "median": 2.275,
+            "min": 2.275,
+            "max": 2.275
+          },
+          "capacity_violations_max": 0,
+          "precedence_violations_max": 0,
+          "duplicate_assignments_max": 0,
+          "split_pairs_max": 0
+        }
+      }
+    },
+    {
+      "scenario": 10,
+      "num_vehicles": 3,
+      "mode": "solver-only",
+      "solver": "fallback",
+      "status": "OK",
+      "seed": 20260909,
+      "warmup": 2,
+      "runs": 10,
+      "dataset_fingerprint": "9cf3a3bb4d749fceeb56bef2be0a35253a642c0a5c4c84bc216db47b72246f4a",
+      "dataset_class_counts": {
+        "infeasible_weight": 1,
+        "infeasible_dim": 1,
+        "near_full": 2,
+        "small": 6
+      },
+      "ortools_path_verification": null,
+      "aggregate": {
+        "total_ms": {
+          "n": 10,
+          "min": 0.279602,
+          "max": 0.312235,
+          "mean": 0.2910522,
+          "median_p50": 0.2891105,
+          "p95": 0.30875919999999996
+        },
+        "solver_ms": {
+          "n": 10,
+          "min": 0.279602,
+          "max": 0.312235,
+          "mean": 0.2910522,
+          "median_p50": 0.2891105,
+          "p95": 0.30875919999999996
+        },
+        "matrix_ms": {
+          "n": 10,
+          "min": 0.0,
+          "max": 0.0,
+          "mean": 0.0,
+          "median_p50": 0.0,
+          "p95": 0.0
+        },
+        "timeouts": 0,
+        "errors": 0,
+        "has_invalid_runs": false,
+        "invalid_run_count": 0,
+        "quality": {
+          "assignedOrders": {
+            "median": 9.0,
+            "min": 9,
+            "max": 9
+          },
+          "unassignedOrders": {
+            "median": 1.0,
+            "min": 1,
+            "max": 1
+          },
+          "num_manifests": {
+            "median": 2.0,
+            "min": 2,
+            "max": 2
+          },
+          "total_distance_km": {
+            "median": 103.44,
+            "min": 103.44,
+            "max": 103.44
+          },
+          "total_route_minutes": {
+            "median": 296.9,
+            "min": 296.9,
+            "max": 296.9
+          },
+          "assignment_rate": {
+            "median": 0.9,
+            "min": 0.9,
+            "max": 0.9
+          },
+          "max_vehicle_peak_weight_kg": {
+            "median": 995.9,
+            "min": 995.9,
+            "max": 995.9
+          },
+          "max_vehicle_peak_volume_cbm": {
+            "median": 4.1326,
+            "min": 4.1326,
+            "max": 4.1326
+          },
+          "capacity_violations_max": 0,
+          "precedence_violations_max": 0,
+          "duplicate_assignments_max": 0,
+          "split_pairs_max": 0
+        }
+      }
+    },
+    {
+      "scenario": 10,
+      "num_vehicles": 3,
+      "mode": "local-integration",
+      "solver": "ortools",
+      "status": "OK",
+      "seed": 20260909,
+      "warmup": 2,
+      "runs": 10,
+      "dataset_fingerprint": "9cf3a3bb4d749fceeb56bef2be0a35253a642c0a5c4c84bc216db47b72246f4a",
+      "dataset_class_counts": {
+        "infeasible_weight": 1,
+        "infeasible_dim": 1,
+        "near_full": 2,
+        "small": 6
+      },
+      "ortools_path_verification": {
+        "ortools_called": true,
+        "fallback_called": false,
+        "produced_manifests": 1
+      },
+      "aggregate": {
+        "total_ms": {
+          "n": 10,
+          "min": 3048.082044,
+          "max": 3054.499827,
+          "mean": 3050.5572592999997,
+          "median_p50": 3049.7967289999997,
+          "p95": 3053.9295915000002
+        },
+        "solver_ms": {
+          "n": 10,
+          "min": 3001.407491,
+          "max": 3003.862074,
+          "mean": 3001.9998673000005,
+          "median_p50": 3001.6328595,
+          "p95": 3003.35030745
+        },
+        "matrix_ms": {
+          "n": 10,
+          "min": 45.894742,
+          "max": 52.971733,
+          "mean": 48.55739199999999,
+          "median_p50": 47.996713,
+          "p95": 52.312807
+        },
+        "timeouts": 0,
+        "errors": 0,
+        "has_invalid_runs": false,
+        "invalid_run_count": 0,
+        "quality": {
+          "assignedOrders": {
+            "median": 8.0,
+            "min": 8,
+            "max": 8
+          },
+          "unassignedOrders": {
+            "median": 2.0,
+            "min": 2,
+            "max": 2
+          },
+          "num_manifests": {
+            "median": 1.0,
+            "min": 1,
+            "max": 1
+          },
+          "total_distance_km": {
+            "median": 85.7,
+            "min": 85.7,
+            "max": 85.7
+          },
+          "total_route_minutes": {
+            "median": 251.4,
+            "min": 251.4,
+            "max": 251.4
+          },
+          "assignment_rate": {
+            "median": 0.8,
+            "min": 0.8,
+            "max": 0.8
+          },
+          "max_vehicle_peak_weight_kg": {
+            "median": 535.8,
+            "min": 535.8,
+            "max": 535.8
+          },
+          "max_vehicle_peak_volume_cbm": {
+            "median": 2.275,
+            "min": 2.275,
+            "max": 2.275
+          },
+          "capacity_violations_max": 0,
+          "precedence_violations_max": 0,
+          "duplicate_assignments_max": 0,
+          "split_pairs_max": 0
+        }
+      }
+    },
+    {
+      "scenario": 50,
+      "num_vehicles": 10,
+      "mode": "solver-only",
+      "solver": "ortools",
+      "status": "OK",
+      "seed": 20260909,
+      "warmup": 2,
+      "runs": 10,
+      "dataset_fingerprint": "1b99bbe6650ef94bf31067c48b382bfb389f9627024b8a6f93e6ab5d6871d6d9",
+      "dataset_class_counts": {
+        "infeasible_weight": 4,
+        "infeasible_dim": 4,
+        "near_full": 12,
+        "small": 30
+      },
+      "ortools_path_verification": {
+        "ortools_called": true,
+        "fallback_called": false,
+        "produced_manifests": 5
+      },
+      "aggregate": {
+        "total_ms": {
+          "n": 10,
+          "min": 3038.86303,
+          "max": 3042.937818,
+          "mean": 3040.5699514999997,
+          "median_p50": 3040.3365105000003,
+          "p95": 3042.87216525
+        },
+        "solver_ms": {
+          "n": 10,
+          "min": 3016.209895,
+          "max": 3018.753871,
+          "mean": 3017.3179521,
+          "median_p50": 3017.0436394999997,
+          "p95": 3018.57867025
+        },
+        "matrix_ms": {
+          "n": 10,
+          "min": 22.653135,
+          "max": 24.427387,
+          "mean": 23.251999400000003,
+          "median_p50": 23.1183875,
+          "p95": 24.317839
+        },
+        "timeouts": 0,
+        "errors": 0,
+        "has_invalid_runs": false,
+        "invalid_run_count": 0,
+        "quality": {
+          "assignedOrders": {
+            "median": 42.0,
+            "min": 42,
+            "max": 42
+          },
+          "unassignedOrders": {
+            "median": 8.0,
+            "min": 8,
+            "max": 8
+          },
+          "num_manifests": {
+            "median": 5.0,
+            "min": 5,
+            "max": 5
+          },
+          "total_distance_km": {
+            "median": 163.74,
+            "min": 163.74,
+            "max": 163.74
+          },
+          "total_route_minutes": {
+            "median": 747.5,
+            "min": 747.5,
+            "max": 747.5
+          },
+          "assignment_rate": {
+            "median": 0.84,
+            "min": 0.84,
+            "max": 0.84
+          },
+          "max_vehicle_peak_weight_kg": {
+            "median": 1025.2,
+            "min": 1025.2,
+            "max": 1025.2
+          },
+          "max_vehicle_peak_volume_cbm": {
+            "median": 4.5487,
+            "min": 4.5487,
+            "max": 4.5487
+          },
+          "capacity_violations_max": 0,
+          "precedence_violations_max": 0,
+          "duplicate_assignments_max": 0,
+          "split_pairs_max": 0
+        }
+      }
+    },
+    {
+      "scenario": 50,
+      "num_vehicles": 10,
+      "mode": "solver-only",
+      "solver": "fallback",
+      "status": "OK",
+      "seed": 20260909,
+      "warmup": 2,
+      "runs": 10,
+      "dataset_fingerprint": "1b99bbe6650ef94bf31067c48b382bfb389f9627024b8a6f93e6ab5d6871d6d9",
+      "dataset_class_counts": {
+        "infeasible_weight": 4,
+        "infeasible_dim": 4,
+        "near_full": 12,
+        "small": 30
+      },
+      "ortools_path_verification": null,
+      "aggregate": {
+        "total_ms": {
+          "n": 10,
+          "min": 1.820844,
+          "max": 1.913946,
+          "mean": 1.8625238000000004,
+          "median_p50": 1.8623455,
+          "p95": 1.9038597
+        },
+        "solver_ms": {
+          "n": 10,
+          "min": 1.820844,
+          "max": 1.913946,
+          "mean": 1.8625238000000004,
+          "median_p50": 1.8623455,
+          "p95": 1.9038597
+        },
+        "matrix_ms": {
+          "n": 10,
+          "min": 0.0,
+          "max": 0.0,
+          "mean": 0.0,
+          "median_p50": 0.0,
+          "p95": 0.0
+        },
+        "timeouts": 0,
+        "errors": 0,
+        "has_invalid_runs": false,
+        "invalid_run_count": 0,
+        "quality": {
+          "assignedOrders": {
+            "median": 46.0,
+            "min": 46,
+            "max": 46
+          },
+          "unassignedOrders": {
+            "median": 4.0,
+            "min": 4,
+            "max": 4
+          },
+          "num_manifests": {
+            "median": 8.0,
+            "min": 8,
+            "max": 8
+          },
+          "total_distance_km": {
+            "median": 443.01,
+            "min": 443.01,
+            "max": 443.01
+          },
+          "total_route_minutes": {
+            "median": 1346.0,
+            "min": 1346.0,
+            "max": 1346.0
+          },
+          "assignment_rate": {
+            "median": 0.92,
+            "min": 0.92,
+            "max": 0.92
+          },
+          "max_vehicle_peak_weight_kg": {
+            "median": 1184.1,
+            "min": 1184.1,
+            "max": 1184.1
+          },
+          "max_vehicle_peak_volume_cbm": {
+            "median": 5.3144,
+            "min": 5.3144,
+            "max": 5.3144
+          },
+          "capacity_violations_max": 0,
+          "precedence_violations_max": 0,
+          "duplicate_assignments_max": 0,
+          "split_pairs_max": 0
+        }
+      }
+    },
+    {
+      "scenario": 50,
+      "mode": "local-integration",
+      "solver": "ortools",
+      "status": "SKIPPED",
+      "reason": "local OSRM cannot serve a 120-node table (orders=50, vehicles=10): Client error '400 Bad Request' for url 'http://osrm:5000/table/v1/driving/106.600000,10.700000;106.601681,10.701345;106.603361,10.702689;106.605042,10.704034;10",
+      "dataset_fingerprint": "1b99bbe6650ef94bf31067c48b382bfb389f9627024b8a6f93e6ab5d6871d6d9"
+    },
+    {
+      "scenario": 100,
+      "num_vehicles": 20,
+      "mode": "solver-only",
+      "solver": "ortools",
+      "status": "OK",
+      "seed": 20260909,
+      "warmup": 2,
+      "runs": 10,
+      "dataset_fingerprint": "84e15e2b3d74a809516c3ce5bd5ffbbe95ab17dc973fa7f63cc1b54a662a64fb",
+      "dataset_class_counts": {
+        "infeasible_weight": 8,
+        "infeasible_dim": 7,
+        "near_full": 25,
+        "small": 60
+      },
+      "ortools_path_verification": {
+        "ortools_called": true,
+        "fallback_called": false,
+        "produced_manifests": 10
+      },
+      "aggregate": {
+        "total_ms": {
+          "n": 10,
+          "min": 3152.37396,
+          "max": 3165.919172,
+          "mean": 3157.6185985,
+          "median_p50": 3157.029201,
+          "p95": 3165.53825465
+        },
+        "solver_ms": {
+          "n": 10,
+          "min": 3061.551034,
+          "max": 3070.383887,
+          "mean": 3064.3923519000004,
+          "median_p50": 3064.159238,
+          "p95": 3068.28270335
+        },
+        "matrix_ms": {
+          "n": 10,
+          "min": 90.822926,
+          "max": 100.204582,
+          "mean": 93.2262466,
+          "median_p50": 92.3723425,
+          "p95": 97.72248099999999
+        },
+        "timeouts": 0,
+        "errors": 0,
+        "has_invalid_runs": false,
+        "invalid_run_count": 0,
+        "quality": {
+          "assignedOrders": {
+            "median": 85.0,
+            "min": 85,
+            "max": 85
+          },
+          "unassignedOrders": {
+            "median": 15.0,
+            "min": 15,
+            "max": 15
+          },
+          "num_manifests": {
+            "median": 10.0,
+            "min": 10,
+            "max": 10
+          },
+          "total_distance_km": {
+            "median": 363.88,
+            "min": 363.24,
+            "max": 363.88
+          },
+          "total_route_minutes": {
+            "median": 1577.9,
+            "min": 1576.6,
+            "max": 1577.9
+          },
+          "assignment_rate": {
+            "median": 0.85,
+            "min": 0.85,
+            "max": 0.85
+          },
+          "max_vehicle_peak_weight_kg": {
+            "median": 1030.7,
+            "min": 1030.7,
+            "max": 1030.7
+          },
+          "max_vehicle_peak_volume_cbm": {
+            "median": 4.0218,
+            "min": 4.0218,
+            "max": 4.0218
+          },
+          "capacity_violations_max": 0,
+          "precedence_violations_max": 0,
+          "duplicate_assignments_max": 0,
+          "split_pairs_max": 0
+        }
+      }
+    },
+    {
+      "scenario": 100,
+      "num_vehicles": 20,
+      "mode": "solver-only",
+      "solver": "fallback",
+      "status": "OK",
+      "seed": 20260909,
+      "warmup": 2,
+      "runs": 10,
+      "dataset_fingerprint": "84e15e2b3d74a809516c3ce5bd5ffbbe95ab17dc973fa7f63cc1b54a662a64fb",
+      "dataset_class_counts": {
+        "infeasible_weight": 8,
+        "infeasible_dim": 7,
+        "near_full": 25,
+        "small": 60
+      },
+      "ortools_path_verification": null,
+      "aggregate": {
+        "total_ms": {
+          "n": 10,
+          "min": 3.553099,
+          "max": 3.903559,
+          "mean": 3.6565736,
+          "median_p50": 3.6357395,
+          "p95": 3.84006625
+        },
+        "solver_ms": {
+          "n": 10,
+          "min": 3.553099,
+          "max": 3.903559,
+          "mean": 3.6565736,
+          "median_p50": 3.6357395,
+          "p95": 3.84006625
+        },
+        "matrix_ms": {
+          "n": 10,
+          "min": 0.0,
+          "max": 0.0,
+          "mean": 0.0,
+          "median_p50": 0.0,
+          "p95": 0.0
+        },
+        "timeouts": 0,
+        "errors": 0,
+        "has_invalid_runs": false,
+        "invalid_run_count": 0,
+        "quality": {
+          "assignedOrders": {
+            "median": 92.0,
+            "min": 92,
+            "max": 92
+          },
+          "unassignedOrders": {
+            "median": 8.0,
+            "min": 8,
+            "max": 8
+          },
+          "num_manifests": {
+            "median": 16.0,
+            "min": 16,
+            "max": 16
+          },
+          "total_distance_km": {
+            "median": 941.99,
+            "min": 941.99,
+            "max": 941.99
+          },
+          "total_route_minutes": {
+            "median": 2804.1,
+            "min": 2804.1,
+            "max": 2804.1
+          },
+          "assignment_rate": {
+            "median": 0.92,
+            "min": 0.92,
+            "max": 0.92
+          },
+          "max_vehicle_peak_weight_kg": {
+            "median": 1199.4,
+            "min": 1199.4,
+            "max": 1199.4
+          },
+          "max_vehicle_peak_volume_cbm": {
+            "median": 4.6745,
+            "min": 4.6745,
+            "max": 4.6745
+          },
+          "capacity_violations_max": 0,
+          "precedence_violations_max": 0,
+          "duplicate_assignments_max": 0,
+          "split_pairs_max": 0
+        }
+      }
+    },
+    {
+      "scenario": 100,
+      "mode": "local-integration",
+      "solver": "ortools",
+      "status": "SKIPPED",
+      "reason": "local OSRM cannot serve a 240-node table (orders=100, vehicles=20): Client error '400 Bad Request' for url 'http://osrm:5000/table/v1/driving/106.600000,10.700000;106.600837,10.700669;106.601674,10.701339;106.602510,10.702008;10",
+      "dataset_fingerprint": "84e15e2b3d74a809516c3ce5bd5ffbbe95ab17dc973fa7f63cc1b54a662a64fb"
+    }
+  ]
+}
