@@ -67,21 +67,21 @@ describe('AuthMiddleware', () => {
     }
   });
 
-  it('cho qua và gắn danh tính khi token hợp lệ', () => {
+  it('cho qua và gắn danh tính khi token hợp lệ', async () => {
     const req = makeReq('/api/v1/wallets/user/42', {
       authorization: `Bearer ${signToken(validClaims())}`,
     });
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(next).toHaveBeenCalled();
     expect(req.headers['x-user-id']).toBe('user-42');
     expect(req.headers['x-roles']).toBe('DRIVER');
   });
 
-  it('xoá header danh tính do client tự gửi, kể cả trên đường dẫn công khai', () => {
+  it('xoá header danh tính do client tự gửi, kể cả trên đường dẫn công khai', async () => {
     const req = makeReq('/v1/auth/login', {
       'x-user-id': 'ke-mao-danh',
       'x-roles': 'SUPER_ADMIN',
@@ -89,14 +89,14 @@ describe('AuthMiddleware', () => {
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(next).toHaveBeenCalled();
     expect(req.headers['x-user-id']).toBeUndefined();
     expect(req.headers['x-roles']).toBeUndefined();
   });
 
-  it('xoá khoá nội bộ do client tự gửi', () => {
+  it('xoá khoá nội bộ do client tự gửi', async () => {
     const req = makeReq('/api/v1/orders', {
       'x-internal-api-key': 'khoa-doan-mo',
       authorization: `Bearer ${signToken(validClaims())}`,
@@ -104,13 +104,13 @@ describe('AuthMiddleware', () => {
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(next).toHaveBeenCalled();
     expect(req.headers['x-internal-api-key']).toBeUndefined();
   });
 
-  it('không cho client tự khai danh tính rồi ghi đè bằng token thật', () => {
+  it('không cho client tự khai danh tính rồi ghi đè bằng token thật', async () => {
     const req = makeReq('/api/v1/orders', {
       'x-user-id': 'ke-mao-danh',
       'x-roles': 'SUPER_ADMIN',
@@ -119,7 +119,7 @@ describe('AuthMiddleware', () => {
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(req.headers['x-user-id']).toBe('user-42');
     expect(req.headers['x-roles']).toBe('DRIVER');
@@ -131,12 +131,12 @@ describe('AuthMiddleware', () => {
     ['ký bằng secret khác', { authorization: `Bearer ${signToken(validClaims(), 'secret-khac')}` }],
     ['đã hết hạn', { authorization: `Bearer ${signToken(validClaims({ exp: Math.floor(Date.now() / 1000) - 60 }))}` }],
     ['alg none', { authorization: `Bearer ${signToken(validClaims(), SECRET, 'none')}` }],
-  ])('trả 401 khi %s', (_label, headers) => {
+  ])('trả 401 khi %s', async (_label, headers) => {
     const req = makeReq('/api/v1/wallets/user/42', headers);
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(next).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(401);
@@ -155,12 +155,12 @@ describe('AuthMiddleware', () => {
     '/api/v1/documents/scan',
     '/v1/documents/scan',
     '/',
-  ])('cho qua đường dẫn công khai %s mà không cần token', (url) => {
+  ])('cho qua đường dẫn công khai %s mà không cần token', async (url) => {
     const req = makeReq(url);
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(next).toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalled();
@@ -170,40 +170,40 @@ describe('AuthMiddleware', () => {
     '/api/v1/upload/driver/license/presigned-url',
     '/api/v1/upload/driver/evidence/delivery/presigned-url',
     '/api/v1/upload/enterprise/business-license/presigned-url',
-  ])('vẫn chặn nhánh upload %s vì chỉ nhánh registration được mở', (url) => {
+  ])('vẫn chặn nhánh upload %s vì chỉ nhánh registration được mở', async (url) => {
     // Mở cả /api/v1/upload là biếu không quyền ký URL cho mọi thư mục S3.
     const req = makeReq(url);
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(next).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(401);
   });
 
-  it('không nhầm đường dẫn chỉ trùng tiền tố', () => {
+  it('không nhầm đường dẫn chỉ trùng tiền tố', async () => {
     const req = makeReq('/api/v1/authorizations');
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(next).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(401);
   });
 
-  it('cho qua preflight OPTIONS', () => {
+  it('cho qua preflight OPTIONS', async () => {
     const req = makeReq('/api/v1/orders', {}, 'OPTIONS');
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(next).toHaveBeenCalled();
   });
 
-  it('fail closed khi thiếu JWT_SECRET', () => {
+  it('fail closed khi thiếu JWT_SECRET', async () => {
     delete process.env.JWT_SECRET;
     const req = makeReq('/api/v1/orders', {
       authorization: `Bearer ${signToken(validClaims())}`,
@@ -211,7 +211,7 @@ describe('AuthMiddleware', () => {
     const res = makeRes();
     const next = jest.fn();
 
-    middleware.use(req, res as any, next);
+    await middleware.use(req, res as any, next);
 
     expect(next).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(500);

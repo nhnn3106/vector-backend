@@ -8,14 +8,17 @@ import {
   ConnectedSocket,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger } from '@nestjs/common';
+import { Inject, Logger, OnModuleInit } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import Redis from 'ioredis';
 import { LocationService } from './location.service';
 
 type JwtClaims = {
   sub?: string;
   exp?: number;
   roles?: string[];
+  /** Id cua Session (iam-service) gan voi token - xem revoked:sid:* ben duoi. */
+  sid?: string;
 };
 
 type AuthenticatedSocket = Socket & {
@@ -23,15 +26,20 @@ type AuthenticatedSocket = Socket & {
     userId?: string;
     roles?: string[];
     driverId?: string;
+    sid?: string;
   };
 };
+
+/** Cung mot key/channel voi AuthServiceImpl.revokeAllSessions (iam-service). */
+const REVOKED_SESSION_PREFIX = 'revoked:sid:';
+const SESSION_REVOKED_CHANNEL = 'session:revoked';
 
 @WebSocketGateway({
   cors: {
     origin: '*',
   },
 })
-export class LocationGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class LocationGateway implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit {
   @WebSocketServer()
   server: Server;
 
@@ -40,15 +48,44 @@ export class LocationGateway implements OnGatewayConnection, OnGatewayDisconnect
   /** Vai tro duoc phep theo doi tai xe bat ky. */
   private static readonly WATCHER_ROLES = new Set(['SUPER_ADMIN', 'DISPATCHER', 'BUSINESS']);
 
-  constructor(private readonly locationService: LocationService) {}
+  constructor(
+    private readonly locationService: LocationService,
+    @Inject('REDIS_CLIENT') private readonly redisClient: Redis,
+  ) {}
+
+  /**
+   * Token da bi thu hoi (dang nhap o thiet bi khac, doi mat khau, ...) van co
+   * the dang giu 1 socket dang mo - REST se tu choi o request tiep theo nhung
+   * socket thi khong co request nao ca. Subscribe kenh nay de ngat ngay lap
+   * tuc, thay vi cho socket tu rot khi client goi lai API va bi 401.
+   */
+  onModuleInit() {
+    const subscriber = this.redisClient.duplicate();
+    void subscriber.subscribe(SESSION_REVOKED_CHANNEL).catch((error) => {
+      this.logger.error(`Khong subscribe duoc kenh ${SESSION_REVOKED_CHANNEL}`, error);
+    });
+    subscriber.on('message', (_channel, revokedSessionId) => {
+      for (const client of this.server.sockets.sockets.values()) {
+        const authenticatedClient = client as AuthenticatedSocket;
+        if (authenticatedClient.data.sid === revokedSessionId) {
+          this.logger.warn(`Ngat socket ${client.id}: session ${revokedSessionId} da bi thu hoi.`);
+          client.disconnect(true);
+        }
+      }
+    });
+  }
 
   afterInit(server: Server) {
     server.use(async (client, next) => {
       try {
         const claims = this.verifyToken(this.getAccessToken(client));
+        if (claims.sid && (await this.redisClient.get(REVOKED_SESSION_PREFIX + claims.sid))) {
+          throw new Error('Session revoked.');
+        }
         const authenticatedClient = client as AuthenticatedSocket;
         authenticatedClient.data.userId = claims.sub;
         authenticatedClient.data.roles = claims.roles;
+        authenticatedClient.data.sid = claims.sid;
         next();
       } catch {
         next(new Error('Unauthorized location socket connection.'));
