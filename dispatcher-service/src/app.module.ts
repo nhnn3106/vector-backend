@@ -15,6 +15,7 @@ import { DispatchGateway } from './dispatch/dispatch.gateway';
 import { DriverAuthGuard } from './dispatch/driver-auth.guard';
 import { ManifestEtaService } from './dispatch/manifest-eta.service';
 import { ManifestViewerAuthGuard } from './dispatch/manifest-viewer-auth.guard';
+import { ArrivalGeofenceService } from './dispatch/arrival-geofence.service';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
@@ -79,6 +80,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     DriverAuthGuard,
     ManifestEtaService,
     ManifestViewerAuthGuard,
+    ArrivalGeofenceService,
   ],
 })
 export class AppModule {}

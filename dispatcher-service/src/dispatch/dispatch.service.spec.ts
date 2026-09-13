@@ -41,14 +41,16 @@ function buildService() {
   const orderRepo = makeRepo();
   const addonOfferRepo = makeRepo();
   const gateway = makeGateway();
+  const arrivalGeofenceService = { verifyArrival: jest.fn() };
   const service = new DispatchService(
     manifestRepo as any,
     stopRepo as any,
     orderRepo as any,
     addonOfferRepo as any,
     gateway as any,
+    arrivalGeofenceService as any,
   );
-  return { service, manifestRepo, stopRepo, orderRepo, addonOfferRepo, gateway };
+  return { service, manifestRepo, stopRepo, orderRepo, addonOfferRepo, gateway, arrivalGeofenceService };
 }
 
 const ITEM = (over: Partial<any> = {}) => ({
@@ -61,6 +63,54 @@ const ITEM = (over: Partial<any> = {}) => ({
   declaredValue: 100000,
   itemName: 'Hộp',
   ...over,
+});
+
+describe('DispatchService arrival concurrency', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('does not call geofence for a transition other than ARRIVED', async () => {
+    const { service, stopRepo, manifestRepo, arrivalGeofenceService } = buildService();
+    const pendingStop = { id: 'stop-1', status: 'PENDING' };
+    stopRepo.findOne.mockResolvedValue(pendingStop);
+    stopRepo.save.mockResolvedValue({ ...pendingStop, status: 'IN_PROGRESS' });
+    manifestRepo.findOne.mockResolvedValue(null);
+
+    await service.updateStopStatus('stop-1', 'IN_PROGRESS');
+
+    expect(arrivalGeofenceService.verifyArrival).not.toHaveBeenCalled();
+  });
+
+  it('treats a lost ARRIVED compare-and-set as idempotent and publishes no duplicate event', async () => {
+    const { service, stopRepo, arrivalGeofenceService } = buildService();
+    const inProgressStop = {
+      id: 'stop-1',
+      manifestId: 'manifest-1',
+      status: 'IN_PROGRESS',
+      stopType: 'DELIVERY',
+      lat: 10.7,
+      lng: 106.7,
+    };
+    stopRepo.findOne
+      .mockResolvedValueOnce(inProgressStop)
+      .mockResolvedValueOnce({ ...inProgressStop, status: 'ARRIVED' });
+    const execute = jest.fn().mockResolvedValue({ affected: 0 });
+    const where = jest.fn().mockReturnValue({ execute });
+    const set = jest.fn().mockReturnValue({ where });
+    const update = jest.fn().mockReturnValue({ set });
+    stopRepo.createQueryBuilder.mockReturnValue({ update });
+    jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue(null);
+
+    await expect(
+      service.updateStopStatus('stop-1', 'ARRIVED', undefined, 'driver-1'),
+    ).resolves.toMatchObject({ status: 'ARRIVED' });
+
+    expect(arrivalGeofenceService.verifyArrival).toHaveBeenCalledWith(
+      inProgressStop,
+      'driver-1',
+    );
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect((service as any).ensureRabbitPublisherChannel).not.toHaveBeenCalled();
+  });
 });
 
 const UNIT = (over: Partial<any> = {}) => ({

@@ -2,6 +2,25 @@
 
 Tài liệu này lưu trữ và đối soát tiến độ triển khai các luồng nghiệp vụ cốt lõi trong hệ thống `vector-backend`.
 
+## Bổ sung — xác nhận đến điểm dừng bằng server-side geofence (13/09/2026)
+
+- Nguồn quyết định vận hành là `ManifestStop` của Dispatcher. Driver App chỉ gọi `PATCH /api/v1/manifests/stops/{stopId}/status` với trạng thái và metadata; không gửi tọa độ hay khoảng cách để quyết định `ARRIVED`.
+- `DriverAuthGuard` xác minh JWT và ánh xạ `sub` sang Fleet driver; `assertStopOwner` chạy trước lời gọi Location. Dispatcher chỉ kiểm tra geofence khi trạng thái đích là `ARRIVED`.
+- Dispatcher gọi `GET /api/v1/locations/internal/drivers/{driverId}` trong mạng nội bộ với `X-Internal-Api-Key`. Endpoint Location tự kiểm tra key; Gateway xóa key giả do client gửi. GPS thiếu, sai driver, sai tọa độ, lỗi/timeout Location hoặc cũ quá `ARRIVAL_GPS_MAX_AGE_SECONDS` đều fail-closed.
+- Khoảng cách Haversine được tính server-side theo mét và chỉ chấp nhận `distanceMeters <= allowedRadiusMeters`. Mặc định: pickup 150m; delivery/return 100m; cấu hình bằng `ARRIVAL_GEOFENCE_*`, `ARRIVAL_GPS_MAX_AGE_SECONDS`, `ARRIVAL_LOCATION_TIMEOUT_MS` trong `.env` gốc/Compose.
+- Ghi `ARRIVED` dùng conditional update theo `stopId + previousStatus`; request trùng thấy stop đã ARRIVED là idempotent, không phát event/history trùng. `task.status.changed` hiện có được phát sau DB update thành công; không có event, migration, hay Gateway route mới.
+- ETA không đổi thuật toán: `ManifestStop.updatedAt` vẫn nằm trong cache fingerprint nên trạng thái ARRIVED tự làm cache countdown cũ mất hiệu lực và `actualArrivalAt` hiển thị đúng timestamp arrival.
+- Endpoint Fleet task legacy bị từ chối nếu yêu cầu `ARRIVED`, để không bypass luồng ManifestStop đã xác minh geofence. Đây không phải admin override; admin override vẫn là backlog riêng có audit contract.
+
+### Nghiệm thu runtime (13/09/2026)
+
+- `docker compose up -d --build` chạy đủ **14/14** container `healthy` (Redis, RabbitMQ, 11 service và OSRM); smoke đi qua `api-gateway:8080` với dữ liệu demo thật.
+- GPS ở điểm dừng cho `ARRIVED` thành công (`200`); GPS ngoài bán kính trả `409 OUTSIDE_ARRIVAL_GEOFENCE`; bản ghi Redis GEO có `last_seen` hơn 60 giây trả `409 DRIVER_LOCATION_STALE`; xóa GEO/heartbeat trả `409 DRIVER_LOCATION_UNAVAILABLE` (fail-closed).
+- JWT của tài xế khác trả `403 This manifest belongs to another driver` trước khi có log `arrival_geofence_decision`; Location internal endpoint trả `401` cho cả thiếu key và key sai. Không ghi nhận đường client nào có thể đưa `X-Internal-Api-Key` qua Gateway.
+- Hai `ARRIVED` đồng thời cùng nhận `200` theo idempotency, nhưng log Dispatcher chỉ có **một** `task.status.changed` với `Status: ARRIVED` cho order smoke. Wallet không token qua Gateway trả `401`.
+- Tạo một Fleet task legacy thật rồi gọi `PATCH /api/v1/tasks/{id}/status` với `ARRIVED`: trả `409`, thông báo bắt buộc dùng manifest-stop endpoint; task vẫn `ASSIGNED`.
+- Chưa có Android SDK/ADB hoặc emulator trên máy nghiệm thu, nên chưa thể xác nhận trực quan thông báo Driver App trên thiết bị. Code path hiện chỉ cập nhật UI sau `await updateStopStatus` thành công; cần chạy lại phần này trên thiết bị/emulator trước demo.
+
 ## 1. Đăng ký và KYC
 ### Tài xế (Drivers)
 - **Tiến độ**: Đã triển khai.
