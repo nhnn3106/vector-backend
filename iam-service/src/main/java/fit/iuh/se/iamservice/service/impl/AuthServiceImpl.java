@@ -129,6 +129,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public AuthResponse login(LoginRequest request) {
         log.info("Attempting login for username: {}", request.getUsername());
         Optional<User> userOpt = userRepository.findByUsername(request.getUsername());
@@ -467,6 +468,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public AuthResponse socialLogin(SocialLoginRequest request) {
         log.info("Processing social login for provider: {}", request.getProvider());
         if (!"GOOGLE".equalsIgnoreCase(request.getProvider())) {
