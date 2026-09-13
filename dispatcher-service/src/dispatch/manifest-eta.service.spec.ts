@@ -8,6 +8,7 @@ const MANIFEST_ID = '11111111-1111-4111-8111-111111111111';
 const BUSINESS_ID = 'business-user-1';
 const ADMIN_VIEWER = { userId: 'admin-user', roles: ['SUPER_ADMIN'] };
 const BUSINESS_VIEWER = { userId: BUSINESS_ID, roles: ['BUSINESS'] };
+const BUSINESS_B_VIEWER = { userId: 'business-user-2', roles: ['BUSINESS'] };
 
 const response = (body: unknown, status = 200) =>
   ({
@@ -197,9 +198,52 @@ describe('ManifestEtaService', () => {
 
     const result = await service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER);
 
-    expect(result.stops[0].actualArrivalAt).toBe('2026-09-10T02:00:00.000Z');
+    expect(result.stops[0].actualArrivalAt).toBeNull();
     expect(result.stops[0].estimatedArrivalAt).toBeNull();
     expect(result.stops[1].estimatedDurationRemainingSeconds).toBe(900);
+  });
+
+  it('returns only the recorded ARRIVED event timestamp, never the generic update time', async () => {
+    const arrivedAt = new Date('2026-09-10T02:30:00Z');
+    const route = manifest([
+      stop('arrived', 1, 'PICKUP', 'ARRIVED', {
+        actualArrivalAt: arrivedAt,
+        updatedAt: new Date('2026-09-10T02:59:59Z'),
+      }),
+      stop('delivery', 2, 'DELIVERY', 'PENDING'),
+    ]);
+    const { service } = buildService(route);
+    mockFreshGpsAndOsrm([300]);
+
+    const result = await service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER);
+
+    expect(result.stops[0].actualArrivalAt).toBe(arrivedAt.toISOString());
+    expect(result.stops[0].actualArrivalAt).not.toBe(
+      route.stops[0].updatedAt.toISOString(),
+    );
+  });
+
+  it('sends the internal API key to AI Routing for a service-to-service ETA call', async () => {
+    const originalKey = process.env.INTERNAL_API_KEY;
+    process.env.INTERNAL_API_KEY = 'dispatcher-eta-test-key';
+    try {
+      const route = manifest([stop('pickup', 1, 'PICKUP', 'IN_PROGRESS')]);
+      const { service } = buildService(route);
+      mockFreshGpsAndOsrm([120]);
+
+      await service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER);
+
+      const routingCall = (global.fetch as jest.Mock).mock.calls.find(([input]) =>
+        String(input).includes('/route-durations'),
+      );
+      expect(routingCall).toBeDefined();
+      expect((routingCall![1] as RequestInit).headers).toMatchObject({
+        'X-Internal-Api-Key': 'dispatcher-eta-test-key',
+      });
+    } finally {
+      if (originalKey === undefined) delete process.env.INTERNAL_API_KEY;
+      else process.env.INTERNAL_API_KEY = originalKey;
+    }
   });
 
   it('marks stale GPS as a fallback while still using OSRM durations', async () => {
@@ -324,6 +368,29 @@ describe('ManifestEtaService', () => {
     expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(1);
   });
 
+  it('does not return an in-progress ETA after the stop arrives within the cache TTL', async () => {
+    const inProgress = manifest([stop('pickup', 1, 'PICKUP', 'IN_PROGRESS')]);
+    const arrived = manifest([
+      stop('pickup', 1, 'PICKUP', 'ARRIVED', {
+        updatedAt: new Date('2026-09-10T02:01:00Z'),
+        actualArrivalAt: new Date('2026-09-10T02:01:00Z'),
+      }),
+    ]);
+    const { service, setManifest } = buildService(inProgress);
+    mockFreshGpsAndOsrm([120]);
+
+    const first = await service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER);
+    setManifest(arrived);
+    const second = await service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER);
+
+    expect(first.stops[0].estimatedArrivalAt).not.toBeNull();
+    expect(second.routeVersion).toBe(first.routeVersion);
+    expect(second.stops[0].status).toBe('ARRIVED');
+    expect(second.stops[0].estimatedArrivalAt).toBeNull();
+    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) => String(input));
+    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(1);
+  });
+
   it('recalculates after an accepted add-on advances the route version', async () => {
     const versionThree = manifest([stop('pickup', 1, 'PICKUP', 'IN_PROGRESS')]);
     const versionFour = manifest(
@@ -397,6 +464,27 @@ describe('ManifestEtaService', () => {
     const result = await service.getManifestEtas(MANIFEST_ID, BUSINESS_VIEWER);
 
     expect(result.stops.map((item) => item.stopId)).toEqual(['owned']);
+  });
+
+  it('caches the complete route, then filters it independently for business A, admin, and business B', async () => {
+    const route = manifest([
+      stop('business-a', 1, 'PICKUP', 'IN_PROGRESS'),
+      stop('business-b', 2, 'DELIVERY', 'PENDING', {
+        businessUserId: BUSINESS_B_VIEWER.userId,
+      }),
+    ]);
+    const { service } = buildService(route);
+    mockFreshGpsAndOsrm([120, 180]);
+
+    const businessA = await service.getManifestEtas(MANIFEST_ID, BUSINESS_VIEWER);
+    const admin = await service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER);
+    const businessB = await service.getManifestEtas(MANIFEST_ID, BUSINESS_B_VIEWER);
+
+    expect(businessA.stops.map((item) => item.stopId)).toEqual(['business-a']);
+    expect(admin.stops.map((item) => item.stopId)).toEqual(['business-a', 'business-b']);
+    expect(businessB.stops.map((item) => item.stopId)).toEqual(['business-b']);
+    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) => String(input));
+    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(1);
   });
 
   it('hides a manifest from a business that owns no stop', async () => {

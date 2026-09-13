@@ -1,4 +1,7 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Header, Depends
+from typing import Optional
+from hmac import compare_digest
+from os import environ
 from app.models.schemas import PricingQuoteRequest, PricingRequest, RouteRequest
 from app.models.vrp_schemas import OptimizeVrpRequest, OptimizeVrpResponse
 from app.services.mapbox_service import MapboxService
@@ -12,6 +15,19 @@ mapbox_service = MapboxService()
 pricing_service = PricingService()
 vrp_service = VrpOptimizationService()
 MAX_ETA_ROUTE_LOCATIONS = 100
+MAX_ETA_ROUTE_LEGS = 99
+INTERNAL_API_KEY_HEADER = "X-Internal-Api-Key"
+
+def require_internal_api_key(
+    internal_api_key: Optional[str] = Header(default=None, alias=INTERNAL_API_KEY_HEADER),
+) -> None:
+    expected = environ.get("INTERNAL_API_KEY")
+    if not expected:
+        raise HTTPException(status_code=503, detail="Internal API key not configured")
+    if not internal_api_key:
+        raise HTTPException(status_code=401, detail="Internal API key required")
+    if not compare_digest(internal_api_key, expected):
+        raise HTTPException(status_code=403, detail="Invalid internal API key")
 
 @router.post("/routes/calculate")
 async def calculate_route(request: RouteRequest):
@@ -42,7 +58,10 @@ async def calculate_route(request: RouteRequest):
 
 
 @router.post("/routing/route-durations")
-async def calculate_route_durations(request: RouteRequest):
+async def calculate_route_durations(
+    request: RouteRequest,
+    _: None = Depends(require_internal_api_key),
+):
     """Return one OSRM duration per consecutive route leg for stop ETA.
 
     This endpoint intentionally has no external Mapbox fallback: callers must
@@ -55,6 +74,12 @@ async def calculate_route_durations(request: RouteRequest):
         raise HTTPException(
             status_code=400,
             detail=f"At most {MAX_ETA_ROUTE_LOCATIONS} locations are supported",
+        )
+    leg_count = location_count - 1
+    if leg_count > MAX_ETA_ROUTE_LEGS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {MAX_ETA_ROUTE_LEGS} route legs are supported",
         )
 
     coords = [(location.longitude, location.latitude) for location in request.locations]

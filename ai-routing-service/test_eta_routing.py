@@ -1,11 +1,14 @@
+import os
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from app.api import routes
 from app.models.schemas import Location, RouteRequest
 from app.services.osrm_service import OsrmService
+from main import app
 
 
 class AsyncClientContext:
@@ -81,6 +84,77 @@ class EtaRoutingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(raised.exception.status_code, 503)
         mapbox_mock.assert_not_awaited()
+
+
+class RouteDurationsInternalApiTests(unittest.TestCase):
+    endpoint = "/api/v1/routing/route-durations"
+    valid_payload = {
+        "locations": [
+            {"longitude": 106.6, "latitude": 10.7},
+            {"longitude": 106.7, "latitude": 10.8},
+        ]
+    }
+
+    def request(self, payload=None, headers=None):
+        with TestClient(app) as client:
+            return client.post(
+                self.endpoint,
+                json=self.valid_payload if payload is None else payload,
+                headers=headers or {},
+            )
+
+    def test_rejects_missing_internal_api_key(self):
+        with patch.dict(os.environ, {"INTERNAL_API_KEY": "eta-test-key"}):
+            response = self.request()
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_rejects_wrong_internal_api_key(self):
+        with patch.dict(os.environ, {"INTERNAL_API_KEY": "eta-test-key"}):
+            response = self.request(headers={"X-Internal-Api-Key": "wrong-key"})
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_accepts_valid_internal_api_key(self):
+        with patch.dict(os.environ, {"INTERNAL_API_KEY": "eta-test-key"}), patch.object(
+            routes.osrm_service,
+            "get_route",
+            AsyncMock(return_value={"leg_durations_seconds": [420]}),
+        ):
+            response = self.request(headers={"X-Internal-Api-Key": "eta-test-key"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"]["durationsSeconds"], [420])
+
+    def test_rejects_too_many_locations_and_route_legs(self):
+        payload = {
+            "locations": [
+                {"longitude": 106.6 + index / 10_000, "latitude": 10.7}
+                for index in range(101)
+            ]
+        }
+        with patch.dict(os.environ, {"INTERNAL_API_KEY": "eta-test-key"}):
+            response = self.request(
+                payload,
+                {"X-Internal-Api-Key": "eta-test-key"},
+            )
+
+        self.assertEqual(response.status_code, 422)
+
+    def test_rejects_invalid_coordinates(self):
+        payload = {
+            "locations": [
+                {"longitude": 181, "latitude": 10.7},
+                {"longitude": 106.7, "latitude": 10.8},
+            ]
+        }
+        with patch.dict(os.environ, {"INTERNAL_API_KEY": "eta-test-key"}):
+            response = self.request(
+                payload,
+                {"X-Internal-Api-Key": "eta-test-key"},
+            )
+
+        self.assertEqual(response.status_code, 422)
 
 
 if __name__ == "__main__":

@@ -142,8 +142,9 @@ export class ManifestEtaService {
     manifest: Manifest,
     allowVersionRetry: boolean,
   ): Promise<ManifestEtaResponseDto> {
-    this.pruneCache(manifest.id, manifest.version);
-    const cacheKey = this.cacheKey(manifest.id, manifest.version);
+    const fingerprint = this.stopStateFingerprint(manifest.stops || []);
+    this.pruneCache(manifest.id, manifest.version, fingerprint);
+    const cacheKey = this.cacheKey(manifest.id, manifest.version, fingerprint);
     const cached = this.cache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.value;
@@ -191,7 +192,8 @@ export class ManifestEtaService {
       return this.getOrCalculate(refreshed, false);
     }
 
-    this.cache.set(this.cacheKey(manifest.id, manifest.version), {
+    const fingerprint = this.stopStateFingerprint(manifest.stops || []);
+    this.cache.set(this.cacheKey(manifest.id, manifest.version, fingerprint), {
       expiresAt: Date.now() + this.cacheTtlMs,
       value: result,
     });
@@ -502,10 +504,9 @@ export class ManifestEtaService {
       status: stop.status,
       estimatedArrivalAt: null,
       estimatedDurationRemainingSeconds: null,
-      actualArrivalAt:
-        stop.status.toUpperCase() === 'ARRIVED'
-          ? new Date(stop.updatedAt).toISOString()
-          : null,
+      actualArrivalAt: stop.actualArrivalAt
+        ? new Date(stop.actualArrivalAt).toISOString()
+        : null,
     };
   }
 
@@ -550,9 +551,9 @@ export class ManifestEtaService {
     return key ? { 'X-Internal-Api-Key': key } : {};
   }
 
-  private pruneCache(manifestId: string, routeVersion: number): void {
+  private pruneCache(manifestId: string, routeVersion: number, fingerprint: string): void {
     const now = Date.now();
-    const currentKey = this.cacheKey(manifestId, routeVersion);
+    const currentKey = this.cacheKey(manifestId, routeVersion, fingerprint);
     for (const [key, cached] of this.cache) {
       if (cached.expiresAt <= now || (key.startsWith(`${manifestId}:`) && key !== currentKey)) {
         this.cache.delete(key);
@@ -560,8 +561,19 @@ export class ManifestEtaService {
     }
   }
 
-  private cacheKey(manifestId: string, routeVersion: number): string {
-    return `${manifestId}:${routeVersion}`;
+  private cacheKey(manifestId: string, routeVersion: number, fingerprint: string): string {
+    return `${manifestId}:${routeVersion}:${fingerprint}`;
+  }
+
+  private stopStateFingerprint(stops: ManifestStop[]): string {
+    const parts = [...(stops || [])]
+      .sort((a, b) => a.sequenceOrder - b.sequenceOrder)
+      .map((stop) => {
+        const status = stop.status.toUpperCase();
+        const updatedAt = stop.updatedAt instanceof Date ? stop.updatedAt.toISOString() : String(stop.updatedAt);
+        return `${stop.id}:${status}:${updatedAt}`;
+      });
+    return parts.join('|');
   }
 
   private isUuid(value: string): boolean {

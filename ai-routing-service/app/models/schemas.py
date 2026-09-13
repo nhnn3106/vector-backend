@@ -1,12 +1,20 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Literal, Optional
+from math import isfinite
 
 class Location(BaseModel):
     longitude: float = Field(ge=-180, le=180)
     latitude: float = Field(ge=-90, le=90)
 
+    @field_validator("longitude", "latitude")
+    @classmethod
+    def coordinates_must_be_finite(cls, value: float) -> float:
+        if not isfinite(value):
+            raise ValueError("Coordinate must be finite")
+        return value
+
 class RouteRequest(BaseModel):
-    locations: List[Location]
+    locations: List[Location] = Field(min_length=2, max_length=100)
 
 class PricingRequest(BaseModel):
     distance_km: float
