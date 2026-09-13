@@ -11,6 +11,8 @@ public class SepayWebhookPayload {
     private String subAccount;
     private int transferAmount;
     private String content;
-    private int transferType; // 1: In, 2: Out
+    // Sepay gui chuoi "in"/"out", khong phai so nguyen 1/2 nhu tuong tuong
+    // truoc day - webhook test that tu dashboard Sepay moi lo ra loi nay.
+    private String transferType;
     private int accumulated;
 }
