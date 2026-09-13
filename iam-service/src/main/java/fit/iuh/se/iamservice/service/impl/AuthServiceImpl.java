@@ -27,6 +27,7 @@ import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -49,6 +50,12 @@ public class AuthServiceImpl implements AuthService {
 
     private static final String PENDING_DRIVER_DOCUMENT_URL = "https://example.invalid/pending-driver-document";
 
+    /** Xem revokeAllSessions(): key thu hoi 1 session cu the, TTL = doi token con song bao lau. */
+    private static final String REVOKED_SESSION_PREFIX = "revoked:sid:";
+    /** Cac gateway (api-gateway, location-service, dispatcher-service) subscribe kenh nay
+     *  de ngat ngay lap tuc bat ky socket nao dang mo cua session vua bi thu hoi. */
+    private static final String SESSION_REVOKED_CHANNEL = "session:revoked";
+
     private final UserRepository userRepository;
     private final SessionRepository sessionRepository;
     private final JwtTokenProvider tokenProvider;
@@ -62,6 +69,7 @@ public class AuthServiceImpl implements AuthService {
     private final OtpService otpService;
     private final ResendEmailService resendEmailService;
     private final ZaloZnsService zaloZnsService;
+    private final StringRedisTemplate redisTemplate;
     private final long refreshExpirationMs;
 
     private static final int PASSWORD_RESET_OTP_EXPIRY_MINUTES = 10;
@@ -77,6 +85,7 @@ public class AuthServiceImpl implements AuthService {
                            OtpService otpService,
                            ResendEmailService resendEmailService,
                            ZaloZnsService zaloZnsService,
+                           StringRedisTemplate redisTemplate,
                            @org.springframework.beans.factory.annotation.Value("${app.jwt.refresh-expiration-ms}") long refreshExpirationMs) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
@@ -91,10 +100,36 @@ public class AuthServiceImpl implements AuthService {
         this.otpService = otpService;
         this.resendEmailService = resendEmailService;
         this.zaloZnsService = zaloZnsService;
+        this.redisTemplate = redisTemplate;
         this.refreshExpirationMs = refreshExpirationMs;
     }
 
+    /**
+     * Thu hoi tat ca session hien co cua user: xoa khoi DB (refresh token chet
+     * ngay) + danh dau "revoked" trong Redis kem TTL bang doi song access token
+     * (de gateway/socket tu choi ngay ca khi access token cu chua het han theo
+     * JWT) + bao qua pub/sub de gateway dang giu socket mo cua session do ngat
+     * ket noi tuc thi thay vi cho request REST tiep theo moi phat hien ra.
+     */
+    private void revokeAllSessions(java.util.UUID userId) {
+        java.util.List<Session> existingSessions = sessionRepository.findByUser_Id(userId);
+        if (existingSessions.isEmpty()) {
+            return;
+        }
+        for (Session existing : existingSessions) {
+            redisTemplate.opsForValue().set(
+                    REVOKED_SESSION_PREFIX + existing.getId(),
+                    "1",
+                    tokenProvider.getJwtExpirationMs(),
+                    java.util.concurrent.TimeUnit.MILLISECONDS
+            );
+            redisTemplate.convertAndSend(SESSION_REVOKED_CHANNEL, existing.getId().toString());
+        }
+        sessionRepository.deleteByUser_Id(userId);
+    }
+
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public AuthResponse login(LoginRequest request) {
         log.info("Attempting login for username: {}", request.getUsername());
         Optional<User> userOpt = userRepository.findByUsername(request.getUsername());
@@ -186,7 +221,7 @@ public class AuthServiceImpl implements AuthService {
         user.setLockedUntil(null);
         user.setStatus(UserStatus.ACTIVE);
         userRepository.save(user);
-        sessionRepository.deleteByUser_Id(user.getId());
+        revokeAllSessions(user.getId());
 
         log.info("Password reset successfully for user {}", user.getId());
         return AuthResponse.builder().status(200).message("Password reset successfully").build();
@@ -411,7 +446,7 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = session.getUser();
-        String newAccessToken = tokenProvider.generateTokenFromUser(user);
+        String newAccessToken = tokenProvider.generateTokenFromUser(user, session.getId());
         String newRefreshToken = UUID.randomUUID().toString();
 
         // Update session with new refresh token and extend expiration
@@ -433,6 +468,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public AuthResponse socialLogin(SocialLoginRequest request) {
         log.info("Processing social login for provider: {}", request.getProvider());
         if (!"GOOGLE".equalsIgnoreCase(request.getProvider())) {
@@ -503,7 +539,10 @@ public class AuthServiceImpl implements AuthService {
     }
 
     private AuthResponse createTokensForUser(User user) {
-        String accessToken = tokenProvider.generateTokenFromUser(user);
+        // Mot tai khoan chi duoc dang nhap tren 1 thiet bi tai 1 thoi diem: dang
+        // nhap moi thu hoi (va da cung, xem revokeAllSessions) moi session cu.
+        revokeAllSessions(user.getId());
+
         String refreshToken = UUID.randomUUID().toString();
         Instant refreshExpiresAt = Instant.now().plusMillis(refreshExpirationMs);
 
@@ -512,7 +551,10 @@ public class AuthServiceImpl implements AuthService {
                 .refreshToken(refreshToken)
                 .expiresAt(refreshExpiresAt)
                 .build();
-        sessionRepository.save(session);
+        session = sessionRepository.save(session);
+
+        // sid (id cua session vua tao) duoc nhung vao JWT sau khi da co id tu DB.
+        String accessToken = tokenProvider.generateTokenFromUser(user, session.getId());
 
         TokenResponse tokenResponse = TokenResponse.builder()
                 .accessToken(accessToken)
@@ -626,7 +668,7 @@ public class AuthServiceImpl implements AuthService {
 
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         userRepository.save(user);
-        sessionRepository.deleteByUser_Id(user.getId());
+        revokeAllSessions(user.getId());
 
         log.info("Password changed for user {}", userId);
         return AuthResponse.builder().status(200).message("Đổi mật khẩu thành công. Vui lòng đăng nhập lại.").build();
@@ -746,6 +788,43 @@ public class AuthServiceImpl implements AuthService {
 
         log.info("Enterprise address updated for user {}", userId);
         return getMe(userId);
+    }
+
+    /**
+     * Cap access token cho driver-simulator: KHONG tao dong Session nao, nen
+     * co che single-session (chi nhin vao bang sessions/Redis "revoked:sid:*")
+     * khong bao gio thay/dung toi no. Nho vay simulator co the bam vi tri gia
+     * lap cho mot tai khoan driver test trong khi app mobile that cung dang
+     * dang nhap chinh tai khoan do de test nhan cuoc - hai ben khong tranh
+     * chap session cua nhau. Endpoint goi ham nay da tu chan ngoai moi truong
+     * dev qua AuthController (property + X-Internal-Api-Key), khong lap lai o
+     * day.
+     */
+    @Override
+    public AuthResponse issueSimulatorToken(SimulatorTokenRequest request) {
+        Optional<User> userOpt = userRepository.findByUsername(request.getUsername());
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("Không tìm thấy tài khoản").build();
+        }
+
+        User user = userOpt.get();
+        boolean isDriver = user.getRoles().stream().anyMatch(role -> role.getName() == RoleType.DRIVER);
+        if (!isDriver) {
+            return AuthResponse.builder().status(403).message("Chỉ cấp token giả lập cho tài khoản tài xế").build();
+        }
+
+        String accessToken = tokenProvider.generateTokenFromUser(user);
+        TokenResponse tokenResponse = TokenResponse.builder()
+                .accessToken(accessToken)
+                .refreshToken(null)
+                .tokenType("Bearer")
+                .expiresIn(tokenProvider.getJwtExpirationMs() / 1000)
+                .refreshTokenExpiresAt(0)
+                .isRoleSelected(user.isRoleSelected())
+                .build();
+
+        log.info("Issued simulator-only access token for driver test account {}", user.getId());
+        return AuthResponse.builder().status(200).message("Success").data(tokenResponse).build();
     }
 
     private String emailChangeOtpTarget(UUID userId, String newEmail) {

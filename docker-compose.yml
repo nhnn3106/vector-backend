@@ -88,6 +88,8 @@ services:
       - JWT_SECRET=${JWT_SECRET}
       - JWT_EXPIRATION_MS=${JWT_EXPIRATION_MS}
       - JWT_REFRESH_EXPIRATION_MS=${JWT_REFRESH_EXPIRATION_MS}
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+      - DRIVER_SIMULATOR_ENABLED=${DRIVER_SIMULATOR_ENABLED:-true}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
       - ZALO_ZNS_ACCESS_TOKEN=${ZALO_ZNS_ACCESS_TOKEN}
       - ZALO_ZNS_TEMPLATE_ID=${ZALO_ZNS_TEMPLATE_ID}
@@ -226,6 +228,10 @@ services:
       - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
       - SEPAY_WEBHOOK_API_KEY=${SEPAY_WEBHOOK_API_KEY}
+      - COMPANY_BANK_ID=${COMPANY_BANK_ID}
+      - COMPANY_BANK_NAME=${COMPANY_BANK_NAME}
+      - COMPANY_ACCOUNT_NO=${COMPANY_ACCOUNT_NO}
+      - COMPANY_ACCOUNT_NAME=${COMPANY_ACCOUNT_NAME}
     depends_on:
       redis:
         condition: service_healthy
@@ -307,6 +313,9 @@ services:
       - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
       - JWT_SECRET=${JWT_SECRET}
+      - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
       - MANIFEST_OFFER_TIMEOUT_SECONDS=${MANIFEST_OFFER_TIMEOUT_SECONDS:-60}
       - MANIFEST_MAX_REDISPATCH_ATTEMPTS=${MANIFEST_MAX_REDISPATCH_ATTEMPTS:-3}
       - DISPATCH_PICKUP_CLUSTER_RADIUS_KM=${DISPATCH_PICKUP_CLUSTER_RADIUS_KM:-3}
@@ -323,6 +332,8 @@ services:
       - ARRIVAL_GPS_MAX_AGE_SECONDS=${ARRIVAL_GPS_MAX_AGE_SECONDS:-60}
       - ARRIVAL_LOCATION_TIMEOUT_MS=${ARRIVAL_LOCATION_TIMEOUT_MS:-3000}
     depends_on:
+      redis:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
       fleet-service:
@@ -487,7 +498,12 @@ services:
       - CHAT_SERVICE_URL=http://chat-service:8089
       - NOTIFICATION_SERVICE_URL=http://notification-service:8090
       - JWT_SECRET=${JWT_SECRET}
+      - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
     depends_on:
+      redis:
+        condition: service_healthy
       iam-service:
         condition: service_healthy
       fleet-service:

@@ -11,6 +11,7 @@ import fit.iuh.se.iamservice.enums.UserStatus;
 import fit.iuh.se.iamservice.model.Driver;
 import fit.iuh.se.iamservice.model.Enterprise;
 import fit.iuh.se.iamservice.model.Role;
+import fit.iuh.se.iamservice.model.Session;
 import fit.iuh.se.iamservice.model.User;
 import fit.iuh.se.iamservice.model.VerifyStatus;
 import fit.iuh.se.iamservice.publisher.EnterpriseMessagePublisher;
@@ -29,10 +30,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -73,6 +77,10 @@ class AuthServiceImplTest {
     private ResendEmailService resendEmailService;
     @Mock
     private ZaloZnsService zaloZnsService;
+    @Mock
+    private StringRedisTemplate redisTemplate;
+    @Mock
+    private ValueOperations<String, String> valueOperations;
 
     private AuthServiceImpl authService;
 
@@ -92,6 +100,7 @@ class AuthServiceImplTest {
                 otpService,
                 resendEmailService,
                 zaloZnsService,
+                redisTemplate,
                 1_800_000L
         );
     }
@@ -216,9 +225,12 @@ class AuthServiceImplTest {
         request.setOtp("123456");
         request.setNewPassword("VectorDemo123!");
 
+        Session existingSession = Session.builder().id(UUID.randomUUID()).user(user).build();
         when(userRepository.findByUsername("driver@vector.local")).thenReturn(Optional.of(user));
         when(otpService.validatePasswordResetOtp(userId, "123456")).thenReturn(true);
         when(passwordEncoder.encode("VectorDemo123!")).thenReturn("new-password-hash");
+        when(sessionRepository.findByUser_Id(userId)).thenReturn(List.of(existingSession));
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 
         AuthResponse response = authService.resetPassword(request);
 
@@ -229,6 +241,7 @@ class AuthServiceImplTest {
         assertNull(user.getLockedUntil());
         verify(userRepository).save(user);
         verify(sessionRepository).deleteByUser_Id(userId);
+        verify(redisTemplate).convertAndSend("session:revoked", existingSession.getId().toString());
     }
 
     @Test

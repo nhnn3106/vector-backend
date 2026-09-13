@@ -1,12 +1,18 @@
 import { Injectable, NestMiddleware, Logger } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import Redis from 'ioredis';
 
 type JwtClaims = {
   sub?: string;
   exp?: number;
   roles?: string[];
+  /** Id cua Session (iam-service) gan voi token - xem revoked:sid:* ben duoi. */
+  sid?: string;
 };
+
+/** Cung mot key/channel voi AuthServiceImpl.revokeAllSessions (iam-service). */
+const REVOKED_SESSION_PREFIX = 'revoked:sid:';
 
 /**
  * Xác minh chữ ký JWT một lần tại cửa ngõ, rồi truyền danh tính đã giải mã
@@ -25,13 +31,23 @@ export class AuthMiddleware implements NestMiddleware {
   private readonly logger = new Logger(AuthMiddleware.name);
 
   /**
-   * Header do hạ tầng tự đặt — client gửi lên sẽ bị xoá.
-   *
-   * `x-internal-api-key` nằm ở đây vì các service Spring coi nó là bằng chứng
-   * của lời gọi service-to-service; để lọt từ ngoài vào là mất sạch tác dụng
-   * của lớp xác thực.
+   * Header do hạ tầng tự đặt — client gửi lên sẽ bị xoá vô điều kiện, vì các
+   * service Spring coi chúng là bằng chứng danh tính đã xác thực; để lọt từ
+   * ngoài vào là mất sạch tác dụng của lớp xác thực.
    */
-  private static readonly SPOOFABLE_HEADERS = ['x-user-id', 'x-roles', 'x-internal-api-key'];
+  private static readonly SPOOFABLE_HEADERS = ['x-user-id', 'x-roles'];
+
+  /**
+   * `x-internal-api-key` KHÔNG nằm trong SPOOFABLE_HEADERS ở trên vì
+   * driver-simulator là caller ngoài duy nhất được phép mang header này qua
+   * gateway — nó gọi đúng `/v1/auth/simulator-token` (xem README driver-
+   * simulator) để lấy token thay mật khẩu thật. iam-service tự bảo vệ endpoint
+   * đó bằng so sánh constant-time + `app.driver-simulator.enabled` (chỉ bật ở
+   * dev/test, xem AuthController.isValidInternalKey), nên gateway chỉ cần
+   * chặn header này lọt sang MỌI path khác, không cần chặn ở path này.
+   */
+  private static readonly INTERNAL_KEY_HEADER = 'x-internal-api-key';
+  private static readonly INTERNAL_KEY_ALLOWED_PATH = '/v1/auth/simulator-token';
 
   /** Đường dẫn phải mở để người dùng còn đăng nhập được, và cho webhook ngoài. */
   private static readonly PUBLIC_PREFIXES = [
@@ -80,13 +96,33 @@ export class AuthMiddleware implements NestMiddleware {
     HS512: 'sha512',
   };
 
-  use(req: Request, res: Response, next: NextFunction) {
+  /**
+   * Cung mot key voi AuthServiceImpl.revokeAllSessions (iam-service). Chi
+   * tao client khi co REDIS_HOST — thieu cau hinh (vi du chay unit test) thi
+   * bo qua buoc kiem tra thu hoi thay vi treo cho ket noi khong bao gio toi.
+   */
+  private readonly redisClient: Redis | null = process.env.REDIS_HOST
+    ? new Redis({
+        host: process.env.REDIS_HOST,
+        port: parseInt(process.env.REDIS_PORT || '6379', 10),
+        password: process.env.REDIS_PASSWORD,
+        lazyConnect: true,
+        maxRetriesPerRequest: 1,
+      })
+    : null;
+
+  private static readonly REVOKED_SESSION_PREFIX = 'revoked:sid:';
+
+  async use(req: Request, res: Response, next: NextFunction) {
+    const pathname = req.originalUrl.split('?', 1)[0];
+
     // Xoá trước mọi thứ: nếu không, client chỉ cần tự gửi X-User-Id là mạo danh được.
     for (const header of AuthMiddleware.SPOOFABLE_HEADERS) {
       delete req.headers[header];
     }
-
-    const pathname = req.originalUrl.split('?', 1)[0];
+    if (pathname !== AuthMiddleware.INTERNAL_KEY_ALLOWED_PATH) {
+      delete req.headers[AuthMiddleware.INTERNAL_KEY_HEADER];
+    }
 
     if (req.method === 'OPTIONS' || pathname === '/' || this.isExempt(pathname)) {
       return next();
@@ -109,12 +145,36 @@ export class AuthMiddleware implements NestMiddleware {
       return;
     }
 
+    if (claims.sid && (await this.isSessionRevoked(claims.sid))) {
+      this.logger.warn(`401 ${req.method} ${pathname}: session ${claims.sid} đã bị thu hồi.`);
+      res.status(401).json({ message: 'Phiên đăng nhập đã bị thu hồi.' });
+      return;
+    }
+
     req.headers['x-user-id'] = claims.sub as string;
     if (claims.roles?.length) {
       req.headers['x-roles'] = claims.roles.join(',');
     }
 
     next();
+  }
+
+  /**
+   * Fail-open: Redis chỉ là lớp hủy sớm cho single-session, không phải nguồn
+   * xác thực chính (chữ ký/hạn JWT vẫn là lớp đó) — Redis chập chờn không nên
+   * kéo sập toàn bộ API.
+   */
+  private async isSessionRevoked(sessionId: string): Promise<boolean> {
+    if (!this.redisClient) {
+      return false;
+    }
+    try {
+      const revoked = await this.redisClient.get(AuthMiddleware.REVOKED_SESSION_PREFIX + sessionId);
+      return Boolean(revoked);
+    } catch (error) {
+      this.logger.warn(`Không kiểm tra được session revoke (fail-open): ${(error as Error).message}`);
+      return false;
+    }
   }
 
   private isExempt(pathname: string): boolean {

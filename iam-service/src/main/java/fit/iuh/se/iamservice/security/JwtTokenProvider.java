@@ -69,6 +69,21 @@ public class JwtTokenProvider {
     }
 
     public String generateTokenFromUser(User user) {
+        return buildToken(user, null);
+    }
+
+    /**
+     * Gan them claim "sid" (id cua Session trong DB) de cac diem xac thuc JWT
+     * (api-gateway, location-service, dispatcher-service) co the tra Redis hoi
+     * "session nay con song khong" va dang xuat cung ngay khi bi thu hoi, thay
+     * vi phai cho token het han tu nhien. Token khong gan session (vi du token
+     * cap cho driver-simulator) dung overload khong tham so nay.
+     */
+    public String generateTokenFromUser(User user, UUID sessionId) {
+        return buildToken(user, sessionId);
+    }
+
+    private String buildToken(User user, UUID sessionId) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + jwtExpirationMs);
 
@@ -82,12 +97,16 @@ public class JwtTokenProvider {
                 .distinct()
                 .collect(Collectors.toList());
 
-        return Jwts.builder()
+        var builder = Jwts.builder()
                 .subject(user.getId().toString())
                 .claim("display_name", user.getDisplayName())
                 .claim("avatar_url", user.getAvatarUrl())
                 .claim("roles", roles)
-                .claim("permissions", permissions)
+                .claim("permissions", permissions);
+        if (sessionId != null) {
+            builder.claim("sid", sessionId.toString());
+        }
+        return builder
                 .issuedAt(now)
                 .expiration(expiryDate)
                 .signWith(jwtSecretKey)

@@ -60,8 +60,8 @@ public class SepayWebhookController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Invalid Webhook API Key");
         }
 
-        // transferType = 1 is Incoming transfer
-        if (payload.getTransferType() == 1) {
+        // transferType = "in" la giao dich tien vao (Sepay gui chuoi, khong phai so).
+        if ("in".equalsIgnoreCase(payload.getTransferType())) {
             String content = payload.getContent();
             BigDecimal amount = BigDecimal.valueOf(payload.getTransferAmount());
 

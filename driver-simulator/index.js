@@ -3,13 +3,24 @@ const cors = require('cors');
 const { io } = require('socket.io-client');
 const path = require('path');
 
+// Chay truc tiep ngoai Docker (`node index.js`) khong duoc docker-compose bom
+// bien moi truong nua, nen tu nap file .env dung chung o goc vector-backend -
+// cung file ma iam-service dang doc INTERNAL_API_KEY, tranh phai set tay moi
+// lan mo terminal moi.
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+
 // Expo's driver app runs Metro on 9090, so keep the simulator UI on its own
 // default port. Override with PORT when a different port is required.
 const PORT = process.env.PORT || 9091; // 8089 belongs to chat-service
 const API_GATEWAY_URL = (process.env.API_GATEWAY_URL || 'http://localhost:8080').replace(/\/$/, '');
 const LOCATION_SOCKET_PATH = process.env.LOCATION_SOCKET_PATH || '/location/socket.io';
 const DISPATCH_SOCKET_PATH = process.env.DISPATCH_SOCKET_PATH || '/dispatch/socket.io';
-const MOCK_DRIVER_PASSWORD = process.env.MOCK_DRIVER_PASSWORD || 'VectorDemo123!';
+// Khong con dang nhap bang mat khau that (/v1/auth/login) - endpoint do tao
+// mot dong Session that trong iam-service, tranh chap voi co che single-session
+// (mot tai khoan chi duoc dang nhap 1 thiet bi) khi app mobile that cung dang
+// nhap chinh tai khoan driver test nay de kiem tra man hinh nhan cuoc. Dung
+// /v1/auth/simulator-token: cap token doc lap, khong tao Session nao.
+const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY;
 // IAM access tokens are short-lived (30 min in local dev). Re-login well
 // before that so long-running sockets and polling never see a stale token.
 const TOKEN_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
@@ -48,24 +59,35 @@ const dispatchSocketsByDriverId = new Map();
 async function authenticateMockDriver(account) {
   // IAM is exposed through Gateway at /v1/auth. /api/v1/auth is public too,
   // but it is proxied without a path rewrite and reaches an IAM 404.
-  const response = await fetch(`${API_GATEWAY_URL}/v1/auth/login`, {
+  const response = await fetch(`${API_GATEWAY_URL}/v1/auth/simulator-token`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: account.email, password: MOCK_DRIVER_PASSWORD })
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Internal-Api-Key': INTERNAL_API_KEY || ''
+    },
+    body: JSON.stringify({ username: account.email })
   });
   if (!response.ok) {
-    throw new Error(`IAM login failed with HTTP ${response.status}`);
+    throw new Error(`Simulator token request failed with HTTP ${response.status}`);
   }
 
   const payload = await response.json();
   const accessToken = payload?.data?.accessToken;
   if (!accessToken) {
-    throw new Error('IAM login response did not include an access token');
+    throw new Error('Simulator token response did not include an access token');
   }
   driverAccessTokensByEmail.set(account.email, accessToken);
 }
 
 async function authenticateMockDrivers() {
+  if (!INTERNAL_API_KEY) {
+    console.error(
+      'INTERNAL_API_KEY chua duoc cau hinh - driver-simulator khong the lay ' +
+      'simulator token. Set bien moi truong INTERNAL_API_KEY trung voi gia ' +
+      'tri iam-service dang dung (xem vector-backend/.env).'
+    );
+    return;
+  }
   const results = await Promise.allSettled(MOCK_DRIVER_ACCOUNTS.map(authenticateMockDriver));
   const failedEmails = results
     .map((result, index) => result.status === 'rejected' ? MOCK_DRIVER_ACCOUNTS[index].email : null)

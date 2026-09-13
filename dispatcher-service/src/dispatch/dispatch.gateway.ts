@@ -6,34 +6,69 @@ import {
   OnGatewayInit,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger } from '@nestjs/common';
+import { Inject, Logger, OnModuleInit } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import Redis from 'ioredis';
 
 type JwtClaims = {
   sub?: string;
   exp?: number;
   roles?: string[];
+  /** Id cua Session (iam-service) gan voi token - xem revoked:sid:* ben duoi. */
+  sid?: string;
 };
 
 type AuthenticatedSocket = Socket & {
   data: {
     driverId?: string;
+    sid?: string;
   };
 };
 
+/** Cung mot key/channel voi AuthServiceImpl.revokeAllSessions (iam-service). */
+const REVOKED_SESSION_PREFIX = 'revoked:sid:';
+const SESSION_REVOKED_CHANNEL = 'session:revoked';
+
 @WebSocketGateway({ cors: true })
-export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
+export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleInit {
   @WebSocketServer() server: Server;
   private logger: Logger = new Logger('DispatchGateway');
 
   // Map driverId to socketId (simple in-memory for this POC)
   private driverSockets: Map<string, string> = new Map();
 
+  constructor(@Inject('REDIS_CLIENT') private readonly redisClient: Redis) {}
+
+  /**
+   * Token bi thu hoi (dang nhap o thiet bi khac, doi mat khau, ...) van co the
+   * dang giu 1 socket dispatch dang mo. Subscribe kenh nay de ngat ngay lap
+   * tuc thay vi cho tai xe mat offer/cap nhat ma khong biet vi sao.
+   */
+  onModuleInit() {
+    const subscriber = this.redisClient.duplicate();
+    void subscriber.subscribe(SESSION_REVOKED_CHANNEL).catch((error) => {
+      this.logger.error(`Khong subscribe duoc kenh ${SESSION_REVOKED_CHANNEL}`, error);
+    });
+    subscriber.on('message', (_channel, revokedSessionId) => {
+      for (const client of this.server.sockets.sockets.values()) {
+        const authenticatedClient = client as AuthenticatedSocket;
+        if (authenticatedClient.data.sid === revokedSessionId) {
+          this.logger.warn(`Ngat socket ${client.id}: session ${revokedSessionId} da bi thu hoi.`);
+          client.disconnect(true);
+        }
+      }
+    });
+  }
+
   afterInit(server: Server) {
     this.logger.log('Dispatch WebSockets initialized');
     server.use(async (client, next) => {
       try {
         const claims = this.verifyToken(this.getAccessToken(client));
+        if (claims.sid && (await this.redisClient.get(REVOKED_SESSION_PREFIX + claims.sid))) {
+          throw new Error('Session revoked.');
+        }
+        (client as AuthenticatedSocket).data.sid = claims.sid;
         const requestedDriverId = client.handshake.query.driverId;
         if (typeof requestedDriverId === 'string' && requestedDriverId) {
           if (!this.hasDriverRole(claims.roles)) {

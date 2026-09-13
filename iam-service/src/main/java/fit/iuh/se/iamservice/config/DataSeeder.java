@@ -2,6 +2,7 @@ package fit.iuh.se.iamservice.config;
 
 import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
+import fit.iuh.se.iamservice.dto.event.DriverVerifiedEvent;
 import fit.iuh.se.iamservice.dto.event.EnterpriseVerifiedEvent;
 import fit.iuh.se.iamservice.dto.message.EnterpriseCreatedMessage;
 import fit.iuh.se.iamservice.enums.DriverStatus;
@@ -204,5 +205,21 @@ public class DataSeeder implements CommandLineRunner {
                 .licenseNumber(driver.getLicenseNumber())
                 .licenseClass(driver.getLicenseClass())
                 .build());
+
+        // Driver seed rows above go straight to APPROVED (skip a fake KYC
+        // review for demo data), but fleet-service's own verifyStatus copy
+        // only ever moves via this event (see UserEventListener -
+        // handleDriverVerifiedEvent). Without republishing it here too, every
+        // seeded test driver stays stuck at fleet-service's default PENDING
+        // and DriversServiceImpl#updateStatus refuses to let them go
+        // AVAILABLE, exactly like an unapproved real driver would.
+        if (driver.getVerifyStatus() == VerifyStatus.APPROVED) {
+            userEventPublisher.publishDriverVerified(DriverVerifiedEvent.builder()
+                    .userId(driverUser.getId())
+                    .driverId(driver.getId())
+                    .role("DRIVER")
+                    .verifyStatus(VerifyStatus.APPROVED.name())
+                    .build());
+        }
     }
 }

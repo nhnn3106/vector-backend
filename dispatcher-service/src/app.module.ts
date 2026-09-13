@@ -16,6 +16,7 @@ import { DriverAuthGuard } from './dispatch/driver-auth.guard';
 import { ManifestEtaService } from './dispatch/manifest-eta.service';
 import { ManifestViewerAuthGuard } from './dispatch/manifest-viewer-auth.guard';
 import { ArrivalGeofenceService } from './dispatch/arrival-geofence.service';
+import { RedisModule } from './redis/redis.module';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
@@ -71,6 +72,7 @@ import { ScheduleModule } from '@nestjs/schedule';
       },
     }),
     TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer]),
+    RedisModule,
   ],
   controllers: [AppController, DispatchController],
   providers: [

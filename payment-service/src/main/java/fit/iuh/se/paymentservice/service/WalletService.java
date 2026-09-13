@@ -17,6 +17,7 @@ import fit.iuh.se.paymentservice.repository.WalletRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,11 +51,21 @@ public class WalletService {
 
     private static final BigDecimal DEFAULT_ADVANCE_FEE_RATE = BigDecimal.valueOf(0.015); // 1.5% instant T+0 fee
 
-    // Tài khoản nhận tiền của công ty, dùng chung cho các loại QR nạp/thu tiền.
-    private static final String COMPANY_BANK_ID = "MB";
-    private static final String COMPANY_BANK_NAME = "MBBank (Ngân Hàng Quân Đội)";
-    private static final String COMPANY_ACCOUNT_NO = "0987654321";
-    private static final String COMPANY_ACCOUNT_NAME = "CONG TY CP VECTOR LOGISTICS";
+    // Tài khoản/VA nhận tiền của công ty, dùng chung cho các loại QR nạp/thu tiền.
+    // Không đặt mặc định thật ở đây: một số tài khoản giả lộ ra trong source là
+    // không ai chuyển tiền thật được, phải luôn cấu hình qua .env (xem
+    // application.properties: app.company-account.*).
+    @Value("${app.company-account.bank-id}")
+    private String companyBankId;
+
+    @Value("${app.company-account.bank-name}")
+    private String companyBankName;
+
+    @Value("${app.company-account.number}")
+    private String companyAccountNo;
+
+    @Value("${app.company-account.holder}")
+    private String companyAccountName;
 
     /**
      * Điểm duy nhất tạo ví, nên cũng là nơi chuẩn hoá khoá: dù phía gọi đưa
@@ -139,9 +150,9 @@ public class WalletService {
         return WalletDepositQrDto.builder()
                 .userId(userId)
                 .suggestedAmount(amount)
-                .bankName(COMPANY_BANK_NAME)
-                .accountNumber(COMPANY_ACCOUNT_NO)
-                .accountHolder(COMPANY_ACCOUNT_NAME)
+                .bankName(companyBankName)
+                .accountNumber(companyAccountNo)
+                .accountHolder(companyAccountName)
                 .transferContent(content)
                 .qrImageUrl(buildVietQrUrl(amount, content))
                 .build();
@@ -165,9 +176,9 @@ public class WalletService {
         return WalletDepositQrDto.builder()
                 .userId(userId)
                 .suggestedAmount(amount)
-                .bankName(COMPANY_BANK_NAME)
-                .accountNumber(COMPANY_ACCOUNT_NO)
-                .accountHolder(COMPANY_ACCOUNT_NAME)
+                .bankName(companyBankName)
+                .accountNumber(companyAccountNo)
+                .accountHolder(companyAccountName)
                 .transferContent(content)
                 .qrImageUrl(buildVietQrUrl(amount, content))
                 .build();
@@ -206,9 +217,9 @@ public class WalletService {
 
     private String buildVietQrUrl(BigDecimal amount, String content) {
         String encodedContent = URLEncoder.encode(content, StandardCharsets.UTF_8);
-        String encodedAccountName = URLEncoder.encode(COMPANY_ACCOUNT_NAME, StandardCharsets.UTF_8);
+        String encodedAccountName = URLEncoder.encode(companyAccountName, StandardCharsets.UTF_8);
         return String.format("https://img.vietqr.io/image/%s-%s-compact2.png?amount=%s&addInfo=%s&accountName=%s",
-                COMPANY_BANK_ID, COMPANY_ACCOUNT_NO, amount.longValue(), encodedContent, encodedAccountName);
+                companyBankId, companyAccountNo, amount.longValue(), encodedContent, encodedAccountName);
     }
 
     /**
@@ -604,9 +615,9 @@ public class WalletService {
                 .orderId(orderId)
                 .orderCode(orderCode)
                 .amount(declaredValue)
-                .bankName(COMPANY_BANK_NAME)
-                .accountNumber(COMPANY_ACCOUNT_NO)
-                .accountHolder(COMPANY_ACCOUNT_NAME)
+                .bankName(companyBankName)
+                .accountNumber(companyAccountNo)
+                .accountHolder(companyAccountName)
                 .transferContent(content)
                 .qrImageUrl(buildVietQrUrl(declaredValue, content))
                 .build();
