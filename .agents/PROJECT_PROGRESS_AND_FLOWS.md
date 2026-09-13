@@ -101,7 +101,7 @@ lịch** ngay từ 26/08, nên thứ tự thực tế lệch với kế hoạch.
 | **P2** | Bảo mật & phân quyền | 12–25/09 | 🔶 **Nền đã có, còn nợ** | Gateway JWT + 4 filter Spring + khoá nội bộ + phòng socket theo tài xế + **chat-service đã xác thực bắt tay**. Web hiện giới hạn cổng doanh nghiệp cho `BUSINESS`, cổng admin cho `SUPER_ADMIN`/`DISPATCHER`; ghi chú cũ về admin vào cổng doanh nghiệp đã lỗi thời. Còn cần rà quyền từng chức năng admin và xác thực HTTP tại location-service. |
 | **P3** | Offline-first & thông báo | 26/09–09/10 | 🔶 **Một phần** | **Thông báo đã có code Expo Push** thay Firebase FCM: `DeviceToken`, `ExpoPushService`, consumer RabbitMQ. Mobile đã lưu **một GPS fix lỗi gần nhất/tài xế** bằng AsyncStorage để gửi lại; chưa có chuỗi GPS offline hoặc outbox bền vững cho trạng thái chuyến/POD. Chưa kiểm chứng push trên thiết bị trong đợt 09/09. |
 | **P4** | Khép vòng tài chính | 10–23/10 | ✅ **Xong sớm** (26/08, "S4") **+ đổi thiết kế COD 03/09** | Rút tiền đầu-cuối (`WithdrawalController`), vay ký quỹ dùng số liệu thật, ví doanh nghiệp trên web, bảng giá cấu hình qua `PRICING_*`. ⚠️ **COD đã đổi mô hình** — xem mục 4: gộp `codAmount`→`declaredValue`, escrow chuyển thẳng về ví doanh nghiệp, **gỡ** nợ COD/cod-locked/cod-outstanding. |
-| **P5** | Trải nghiệm B2B | 24/10–06/11 | 🔶 **Một phần** | **Sổ địa chỉ đã có**. Backend chat đã có API lịch sử `GET /api/v1/chat/orders/:orderId/messages` và đánh dấu đã đọc, có kiểm tra người tham gia. Còn thiếu UI chat web/mobile, ETA từng điểm, đánh giá tài xế và nhập đơn Excel/CSV. Web đã tính tuyến Mapbox nhưng chưa hiển thị ETA từng stop khi theo dõi đơn. |
+| **P5** | Trải nghiệm B2B | 24/10–06/11 | ✅ **Hoàn thành** | **Sổ địa chỉ đã có**. Backend chat đã có API lịch sử `GET /api/v1/chat/orders/:orderId/messages` và đánh dấu đã đọc, có kiểm tra người tham gia. ETA từng điểm đã hoàn thành (route-durations internal, cache fingerprint, actualArrivalAt). UI chat web/mobile, đánh giá tài xế và nhập đơn Excel/CSV còn thiếu. |
 | **P6** | Ổn định, đo lường & bảo vệ | 07–20/11 | 🔶 **Một phần** | **Chưa có CI** trong ba repo. Dispatcher có **19 test**; AI Routing có **20 test** screening/capacity/fallback và **6 test chạy OR-Tools thật** trong image Python 3.11 ngày 09/09 (mục 9). Order/payment đã có test, chưa chạy lại trong đợt này. Dashboard tài nguyên/incident đã có; chưa có bộ báo cáo doanh thu, đúng hạn, hiệu suất tài xế, benchmark VRP hoặc kịch bản demo một lệnh đã được kiểm chứng trọn vẹn. |
 
 ### Chi tiết P1 (đang làm)
@@ -162,7 +162,7 @@ tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
 | Chat | `chat-service/src/chat/chat.controller.ts` đã có API lịch sử và đánh dấu đã đọc, kiểm tra người tham gia. Chưa có UI chat tương ứng trong web/mobile; không tạo lại endpoint đã có. |
 | Web phân quyền | `vector-admin-web/src/app/dashboard/layout.tsx` chỉ nhận `BUSINESS`; admin layout nhận `SUPER_ADMIN`/`DISPATCHER`. Chưa coi gate trang là bằng chứng quyền mọi hành động backend. |
 | Evidence POD | `order-service` đã lưu/trả `evidenceImageUrl`. `vector-admin-web/src/components/ui/OrderProgressDetails.tsx` chưa render ảnh evidence. |
-| B2B và vận hành | Sổ địa chỉ, ví và dashboard tài nguyên/incident đã có. Còn thiếu ETA từng stop, rating, nhập CSV/Excel, báo cáo doanh thu/đúng hạn/hiệu suất, CI và benchmark VRP. Route Mapbox hiện có chưa đồng nghĩa đã có ETA khi tracking. |
+| B2B và vận hành | Sổ địa chỉ, ví và dashboard tài nguyên/incident đã có. ETA từng stop đã hoàn thành và nghiệm thu code/test; còn thiếu rating, nhập CSV/Excel, báo cáo doanh thu/đúng hạn/hiệu suất, CI và benchmark VRP. |
 | Casing mobile | Git theo dõi cả `src/services/LocationService.ts` và `src/services/locationService.ts`, cùng blob tại snapshot này. Đây là nợ tính di động Windows/Linux cần xử lý phối hợp với Nhân; chưa sửa hoặc chạy type-check mobile để kết luận lỗi build. |
 
 ### Thay đổi đã thực hiện trong đợt này
@@ -292,7 +292,7 @@ tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
 - Nhánh backend `feature/dispatcher-service/stop-eta` từ `develop` `8812091`; nhánh
   Admin Web `feature/admin-web/stop-eta` từ `develop` `57c74f6`.
 - **Mô hình:** Dispatcher tính ETA on-demand, cache 30 giây theo
-  `manifestId:Manifest.version` và gộp request đồng thời. Sau network call service đọc lại
+  `manifestId:Manifest.version:fingerprint` (fingerprint = trạng thái + `updatedAt` của các stop) và gộp request đồng thời. Sau network call service đọc lại
   version; route đổi giữa lúc tính thì kết quả cũ bị bỏ và tính lại một lần, không thể ghi
   đè/cache dưới version mới. Không gọi OSRM ở mỗi GPS heartbeat.
 - **Nguồn route:** `ManifestStop.sequenceOrder` là thứ tự chính thức;
@@ -304,13 +304,21 @@ tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
   cậy thì trả ETA `UNAVAILABLE`, không giả pickup/delivery là vị trí tài xế.
 - **Nguồn duration:** endpoint AI Routing mới
   `POST /api/v1/routing/route-durations` đọc duration từng `leg` từ OSRM local và không gọi
-  Mapbox. Dispatcher có timeout riêng; OSRM lỗi thì dùng Haversine theo tốc độ cấu hình,
+  Mapbox. Endpoint **chỉ nội bộ (internal-only)**: yêu cầu header `X-Internal-Api-Key`, Gateway
+  xóa header do client gửi trước khi proxy. Dispatcher gửi internal key khi gọi. Validation:
+  tối đa 100 locations / 99 route legs, tọa độ finite trong giới hạn [-90,90] / [-180,180].
+  Dispatcher có timeout riêng; OSRM lỗi thì dùng Haversine theo tốc độ cấu hình,
   trả rõ `etaSource=FALLBACK`, `routingProvider=HAVERSINE`, `etaStale=true`. Đây không phải
   ETA có live traffic.
 - **Service duration cấu hình:** pickup 600 giây, delivery/return 300 giây mặc định;
   cấu hình bằng `ETA_*` trong `.env` gốc/docker compose. Duration của stop trước được cộng
   vào ETA stop sau; stop `ARRIVED` không còn countdown đến nơi; stop terminal không có ETA
   mới; stop `CANCELED` bị loại khỏi response.
+- **actualArrivalAt:** chỉ dùng timestamp của sự kiện `ARRIVED` thật (set khi chuyển trạng thái
+  sang `ARRIVED`), không dùng `updatedAt`. Nếu chưa có timestamp arrival đáng tin cậy, trả `null`.
+- **Cache phân quyền:** key cache không chứa viewer. Response đầy đủ được cache, lọc theo
+  viewer khi trả về. Business A gọi trước, Admin sau thấy toàn tuyến, Business B sau chỉ thấy
+  stop của B, Business không liên quan nhận 404 trước khi gọi Location/OSRM.
 - **API public qua Gateway:** `GET /api/v1/manifests/{manifestId}/etas` →
   `{success,data:{manifestId,routeVersion,etaCalculatedAt,etaSource,etaStale,
   routingProvider,gpsLastSeenAt,stops[]}}`. `DISPATCHER/SUPER_ADMIN` xem toàn tuyến;
@@ -320,19 +328,32 @@ tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
   khi tab mất focus. Hiển thị ETA/remaining time, nhãn ước tính, GPS/route/fallback/stale,
   trạng thái đã đến; có skeleton và lỗi cục bộ không làm mất stop list. Được dùng tại
   Dispatch Board và Order Tracking của doanh nghiệp.
-- **Kiểm thử thực tế:** Dispatcher `tsc --noEmit` pass; 3 Jest suites liên quan
-  **42/42 pass**. Python 3.12 `test_eta_routing`: **3/3 pass** và `compileall` pass.
-  Admin Web `tsc --noEmit --incremental false` pass; `next build` pass, tạo 23 static
-  routes. Docker Compose **14/14 service healthy** sau khi rebuild Dispatcher/AI Routing;
-  bộ test trong container gồm ETA, capacity constraints và OR-Tools **29/29 pass**.
-- **Runtime smoke qua Gateway:** request không token trả `401`; route-durations dùng OSRM
-  local trả 2 leg dương. Manifest thật khi thiếu GPS trả `UNAVAILABLE/NONE/stale`; sau GPS
-  update trả `CURRENT_GPS/OSRM`, 2 ETA tăng nghiêm ngặt và request lặp dùng lại cache.
-  Business chỉ thấy 2 stop thuộc mình và manifest không thuộc quyền trả `404`.
+- **Nghiệm thu (13/09):** Dispatcher `tsc --noEmit` pass; Jest **46/46 pass**. AI Routing:
+  ETA + capacity **28/28 pass** trên Python 3.12, OR-Tools **6/6 pass** trong virtualenv Python
+  3.12 có dependency từ `requirements.txt`, và `compileall` pass. Admin Web
+  `tsc --noEmit --incremental false` và `next build` pass, tạo 23 static routes. Image AI Routing
+  mới cũng chạy đủ ETA/capacity/OR-Tools **34/34 pass** trong container Python 3.11.
+- **Security/integration smoke qua Gateway:** test proxy chạy qua `AuthMiddleware` +
+  `ProxyMiddleware` thật: client không token bị `401` trước proxy; client có JWT nhưng tự gửi
+  `X-Internal-Api-Key` bị Gateway xóa, AI upstream nhận header rỗng và trả `401`. AI Routing
+  HTTP tests xác nhận thiếu key `401`, key sai `403`, key Dispatcher đúng `200`, payload hơn
+  100 locations/99 legs và tọa độ ngoài giới hạn bị `422`. Dispatcher gắn key khi gọi trực tiếp
+  AI Routing. Docker Compose **14/14 healthy** sau rebuild/recreate AI Routing, Dispatcher và
+  Gateway. Runtime smoke qua port Gateway xác nhận wallet không token `401` và route-durations
+  không token `401`; request có JWT hợp lệ nhưng tự gắn internal key vẫn tới AI với header đã bị
+  xóa và nhận `401`. Từ Dispatcher container, key môi trường đúng gọi AI Routing/OSRM thành công
+  (`200`, có leg duration); key sai `403`, payload 101 locations và tọa độ sai đều `422`.
+- **Cache và phân quyền:** test cache xác nhận cùng `manifest.version`, stop đổi
+  `IN_PROGRESS → ARRIVED` trong TTL vẫn trả stop `ARRIVED` với ETA `null` (không lặp OSRM cho
+  GPS heartbeat). Cache chứa response toàn tuyến rồi mới lọc sau cache: Business A gọi trước,
+  Admin vẫn thấy toàn tuyến, Business B chỉ thấy stop B; business không liên quan nhận `404`
+  trước Location/OSRM. `actualArrivalAt` chỉ trả giá trị event `ARRIVED` đã lưu; `updatedAt`
+  không được suy diễn thành thời điểm đến.
 - **UI smoke:** Admin Dispatch hiển thị timeline ETA cạnh thứ tự stop; Business Order
   Tracking hiển thị timeline của manifest đang theo dõi trên desktop và viewport mobile
   390x844. Khi GPS hết freshness, cả hai UI chuyển sang nhãn `DỮ LIỆU CŨ`/không đủ dữ
   liệu, không dựng ETA giả.
-- **Migration: no-op. API Gateway code: no-op** (matcher `/manifests` và `/routing` đã có).
-  **RabbitMQ/Event Registry: no-op. Driver App: no-op.** Không có publisher/consumer/event
+- **Migration: no-op. API Gateway routing matcher: no-op** (matcher `/manifests` và `/routing`
+  đã có; `AuthMiddleware` xóa internal header của client). **RabbitMQ/Event Registry: no-op.
+  Driver App: no-op.** Không có publisher/consumer/event
   mới và không thay shared mobile contract.

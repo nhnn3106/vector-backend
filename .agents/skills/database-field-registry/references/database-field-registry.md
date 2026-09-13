@@ -496,6 +496,7 @@ Sources: `manifest.entity.ts`, `manifest-stop.entity.ts`. Manifest `version` is 
 | `manifest_stops` | `status` | `status` | varchar, default `PENDING`; active lifecycle is `PENDING` -> `IN_PROGRESS` -> `ARRIVED` -> `SUCCESS`; `FAILED`/`CANCELED` are terminal exceptions and legacy `COMPLETED` remains readable | Stop-execution lifecycle. `ARRIVED` means the driver confirmed physical arrival; `SUCCESS` means evidence-backed handover is complete. Map to Order status by stop type, never treat this value as an Order status. |
 | `manifest_stops` | `evidenceImageUrl` | `evidence_image_url` | text, nullable | Storage-service URL captured when the driver completes pickup/POD. Persist before publishing the terminal status so it can be copied to Order history. |
 | `manifest_stops` | `completionNotes` | `completion_notes` | text, nullable | Driver-entered completion or arrival note. It is stop-scoped and copied to the corresponding Order history event, not to order master notes. |
+| `manifest_stops` | `actualArrivalAt` | `actual_arrival_at` | timestamp with time zone, nullable | Timestamp of the actual `ARRIVED` event. Set when stop transitions to `ARRIVED`. Not updated by generic `updatedAt`. Null if no reliable arrival timestamp. |
 | `manifest_stops` | `createdAt` | `created_at` | timestamp audit | Creation time. |
 | `manifest_stops` | `updatedAt` | `updated_at` | timestamp audit | Last update time. |
 

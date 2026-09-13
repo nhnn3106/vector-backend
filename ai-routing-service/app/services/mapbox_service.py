@@ -1,6 +1,7 @@
 import httpx
 import os
 import logging
+from typing import List, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -9,7 +10,7 @@ class MapboxService:
         self.access_token = os.getenv("MAPBOX_ACCESS_TOKEN", "pk.test")
         self.base_url = "https://api.mapbox.com/directions/v5/mapbox/driving-traffic"
 
-    async def get_route(self, coordinates: list[tuple[float, float]]):
+    async def get_route(self, coordinates: List[Tuple[float, float]]):
         # Format: lon,lat;lon,lat
         coord_str = ";".join([f"{lon},{lat}" for lon, lat in coordinates])
         url = f"{self.base_url}/{coord_str}"

@@ -24,18 +24,21 @@ description: Contracts and operational rules for Dispatcher manifests, route ver
 - `stops[]`: `stopId`, `sequence`, `type`, `status`, `estimatedArrivalAt`,
   `estimatedDurationRemainingSeconds`, and `actualArrivalAt`
 
-ETA is calculated on demand and cached by `manifestId:routeVersion`. Concurrent calls
+ETA is calculated on demand and cached by `manifestId:routeVersion:fingerprint` where
+fingerprint is a hash of each stop's `status` and `updatedAt` (sorted by sequence). Concurrent calls
 share one in-flight calculation. The service re-reads the version after Location/OSRM
-network calls so an old result cannot be cached as the new route.
+network calls so an old result cannot be cached as the new route. If stop status/updatedAt
+changes (same version), fingerprint changes and cache is invalidated.
 
 ## ETA calculation rules
 
 - Fresh Location Service GPS is preferred. Stale GPS is explicit fallback data.
 - If GPS is missing, only the latest reached stop is a valid route-plan origin. Never
   pretend that an unvisited pickup/delivery coordinate is the driver's current position.
-- AI Routing supplies sequential OSRM leg durations. When OSRM fails, the existing
-  Haversine convention may be used at the configured fallback speed and must be marked
-  `FALLBACK`/`HAVERSINE`/stale.
+- AI Routing supplies sequential OSRM leg durations via internal-only endpoint
+  `POST /api/v1/routing/route-durations` (requires `X-Internal-Api-Key`). When OSRM fails,
+  the existing Haversine convention may be used at the configured fallback speed and must be
+  marked `FALLBACK`/`HAVERSINE`/stale.
 - Service duration is added after each stop before calculating the following stop.
 - `ARRIVED` has no arrival countdown; canceled stops are omitted; terminal stops receive
   no new ETA.
@@ -55,6 +58,12 @@ network calls so an old result cannot be cached as the new route.
 - `BUSINESS` receives only stops whose persisted `businessUserId` equals JWT `sub`.
 - Dispatcher verifies the JWT signature itself; it does not trust caller-supplied identity
   headers.
+- Dispatcher sends `X-Internal-Api-Key` when calling AI Routing (`route-durations` and `optimize-vrp`).
+
+## actualArrivalAt
+
+- Only the timestamp of the actual `ARRIVED` event is stored (set on transition to `ARRIVED`).
+- `updatedAt` is not used for `actualArrivalAt`. If no reliable arrival timestamp exists, `null` is returned.
 
 ## Change synchronization
 

@@ -20,12 +20,15 @@ describe('Enterprise ownership gateway route', () => {
   const savedEnv = {
     IAM_SERVICE_URL: process.env.IAM_SERVICE_URL,
     FLEET_SERVICE_URL: process.env.FLEET_SERVICE_URL,
+    AI_ROUTING_SERVICE_URL: process.env.AI_ROUTING_SERVICE_URL,
     JWT_SECRET: process.env.JWT_SECRET,
   };
   let iam: Server;
   let fleet: Server;
+  let aiRouting: Server;
   let app: express.Express;
   let iamRequests: number;
+  let aiRoutingRequests: number;
 
   async function listen(server: Server): Promise<string> {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -51,8 +54,18 @@ describe('Enterprise ownership gateway route', () => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ upstream: 'fleet' }));
     });
+    aiRouting = createServer((req, res) => {
+      aiRoutingRequests++;
+      res.statusCode = req.headers['x-internal-api-key'] ? 200 : 401;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({
+        upstream: 'ai-routing',
+        internalApiKey: req.headers['x-internal-api-key'],
+      }));
+    });
     process.env.IAM_SERVICE_URL = await listen(iam);
     process.env.FLEET_SERVICE_URL = await listen(fleet);
+    process.env.AI_ROUTING_SERVICE_URL = await listen(aiRouting);
     process.env.JWT_SECRET = secret;
     const auth = new AuthMiddleware();
     const proxy = new ProxyMiddleware();
@@ -61,10 +74,13 @@ describe('Enterprise ownership gateway route', () => {
     app.use(proxy.use.bind(proxy));
   });
 
-  beforeEach(() => { iamRequests = 0; });
+  beforeEach(() => {
+    iamRequests = 0;
+    aiRoutingRequests = 0;
+  });
 
   afterAll(async () => {
-    await Promise.all([iam, fleet].filter(Boolean).map((server) => new Promise<void>((resolve, reject) => {
+    await Promise.all([iam, fleet, aiRouting].filter(Boolean).map((server) => new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
       server.closeAllConnections();
     })));
@@ -112,5 +128,24 @@ describe('Enterprise ownership gateway route', () => {
       .set('Authorization', bearer()).expect(200);
     expect(response.body.upstream).toBe('fleet');
     expect(iamRequests).toBe(0);
+  });
+
+  it('rejects an unauthenticated external route-durations request before proxying', async () => {
+    await request(app).post('/api/v1/routing/route-durations')
+      .set('X-Internal-Api-Key', 'client-spoofed-key')
+      .send({ locations: [{ longitude: 106.6, latitude: 10.7 }, { longitude: 106.7, latitude: 10.8 }] })
+      .expect(401);
+    expect(aiRoutingRequests).toBe(0);
+  });
+
+  it('removes a client-supplied internal key before proxying route-durations', async () => {
+    const response = await request(app).post('/api/v1/routing/route-durations')
+      .set('Authorization', bearer())
+      .set('X-Internal-Api-Key', 'client-spoofed-key')
+      .send({ locations: [{ longitude: 106.6, latitude: 10.7 }, { longitude: 106.7, latitude: 10.8 }] })
+      .expect(401);
+    expect(aiRoutingRequests).toBe(1);
+    expect(response.body.upstream).toBe('ai-routing');
+    expect(response.body.internalApiKey).toBeUndefined();
   });
 });

@@ -2064,7 +2064,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         `${this.aiRoutingUrl}/api/v1/routing/optimize-vrp`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...this.internalHeaders() },
           body: JSON.stringify(payload),
         },
       );
@@ -3843,6 +3843,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const evidenceImageUrl =
       typeof details === 'string' ? undefined : details?.evidenceImageUrl;
     stop.status = nextStatus;
+    if (nextStatus === 'ARRIVED' && previousStatus !== 'ARRIVED') {
+      stop.actualArrivalAt = new Date();
+    }
     if (notes !== undefined) stop.completionNotes = notes.trim() || null;
     if (evidenceImageUrl !== undefined)
       stop.evidenceImageUrl = evidenceImageUrl.trim() || null;

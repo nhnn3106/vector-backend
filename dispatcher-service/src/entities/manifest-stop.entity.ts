@@ -79,6 +79,9 @@ export class ManifestStop {
   @Column({ name: 'completion_notes', type: 'text', nullable: true })
   completionNotes: string | null;
 
+  @Column({ name: 'actual_arrival_at', type: 'timestamptz', nullable: true })
+  actualArrivalAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

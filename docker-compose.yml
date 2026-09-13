@@ -364,6 +364,7 @@ services:
     environment:
       - OSRM_URL=http://osrm:5000
       - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       # Bang gia cuoc. Xem app/config/pricing_config.py; mac dinh o day trung
       # voi mac dinh trong ma, de doi gia khong phai build lai image.
       # Dat gia tri o .env GOC cua vector-backend. Khoi environment nay ghi de
