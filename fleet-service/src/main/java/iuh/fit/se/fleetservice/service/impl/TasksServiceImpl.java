@@ -72,6 +72,13 @@ public class TasksServiceImpl implements TasksService {
 
     @Override
     public TaskResponse updateStatus(UUID id, TaskStatusUpdateRequest request) {
+        // ManifestStop in dispatcher-service is the operational source of
+        // truth. Allowing the legacy Fleet projection to accept ARRIVED would
+        // bypass its server-side driver ownership and geofence checks.
+        if (request.getStatus() == TaskStatus.ARRIVED) {
+            throw new BusinessRuleViolationException(
+                    "ARRIVED must be confirmed through the authenticated manifest stop endpoint");
+        }
         Tasks task = getTask(id);
         TaskStatus previousStatus = task.getStatus();
         validateTransition(previousStatus, request.getStatus());

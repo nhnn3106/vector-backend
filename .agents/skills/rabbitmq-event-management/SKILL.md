@@ -30,6 +30,7 @@ Khi làm việc với hệ thống messaging (RabbitMQ) giữa các service tron
 
 | Event / Payload DTO | Exchange | Routing Key | Publisher (Nguồn phát) | Consumers (Nơi nhận) | Tình trạng (Status) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Arrival geofence** | **no-op** | **no-op** | Reuses Dispatcher `task.status.changed` after verified `ARRIVED` | Unchanged (`order-service`) | No exchange, queue, routing key, consumer, or payload change |
 | **`DriverUserCreatedEvent`** | `user.exchange` | `user.driver.created` | `iam-service` | `fleet-service`, `iam-service` | 🟢 Đang sử dụng |
 | **`BusinessUserCreatedEvent`** | `user.exchange` | `user.business.created` | `iam-service` | `iam-service` (chỉ log) | 🟡 Chờ phát triển |
 | **`DriverVerifiedEvent`** | `user.exchange` | `user.driver.verified` | `iam-service` | *(Chưa có)* | 🔴 Chưa sử dụng |

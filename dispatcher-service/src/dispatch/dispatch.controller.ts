@@ -281,6 +281,7 @@ export class DispatchController {
         notes: body.notes,
         evidenceImageUrl: body.evidenceImageUrl,
       },
+      request.driver.id,
     );
     return { success: true, data: manifest };
   }

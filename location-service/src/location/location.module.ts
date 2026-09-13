@@ -6,6 +6,7 @@ import { LocationHistory, LocationHistorySchema } from './schemas/location-histo
 import { RedisModule } from '../redis/redis.module';
 import { LocationGateway } from './location.gateway';
 import { LocationCron } from './location.cron';
+import { InternalApiKeyGuard } from './internal-api-key.guard';
 
 @Module({
   imports: [
@@ -13,7 +14,7 @@ import { LocationCron } from './location.cron';
     RedisModule,
   ],
   controllers: [LocationController],
-  providers: [LocationService, LocationGateway, LocationCron],
+  providers: [LocationService, LocationGateway, LocationCron, InternalApiKeyGuard],
   exports: [LocationService],
 })
 export class LocationModule {}

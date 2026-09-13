@@ -34,8 +34,9 @@
 - **Auto-Sync:** Assigning a driver to a vehicle (`POST /api/v1/vehicles/{vehicleId}/assign/{driverId}`) updates both the driver and vehicle entities in a transactional block. Revocation clears both sides simultaneously.
 
 ### 3. Tasks (`/api/v1/tasks`)
-- **Lifecycle:** `ASSIGNED` ➔ `EN_ROUTE` ➔ `ARRIVED` ➔ `SUCCESS` / `FAILED` / `CANCELLED`.
-- **Event Sync:** Every status transition publishes a `TaskStatusChangedEvent` to RabbitMQ, propagating state changes back to `order-service`.
+- **Projection boundary:** Fleet tasks are the idempotent projection of `manifest.created`; Dispatcher `ManifestStop` is the operational source of truth for a driver's stop lifecycle.
+- **Arrival protection:** The legacy Fleet task endpoint rejects direct `ARRIVED` updates. Drivers must use the authenticated Dispatcher manifest-stop endpoint, where server-side geofence verification runs before `ARRIVED` is persisted.
+- **Event Sync:** Existing task-status events remain available for non-arrival projection changes; verified stop transitions are published by Dispatcher to `task.status.changed` for `order-service`.
 
 ### 4. Vehicle Bookings (`/api/v1/vehicle-bookings`)
 - **Core Function:** Reservational bookings for vehicle-driver-shift pairs.

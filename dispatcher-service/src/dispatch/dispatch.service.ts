@@ -28,6 +28,7 @@ import {
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway } from './dispatch.gateway';
+import { ArrivalGeofenceService } from './arrival-geofence.service';
 
 type DispatchRetryContext = {
   attempt: number;
@@ -90,6 +91,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     @InjectRepository(ManifestAddonOffer)
     private readonly addonOfferRepo: Repository<ManifestAddonOffer>,
     private readonly dispatchGateway: DispatchGateway,
+    private readonly arrivalGeofenceService: ArrivalGeofenceService,
   ) {}
 
   async onModuleInit() {
@@ -3824,8 +3826,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     stopId: string,
     status: string,
     details?: { notes?: string; evidenceImageUrl?: string } | string,
+    driverId?: string,
   ): Promise<ManifestStop> {
-    const stop = await this.stopRepo.findOne({ where: { id: stopId } });
+    let stop = await this.stopRepo.findOne({ where: { id: stopId } });
     if (!stop) {
       throw new Error(`Stop with id ${stopId} not found`);
     }
@@ -3842,14 +3845,59 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const notes = typeof details === 'string' ? details : details?.notes;
     const evidenceImageUrl =
       typeof details === 'string' ? undefined : details?.evidenceImageUrl;
-    stop.status = nextStatus;
-    if (nextStatus === 'ARRIVED' && previousStatus !== 'ARRIVED') {
-      stop.actualArrivalAt = new Date();
+
+    if (nextStatus === 'ARRIVED') {
+      if (!driverId) {
+        throw new ForbiddenException('Only an authenticated driver can confirm arrival.');
+      }
+
+      // Do not hold a database lock across a network call. Ownership and the
+      // initial transition have already been checked by the controller; after
+      // the server-side GPS decision, this conditional update is the atomic
+      // compare-and-set that prevents two concurrent ARRIVED requests from
+      // both publishing the operational event.
+      await this.arrivalGeofenceService.verifyArrival(stop, driverId);
+      const update: Partial<ManifestStop> = {
+        status: nextStatus,
+        actualArrivalAt: new Date(),
+      };
+      if (notes !== undefined) update.completionNotes = notes.trim() || null;
+      if (evidenceImageUrl !== undefined)
+        update.evidenceImageUrl = evidenceImageUrl.trim() || null;
+
+      const result = await this.stopRepo
+        .createQueryBuilder()
+        .update(ManifestStop)
+        .set(update)
+        .where('id = :stopId AND status = :previousStatus', {
+          stopId,
+          previousStatus,
+        })
+        .execute();
+
+      if (result.affected !== 1) {
+        const currentStop = await this.stopRepo.findOne({
+          where: { id: stopId },
+        });
+        if (currentStop?.status.toUpperCase() === 'ARRIVED') {
+          return currentStop;
+        }
+        throw new ConflictException(
+          'Stop status changed while arrival was being verified. Please retry.',
+        );
+      }
+
+      stop = await this.stopRepo.findOne({ where: { id: stopId } });
+      if (!stop) {
+        throw new NotFoundException('Manifest stop not found after arrival update.');
+      }
+    } else {
+      stop.status = nextStatus;
+      if (notes !== undefined) stop.completionNotes = notes.trim() || null;
+      if (evidenceImageUrl !== undefined)
+        stop.evidenceImageUrl = evidenceImageUrl.trim() || null;
+      await this.stopRepo.save(stop);
     }
-    if (notes !== undefined) stop.completionNotes = notes.trim() || null;
-    if (evidenceImageUrl !== undefined)
-      stop.evidenceImageUrl = evidenceImageUrl.trim() || null;
-    await this.stopRepo.save(stop);
 
     // Also update the manifest status if all stops are completed
     const manifest = await this.manifestRepo.findOne({

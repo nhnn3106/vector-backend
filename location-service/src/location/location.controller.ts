@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { LocationService } from './location.service';
+import { InternalApiKeyGuard } from './internal-api-key.guard';
 
 @Controller('api/v1/locations')
 export class LocationController {
@@ -33,6 +34,13 @@ export class LocationController {
 
   @Get('drivers/:driverId')
   async getDriverCurrentLocation(@Param('driverId') driverId: string) {
+    const location = await this.locationService.getDriverCurrentLocation(driverId);
+    return { success: true, data: location };
+  }
+
+  @Get('internal/drivers/:driverId')
+  @UseGuards(InternalApiKeyGuard)
+  async getInternalDriverCurrentLocation(@Param('driverId') driverId: string) {
     const location = await this.locationService.getDriverCurrentLocation(driverId);
     return { success: true, data: location };
   }
