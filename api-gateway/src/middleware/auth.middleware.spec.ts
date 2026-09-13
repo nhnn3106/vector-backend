@@ -110,6 +110,36 @@ describe('AuthMiddleware', () => {
     expect(req.headers['x-internal-api-key']).toBeUndefined();
   });
 
+  it('giữ nguyên khoá nội bộ trên đúng path simulator-token cho driver-simulator', async () => {
+    const req = makeReq(
+      '/v1/auth/simulator-token',
+      { 'x-internal-api-key': 'khoa-that' },
+      'POST',
+    );
+    const res = makeRes();
+    const next = jest.fn();
+
+    await middleware.use(req, res as any, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(req.headers['x-internal-api-key']).toBe('khoa-that');
+  });
+
+  it('vẫn xoá khoá nội bộ trên các path /v1/auth khác (vd login)', async () => {
+    const req = makeReq(
+      '/v1/auth/login',
+      { 'x-internal-api-key': 'khoa-doan-mo' },
+      'POST',
+    );
+    const res = makeRes();
+    const next = jest.fn();
+
+    await middleware.use(req, res as any, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(req.headers['x-internal-api-key']).toBeUndefined();
+  });
+
   it('không cho client tự khai danh tính rồi ghi đè bằng token thật', async () => {
     const req = makeReq('/api/v1/orders', {
       'x-user-id': 'ke-mao-danh',

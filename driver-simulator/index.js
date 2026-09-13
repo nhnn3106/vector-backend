@@ -3,6 +3,12 @@ const cors = require('cors');
 const { io } = require('socket.io-client');
 const path = require('path');
 
+// Chay truc tiep ngoai Docker (`node index.js`) khong duoc docker-compose bom
+// bien moi truong nua, nen tu nap file .env dung chung o goc vector-backend -
+// cung file ma iam-service dang doc INTERNAL_API_KEY, tranh phai set tay moi
+// lan mo terminal moi.
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+
 // Expo's driver app runs Metro on 9090, so keep the simulator UI on its own
 // default port. Override with PORT when a different port is required.
 const PORT = process.env.PORT || 9091; // 8089 belongs to chat-service

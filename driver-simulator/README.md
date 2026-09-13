@@ -9,10 +9,19 @@ nhận/từ chối manifest, nạp ví giả lập, v.v. cho 4 tài khoản test
 
 ```bash
 cd vector-backend/driver-simulator
-INTERNAL_API_KEY=<trung voi INTERNAL_API_KEY cua iam-service> node index.js
+node index.js
 ```
 
-`INTERNAL_API_KEY` phải trùng với biến môi trường iam-service đang chạy
+`INTERNAL_API_KEY` được tự nạp từ `vector-backend/.env` (file dùng chung với
+cả stack) lúc khởi động. Muốn override tạm thời (vd trỏ vào một iam-service
+khác) thì set biến môi trường trước khi chạy, dotenv sẽ không ghi đè giá trị
+đã có sẵn:
+
+```bash
+INTERNAL_API_KEY=<gia_tri_khac> node index.js
+```
+
+Khoá này phải trùng với biến môi trường iam-service đang chạy
 (`vector-backend/.env`). Simulator dùng khoá này để gọi
 `POST /v1/auth/simulator-token` — một endpoint chỉ tồn tại khi iam-service bật
 `DRIVER_SIMULATOR_ENABLED=true` (mặc định `true` trong

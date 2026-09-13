@@ -31,13 +31,23 @@ export class AuthMiddleware implements NestMiddleware {
   private readonly logger = new Logger(AuthMiddleware.name);
 
   /**
-   * Header do hạ tầng tự đặt — client gửi lên sẽ bị xoá.
-   *
-   * `x-internal-api-key` nằm ở đây vì các service Spring coi nó là bằng chứng
-   * của lời gọi service-to-service; để lọt từ ngoài vào là mất sạch tác dụng
-   * của lớp xác thực.
+   * Header do hạ tầng tự đặt — client gửi lên sẽ bị xoá vô điều kiện, vì các
+   * service Spring coi chúng là bằng chứng danh tính đã xác thực; để lọt từ
+   * ngoài vào là mất sạch tác dụng của lớp xác thực.
    */
-  private static readonly SPOOFABLE_HEADERS = ['x-user-id', 'x-roles', 'x-internal-api-key'];
+  private static readonly SPOOFABLE_HEADERS = ['x-user-id', 'x-roles'];
+
+  /**
+   * `x-internal-api-key` KHÔNG nằm trong SPOOFABLE_HEADERS ở trên vì
+   * driver-simulator là caller ngoài duy nhất được phép mang header này qua
+   * gateway — nó gọi đúng `/v1/auth/simulator-token` (xem README driver-
+   * simulator) để lấy token thay mật khẩu thật. iam-service tự bảo vệ endpoint
+   * đó bằng so sánh constant-time + `app.driver-simulator.enabled` (chỉ bật ở
+   * dev/test, xem AuthController.isValidInternalKey), nên gateway chỉ cần
+   * chặn header này lọt sang MỌI path khác, không cần chặn ở path này.
+   */
+  private static readonly INTERNAL_KEY_HEADER = 'x-internal-api-key';
+  private static readonly INTERNAL_KEY_ALLOWED_PATH = '/v1/auth/simulator-token';
 
   /** Đường dẫn phải mở để người dùng còn đăng nhập được, và cho webhook ngoài. */
   private static readonly PUBLIC_PREFIXES = [
@@ -104,12 +114,15 @@ export class AuthMiddleware implements NestMiddleware {
   private static readonly REVOKED_SESSION_PREFIX = 'revoked:sid:';
 
   async use(req: Request, res: Response, next: NextFunction) {
+    const pathname = req.originalUrl.split('?', 1)[0];
+
     // Xoá trước mọi thứ: nếu không, client chỉ cần tự gửi X-User-Id là mạo danh được.
     for (const header of AuthMiddleware.SPOOFABLE_HEADERS) {
       delete req.headers[header];
     }
-
-    const pathname = req.originalUrl.split('?', 1)[0];
+    if (pathname !== AuthMiddleware.INTERNAL_KEY_ALLOWED_PATH) {
+      delete req.headers[AuthMiddleware.INTERNAL_KEY_HEADER];
+    }
 
     if (req.method === 'OPTIONS' || pathname === '/' || this.isExempt(pathname)) {
       return next();
