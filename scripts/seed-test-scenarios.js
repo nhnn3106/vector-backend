@@ -77,15 +77,15 @@ async function createOrder(token, enterpriseId, spec, customerId) {
   }
 
   console.log('\n== 2) Nạp ví ==');
-  await topUpBalance(business.profile.id, 8_000_000, 'business01 (giữ tiền PREPAID)');
+  await topUpBalance(business.token, business.profile.id, 8_000_000, 'business01 (giữ tiền PREPAID)');
   for (const n of [1, 3, 4, 5]) {
     const d = drivers[n];
-    await topUpDeposit(d.profile.id, 2_000_000, `driver0${n}`);
-    await topUpBalance(d.profile.id, 3_000_000, `driver0${n}`);
+    await topUpDeposit(d.token, d.profile.id, 2_000_000, `driver0${n}`);
+    await topUpBalance(d.token, d.profile.id, 3_000_000, `driver0${n}`);
   }
   // driver02: chỉ ký quỹ đủ để KHÔNG bị loại khỏi vòng điều phối, KHÔNG nạp
   // balance -> escrow sẽ fail khi lấy hàng khai giá trị cao (kịch bản 11).
-  await topUpDeposit(drivers[2].profile.id, 2_000_000, 'driver02 (ký quỹ, KHÔNG nạp balance)');
+  await topUpDeposit(drivers[2].token, drivers[2].profile.id, 2_000_000, 'driver02 (ký quỹ, KHÔNG nạp balance)');
 
   console.log('\n== 3) Tạo đơn hàng cho từng kịch bản ==');
   const orders = [];

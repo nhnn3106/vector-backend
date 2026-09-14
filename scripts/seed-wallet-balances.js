@@ -47,15 +47,15 @@ const DRIVER_WALLETS = {
 
   console.log('\n== Nạp ví doanh nghiệp ==');
   for (const [key, cfg] of Object.entries(BUSINESS_WALLETS)) {
-    const userId = accounts[key].profile.id;
-    await topUpBalance(userId, cfg.balance, `${key} (${cfg.note})`);
+    const { token, profile } = accounts[key];
+    await topUpBalance(token, profile.id, cfg.balance, `${key} (${cfg.note})`);
   }
 
   console.log('\n== Nạp ví tài xế ==');
   for (const [key, cfg] of Object.entries(DRIVER_WALLETS)) {
-    const userId = accounts[key].profile.id;
-    if (cfg.deposit) await topUpDeposit(userId, cfg.deposit, `${key}`);
-    if (cfg.balance > 0) await topUpBalance(userId, cfg.balance, `${key}`);
+    const { token, profile } = accounts[key];
+    if (cfg.deposit) await topUpDeposit(token, profile.id, cfg.deposit, `${key}`);
+    if (cfg.balance > 0) await topUpBalance(token, profile.id, cfg.balance, `${key}`);
   }
 
   console.log('\n== Xác nhận số dư sau khi seed ==');

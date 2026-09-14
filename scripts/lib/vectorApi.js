@@ -55,15 +55,26 @@ async function sepayWebhook(content, amount) {
   });
 }
 
-/** Nạp số dư khả dụng (balance) — dùng để giữ tiền PREPAID hoặc rút/chi tiêu. */
-async function topUpBalance(userId, amount, label) {
-  await sepayWebhook(`VEC NAP ${userId}`, amount);
+/**
+ * Nạp số dư khả dụng (balance) — dùng để giữ tiền PREPAID hoặc rút/chi tiêu.
+ *
+ * Không tự ghép "VEC NAP {userId}" nữa: webhook giờ tra userId qua mã ngắn do
+ * payment-service phát hành (xem WalletService#generateDepositCode), nên phải
+ * xin QR thật qua API (cần token của chính user đó hoặc back-office) rồi lấy
+ * đúng transferContent từ đấy.
+ */
+async function topUpBalance(token, userId, amount, label) {
+  const qr = await http('GET', `/api/v1/wallets/deposit/qr/${userId}?amount=${amount}`, { token });
+  const content = (qr.data || qr).transferContent;
+  await sepayWebhook(content, amount);
   console.log(`  [+] balance +${vnd(amount)} cho ${label}`);
 }
 
 /** Nạp ký quỹ (depositBalance) — điều kiện để tài xế không bị loại khỏi điều phối. */
-async function topUpDeposit(userId, amount, label) {
-  await sepayWebhook(`VEC KYQUY ${userId}`, amount);
+async function topUpDeposit(token, userId, amount, label) {
+  const qr = await http('GET', `/api/v1/wallets/collateral/qr/${userId}?amount=${amount}`, { token });
+  const content = (qr.data || qr).transferContent;
+  await sepayWebhook(content, amount);
   console.log(`  [+] depositBalance +${vnd(amount)} cho ${label}`);
 }
 
