@@ -25,13 +25,19 @@ public class SepayWebhookController {
     @Value("${sepay.webhook.api-key}")
     private String sepayApiKey;
 
+    // Mã ngắn tự sinh (xem WalletService#DEPOSIT_CODE_ALPHABET) chỉ gồm chữ và
+    // số, KHÔNG có "-"/"_". Phải khớp chặt vậy vì ngân hàng (MB) hay nối thêm
+    // hậu tố ngay sau nội dung không có khoảng trắng, ví dụ
+    // "...VEC NAP YSCU6H5K- Ma GD ACSP/1B037016" — nếu cho phép "-" trong nhóm
+    // bắt, regex nuốt luôn dấu gạch ngang đó vào mã, tra Redis sai và không
+    // cộng được tiền vào ví.
     private static final Pattern NAP_PATTERN = Pattern.compile(
-            "^.*(?:VEC\\s+)?NAP\\s+([A-Z0-9_-]+).*$",
+            "^.*(?:VEC\\s+)?NAP\\s+([A-Z0-9]+).*$",
             Pattern.CASE_INSENSITIVE
     );
 
     private static final Pattern KYQUY_PATTERN = Pattern.compile(
-            "^.*VEC\\s+KYQUY\\s+([A-Z0-9_-]+).*$",
+            "^.*VEC\\s+KYQUY\\s+([A-Z0-9]+).*$",
             Pattern.CASE_INSENSITIVE
     );
 
