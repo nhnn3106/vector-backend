@@ -79,7 +79,14 @@ export class LocationService implements OnModuleDestroy {
           this.logger.warn(`Could not clear silence tracking for ${driverId}: ${error.message}`),
         );
 
-      // 2. Save history in MongoDB (can be optimized by batching later)
+      // 2. Save history in MongoDB (can be optimized by batching later).
+      // Fire-and-forget: a slow/unreachable MongoDB must never block the
+      // real-time path — the gateway broadcasts driverLocation:${driverId}
+      // right after updateLocation() resolves, so an awaited save() here
+      // would silently swallow that broadcast (via the try/catch below)
+      // every time Mongo has a hiccup, even though Redis already has the
+      // fresh position. History is best-effort audit data, not part of the
+      // real-time contract — same reasoning as the RabbitMQ publish below.
       const history = new this.locationHistoryModel({
         driverId,
         location: {
@@ -88,7 +95,9 @@ export class LocationService implements OnModuleDestroy {
         },
         timestamp: new Date(),
       });
-      await history.save();
+      history.save().catch((error: any) =>
+        this.logger.warn(`Could not persist location history for ${driverId}: ${error.message}`),
+      );
 
       if (!wasFresh) {
         // Fire-and-forget: a slow/unavailable RabbitMQ must never delay the

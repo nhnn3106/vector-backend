@@ -10,6 +10,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -73,15 +74,20 @@ public class SepayWebhookController {
                 return ResponseEntity.ok("Delivery Collection Processed");
             }
 
-            // 2. Check for Collateral Deposit format: "VEC KYQUY [USER_ID]"
+            // 2. Check for Collateral Deposit format: "VEC KYQUY [CODE]"
             // Must run before the NAP check below: "VEC KYQUY x" would also
             // satisfy NAP_PATTERN's loose "(?:VEC )?NAP ..." only if it literally
             // contained "NAP", which it doesn't — kept ordered defensively anyway.
             Matcher kyQuyMatcher = KYQUY_PATTERN.matcher(content);
             if (kyQuyMatcher.find()) {
-                String userId = kyQuyMatcher.group(1);
+                String code = kyQuyMatcher.group(1);
+                Optional<String> userId = walletService.consumeDepositCode("KYQUY", code);
+                if (userId.isEmpty()) {
+                    log.warn("Collateral deposit code {} not found/expired for content: {}", code, content);
+                    return ResponseEntity.ok("Collateral Deposit Code Not Found");
+                }
                 walletService.processCollateralDeposit(
-                        userId,
+                        userId.get(),
                         amount,
                         payload.getId(),
                         "Nạp tiền ký quỹ qua Sepay - " + payload.getGateway()
@@ -89,12 +95,17 @@ public class SepayWebhookController {
                 return ResponseEntity.ok("Collateral Deposit Processed");
             }
 
-            // 3. Check for Wallet Deposit format: "VEC NAP [USER_ID]" or "NAP [USER_ID]"
+            // 3. Check for Wallet Deposit format: "VEC NAP [CODE]" or "NAP [CODE]"
             Matcher napMatcher = NAP_PATTERN.matcher(content);
             if (napMatcher.find()) {
-                String userId = napMatcher.group(1);
+                String code = napMatcher.group(1);
+                Optional<String> userId = walletService.consumeDepositCode("NAP", code);
+                if (userId.isEmpty()) {
+                    log.warn("Wallet deposit code {} not found/expired for content: {}", code, content);
+                    return ResponseEntity.ok("Deposit Code Not Found");
+                }
                 walletService.processSepayDeposit(
-                        userId,
+                        userId.get(),
                         amount,
                         payload.getId(),
                         "Nạp tiền ví qua Sepay - " + payload.getGateway()

@@ -133,19 +133,32 @@ public class WalletService {
         log.info("Successfully deposited {} to user {} wallet. New balance: {}", amount, userId, wallet.getBalance());
     }
 
+    // UserId là UUID (36 ký tự) — nhét thẳng vào nội dung chuyển khoản thì
+    // "VEC NAP <uuid>" dài ~44 ký tự, vượt giới hạn addInfo mà VietQR/app ngân
+    // hàng cho phép (thường ~25 ký tự) nên bị cắt/sửa khi quét QR, làm sai lệch
+    // với nội dung hiển thị và khiến webhook không khớp được regex. Thay vào đó
+    // sinh một mã ngắn, ánh xạ tạm trong Redis sang userId thật (cùng cách
+    // {@link #generateDeliveryCollectionQr} đã dùng orderCode cho đơn GIAO).
+    private static final String DEPOSIT_CODE_KEY_PREFIX = "wallet:deposit-code:";
+    private static final Duration DEPOSIT_CODE_TTL = Duration.ofHours(24);
+    private static final String DEPOSIT_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"; // bỏ 0/O, 1/I/L dễ nhầm
+    private static final int DEPOSIT_CODE_LENGTH = 8;
+    private static final java.security.SecureRandom DEPOSIT_CODE_RANDOM = new java.security.SecureRandom();
+
     /**
      * Thông tin chuyển khoản để nạp tiền vào ví.
      *
-     * Nội dung chuyển khoản là "VEC NAP {userId}" — đúng mẫu mà
-     * {@code SepayWebhookController} đang nhận dạng, nên tiền về là tự vào
-     * đúng ví mà không cần thao tác tay.
+     * Nội dung chuyển khoản là "VEC NAP {mã ngắn}" — mã này được tra ngược ra
+     * userId trong {@code SepayWebhookController}, nên tiền về là tự vào đúng
+     * ví mà không cần thao tác tay.
      */
     public WalletDepositQrDto generateDepositQr(String rawUserId, BigDecimal suggestedAmount) {
         String userId = walletKeyResolver.canonical(rawUserId);
         BigDecimal amount = suggestedAmount != null && suggestedAmount.compareTo(BigDecimal.ZERO) > 0
                 ? suggestedAmount
                 : BigDecimal.ZERO;
-        String content = "VEC NAP " + userId;
+        String code = generateDepositCode("NAP", userId);
+        String content = "VEC NAP " + code;
 
         return WalletDepositQrDto.builder()
                 .userId(userId)
@@ -162,16 +175,16 @@ public class WalletService {
      * Thông tin chuyển khoản để nạp tiền ký quỹ (điều kiện để được nhận đơn —
      * xem {@link #findDepositInsufficientDrivers}).
      *
-     * Nội dung chuyển khoản là "VEC KYQUY {userId}", khớp mẫu mà
-     * {@code SepayWebhookController} nhận dạng để cộng thẳng vào depositBalance
-     * thay vì balance thường.
+     * Nội dung chuyển khoản là "VEC KYQUY {mã ngắn}", tra ngược ra userId ở
+     * webhook để cộng thẳng vào depositBalance thay vì balance thường.
      */
     public WalletDepositQrDto generateCollateralDepositQr(String rawUserId, BigDecimal suggestedAmount) {
         String userId = walletKeyResolver.canonical(rawUserId);
         BigDecimal amount = suggestedAmount != null && suggestedAmount.compareTo(BigDecimal.ZERO) > 0
                 ? suggestedAmount
                 : BigDecimal.ZERO;
-        String content = "VEC KYQUY " + userId;
+        String code = generateDepositCode("KYQUY", userId);
+        String content = "VEC KYQUY " + code;
 
         return WalletDepositQrDto.builder()
                 .userId(userId)
@@ -182,6 +195,40 @@ public class WalletService {
                 .transferContent(content)
                 .qrImageUrl(buildVietQrUrl(amount, content))
                 .build();
+    }
+
+    private String generateDepositCode(String type, String userId) {
+        String code;
+        String key;
+        do {
+            StringBuilder sb = new StringBuilder(DEPOSIT_CODE_LENGTH);
+            for (int i = 0; i < DEPOSIT_CODE_LENGTH; i++) {
+                sb.append(DEPOSIT_CODE_ALPHABET.charAt(DEPOSIT_CODE_RANDOM.nextInt(DEPOSIT_CODE_ALPHABET.length())));
+            }
+            code = sb.toString();
+            key = depositCodeKey(type, code);
+        } while (Boolean.TRUE.equals(stringRedisTemplate.hasKey(key)));
+
+        stringRedisTemplate.opsForValue().set(key, userId, DEPOSIT_CODE_TTL);
+        return code;
+    }
+
+    /**
+     * Tra mã ngắn trong nội dung "VEC NAP/KYQUY {code}" ra userId thật. Dùng
+     * một lần rồi xoá — quét lại QR cũ (đã hết hạn hoặc đã dùng) sẽ không map
+     * được, tránh cộng nhầm ví khi người khác vô tình lặp lại mã.
+     */
+    public Optional<String> consumeDepositCode(String type, String code) {
+        String key = depositCodeKey(type, code);
+        String userId = stringRedisTemplate.opsForValue().get(key);
+        if (userId != null) {
+            stringRedisTemplate.delete(key);
+        }
+        return Optional.ofNullable(userId);
+    }
+
+    private String depositCodeKey(String type, String code) {
+        return DEPOSIT_CODE_KEY_PREFIX + type + ":" + code.toUpperCase();
     }
 
     /**
