@@ -41,8 +41,16 @@ public class SepayWebhookController {
             Pattern.CASE_INSENSITIVE
     );
 
+    // Không cho "-"/"_" vào nhóm bắt, cùng lý do đã ghi ở NAP_PATTERN: ngân hàng
+    // (MB) hay nối thêm hậu tố ngay sau nội dung, ví dụ
+    // "VEC GIAO ORD94607898EFP001- Ma GD ACSP/ TN087534" — nếu cho phép "-"
+    // trong nhóm bắt, regex nuốt luôn dấu gạch ngang đó vào orderCode, tra
+    // Redis sai và bỏ sót khoản thu hộ thật (xem WalletService#normalizeOrderCode
+    // — orderCode gốc như "ORD-946078-98EF-P001" cũng bị NGÂN HÀNG tự lược bỏ
+    // hết dấu gạch ngang khi chuyển tiếp nội dung CK, nên hai bên phải chuẩn hoá
+    // giống nhau mới khớp được).
     private static final Pattern GIAO_PATTERN = Pattern.compile(
-            "^.*VEC\\s+GIAO\\s+([A-Z0-9_-]+).*$",
+            "^.*VEC\\s+GIAO\\s+([A-Z0-9]+).*$",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -90,6 +98,8 @@ public class SepayWebhookController {
                 Optional<String> userId = walletService.consumeDepositCode("KYQUY", code);
                 if (userId.isEmpty()) {
                     log.warn("Collateral deposit code {} not found/expired for content: {}", code, content);
+                    walletService.recordUnmatchedTransfer(
+                            payload.getId(), amount, "Mã ký quỹ " + code + " hết hạn/đã dùng", content);
                     return ResponseEntity.ok("Collateral Deposit Code Not Found");
                 }
                 walletService.processCollateralDeposit(
@@ -108,6 +118,8 @@ public class SepayWebhookController {
                 Optional<String> userId = walletService.consumeDepositCode("NAP", code);
                 if (userId.isEmpty()) {
                     log.warn("Wallet deposit code {} not found/expired for content: {}", code, content);
+                    walletService.recordUnmatchedTransfer(
+                            payload.getId(), amount, "Mã nạp ví " + code + " hết hạn/đã dùng", content);
                     return ResponseEntity.ok("Deposit Code Not Found");
                 }
                 walletService.processSepayDeposit(
@@ -120,6 +132,8 @@ public class SepayWebhookController {
             }
 
             log.warn("Unrecognized transfer content format: {}", content);
+            walletService.recordUnmatchedTransfer(
+                    payload.getId(), amount, "Nội dung không khớp định dạng VEC NAP/KYQUY/GIAO nào", content);
         }
 
         return ResponseEntity.ok("Received");

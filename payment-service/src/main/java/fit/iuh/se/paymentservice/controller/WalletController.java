@@ -1,6 +1,7 @@
 package fit.iuh.se.paymentservice.controller;
 
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
+import fit.iuh.se.paymentservice.dto.DeliveryCollectionStatusDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
@@ -73,6 +74,19 @@ public class WalletController {
         walletAccessGuard.assertCanAccessWallet(driverId);
         return ResponseEntity.ok(walletService.generateDeliveryCollectionQr(
                 orderId, orderCode, driverId, businessUserId, declaredValue));
+    }
+
+    /**
+     * App tài xế poll endpoint này sau khi hiện QR thu hộ, để biết khách đã
+     * chuyển khoản thành công (webhook Sepay khớp) hay chưa trước khi cho
+     * hoàn tất giao hàng.
+     */
+    @GetMapping("/delivery-collection/status")
+    public ResponseEntity<DeliveryCollectionStatusDto> getDeliveryCollectionStatus(
+            @RequestParam String orderId,
+            @RequestParam String driverId) {
+        walletAccessGuard.assertCanAccessWallet(driverId);
+        return ResponseEntity.ok(walletService.getDeliveryCollectionStatus(orderId));
     }
 
     @PostMapping("/advance-t0")

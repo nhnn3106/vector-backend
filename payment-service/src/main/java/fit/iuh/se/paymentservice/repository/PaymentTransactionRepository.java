@@ -27,4 +27,5 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
     boolean existsByOrderIdAndWalletAndTransactionTypeIn(String orderId, Wallet wallet, Collection<TransactionType> transactionTypes);
     Optional<PaymentTransaction> findFirstByOrderIdAndTransactionTypeAndStatus(
             String orderId, TransactionType transactionType, fit.iuh.se.paymentservice.entity.TransactionStatus status);
+    Optional<PaymentTransaction> findFirstByOrderIdAndTransactionType(String orderId, TransactionType transactionType);
 }

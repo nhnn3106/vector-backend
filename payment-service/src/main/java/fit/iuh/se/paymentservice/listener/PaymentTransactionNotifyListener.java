@@ -90,6 +90,12 @@ public class PaymentTransactionNotifyListener {
         if (status == TransactionStatus.PENDING && !NOTIFY_WHILE_PENDING.contains(tx.getTransactionType())) {
             return;
         }
+        // NEEDS_REVIEW gắn vào ví hệ thống dùng chung (không phải ví người
+        // chuyển tiền thật), báo push cho "chủ ví" đó vô nghĩa — chỉ để lại
+        // dấu vết trong payment_transactions cho ops tra soát.
+        if (status == TransactionStatus.NEEDS_REVIEW) {
+            return;
+        }
         if (tx.getWallet() == null || tx.getWallet().getUserId() == null) {
             return;
         }
@@ -146,6 +152,9 @@ public class PaymentTransactionNotifyListener {
             case COD_COLLECTED -> "Đã ghi nhận thu hộ tiền hàng";
             case COD_SETTLEMENT -> "Đã quyết toán tiền thu hộ";
             case OVERDUE_COD_DEDUCTION -> "Đã trừ nợ COD từ cước chuyến";
+            // Không thực sự phát ra (status NEEDS_REVIEW bị chặn ở publish()
+            // trước khi chạm titleFor) — vẫn cần case vì switch cạn kiệt theo enum.
+            case UNMATCHED_SEPAY_TRANSFER -> "Giao dịch cần tra soát";
         };
     }
 
