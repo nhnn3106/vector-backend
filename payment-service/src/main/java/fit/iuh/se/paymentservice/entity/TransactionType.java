@@ -29,5 +29,11 @@ public enum TransactionType {
     // ví từng có bút toán COD kiểu cũ, không chỉ riêng dòng đó.
     COD_COLLECTED,
     COD_SETTLEMENT,
-    OVERDUE_COD_DEDUCTION
+    OVERDUE_COD_DEDUCTION,
+    /**
+     * Tiền Sepay báo đã về tài khoản ngân hàng thật nhưng không khớp được
+     * vào ví nào — xem WalletService#recordUnmatchedTransfer (CT-15). Gắn
+     * vào một ví hệ thống dùng chung, không phải ví của người chuyển tiền.
+     */
+    UNMATCHED_SEPAY_TRANSFER
 }

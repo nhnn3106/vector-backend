@@ -3,6 +3,7 @@ package fit.iuh.se.paymentservice.service;
 import tools.jackson.databind.ObjectMapper;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionSessionDto;
+import fit.iuh.se.paymentservice.dto.DeliveryCollectionStatusDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.dto.event.OrderDeliveredEvent;
@@ -141,6 +142,7 @@ public class WalletService {
     // {@link #generateDeliveryCollectionQr} đã dùng orderCode cho đơn GIAO).
     private static final String DEPOSIT_CODE_KEY_PREFIX = "wallet:deposit-code:";
     private static final Duration DEPOSIT_CODE_TTL = Duration.ofHours(24);
+    private static final Duration DELIVERY_COLLECTION_TTL = Duration.ofHours(24);
     private static final String DEPOSIT_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"; // bỏ 0/O, 1/I/L dễ nhầm
     private static final int DEPOSIT_CODE_LENGTH = 8;
     private static final java.security.SecureRandom DEPOSIT_CODE_RANDOM = new java.security.SecureRandom();
@@ -168,6 +170,7 @@ public class WalletService {
                 .accountHolder(companyAccountName)
                 .transferContent(content)
                 .qrImageUrl(buildVietQrUrl(amount, content))
+                .expiresAt(LocalDateTime.now().plus(DEPOSIT_CODE_TTL))
                 .build();
     }
 
@@ -194,6 +197,7 @@ public class WalletService {
                 .accountHolder(companyAccountName)
                 .transferContent(content)
                 .qrImageUrl(buildVietQrUrl(amount, content))
+                .expiresAt(LocalDateTime.now().plus(DEPOSIT_CODE_TTL))
                 .build();
     }
 
@@ -214,6 +218,17 @@ public class WalletService {
     }
 
     /**
+     * Chuẩn hoá orderCode giống cách ngân hàng (MB) tự làm khi chuyển tiếp nội
+     * dung CK cho Sepay: chỉ giữ chữ và số, bỏ hết "-"/"_"/khoảng trắng. Phải
+     * dùng đúng hàm này ở cả lúc tạo khoá Redis (generateDeliveryCollectionQr)
+     * lẫn lúc tra cứu (qua orderCode mà SepayWebhookController#GIAO_PATTERN
+     * bắt được) thì hai bên mới khớp nhau.
+     */
+    private String normalizeOrderCode(String orderCode) {
+        return orderCode == null ? "" : orderCode.toUpperCase().replaceAll("[^A-Z0-9]", "");
+    }
+
+    /**
      * Tra mã ngắn trong nội dung "VEC NAP/KYQUY {code}" ra userId thật. Dùng
      * một lần rồi xoá — quét lại QR cũ (đã hết hạn hoặc đã dùng) sẽ không map
      * được, tránh cộng nhầm ví khi người khác vô tình lặp lại mã.
@@ -229,6 +244,42 @@ public class WalletService {
 
     private String depositCodeKey(String type, String code) {
         return DEPOSIT_CODE_KEY_PREFIX + type + ":" + code.toUpperCase();
+    }
+
+    /** Ví hệ thống dùng chung để gắn các bút toán không xác định được chủ ví thật. */
+    private static final String UNMATCHED_WALLET_USER_ID = "SYSTEM_UNMATCHED_SEPAY";
+
+    /**
+     * Tiền đã thật sự về tài khoản ngân hàng (Sepay chỉ bắn webhook cho giao
+     * dịch tiền vào có thật) nhưng hệ thống không khớp được vào ví nào — mã
+     * hết hạn/đã dùng, nội dung sai định dạng, hoặc đơn GIAO thiếu phiên. Trước
+     * đây các nhánh này chỉ {@code log.warn} rồi bỏ qua, không để lại dấu vết
+     * gì trong DB (CT-15): người đã chuyển tiền thật không có gì để tra soát
+     * ngoài việc tự mò dashboard Sepay/sao kê ngân hàng.
+     *
+     * KHÔNG cộng tiền vào ví ai cả — chỉ ghi một bút toán {@code NEEDS_REVIEW}
+     * gắn vào ví hệ thống dùng chung, đủ để ops tra được qua
+     * {@code GET /v1/wallets/transactions/SYSTEM_UNMATCHED_SEPAY} (yêu cầu
+     * quyền back-office).
+     */
+    @Transactional
+    public void recordUnmatchedTransfer(String referenceCode, BigDecimal amount, String reason, String rawContent) {
+        if (transactionRepository.findByReferenceCode(referenceCode).isPresent()) {
+            log.warn("Unmatched transfer {} already recorded", referenceCode);
+            return;
+        }
+
+        Wallet systemWallet = getOrCreateWallet(UNMATCHED_WALLET_USER_ID);
+        transactionRepository.save(PaymentTransaction.builder()
+                .wallet(systemWallet)
+                .amount(amount)
+                .transactionType(TransactionType.UNMATCHED_SEPAY_TRANSFER)
+                .status(TransactionStatus.NEEDS_REVIEW)
+                .referenceCode(referenceCode)
+                .description(reason + " — nội dung gốc: " + rawContent)
+                .build());
+        log.warn("Recorded unmatched Sepay transfer {} ({} đ): {} — content: {}",
+                referenceCode, amount, reason, rawContent);
     }
 
     /**
@@ -627,7 +678,17 @@ public class WalletService {
             String rawDriverId, String rawBusinessUserId, BigDecimal declaredValue) {
         String driverId = walletKeyResolver.canonical(rawDriverId);
         String businessUserId = walletKeyResolver.canonical(rawBusinessUserId);
-        String content = "VEC GIAO " + orderCode;
+        // orderCode thật ("ORD-946078-98EF-P001") có dấu "-", nhưng ngân hàng
+        // (MB) tự lược bỏ mọi ký tự đặc biệt khi chuyển tiếp nội dung CK cho
+        // Sepay — nội dung webhook nhận được không còn dấu "-" nào cả. Nếu dùng
+        // thẳng orderCode có dấu "-" để build content/khoá Redis thì webhook
+        // KHÔNG BAO GIỜ khớp được, dù khách chuyển khoản đúng số tiền, đúng nội
+        // dung hiển thị trên QR (đã từng làm mất 2 khoản thu hộ thật, xem
+        // SepayWebhookController#GIAO_PATTERN). Chuẩn hoá cả hai chiều giống
+        // ngân hàng làm — chỉ giữ chữ và số — để khoá Redis khớp với những gì
+        // webhook thực sự nhận được.
+        String normalizedOrderCode = normalizeOrderCode(orderCode);
+        String content = "VEC GIAO " + normalizedOrderCode;
 
         DeliveryCollectionSessionDto session = DeliveryCollectionSessionDto.builder()
                 .orderId(orderId)
@@ -638,9 +699,9 @@ public class WalletService {
                 .build();
         try {
             stringRedisTemplate.opsForValue().set(
-                    "delivery-collection:" + orderCode,
+                    "delivery-collection:" + normalizedOrderCode,
                     objectMapper.writeValueAsString(session),
-                    Duration.ofHours(24));
+                    DELIVERY_COLLECTION_TTL);
         } catch (Exception e) {
             log.warn("Could not cache delivery-collection session for order {}: {}", orderCode, e.getMessage());
         }
@@ -667,6 +728,32 @@ public class WalletService {
                 .accountHolder(companyAccountName)
                 .transferContent(content)
                 .qrImageUrl(buildVietQrUrl(declaredValue, content))
+                .expiresAt(LocalDateTime.now().plus(DELIVERY_COLLECTION_TTL))
+                .build();
+    }
+
+    /**
+     * App tài xế poll endpoint này sau khi đưa QR cho khách, để biết webhook
+     * Sepay đã khớp và ghi có cho doanh nghiệp thật hay chưa — tránh cho hoàn
+     * tất giao hàng ngay khi tài xế mới chỉ BẤM chọn "khách chuyển khoản".
+     */
+    public DeliveryCollectionStatusDto getDeliveryCollectionStatus(String orderId) {
+        Optional<PaymentTransaction> tx = transactionRepository.findFirstByOrderIdAndTransactionType(
+                orderId, TransactionType.COD_REMITTANCE_TO_BUSINESS);
+
+        if (tx.isEmpty()) {
+            return DeliveryCollectionStatusDto.builder()
+                    .orderId(orderId)
+                    .status("NOT_FOUND")
+                    .build();
+        }
+
+        PaymentTransaction transaction = tx.get();
+        String status = transaction.getStatus() == TransactionStatus.SUCCESS ? "SUCCESS" : "PENDING";
+        return DeliveryCollectionStatusDto.builder()
+                .orderId(orderId)
+                .status(status)
+                .amount(transaction.getAmount())
                 .build();
     }
 
@@ -680,15 +767,18 @@ public class WalletService {
             return;
         }
 
+        String content = "VEC GIAO " + orderCode;
         String raw;
         try {
             raw = stringRedisTemplate.opsForValue().get("delivery-collection:" + orderCode);
         } catch (Exception e) {
             log.error("Redis error resolving delivery-collection session for order {}: {}", orderCode, e.getMessage());
+            recordUnmatchedTransfer(referenceCode, amount, "Lỗi Redis khi tra phiên thu hộ đơn " + orderCode, content);
             return;
         }
         if (raw == null) {
             log.warn("No delivery-collection session found for order {}, cannot process payment.", orderCode);
+            recordUnmatchedTransfer(referenceCode, amount, "Không có phiên thu hộ cho đơn " + orderCode, content);
             return;
         }
 
@@ -697,6 +787,7 @@ public class WalletService {
             session = objectMapper.readValue(raw, DeliveryCollectionSessionDto.class);
         } catch (Exception e) {
             log.error("Could not parse delivery-collection session for order {}: {}", orderCode, e.getMessage());
+            recordUnmatchedTransfer(referenceCode, amount, "Lỗi đọc phiên thu hộ đơn " + orderCode, content);
             return;
         }
 
@@ -706,6 +797,7 @@ public class WalletService {
 
         if (session.getBusinessUserId() == null) {
             log.warn("Delivery-collection session cho đơn {} thiếu businessUserId, bỏ qua ghi có.", orderCode);
+            recordUnmatchedTransfer(referenceCode, amount, "Phiên thu hộ đơn " + orderCode + " thiếu businessUserId", content);
             return;
         }
 
