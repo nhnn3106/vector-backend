@@ -32,6 +32,13 @@ Tài khoản demo (mật khẩu chung `VectorDemo123!`, riêng admin là `admin`
 | `driver02@vector.test` | DRIVER | có ký quỹ nhưng balance = 0đ (dùng cho KB11) |
 | `driver03@vector.test` / `driver04@vector.test` / `driver05@vector.test` | DRIVER | ví bình thường, dự phòng cho KB4/12 |
 
+> **Cập nhật 2026-09-15 — rà soát lại toàn bộ sau một đợt sửa lỗi lớn ở luồng tai nạn/điều phối:**
+> - Đã verify sống KB1 (COD tiền mặt) chạy đúng nguyên vẹn end-to-end sau các thay đổi bên dưới — không có hồi quy ở luồng lõi đặt đơn → giao hàng → tất toán.
+> - `seed-test-scenarios.js` từng **hỏng hoàn toàn ở bước tạo đơn COD** (báo lỗi "Customer IAM user ID is required") vì `customerId` giờ bắt buộc ở mọi phương thức thanh toán, không riêng PREPAID như comment cũ trong script — đã sửa, script chạy lại bình thường.
+> - **Đừng tin `fleetDriverId` in ra trong output của script / `.seed-output.json`** — trường này lấy từ `GET /v1/auth/me` (iam-service), hiện đang trả về id KHÔNG khớp với driver thật trong fleet-service (bug riêng, đang chờ điều tra). Luôn lấy `fleetDriverId` chuẩn bằng: `GET /api/v1/drivers/user/{userId}` (fleet-service, qua gateway) ngay trước khi dùng trong lệnh nào cần driverId (vd. KB10 báo sự cố).
+> - 3 timer của chuỗi phát hiện tai nạn tự động (mất tín hiệu GPS) giờ cấu hình được qua env, mặc định giữ nguyên: `DRIVER_SOFT_TIMEOUT_MS` (60000, location-service), `DRIVER_CRITICAL_TIMEOUT_MS` (300000, location-service), `ACCIDENT_CONFIRMATION_WINDOW_SECONDS` (30, fleet-service) — đặt giá trị nhỏ trong `.env` rồi `docker compose up -d --build location-service fleet-service` nếu muốn lặp test nhanh, nhớ xoá lại sau khi xong.
+> - Xem thêm 3 kịch bản mới KB14/15/16 ở cuối file cho luồng tai nạn tự báo cáo (điều xe khác tới đúng vị trí sự cố) và race-condition doanh nghiệp hoàn hàng đúng lúc tài xế đang thao tác.
+>
 > **Cập nhật 2026-09-03 — gộp `codAmount` vào `declaredValue`:** đơn không còn nhận `codAmount` riêng khi tạo — với đơn COD, số tiền cần thu hộ từ người nhận **luôn bằng tổng `declaredValue` của các item** (giá trị khai báo cũng chính là ký quỹ tài xế phải giữ). Hệ quả quan trọng nhất lên luồng giao hàng: khi đơn COD giao **thành công**, khoản ký quỹ (`holdBalance`) tài xế đang giữ **không hoàn về ví tài xế nữa** — nó chuyển thẳng sang ví doanh nghiệp (coi như tài xế đã nộp lại đúng số tiền mặt vừa thu từ khách). Tài xế vẫn "lãi" đúng phần `shippingFee` (thu tiền mặt trực tiếp từ khách, không qua ví). Đơn PREPAID thì không đổi gì — ký quỹ vẫn hoàn về tài xế như trước. Toàn bộ cơ chế "khoá tài xế khi nợ COD vượt hạn mức" (`codHoldingBalance`/`codLimit`/`isCodLocked`, QR "Nộp COD") **đã bị xoá hoàn toàn** — hạn mức giờ tự nhiên nằm ở chỗ tài xế không đủ số dư để ký quỹ thì bị chặn ngay lúc nhận đơn (xem KB11). **Kịch bản 13 (khoá COD) vì vậy đã bị xoá khỏi tài liệu này**, không còn tính năng để test.
 
 ---
@@ -183,6 +190,36 @@ curl -X POST http://localhost:8080/api/v1/orders \
 - Ví driver04 và driver05 đều bị **trừ hẳn** đúng phần ký quỹ kiện mình cầm — mỗi người có bút toán `DRIVER_ESCROW_REMITTED` -500.000đ (không phải `DRIVER_ESCROW_REFUND`), `holdBalance` về 0 nhưng `balance` **không** được cộng lại. Kiểm tra `GET /api/v1/wallets/transactions/{driverX_userId}` cho cả 2 tài xế.
 - Ví business01 nhận đủ 2 bút toán `COD_REMITTANCE_TO_BUSINESS` riêng biệt (+500.000đ mỗi cái, tổng +1.000.000đ) — kiểm tra `GET /api/v1/wallets/transactions/{business01_userId}`. Đây là phép thử quan trọng nhất: **trước khi gộp `codAmount`/`declaredValue` (trước 2026-09-03), business01 chỉ nhận được MỘT khoản** (COD gán cứng cho "tài xế chính" của đơn, tài xế còn lại bị bỏ sót hoàn toàn) — nếu chỉ thấy 1 bút toán thay vì 2 thì đó là dấu hiệu quay lại bug cũ.
 - Phí ship của đơn vẫn chia đôi 50/50 cho driver04 và driver05 như trước (không đổi bởi lần cập nhật này) — mỗi người có 1 bút toán `GROSS_EARNING` riêng, cộng lại đúng bằng `shippingFee` của đơn.
+
+## Kịch bản 14 — Tài xế tự báo tai nạn khi đã lấy hàng → tự điều xe khác tới đúng vị trí sự cố
+Cần 1 tài xế **khác** đang `AVAILABLE` gần đó để nhận điều phối lại (vd. driver02 hoặc driver04). Cho tài xế A (vd. driver01) accept 1 đơn và hoàn tất **PICKUP** (chưa hoàn tất delivery — đơn đang `IN_TRANSIT`). Lấy `taskId` bất kỳ đã tồn tại của driver A (xem lưu ý ở mục 0 — `GET /api/v1/tasks/by-order/{orderId}` hiện đang trả rỗng do bug đồng bộ Task; dùng tạm 1 taskId cũ bất kỳ nếu có, trường này chỉ mang tính tham chiếu, không ảnh hưởng logic điều phối lại). Gọi:
+```bash
+curl -X POST http://localhost:8080/api/v1/incidents \
+  -H "Authorization: Bearer <driverA_token>" -H "Content-Type: application/json" \
+  -d '{
+    "driverId": "<fleetDriverId của A, lấy chuẩn qua /api/v1/drivers/user/{userId}>",
+    "taskId": "<taskId bất kỳ>",
+    "vehicleId": "<vehicleId của A>",
+    "incidentType": "ACCIDENT",
+    "severity": "CRITICAL",
+    "description": "Test: tai nạn khi đang giao hàng",
+    "lat": 10.79, "lng": 106.68,
+    "evidenceImages": ""
+  }'
+```
+Kỳ vọng: log dispatcher-service `... 1 order unit(s) auto-redispatchable, 0 need manual handoff.` (không phải `0 redispatchable, 1 need manual`), có `Manifest` mới `OFFERED` cho tài xế khác — `GET /api/v1/manifests/by-order/{orderId}` thấy stop `PICKUP` mới có toạ độ **đúng bằng `lat/lng` vừa báo cáo**, `address: "Vị trí xảy ra sự cố — bàn giao từ tài xế cũ"`, còn `DELIVERY` giữ nguyên địa chỉ khách hàng gốc. Nếu bỏ `lat/lng` (hoặc gửi thiếu như app cũ), kỳ vọng ngược lại: rơi vào `dispatch.manual_intervention_required`, không có manifest mới — đây là hành vi fallback khi không có GPS, không phải lỗi.
+
+## Kịch bản 15 — Tài xế mất tín hiệu GPS giữa đường (không tự báo cáo)
+Chuỗi tự động: mất tín hiệu 60s → `NETWORK_ISSUE` (chỉ hiện ở `/admin/incidents`, **không** hiện trên tracking đơn) → im lặng tiếp 5 phút → tạo nghi vấn tai nạn + popup "Bạn có ổn không?" (`accident.check_required`) → không phản hồi trong 30s → `AccidentConfirmedEvent` → điều phối lại (chỉ tự động khi tài xế **chưa lấy hàng**; đã lấy hàng thì luôn rơi vào can thiệp tay vì nhánh này không có GPS để biết hàng đang ở đâu).
+
+Cách test nhanh nhất: set driver BUSY qua API (`PATCH /api/v1/drivers/{id}/status`, body `{"status":"BUSY"}`, driver phải có `currentVehicleId`), gửi 1 phát GPS (`POST /api/v1/locations/update`) rồi **ngừng gửi hẳn** — không dùng nút OFFLINE trên driver-simulator để "giả lập mất sóng" (nó PATCH thẳng status xuống `OFFLINE`, tự phá điều kiện BUSY cần thiết). Muốn lặp nhanh, rút ngắn 3 timer ở mục "Cập nhật 2026-09-15" phía trên. Theo dõi `GET /api/v1/incidents?driverId=` để thấy `driverConfirmationStatus` chuyển `PENDING → CONFIRMED_ACCIDENT`.
+
+## Kịch bản 16 — Doanh nghiệp hoàn hàng đúng lúc tài xế đang thao tác màn hình giao hàng
+Hai nửa của cùng 1 race condition, cả hai đều đã fix trong phiên 2026-09-15:
+
+**16a — Hoàn hàng huỷ trước khi tài xế kịp bấm "Giao hàng thành công"**: tài xế mở màn hình "Bằng Chứng Giao Hàng" (`ProofOfDeliveryScreen`) nhưng chưa bấm submit. Doanh nghiệp gọi API hoàn hàng (như KB6) cho đúng đơn đó. Kỳ vọng: **app tài xế tự động hiện alert "Đơn hàng đã thay đổi" và đưa về Trang Chủ** (không cần tài xế tự thoát ra như trước) — do màn hình giờ lắng nghe `manifest.updated` trực tiếp. Nếu tài xế vẫn kịp bấm submit trước khi alert kịp hiện, kỳ vọng thấy đúng thông báo này thay vì lỗi 409 chung chung.
+
+**16b — Tài xế giao thành công đúng lúc doanh nghiệp gọi hoàn hàng** (tức đã hoàn tất DELIVERY ở dispatcher trước khi lệnh hoàn hàng của doanh nghiệp tới): hoàn tất DELIVERY stop trước (`PATCH stops/{id}/status = COMPLETED`), **ngay sau đó** gọi API hoàn hàng cho đơn này. Kỳ vọng: dispatcher-service **không** tạo `RETURN` stop nữa (log cảnh báo "... delivery already succeeded before the request arrived — ignoring stale return instruction.") — trước đây sẽ tạo ra 1 task "đi hoàn hàng" vô lý cho đơn đã giao xong. **Lưu ý còn thiếu**: phần tài chính phía order-service (hoàn escrow sai cho tài xế thay vì tất toán đúng khi trúng đúng race này) **chưa được sửa** trong phiên này — xem ghi chú tương ứng nếu cần audit thêm.
 
 ---
 

@@ -29,4 +29,7 @@ public class AccidentConfirmedEvent implements Serializable {
     private List<UUID> orderIds;
     private String description;
     private LocalDateTime timestamp;
+    /** Where the accident happened, if the driver's report (or last known fix) carried GPS. Null when unavailable. */
+    private Double lat;
+    private Double lng;
 }

@@ -38,10 +38,14 @@ function baseContact(overrides = {}) {
 async function createOrder(token, enterpriseId, spec, customerId) {
   const body = {
     enterpriseId,
-    // Bắt buộc với PREPAID: OrderServiceImpl chỉ trừ ví theo order.customerId,
-    // thiếu trường này thì gọi payment-service/hold sẽ 400 ngay (không tra được
-    // ví nào để giữ tiền). Với COD thì trường này không ảnh hưởng gì.
-    customerId: spec.paymentMethod === 'PREPAID' ? customerId : undefined,
+    // Bắt buộc với MỌI phương thức thanh toán (CreateOrderRequest.customerId
+    // là @NotNull) — không chỉ PREPAID như trước đây: COD cũng cần customerId
+    // để order-service xác định đúng ví doanh nghiệp nhận remittance lúc giao
+    // hàng xong (FleetEventListener#publishDeliveredEvent từ chối publish nếu
+    // thiếu, xem "COD order ... has no business wallet owner"). Thiếu trường
+    // này thì POST /api/v1/orders trả 400 "Customer IAM user ID is required"
+    // ngay từ bước tạo đơn, trước khi kịp chạm tới payment-service.
+    customerId,
     paymentMethod: spec.paymentMethod,
     // Không còn codAmount riêng: với đơn COD, số tiền thu hộ = tổng declaredValue
     // của các item bên dưới (gộp codAmount vào declaredValue, 2026-09-03 —

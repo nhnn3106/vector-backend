@@ -6,16 +6,26 @@ import { connect, ChannelModel, Channel } from 'amqplib';
 const DRIVER_LOST_QUEUE = 'location_driver_lost_queue';
 const DRIVER_LOST_CRITICAL_QUEUE = 'location_driver_lost_critical_queue';
 
+function readMsEnv(name: string, defaultMs: number): number {
+  const raw = process.env[name];
+  const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : defaultMs;
+}
+
 @Injectable()
 export class LocationCron implements OnModuleDestroy {
   private readonly logger = new Logger(LocationCron.name);
 
-  // Timeout threshold: 60 seconds (for testing, easily adjustable)
-  private readonly TIMEOUT_MS = 60 * 1000;
-  // Suspected-accident threshold while BUSY: 5 minutes of total silence.
-  // Independent of TIMEOUT_MS above — see LocationService.DRIVERS_SILENCE_STARTED_KEY
-  // for why this can't just reuse drivers:last_seen past the 60s mark.
-  private readonly CRITICAL_TIMEOUT_MS = 5 * 60 * 1000;
+  // Timeout threshold: 60 seconds by default. Overridable via env for local
+  // testing (DRIVER_SOFT_TIMEOUT_MS) — never change the production default
+  // here, set the env var in your local .env instead.
+  private readonly TIMEOUT_MS = readMsEnv('DRIVER_SOFT_TIMEOUT_MS', 60 * 1000);
+  // Suspected-accident threshold while BUSY: 5 minutes of total silence by
+  // default. Independent of TIMEOUT_MS above — see
+  // LocationService.DRIVERS_SILENCE_STARTED_KEY for why this can't just
+  // reuse drivers:last_seen past the 60s mark. Overridable via
+  // DRIVER_CRITICAL_TIMEOUT_MS for local testing, same caveat as above.
+  private readonly CRITICAL_TIMEOUT_MS = readMsEnv('DRIVER_CRITICAL_TIMEOUT_MS', 5 * 60 * 1000);
 
   private connection: ChannelModel | null = null;
   private channel: Channel | null = null;
