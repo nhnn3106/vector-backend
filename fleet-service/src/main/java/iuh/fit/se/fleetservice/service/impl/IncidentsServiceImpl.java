@@ -66,7 +66,12 @@ public class IncidentsServiceImpl implements IncidentsService {
     @Override
     public IncidentResponse create(IncidentCreateRequest request) {
         Drivers driver = getDriver(request.getDriverId());
-        Tasks task = getTask(request.getTaskId());
+        // The driver app only knows dispatcher-service's manifest-stop id, which
+        // lives in a different id space than fleet-service's own driver_tasks —
+        // it can never match getTask() here, so it never sends one. Resolve the
+        // driver's current task ourselves instead, same as findActiveTask() does
+        // for the auto-accident-suspicion flow.
+        Tasks task = request.getTaskId() != null ? getTask(request.getTaskId()) : findActiveTask(request.getDriverId());
         Vehicles vehicle = request.getVehicleId() != null ? getVehicle(request.getVehicleId()) : null;
 
         if (driver.getCurrentVehicleId() == null) {
@@ -145,11 +150,26 @@ public class IncidentsServiceImpl implements IncidentsService {
             driver.setStatus(DriverStatus.OFFLINE);
             driversRepository.save(driver);
         }
-        Vehicles vehicle = incident.getVehicle();
+        // Mirrors declareAccident()'s fallback: an incident reported without an
+        // explicit vehicleId (e.g. the driver-simulator's accident button) was
+        // still resolved against the driver's vehicle there, so it must be
+        // released against that same vehicle here — otherwise the vehicle stays
+        // BROKEN forever with no incident left open to resolve it through.
+        Vehicles vehicle = resolveIncidentVehicle(incident, driver);
         if (vehicle != null && vehicle.getStatus() == VehicleStatus.BROKEN) {
             vehicle.setStatus(VehicleStatus.ACTIVE);
             vehiclesRepository.save(vehicle);
         }
+    }
+
+    private Vehicles resolveIncidentVehicle(Incidents incident, Drivers driver) {
+        if (incident.getVehicle() != null) {
+            return incident.getVehicle();
+        }
+        if (driver != null && driver.getCurrentVehicleId() != null) {
+            return vehiclesRepository.findById(driver.getCurrentVehicleId()).orElse(null);
+        }
+        return null;
     }
 
     @Override
@@ -255,11 +275,7 @@ public class IncidentsServiceImpl implements IncidentsService {
             driversRepository.save(driver);
         }
 
-        Vehicles vehicle = incident.getVehicle() != null
-                ? incident.getVehicle()
-                : (driver.getCurrentVehicleId() != null
-                        ? vehiclesRepository.findById(driver.getCurrentVehicleId()).orElse(null)
-                        : null);
+        Vehicles vehicle = resolveIncidentVehicle(incident, driver);
         if (vehicle != null && vehicle.getStatus() != VehicleStatus.BROKEN) {
             vehicle.setStatus(VehicleStatus.BROKEN);
             vehiclesRepository.save(vehicle);

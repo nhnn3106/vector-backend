@@ -13,7 +13,7 @@ public class IncidentCreateRequest {
     @NotNull(message = "Driver is required!")
     private UUID driverId;
 
-    @NotNull(message = "Task is required!")
+    /** Optional: not every incident happens mid-task (e.g. breakdown while idle between stops). */
     private UUID taskId;
 
     private UUID vehicleId;

@@ -99,12 +99,12 @@ Kỳ vọng: đơn → `CANCELED` ngay, tiền hold PREPAID được hoàn (`pay
 ## Kịch bản 6 — Hủy sau khi lấy hàng
 Đơn `[6-CANCEL-AFTER-PICKUP]`. Cho tài xế (driver-simulator) accept + hoàn tất stop pickup (đơn đạt `PICKED_UP`). Sau đó mới gọi API hủy như KB5. Kỳ vọng: đơn chuyển `RETURNING` (không phải `CANCELED` ngay), dispatcher tự sinh thêm stop RETURN đưa hàng về điểm lấy — quan sát trong admin-web `/admin/dispatch` hoặc `/admin/tasks`.
 
-## Kịch bản 10 rồi 7 — Sự cố giữa đường → DELAYED → hủy bị chặn
-Đơn `[7-10-INCIDENT-THEN-CANCEL-BLOCKED]`. Cho tài xế accept đơn (chưa cần hoàn tất pickup). Lấy `taskId`:
+## Kịch bản 10 — Sự cố giữa đường → đơn chuyển DELAYED
+Đơn `[7-10-INCIDENT-THEN-CANCEL-BLOCKED]` (tag giữ nguyên trong seed script, nhưng **kịch bản 7 — hủy bị chặn — đã xoá**, xem lý do bên dưới). Cho tài xế accept đơn (chưa cần hoàn tất pickup). Lấy `taskId`:
 ```bash
 curl "http://localhost:8080/api/v1/tasks/by-order/{orderId}" -H "Authorization: Bearer <driverX_token>"
 ```
-Báo sự cố (thay `driverId` bằng **fleetDriverId**, `vehicleId` lấy từ task ở trên):
+Báo sự cố (thay `driverId` bằng **fleetDriverId** — lấy chuẩn qua `GET /api/v1/drivers/user/{userId}`, không dùng giá trị in ra từ seed script, xem ghi chú 2026-09-15 ở trên; `vehicleId` lấy từ task ở trên):
 ```bash
 curl -X POST http://localhost:8080/api/v1/incidents \
   -H "Authorization: Bearer <driverX_token>" -H "Content-Type: application/json" \
@@ -119,7 +119,9 @@ curl -X POST http://localhost:8080/api/v1/incidents \
     "evidenceImages": "https://placehold.co/400x300"
   }'
 ```
-Kỳ vọng: đơn chuyển `DELAYED`, admin-web nhận cảnh báo qua socket (`/admin/incidents`), business01 nhận thông báo. Sau đó **thử hủy đơn này** (như KB5) → kỳ vọng nhận lỗi 400 "requires manual review before cancellation" — đây chính là kịch bản 7.
+Kỳ vọng: đơn chuyển `DELAYED`, admin-web nhận cảnh báo qua socket (`/admin/incidents`), business01 nhận thông báo.
+
+> **Cập nhật 2026-09-16 — kịch bản 7 (hủy bị chặn) đã xoá khỏi guide, xác nhận qua test thật**: trước đây guide ghi "thử hủy đơn này → kỳ vọng lỗi 400" — **sai**, đã verify sống là **HTTP 200, hủy thành công bình thường** (đơn chuyển `RETURNING`/`CANCELED` như KB5/6). Lý do: `OrderServiceImpl.cancelOrder` chỉ chặn hủy khi **shipment unit's status = DELAYED** (chỉ xảy ra khi tài xế tự đánh dấu 1 stop `FAILED`), còn báo sự cố qua `/api/v1/incidents` (như lệnh trên) chỉ set **order.status = DELAYED**, không đụng tới shipment unit — nên không bao giờ kích hoạt được chặn 400 đó. Đây là hành vi **đúng ý muốn** (đã xác nhận với người phụ trách 2026-09-16): đơn báo sự cố nhẹ (kẹt xe, hỏng xe) vẫn cho doanh nghiệp hủy bình thường, không cần admin duyệt trước.
 
 ## Kịch bản 8 — Tài xế từ chối / hết hạn offer → dispatch lại
 Đơn `[8-REJECT-REDISPATCH]`. Khi driver-simulator hiện `manifest.offered` cho tài xế đầu tiên, bấm **Reject**. Quan sát log dispatcher-service / admin-web `/admin/dispatch`: hệ thống tự offer cho tài xế kế tiếp (tối đa 3 lần), nếu bạn để tất cả tài xế đều reject thì cuối cùng sẽ rơi vào tình huống giống kịch bản 9 (`dispatch.manual_intervention_required`). Có thể thay vì reject, chỉ cần **không thao tác gì trong 60 giây** để test nhánh hết hạn (timeout) thay vì reject chủ động.

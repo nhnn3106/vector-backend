@@ -20,6 +20,7 @@ public class OrderResponse {
     private String orderCode;
     private UUID customerId;
     private UUID enterpriseId;
+    private UUID driverId;
     private BigDecimal totalAmount;
     private BigDecimal shippingFee;
     private BigDecimal finalAmount;
