@@ -66,7 +66,12 @@ public class IncidentsServiceImpl implements IncidentsService {
     @Override
     public IncidentResponse create(IncidentCreateRequest request) {
         Drivers driver = getDriver(request.getDriverId());
-        Tasks task = getTask(request.getTaskId());
+        // The driver app only knows dispatcher-service's manifest-stop id, which
+        // lives in a different id space than fleet-service's own driver_tasks —
+        // it can never match getTask() here, so it never sends one. Resolve the
+        // driver's current task ourselves instead, same as findActiveTask() does
+        // for the auto-accident-suspicion flow.
+        Tasks task = request.getTaskId() != null ? getTask(request.getTaskId()) : findActiveTask(request.getDriverId());
         Vehicles vehicle = request.getVehicleId() != null ? getVehicle(request.getVehicleId()) : null;
 
         if (driver.getCurrentVehicleId() == null) {
