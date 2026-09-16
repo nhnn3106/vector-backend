@@ -1531,33 +1531,39 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     });
 
     // A driver performs one pickup/delivery action for all parcels of the
-    // same order that were placed on this manifest. The stop retains all
-    // physical IDs so status/POD events update each parcel exactly once.
-    const grouped = new Map<string, AddonOfferStopSnapshot>();
+    // same order that were placed on this manifest — but only when VRP
+    // actually scheduled them back-to-back. When a single order's units are
+    // too bulky to carry together, VRP interleaves them with an intervening
+    // delivery (pickup unit A -> deliver A -> pickup unit B -> deliver B) so
+    // the vehicle never carries more than one unit's volume/weight at a time;
+    // merging those non-adjacent stops here would silently discard that
+    // capacity-respecting sequencing and instruct the driver to carry both
+    // units at once, which the vehicle may not physically fit. Only merge
+    // stops that are directly adjacent in VRP's own sequence, so an
+    // interleaved plan stays interleaved.
+    const groupedStops: AddonOfferStopSnapshot[] = [];
+    let lastKey: string | null = null;
     for (const snapshot of snapshots) {
       const key = `${snapshot.orderId}:${snapshot.type}`;
-      const existing = grouped.get(key);
-      if (!existing) {
-        grouped.set(key, {
+      const last = groupedStops[groupedStops.length - 1];
+      if (last && lastKey === key) {
+        last.weightKg = (last.weightKg || 0) + (snapshot.weightKg || 0);
+        last.volumeCbm = (last.volumeCbm || 0) + (snapshot.volumeCbm || 0);
+        last.shipmentUnitIds = Array.from(
+          new Set([
+            ...(last.shipmentUnitIds || []),
+            ...(snapshot.shipmentUnitIds || []),
+          ]),
+        );
+      } else {
+        groupedStops.push({
           ...snapshot,
           shipmentUnitIds: [...(snapshot.shipmentUnitIds || [])],
         });
-        continue;
       }
-      existing.sequence = Math.min(existing.sequence, snapshot.sequence);
-      existing.weightKg = (existing.weightKg || 0) + (snapshot.weightKg || 0);
-      existing.volumeCbm =
-        (existing.volumeCbm || 0) + (snapshot.volumeCbm || 0);
-      existing.shipmentUnitIds = Array.from(
-        new Set([
-          ...(existing.shipmentUnitIds || []),
-          ...(snapshot.shipmentUnitIds || []),
-        ]),
-      );
+      lastKey = key;
     }
-    return Array.from(grouped.values()).sort(
-      (left, right) => left.sequence - right.sequence,
-    );
+    return groupedStops;
   }
 
   private buildAddonOfferMetrics(
@@ -1967,59 +1973,41 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             }
           }
 
-          let canFitAnyOrder = false;
-          for (const order of request.orders || []) {
-            const orderWeightKg = order.weightKg || 1;
-            const orderVolumeCbm = order.volumeCbm || 0.05;
-            if (
-              maxWeightKg - currentWeightKg < orderWeightKg ||
-              maxVolumeCbm - currentVolumeCbm < orderVolumeCbm
-            ) {
-              continue;
-            }
-
-            const orderDimensionsCm = [
-              order.lengthCm || 10,
-              order.widthCm || 10,
-              order.heightCm || 10,
-            ].sort((left, right) => right - left);
-            const boxDimensionsCm = [boxLengthCm, boxWidthCm, boxHeightCm].sort(
-              (left, right) => right - left,
-            );
-            if (
-              orderDimensionsCm.some(
-                (dimension, index) => dimension > boxDimensionsCm[index],
-              )
-            ) {
-              continue;
-            }
-
-            if (!pendingStops.length) {
-              canFitAnyOrder = true;
-              break;
-            }
-
-            const pickupDistanceKm = this.haversineDistance(
-              location.latitude,
-              location.longitude,
-              order.pickup.lat,
-              order.pickup.lng,
-            );
-            const deliveryIsNearActiveRoute = pendingStops
-              .filter((stop) => stop.type === 'DELIVERY')
-              .some(
-                (stop) =>
-                  this.haversineDistance(
-                    order.delivery.lat,
-                    order.delivery.lng,
-                    stop.lat,
-                    stop.lng,
-                  ) <= 5,
+          // Weight/volume/dimension fit is decided once, by AI Routing
+          // (BinPackingService + the OR-Tools capacity dimensions) — this used
+          // to be re-checked here too with an independently-written copy of
+          // the same sorted-dimension/volume comparison, which could silently
+          // drift from the Python version (see the buildStopSnapshots fix in
+          // this file's history for what that drift costs). A vehicle a
+          // driver is idle on is always worth offering as a VRP candidate; AI
+          // Routing leaves it unassigned if nothing actually fits. The one
+          // check that stays local is route-proximity for an already-BUSY
+          // driver: AI Routing has no notion of "close enough to this
+          // in-progress route to bother offering as an add-on", so a BUSY
+          // vehicle only qualifies when at least one order's pickup is near
+          // its current position and delivers near an existing pending stop.
+          let canFitAnyOrder = !pendingStops.length;
+          if (!canFitAnyOrder) {
+            canFitAnyOrder = (request.orders || []).some((order) => {
+              const pickupDistanceKm = this.haversineDistance(
+                location.latitude,
+                location.longitude,
+                order.pickup.lat,
+                order.pickup.lng,
               );
-            if (pickupDistanceKm <= 5 && deliveryIsNearActiveRoute) {
-              canFitAnyOrder = true;
-              break;
-            }
+              const deliveryIsNearActiveRoute = pendingStops
+                .filter((stop) => stop.type === 'DELIVERY')
+                .some(
+                  (stop) =>
+                    this.haversineDistance(
+                      order.delivery.lat,
+                      order.delivery.lng,
+                      stop.lat,
+                      stop.lng,
+                    ) <= 5,
+                );
+              return pickupDistanceKm <= 5 && deliveryIsNearActiveRoute;
+            });
           }
 
           if (!canFitAnyOrder && (request.orders || []).length > 0) {
