@@ -188,6 +188,12 @@
                             </button>
                         </div>
                     </div>
+                    <button
+                        @click="reportAccident(driver)"
+                        :disabled="isReportingAccident[driver.driverId]"
+                        class="w-full mt-1 bg-white border border-red-600 text-red-600 hover:bg-red-50 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">
+                        🚨 Báo tai nạn (KB14 — tại vị trí hiện tại)
+                    </button>
                 </div>
 
                 <!-- Add-on Offer Section -->
@@ -239,7 +245,8 @@
                     wallets: {},
                     walletActionInFlight: {},
                     orderHistory: {},
-                    ordersOpenFor: {}
+                    ordersOpenFor: {},
+                    isReportingAccident: {}
                 }
             },
             async mounted() {
@@ -460,6 +467,29 @@
                     } catch (error) {
                         console.error('Failed to reject manifest', error);
                         alert('Failed to reject manifest');
+                    }
+                },
+                async reportAccident(driver) {
+                    if (!confirm(`Báo tai nạn cho ${driver.displayName} tại vị trí hiện tại của icon trên bản đồ?`)) return;
+                    this.isReportingAccident = { ...this.isReportingAccident, [driver.driverId]: true };
+                    try {
+                        const res = await fetch(`/api/drivers/${driver.driverId}/report-accident`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ driverId: driver.driverId })
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        alert('Đã báo tai nạn. Theo dõi log dispatcher-service / admin-web /admin/incidents để xem điều phối lại.');
+                    } catch (error) {
+                        console.error('Failed to report accident', error);
+                        let message = error.message;
+                        try {
+                            const parsed = JSON.parse(message);
+                            message = parsed.message || message;
+                        } catch { /* not JSON, keep raw text */ }
+                        alert('Không báo được tai nạn: ' + message);
+                    } finally {
+                        this.isReportingAccident = { ...this.isReportingAccident, [driver.driverId]: false };
                     }
                 },
                 getOfferStop(offer, type) {

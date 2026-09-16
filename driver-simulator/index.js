@@ -144,6 +144,15 @@ function connectDispatchSocket(driver) {
     const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
     if (currentDriver) currentDriver.activeManifest = { ...manifest, status: manifest.status || 'OFFERED' };
   });
+  // dispatch.gateway.ts#emitManifestAccepted sends this directly to the
+  // accepting driver's socket on OFFERED -> ASSIGNED. Without this handler
+  // the panel kept showing "OFFERED / Respond within Xs" for the rest of the
+  // manifest's lifetime (Accept/Reject buttons and all) since nothing ever
+  // told this driver's in-memory state the offer had been accepted.
+  socket.on('manifest.accepted', (manifest) => {
+    const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
+    if (currentDriver) currentDriver.activeManifest = manifest;
+  });
   socket.on('manifest.rejected', (manifest) => {
     const currentDriver = drivers.find((item) => item.driverId === driver.driverId);
     if (currentDriver) currentDriver.activeManifest = manifest;
@@ -198,11 +207,21 @@ async function fetchActiveManifestsByDriverId() {
     if (!response.ok) return new Map();
     const payload = await response.json();
     const manifests = Array.isArray(payload) ? payload : (payload.data || []);
-    return new Map(
-      manifests
-        .filter((manifest) => manifest.driverId && ACTIVE_MANIFEST_STATUSES.has(manifest.status))
-        .map((manifest) => [manifest.driverId, manifest]),
-    );
+    // dispatcher-service returns every manifest ever created (no driverId
+    // filter, no pagination), ordered newest-first. `new Map(arr.map(...))`
+    // keeps the LAST entry per key, which after months of test data means
+    // the OLDEST active-status manifest for a driver silently wins over
+    // their current one (e.g. a driver mid-delivery showing a stale
+    // "OFFERED" from a manifest accepted and finished long ago). Keep the
+    // first (newest) match per driverId instead.
+    const activeManifestsByDriverId = new Map();
+    for (const manifest of manifests) {
+      if (!manifest.driverId || !ACTIVE_MANIFEST_STATUSES.has(manifest.status)) continue;
+      if (!activeManifestsByDriverId.has(manifest.driverId)) {
+        activeManifestsByDriverId.set(manifest.driverId, manifest);
+      }
+    }
+    return activeManifestsByDriverId;
   } catch (error) {
     console.error('Could not rehydrate active manifests from dispatcher-service:', error.message);
     return new Map();
@@ -518,6 +537,59 @@ async function forwardDispatcherAction(req, res, path) {
   }
 }
 
+// Kịch bản 14 (TEST_SCENARIOS_GUIDE.md): tài xế tự báo tai nạn (ACCIDENT) khi
+// đang giao hàng — trước đây phải gọi tay bằng curl, gói thành 1 nút bấm cho
+// nhanh lặp lại. Gọi fleet-service (không phải dispatcher-service) vì đó là
+// nơi sở hữu endpoint /api/v1/incidents; fleet-service tự publish
+// AccidentConfirmedEvent cho dispatcher-service xử lý điều phối lại.
+async function reportAccident(req, res) {
+  const driver = drivers.find((item) => item.driverId === req.body.driverId);
+  if (!driver) {
+    return res.status(404).json({ error: 'Mock driver was not found' });
+  }
+
+  try {
+    if (!driverAccessTokensByEmail.has(driver.email)) {
+      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+    }
+
+    const body = {
+      driverId: driver.driverId,
+      incidentType: 'ACCIDENT',
+      severity: 'CRITICAL',
+      description: req.body.description || '[Giả lập] Tài xế tự báo tai nạn từ driver-simulator.',
+      // Vị trí hiện tại của icon trên bản đồ giả lập — dispatcher dùng đúng
+      // toạ độ này làm điểm PICKUP mới cho tài xế thay thế (xem KB14).
+      lat: driver.lat,
+      lng: driver.lng,
+      evidenceImages: 'https://placehold.co/400x300',
+    };
+
+    const send = async () => fetch(`${API_GATEWAY_URL}/api/v1/incidents`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}`
+      },
+      body: JSON.stringify(body)
+    });
+
+    let response = await send();
+    if (response.status === 401) {
+      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+      response = await send();
+    }
+
+    const payload = await response.text();
+    res.status(response.status)
+      .type(response.headers.get('content-type') || 'application/json')
+      .send(payload);
+  } catch (error) {
+    console.error(`Report accident failed for ${driver.email}:`, error.message);
+    res.status(502).json({ error: 'Could not authenticate the mock driver or contact fleet-service' });
+  }
+}
+
 async function updateManifestStopStatus(req, res) {
   const driver = drivers.find((item) => item.driverId === req.body.driverId);
   if (!driver) {
@@ -592,6 +664,8 @@ app.post('/api/addon-offers/:id/accept', (req, res) =>
 
 app.post('/api/addon-offers/:id/reject', (req, res) =>
   forwardDispatcherAction(req, res, `/api/v1/addon-offers/${req.params.id}/reject`));
+
+app.post('/api/drivers/:id/report-accident', reportAccident);
 
 // Position now only changes when the map UI drags a driver to a new spot
 // (see /api/drivers/:id/target). This tick just re-emits the current fix as
