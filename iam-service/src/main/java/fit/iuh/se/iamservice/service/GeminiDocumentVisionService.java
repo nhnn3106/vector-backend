@@ -57,11 +57,12 @@ public class GeminiDocumentVisionService {
             - maxWeightKg PHẢI lấy đúng "Tải trọng hàng hóa cho phép" (Payload) — KHÔNG lấy
               "Khối lượng bản thân" (tare weight) và KHÔNG lấy "Khối lượng toàn bộ cho phép" (GVW).
               Chỉ lấy phần số, đơn vị kg.
-            - boxLengthCm/boxWidthCm/boxHeightCm PHẢI lấy đúng "Kích thước thùng hàng" (lòng thùng
+            - boxLengthMm/boxWidthMm/boxHeightMm PHẢI lấy đúng "Kích thước thùng hàng" (lòng thùng
               xe chở hàng) — KHÔNG lấy "Kích thước bao ngoài" (kích thước toàn bộ xe). Giấy đăng
-              kiểm thường in kích thước thùng hàng theo đơn vị mm (Dài x Rộng x Cao); hãy quy đổi
-              sang cm (chia 10) trước khi trả về. Nếu giấy không ghi kích thước thùng hàng riêng
-              (ví dụ xe không phải xe tải thùng), để trống.
+              kiểm in kích thước thùng hàng theo đơn vị mm (Dài x Rộng x Cao) — giữ NGUYÊN đơn vị
+              mm như in trên giấy, chỉ chép lại đúng con số, KHÔNG tự quy đổi hay làm tròn sang
+              đơn vị khác. Nếu giấy không ghi kích thước thùng hàng riêng (ví dụ xe không phải xe
+              tải thùng), để trống.
 
             Định dạng ngày tháng dd/MM/yyyy.
             """;
@@ -120,7 +121,8 @@ public class GeminiDocumentVisionService {
             String extractedJson = extractModelJson(rawResponse);
             Object fields = switch (documentType) {
                 case DRIVER_LICENSE -> objectMapper.readValue(extractedJson, DriverLicenseFields.class);
-                case VEHICLE_REGISTRATION -> objectMapper.readValue(extractedJson, VehicleRegistrationFields.class);
+                case VEHICLE_REGISTRATION -> toVehicleRegistrationFields(
+                        objectMapper.readValue(extractedJson, VehicleRegistrationRawFields.class));
             };
 
             return AuthResponse.builder()
@@ -202,12 +204,78 @@ public class GeminiDocumentVisionService {
                         Map.entry("vehicleType", Map.of("type", "STRING")),
                         Map.entry("brand", Map.of("type", "STRING")),
                         Map.entry("maxWeightKg", Map.of("type", "NUMBER")),
-                        Map.entry("boxLengthCm", Map.of("type", "NUMBER")),
-                        Map.entry("boxWidthCm", Map.of("type", "NUMBER")),
-                        Map.entry("boxHeightCm", Map.of("type", "NUMBER")),
+                        Map.entry("boxLengthMm", Map.of("type", "NUMBER")),
+                        Map.entry("boxWidthMm", Map.of("type", "NUMBER")),
+                        Map.entry("boxHeightMm", Map.of("type", "NUMBER")),
                         Map.entry("inspectionExpiryDate", Map.of("type", "STRING")),
                         Map.entry("ownerName", Map.of("type", "STRING"))
                 )
         );
+    }
+
+    /**
+     * A cargo box dimension below 20cm or above 1500cm (15m — already longer
+     * than the largest container trailers on the road) means either the
+     * model misread the mm figure or grabbed the wrong field (e.g. overall
+     * vehicle length instead of cargo box length) despite the prompt.
+     * Dropping it back to null is safer than silently pre-filling the
+     * registration form with a value nobody asked for and few drivers would
+     * think to double-check.
+     */
+    private static final double MIN_PLAUSIBLE_BOX_DIMENSION_CM = 20.0;
+    private static final double MAX_PLAUSIBLE_BOX_DIMENSION_CM = 1500.0;
+
+    /**
+     * Gemini is asked to only transcribe the mm figure printed on the
+     * inspection certificate, never to convert it — dividing by 10 is one
+     * deterministic line of Java instead of an LLM arithmetic step that has
+     * no way to be verified before it silently corrupts a stored capacity.
+     */
+    private Double mmToPlausibleCm(Double valueMm) {
+        if (valueMm == null) {
+            return null;
+        }
+        double valueCm = valueMm / 10.0;
+        if (valueCm < MIN_PLAUSIBLE_BOX_DIMENSION_CM || valueCm > MAX_PLAUSIBLE_BOX_DIMENSION_CM) {
+            log.warn("Discarding implausible vehicle box dimension from document scan: {} mm ({} cm).", valueMm, valueCm);
+            return null;
+        }
+        return valueCm;
+    }
+
+    private VehicleRegistrationFields toVehicleRegistrationFields(VehicleRegistrationRawFields raw) {
+        return VehicleRegistrationFields.builder()
+                .plateNumber(raw.getPlateNumber())
+                .vehicleType(raw.getVehicleType())
+                .brand(raw.getBrand())
+                .maxWeightKg(raw.getMaxWeightKg())
+                .boxLengthCm(mmToPlausibleCm(raw.getBoxLengthMm()))
+                .boxWidthCm(mmToPlausibleCm(raw.getBoxWidthMm()))
+                .boxHeightCm(mmToPlausibleCm(raw.getBoxHeightMm()))
+                .inspectionExpiryDate(raw.getInspectionExpiryDate())
+                .ownerName(raw.getOwnerName())
+                .build();
+    }
+
+    /**
+     * Internal-only mirror of {@link VehicleRegistrationFields} used solely
+     * to deserialize Gemini's response, where box dimensions stay in the mm
+     * unit actually printed on the certificate. Never returned to a client —
+     * {@link #toVehicleRegistrationFields} converts it to the cm-based public
+     * contract the driver-app expects.
+     */
+    @lombok.Getter
+    @lombok.Setter
+    @lombok.NoArgsConstructor
+    private static class VehicleRegistrationRawFields {
+        private String plateNumber;
+        private String vehicleType;
+        private String brand;
+        private Double maxWeightKg;
+        private Double boxLengthMm;
+        private Double boxWidthMm;
+        private Double boxHeightMm;
+        private String inspectionExpiryDate;
+        private String ownerName;
     }
 }
