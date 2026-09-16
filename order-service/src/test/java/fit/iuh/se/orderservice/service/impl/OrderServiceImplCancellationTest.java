@@ -1,0 +1,190 @@
+package fit.iuh.se.orderservice.service.impl;
+
+import fit.iuh.se.orderservice.dto.event.OrderCancellationRequestedEvent;
+import fit.iuh.se.orderservice.dto.response.OrderResponse;
+import fit.iuh.se.orderservice.entities.Order;
+import fit.iuh.se.orderservice.entities.OrderHistory;
+import fit.iuh.se.orderservice.entities.ShipmentUnit;
+import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
+import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
+import fit.iuh.se.orderservice.mapper.OrderMapper;
+import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
+import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
+import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.service.PricingQuoteService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.web.client.RestTemplate;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class OrderServiceImplCancellationTest {
+
+    @Mock private OrderRepository orderRepository;
+    @Mock private OrderHistoryRepository orderHistoryRepository;
+    @Mock private OrderMapper orderMapper;
+    @Mock private OrderHistoryMapper orderHistoryMapper;
+    @Mock private OrderEventPublisher orderEventPublisher;
+    @Mock private PricingQuoteService pricingQuoteService;
+    @Mock private SimpMessagingTemplate messagingTemplate;
+    @Mock private RestTemplate restTemplate;
+
+    @InjectMocks private OrderServiceImpl orderService;
+
+    @Test
+    void cancelsAnUncollectedShipmentWithoutCallingPayment() {
+        UUID orderId = UUID.randomUUID();
+        UUID unitId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.PICKING_UP, unitId, ShipmentUnitStatus.PICKING_UP);
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Merchant no longer needs the delivery", UUID.randomUUID());
+
+        assertEquals(OrderStatus.CANCELED, order.getStatus());
+        assertEquals(ShipmentUnitStatus.CANCELED, order.getShipmentUnits().getFirst().getStatus());
+        ArgumentCaptor<OrderCancellationRequestedEvent> eventCaptor = ArgumentCaptor.forClass(OrderCancellationRequestedEvent.class);
+        verify(orderEventPublisher).publishOrderCancellationRequested(eventCaptor.capture());
+        assertEquals(java.util.List.of(unitId), eventCaptor.getValue().getCancelShipmentUnitIds());
+        assertEquals(java.util.List.of(), eventCaptor.getValue().getReturnShipmentUnitIds());
+        verify(restTemplate, never()).postForEntity(any(String.class), any(), eq(String.class));
+    }
+
+    @Test
+    void routesAnCollectedShipmentBackToThePickupLocation() {
+        UUID orderId = UUID.randomUUID();
+        UUID unitId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.IN_TRANSIT, unitId, ShipmentUnitStatus.IN_TRANSIT);
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Merchant requested a return", UUID.randomUUID());
+
+        assertEquals(OrderStatus.RETURNING, order.getStatus());
+        assertEquals(ShipmentUnitStatus.RETURNING, order.getShipmentUnits().getFirst().getStatus());
+        ArgumentCaptor<OrderCancellationRequestedEvent> eventCaptor = ArgumentCaptor.forClass(OrderCancellationRequestedEvent.class);
+        verify(orderEventPublisher).publishOrderCancellationRequested(eventCaptor.capture());
+        assertEquals(java.util.List.of(), eventCaptor.getValue().getCancelShipmentUnitIds());
+        assertEquals(java.util.List.of(unitId), eventCaptor.getValue().getReturnShipmentUnitIds());
+        verify(restTemplate, never()).postForEntity(any(String.class), any(), eq(String.class));
+    }
+
+    @Test
+    void flagsAWholeOrderCancellationSoDispatcherCanMatchByOrderId() {
+        // Dispatcher chỉ đối chiếu theo shipment unit id khi cờ này là false.
+        // Stop không mang unit id sẽ không khớp, nên huỷ cả đơn phải bật cờ.
+        UUID orderId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.CREATED, UUID.randomUUID(), ShipmentUnitStatus.CREATED);
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Merchant cancelled everything", UUID.randomUUID());
+
+        ArgumentCaptor<OrderCancellationRequestedEvent> eventCaptor = ArgumentCaptor.forClass(OrderCancellationRequestedEvent.class);
+        verify(orderEventPublisher).publishOrderCancellationRequested(eventCaptor.capture());
+        assertTrue(eventCaptor.getValue().isCancelWholeOrder());
+        assertFalse(eventCaptor.getValue().isReturnWholeOrder());
+    }
+
+    @Test
+    void doesNotFlagAWholeOrderCancellationWhenOneUnitIsAlreadyDelivered() {
+        // Điểm giao của kiện đã giao xong không được phép bị huỷ theo.
+        UUID orderId = UUID.randomUUID();
+        UUID pendingUnitId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.PARTIALLY_DELIVERED, pendingUnitId, ShipmentUnitStatus.CREATED);
+        ShipmentUnit delivered = ShipmentUnit.builder()
+                .id(UUID.randomUUID())
+                .unitCode("UNIT-002")
+                .status(ShipmentUnitStatus.DELIVERED)
+                .build();
+        delivered.setOrder(order);
+        order.getShipmentUnits().add(delivered);
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Merchant cancelled the rest", UUID.randomUUID());
+
+        ArgumentCaptor<OrderCancellationRequestedEvent> eventCaptor = ArgumentCaptor.forClass(OrderCancellationRequestedEvent.class);
+        verify(orderEventPublisher).publishOrderCancellationRequested(eventCaptor.capture());
+        assertFalse(eventCaptor.getValue().isCancelWholeOrder());
+        assertEquals(java.util.List.of(pendingUnitId), eventCaptor.getValue().getCancelShipmentUnitIds());
+    }
+
+    @Test
+    void refundsAPrepaidHoldWhenTheWholeOrderIsCancelledBeforePickup() {
+        UUID orderId = UUID.randomUUID();
+        UUID customerId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.CREATED, UUID.randomUUID(), ShipmentUnitStatus.CREATED);
+        order.setCustomerId(customerId);
+        order.setPaymentMethod("PREPAID");
+        order.setPaymentStatus("HELD");
+        order.setFinalAmount(new BigDecimal("120000"));
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Merchant cancelled before pickup", UUID.randomUUID());
+
+        ArgumentCaptor<String> urlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(restTemplate).postForEntity(urlCaptor.capture(), any(), eq(String.class));
+        assertTrue(urlCaptor.getValue().contains("userId=" + customerId));
+        assertTrue(urlCaptor.getValue().contains("amount=120000"));
+        assertTrue(urlCaptor.getValue().contains("action=REFUND"));
+        assertEquals("REFUNDED", order.getPaymentStatus());
+    }
+
+    @Test
+    void keepsThePrepaidHoldWhenGoodsAreAlreadyOnTheVehicle() {
+        // Hàng đã lấy thì chuyến đã phát sinh chi phí. Đơn chuyển sang
+        // RETURNING và phần tiền giữ để đối soát tay, không tự hoàn.
+        UUID orderId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.IN_TRANSIT, UUID.randomUUID(), ShipmentUnitStatus.IN_TRANSIT);
+        order.setCustomerId(UUID.randomUUID());
+        order.setPaymentMethod("PREPAID");
+        order.setPaymentStatus("HELD");
+        order.setFinalAmount(new BigDecimal("120000"));
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Merchant requested a return", UUID.randomUUID());
+
+        assertEquals(OrderStatus.RETURNING, order.getStatus());
+        assertEquals("HELD", order.getPaymentStatus());
+        verify(restTemplate, never()).postForEntity(any(String.class), any(), eq(String.class));
+    }
+
+    private void stubPersistence(Order order) {
+        when(orderRepository.findById(order.getId())).thenReturn(Optional.of(order));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderHistoryRepository.save(any(OrderHistory.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderMapper.toResponse(any(Order.class))).thenReturn(new OrderResponse());
+    }
+
+    private Order orderWithUnit(UUID orderId, OrderStatus orderStatus, UUID unitId, ShipmentUnitStatus unitStatus) {
+        Order order = Order.builder()
+                .id(orderId)
+                .status(orderStatus)
+                .shipmentUnits(new ArrayList<>())
+                .build();
+        ShipmentUnit unit = ShipmentUnit.builder()
+                .id(unitId)
+                .unitCode("UNIT-001")
+                .status(unitStatus)
+                .build();
+        unit.setOrder(order);
+        order.getShipmentUnits().add(unit);
+        return order;
+    }
+}

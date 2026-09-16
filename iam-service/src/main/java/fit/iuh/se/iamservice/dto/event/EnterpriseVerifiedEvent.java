@@ -16,4 +16,9 @@ public class EnterpriseVerifiedEvent {
     private UUID enterpriseId;
     private String role;
     private String verifyStatus;
+    private String companyLegalName;
+    private String phoneNumber;
+    private String streetAddress;
+    private Double latitude;
+    private Double longitude;
 }

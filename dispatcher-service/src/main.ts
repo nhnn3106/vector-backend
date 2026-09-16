@@ -5,11 +5,14 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
+import { IoAdapter } from '@nestjs/platform-socket.io';
+
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
   // Enable HTTP CORS
   app.enableCors();
+  app.useWebSocketAdapter(new IoAdapter(app));
 
   // Configure Swagger OpenAPI Documentation
   const swaggerConfig = new DocumentBuilder()
@@ -28,7 +31,7 @@ async function bootstrap() {
   const port = process.env.RABBITMQ_PORT || '5672';
   const user = process.env.RABBITMQ_USERNAME || 'admin';
   const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
-  const rmqUrl = `amqp://${user}:${pass}@${host}:${port}`;
+  const rmqUrl = process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
 
   const createRmqMicroservice = (queueName: string, pattern: string) => {
     app.connectMicroservice<MicroserviceOptions>({
@@ -57,9 +60,15 @@ async function bootstrap() {
     });
   };
 
+  createRmqMicroservice('dispatcher.incident_reported.queue', 'incident.reported');
   createRmqMicroservice('dispatcher.order_created.queue', 'order.created');
+  createRmqMicroservice('dispatcher.order_cancellation.queue', 'order.cancellation.requested');
   createRmqMicroservice('dispatcher.enterprise_created.queue', 'enterprise.created');
   createRmqMicroservice('dispatcher.user_business_verified.queue', 'user.business.verified');
+  createRmqMicroservice('dispatcher.driver_status_changed.queue', 'driver.status.changed');
+  createRmqMicroservice('dispatcher.driver_location_recovered.queue', 'driver.location.recovered');
+  createRmqMicroservice('dispatcher.accident_check_required.queue', 'accident.check_required');
+  createRmqMicroservice('dispatcher.accident_confirmed.queue', 'accident.confirmed');
 
   const serverPort = process.env.PORT ?? 8086;
   await app.listen(serverPort);

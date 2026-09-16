@@ -30,13 +30,16 @@ Khi làm việc với hệ thống messaging (RabbitMQ) giữa các service tron
 
 | Event / Payload DTO | Exchange | Routing Key | Publisher (Nguồn phát) | Consumers (Nơi nhận) | Tình trạng (Status) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Arrival geofence** | **no-op** | **no-op** | Reuses Dispatcher `task.status.changed` after verified `ARRIVED` | Unchanged (`order-service`) | No exchange, queue, routing key, consumer, or payload change |
 | **`DriverUserCreatedEvent`** | `user.exchange` | `user.driver.created` | `iam-service` | `fleet-service`, `iam-service` | 🟢 Đang sử dụng |
 | **`BusinessUserCreatedEvent`** | `user.exchange` | `user.business.created` | `iam-service` | `iam-service` (chỉ log) | 🟡 Chờ phát triển |
 | **`DriverVerifiedEvent`** | `user.exchange` | `user.driver.verified` | `iam-service` | *(Chưa có)* | 🔴 Chưa sử dụng |
-| **`EnterpriseVerifiedEvent`**| `user.exchange` | `user.business.verified`| `iam-service` | *(Chưa có)* | 🔴 Chưa sử dụng |
-| **`EnterpriseCreatedMessage`** | `vector.events` | `enterprise.created` | `iam-service` | *(Chưa có)* | 🔴 Chưa sử dụng |
+| **`EnterpriseVerifiedEvent`**| `vector.events` | `user.business.verified`| `iam-service` | `dispatcher-service` | 🟢 Đang sử dụng — includes enterprise contact/location snapshot so Dispatcher can create an active merchant safely if verification arrives before `enterprise.created`. |
+| **`EnterpriseCreatedMessage`** | `vector.events` | `enterprise.created` | `iam-service` | `dispatcher-service` | 🟢 Đang sử dụng — creates the inactive merchant projection. |
 | **`DriverSetupCompletedEvent`**| `driver.exchange` | `driver.setup.completed`| `fleet-service` | `iam-service` | 🟢 Đang sử dụng |
-| **`TaskStatusChangedEvent`** | `vector.events` | `task.status.changed` | `fleet-service` | `order-service` | 🟢 Đang sử dụng |
+| **`TaskStatusChangedEvent`** | `vector.events` | `task.status.changed` | `dispatcher-service` | `order-service` | 🟢 Đang sử dụng — carries parent `orderId`, `shipmentUnitIds`, stop lifecycle, POD URL and notes. |
 | **`IncidentReportedEvent`** | `vector.events` | `incident.reported` | `fleet-service` | `order-service` | 🟢 Đang sử dụng |
 | **`OrderCreatedEvent`** | `vector.events` | `order.created` | `order-service` | `dispatcher-service` | 🟢 Đang sử dụng |
-| **`OrderAssignedEvent`** | `vector.events` | `order.assigned` | `order-service` | `fleet-service` | 🟢 Đang sử dụng |
+| **`OrderDeliveredEvent`** | `vector.events` | `order.delivered` | `order-service` | `payment-service` | 🟢 Đang sử dụng — includes the verified IAM `businessUserId` for COD remittance. No new event was added by the COD ownership repair. |
+| **`ManifestCreatedEvent`** | `vector.events` | `manifest.created` | `dispatcher-service` | `fleet-service` | 🟢 Đang sử dụng — canonical, idempotent Fleet task snapshot after manifest acceptance. |
+| **`OrderAssignedEvent`** | `vector.events` | `order.assigned` | *(legacy)* | *(none)* | 🔴 Retired — do not recreate Fleet tasks from this event. |

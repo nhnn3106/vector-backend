@@ -26,6 +26,27 @@ export class DispatcherOrder {
   @Column({ name: 'external_delivery_hub_id', type: 'uuid', nullable: true })
   externalDeliveryHubId: string | null;
 
+  /** PENDING until the first dispatch attempt runs; WAITING_FOR_DRIVER while no manifest could be created. */
+  @Column({ name: 'dispatch_status', type: 'varchar', default: 'PENDING' })
+  dispatchStatus: 'PENDING' | 'WAITING_FOR_DRIVER' | 'DISPATCHED';
+
+  @Column({ name: 'waiting_reason', type: 'varchar', nullable: true })
+  waitingReason:
+    | 'NO_AVAILABLE_DRIVER'
+    | 'NO_FRESH_LOCATION'
+    | 'NO_CAPACITY'
+    | null;
+
+  @Column({ name: 'dispatch_attempt_count', type: 'int', default: 0 })
+  dispatchAttemptCount: number;
+
+  @Column({
+    name: 'last_dispatch_attempt_at',
+    type: 'timestamp with time zone',
+    nullable: true,
+  })
+  lastDispatchAttemptAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

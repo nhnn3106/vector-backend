@@ -16,4 +16,6 @@ public class DriverUserCreatedEvent {
     private String email;
     private String phoneNumber;
     private String displayName;
+    private String licenseNumber;
+    private String licenseClass;
 }

@@ -2,6 +2,7 @@ package fit.iuh.se.iamservice.service.impl;
 
 import fit.iuh.se.iamservice.config.RabbitMQConfig;
 import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
+import fit.iuh.se.iamservice.dto.event.DriverDocumentSubmittedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
 import lombok.extern.slf4j.Slf4j;
@@ -52,8 +53,18 @@ public class UserEventPublisherServiceImpl implements UserEventPublisherService 
     public void publishEnterpriseVerified(fit.iuh.se.iamservice.dto.event.EnterpriseVerifiedEvent event) {
         log.info("Publishing EnterpriseVerifiedEvent for userId: {}", event.getUserId());
         rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.USER_BUSINESS_VERIFIED_ROUTING_KEY,
+                event
+        );
+    }
+
+    @Override
+    public void publishDriverDocumentSubmitted(DriverDocumentSubmittedEvent event) {
+        log.info("Publishing DriverDocumentSubmittedEvent for userId: {}", event.getUserId());
+        rabbitTemplate.convertAndSend(
                 RabbitMQConfig.USER_EXCHANGE,
-                "user.business.verified",
+                RabbitMQConfig.DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY,
                 event
         );
     }

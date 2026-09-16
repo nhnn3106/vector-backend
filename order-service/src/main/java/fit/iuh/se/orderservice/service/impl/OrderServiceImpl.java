@@ -2,17 +2,22 @@ package fit.iuh.se.orderservice.service.impl;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderItemRequest;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
+import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
-import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
+import fit.iuh.se.orderservice.dto.event.ShipmentUnitDispatchDto;
+import fit.iuh.se.orderservice.dto.event.OrderCancellationRequestedEvent;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
+import fit.iuh.se.orderservice.entities.OrderItem;
+import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.enums.PriorityType;
 import fit.iuh.se.orderservice.enums.ServiceType;
 import fit.iuh.se.orderservice.exception.BadRequestException;
@@ -21,14 +26,18 @@ import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
 import fit.iuh.se.orderservice.mapper.OrderMapper;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.service.DriverEscrowService;
 import fit.iuh.se.orderservice.service.OrderService;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
+import fit.iuh.se.orderservice.service.EnterpriseOwnershipResolver;
+import fit.iuh.se.orderservice.exception.ForbiddenException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,6 +46,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.web.client.RestTemplate;
+import org.springframework.http.ResponseEntity;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 
 @Slf4j
 @Service
@@ -50,6 +63,12 @@ public class OrderServiceImpl implements OrderService {
     private final fit.iuh.se.orderservice.publisher.OrderEventPublisher orderEventPublisher;
     private final PricingQuoteService pricingQuoteService;
     private final SimpMessagingTemplate messagingTemplate;
+    private final RestTemplate restTemplate;
+    private final DriverEscrowService driverEscrowService;
+    private final EnterpriseOwnershipResolver enterpriseOwnershipResolver;
+    // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
+    @Value("${payment-service.url:http://localhost:8084}")
+    private String paymentServiceBaseUrl;
 
     @Override
     public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request) {
@@ -58,8 +77,14 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     @Transactional
-    public OrderResponse createOrder(CreateOrderRequest request) {
+    public OrderResponse createOrder(CreateOrderRequest request, String authorizationHeader) {
         log.info("Creating new order for customer: {}", request.getCustomerId());
+
+        UUID ownerUserId = enterpriseOwnershipResolver.resolveOwnerUserId(
+                request.getEnterpriseId(), authorizationHeader);
+        if (!ownerUserId.equals(request.getCustomerId())) {
+            throw new ForbiddenException("customerId must be the IAM owner of the selected enterprise.");
+        }
 
         Order order = orderMapper.toEntity(request);
         orderMapper.linkRelationships(order); // Explicitly link relationships because MapStruct builder bypasses @AfterMapping
@@ -81,33 +106,59 @@ public class OrderServiceImpl implements OrderService {
                 "Calculated shipping fee: {} VND for {} km (surge multiplier: {})",
                 quote.getShippingFee(), quote.getDistanceKm(), quote.getSurgeMultiplier());
 
-        // Calculate total amount from items declared value
-        BigDecimal totalAmount = BigDecimal.ZERO;
-        if (request.getItems() != null) {
-            for (CreateOrderItemRequest itemReq : request.getItems()) {
-                if (itemReq.getDeclaredValue() != null) {
-                    BigDecimal itemTotal = itemReq.getDeclaredValue().multiply(BigDecimal.valueOf(itemReq.getQuantity()));
-                    totalAmount = totalAmount.add(itemTotal);
+        // Declared value is an insurance/claim cap, not the goods price and
+        // must never be silently added to the delivery charge.
+        order.setTotalAmount(order.getShippingFee());
+        order.setFinalAmount(order.getShippingFee());
+
+        createShipmentUnits(order);
+
+        if (request.getPaymentMethod() != null) {
+            order.setPaymentMethod(request.getPaymentMethod().toUpperCase());
+        }
+
+        if ("PREPAID".equals(order.getPaymentMethod())) {
+            try {
+                // Trước đây dùng Math.abs(customerId.getMostSignificantBits()) — một hàm
+                // băm mất mát, không tra ngược được và có thể đụng độ. Ví phải khoá theo
+                // đúng id người dùng IAM thì cổng doanh nghiệp mới tra ra được ví của họ.
+                String walletUserId = order.getCustomerId() != null ? order.getCustomerId().toString() : null;
+                if (walletUserId == null) {
+                    throw new BadRequestException("Đơn thiếu customerId nên không xác định được ví để trừ tiền.");
                 }
+                // order.getId() chưa có ở bước này (chưa lưu DB) — chỉ có orderCode để
+                // đối chiếu, đủ để bút toán ghi rõ đơn nào thay vì chung chung.
+                String holdUrl = paymentServiceBaseUrl + "/api/v1/payments/hold?userId=" + walletUserId
+                        + "&amount=" + order.getFinalAmount() + "&orderCode=" + order.getOrderCode();
+                ResponseEntity<String> response = restTemplate.postForEntity(holdUrl, null, String.class);
+                
+                if (response.getStatusCode().is2xxSuccessful()) {
+                    order.setPaymentStatus("HELD");
+                } else {
+                    throw new BadRequestException("Insufficient wallet balance for PREPAID order.");
+                }
+            } catch (Exception e) {
+                throw new BadRequestException("Payment hold failed: " + e.getMessage());
             }
         }
-        order.setTotalAmount(totalAmount);
-        order.setFinalAmount(totalAmount.add(order.getShippingFee()));
+
+        Order savedOrder = orderRepository.save(order);
 
         // Add Initial History
         OrderHistory initialHistory = OrderHistory.builder()
+                .orderId(savedOrder.getId())
                 .status(OrderStatus.CREATED)
                 .description("Order created successfully")
                 .updatedByUserId(request.getCustomerId())
                 .build();
-        order.addHistory(initialHistory);
-
-        Order savedOrder = orderRepository.save(order);
+        orderHistoryRepository.save(initialHistory);
         
         publishOrderCreatedEvent(savedOrder);
         
         log.info("Order created successfully with ID: {} and code: {}", savedOrder.getId(), savedOrder.getOrderCode());
-        return orderMapper.toResponse(savedOrder);
+        OrderResponse response = orderMapper.toResponse(savedOrder);
+        response.setHistories(List.of(orderHistoryMapper.toResponse(initialHistory)));
+        return response;
     }
 
     @Override
@@ -115,7 +166,9 @@ public class OrderServiceImpl implements OrderService {
     public OrderResponse getOrderById(UUID id) {
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
-        return orderMapper.toResponse(order);
+        OrderResponse response = orderMapper.toResponse(order);
+        response.setHistories(getOrderHistories(id));
+        return response;
     }
 
     @Override
@@ -123,7 +176,9 @@ public class OrderServiceImpl implements OrderService {
     public OrderResponse getOrderByCode(String orderCode) {
         Order order = orderRepository.findByOrderCode(orderCode)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with code: " + orderCode));
-        return orderMapper.toResponse(order);
+        OrderResponse response = orderMapper.toResponse(order);
+        response.setHistories(getOrderHistories(order.getId()));
+        return response;
     }
 
     @Override
@@ -173,9 +228,32 @@ public class OrderServiceImpl implements OrderService {
         OrderStatus newStatus = request.getStatus();
         log.info("Updating status for order {} from {} to {}", id, order.getStatus(), newStatus);
 
+        if (newStatus == null) {
+            throw new BadRequestException("Order status is required");
+        }
+        if (newStatus == order.getStatus()) {
+            return orderMapper.toResponse(order);
+        }
+        if (order.getStatus().isTerminal() || newStatus.isLifecycleRegressionFrom(order.getStatus())) {
+            log.warn("Ignoring stale status update for order {}: {} -> {}", id, order.getStatus(), newStatus);
+            return orderMapper.toResponse(order);
+        }
+
         order.setStatus(newStatus);
+        if (request.getDriverId() != null) {
+            order.setDriverId(request.getDriverId());
+        }
+
+        Order updatedOrder = orderRepository.save(order);
+
+        // Ký quỹ tài xế giữ ngay lúc nhận đơn (ASSIGNED), không đợi tới lúc lấy
+        // hàng — xem DriverEscrowService để biết vì sao tách khỏi holdFunds.
+        if (newStatus == OrderStatus.ASSIGNED && updatedOrder.getDriverId() != null) {
+            driverEscrowService.holdForAssignment(updatedOrder);
+        }
 
         OrderHistory history = OrderHistory.builder()
+                .orderId(id)
                 .status(newStatus)
                 .locationHubId(request.getLocationHubId())
                 .driverId(request.getDriverId())
@@ -184,69 +262,24 @@ public class OrderServiceImpl implements OrderService {
                 .updatedByUserId(request.getUpdatedByUserId())
                 .build();
 
-        order.addHistory(history);
-
-        Order updatedOrder = orderRepository.save(order);
+        orderHistoryRepository.save(history);
 
         try {
-            messagingTemplate.convertAndSend(
-                "/topic/orders/" + id,
-                (Object) Map.of(
-                    "orderId", id.toString(),
-                    "status", newStatus.name(),
-                    "driverId", request.getDriverId() != null ? request.getDriverId().toString() : ""
-                )
+            Map<String, String> payload = Map.of(
+                "orderId", id.toString(),
+                "status", newStatus.name(),
+                "driverId", request.getDriverId() != null ? request.getDriverId().toString() : ""
             );
+            
+            messagingTemplate.convertAndSend("/topic/orders/" + id, (Object) payload);
+            
+            if (updatedOrder.getCustomerId() != null) {
+                messagingTemplate.convertAndSend("/topic/customers/" + updatedOrder.getCustomerId() + "/orders", (Object) payload);
+            }
         } catch (Exception e) {
             log.error("Failed to push WebSocket event for order {}: {}", id, e.getMessage(), e);
         }
 
-        if (newStatus == OrderStatus.ASSIGNED) {
-            publishOrderAssignedEvent(updatedOrder, request.getDriverId());
-        }
-
-        return orderMapper.toResponse(updatedOrder);
-    }
-
-    private void publishOrderAssignedEvent(Order order, UUID driverId) {
-        try {
-            fit.iuh.se.orderservice.entities.OrderContact contact = order.getContact();
-            fit.iuh.se.orderservice.dto.event.OrderAssignedEvent event = fit.iuh.se.orderservice.dto.event.OrderAssignedEvent.builder()
-                    .orderId(order.getId())
-                    .orderCode(order.getOrderCode())
-                    .customerId(order.getCustomerId())
-                    .driverId(driverId)
-                    .pickupAddress(contact != null ? contact.getSenderAddress() : null)
-                    .pickupLat(contact != null ? contact.getSenderLat() : null)
-                    .pickupLng(contact != null ? contact.getSenderLng() : null)
-                    .deliveryAddress(contact != null ? contact.getReceiverAddress() : null)
-                    .deliveryLat(contact != null ? contact.getReceiverLat() : null)
-                    .deliveryLng(contact != null ? contact.getReceiverLng() : null)
-                    .timestamp(java.time.LocalDateTime.now())
-                    .build();
-            orderEventPublisher.publishOrderAssigned(event);
-        } catch (Exception e) {
-            log.error("Failed to publish OrderAssignedEvent for order {}: {}", order.getId(), e.getMessage(), e);
-        }
-    }
-
-    @Override
-    @Transactional
-    public OrderResponse updateOrderDetails(UUID id, UpdateOrderRequest request) {
-        Order order = orderRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
-
-        if (order.getStatus() == OrderStatus.DELIVERED || order.getStatus() == OrderStatus.CANCELED) {
-            throw new BadRequestException("Cannot update completed or cancelled order");
-        }
-
-        orderMapper.updateEntityFromRequest(request, order);
-
-        if (request.getShippingFee() != null && order.getTotalAmount() != null) {
-            order.setFinalAmount(order.getTotalAmount().add(request.getShippingFee()));
-        }
-
-        Order updatedOrder = orderRepository.save(order);
         return orderMapper.toResponse(updatedOrder);
     }
 
@@ -260,19 +293,207 @@ public class OrderServiceImpl implements OrderService {
             throw new BadRequestException("Order cannot be cancelled in status: " + order.getStatus());
         }
 
-        order.setStatus(OrderStatus.CANCELED);
+        List<ShipmentUnit> units = order.getShipmentUnits() == null
+                ? List.of()
+                : new ArrayList<>(order.getShipmentUnits());
+        boolean cancelWholeOrder = false;
+        boolean returnWholeOrder = false;
+        List<UUID> cancelUnitIds = new ArrayList<>();
+        List<UUID> returnUnitIds = new ArrayList<>();
 
-        OrderHistory history = OrderHistory.builder()
-                .status(OrderStatus.CANCELED)
-                .description(reason != null ? "Cancelled: " + reason : "Order cancelled")
+        if (units.isEmpty()) {
+            cancelLegacyOrder(order, cancelUnitIds, returnUnitIds);
+            cancelWholeOrder = order.getStatus() == OrderStatus.CANCELED;
+            returnWholeOrder = order.getStatus() == OrderStatus.RETURNING;
+        } else {
+            for (ShipmentUnit unit : units) {
+                switch (unit.getStatus()) {
+                    case CREATED, ASSIGNED, PICKING_UP -> {
+                        unit.setStatus(ShipmentUnitStatus.CANCELED);
+                        cancelUnitIds.add(unit.getId());
+                        saveCancellationHistory(order, unit, OrderStatus.CANCELED, reason, cancelledByUserId);
+                    }
+                    case PICKED_UP, IN_TRANSIT, RETURNING -> {
+                        if (unit.getStatus() != ShipmentUnitStatus.RETURNING) {
+                            unit.setStatus(ShipmentUnitStatus.RETURNING);
+                            saveCancellationHistory(order, unit, OrderStatus.RETURNING, reason, cancelledByUserId);
+                        }
+                        returnUnitIds.add(unit.getId());
+                    }
+                    case DELIVERED, CANCELED, RETURNED -> {
+                        // A delivered or already-final unit remains immutable.
+                    }
+                    case DELAYED -> throw new BadRequestException(
+                            "Order contains a delayed shipment unit and requires manual review before cancellation");
+                }
+            }
+            order.setStatus(deriveCancellationStatus(units));
+            refundPrepaidHoldIfApplicable(order);
+        }
+
+        OrderHistory orderHistory = OrderHistory.builder()
+                .orderId(id)
+                .status(order.getStatus())
+                .description(order.getStatus() == OrderStatus.RETURNING
+                        ? "Cancellation accepted; returning collected shipment units"
+                        : "Order cancelled before pickup")
                 .updatedByUserId(cancelledByUserId)
                 .build();
-
-        order.addHistory(history);
+        orderHistoryRepository.save(orderHistory);
 
         Order cancelledOrder = orderRepository.save(order);
-        log.info("Order {} cancelled successfully", id);
-        return orderMapper.toResponse(cancelledOrder);
+
+        // Doanh nghiệp huỷ đơn đã có tài xế nhận (ký quỹ đã giữ từ lúc ASSIGNED) —
+        // hoàn lại ngay, bất kể huỷ trước hay sau khi lấy hàng. An toàn khi gọi
+        // trùng với nhánh huỷ/trả hàng của FleetEventListener vì payment-service
+        // tự no-op nếu không còn escrow để hoàn.
+        if (cancelledOrder.getDriverId() != null) {
+            driverEscrowService.refundForCancellation(cancelledOrder);
+        }
+
+        publishOrderCancellationRequested(
+                cancelledOrder,
+                cancelUnitIds,
+                returnUnitIds,
+                cancelWholeOrder,
+                returnWholeOrder,
+                reason,
+                cancelledByUserId);
+
+        log.info("Cancellation requested for order {}: {} unit(s) cancelled, {} unit(s) returning", id,
+                cancelUnitIds.size(), returnUnitIds.size());
+        OrderResponse response = orderMapper.toResponse(cancelledOrder);
+        // getOrderById/getOrderByCode đều trả kèm histories — thiếu ở đây khiến
+        // client nào merge thẳng response này đè lên bản ghi cũ sẽ mất trắng
+        // histories (vd. cột "Tài xế nhận đơn" trên dashboard rơi về rỗng).
+        response.setHistories(getOrderHistories(id));
+        return response;
+    }
+
+/**
+ * Hoàn phí ship đã giữ khi đặt đơn PREPAID (giữ lúc tạo đơn, xem
+ * {@link #createOrder}). Dùng chung cho mọi nhánh huỷ đơn — trước đây chỉ
+ * {@link #cancelLegacyOrder} gọi, nên đơn tạo theo đường đi hiện tại (luôn
+ * có shipmentUnits, không rơi vào nhánh legacy) huỷ xong tiền vẫn bị giữ mãi
+ * bên ví doanh nghiệp, không có gì hoàn lại.
+ */
+private void refundPrepaidHoldIfApplicable(Order order) {
+    if (!"PREPAID".equals(order.getPaymentMethod()) || !"HELD".equals(order.getPaymentStatus())) {
+        return;
+    }
+    // Dùng đúng IAM customerId để payment service xác định wallet.
+    String walletUserId = order.getCustomerId() != null ? order.getCustomerId().toString() : null;
+    if (walletUserId == null) {
+        log.error("Đơn {} thiếu customerId nên không xác định được ví để hoàn tiền.", order.getId());
+        return;
+    }
+    try {
+        String refundUrl = paymentServiceBaseUrl
+                + "/api/v1/payments/release"
+                + "?userId=" + walletUserId
+                + "&amount=" + order.getFinalAmount()
+                + "&action=REFUND"
+                + "&orderId=" + order.getId()
+                + "&orderCode=" + order.getOrderCode();
+        restTemplate.postForEntity(refundUrl, null, String.class);
+        order.setPaymentStatus("REFUNDED");
+    } catch (Exception e) {
+        log.error("Failed to refund funds for cancellation of order {}: {}", order.getId(), e.getMessage(), e);
+    }
+}
+
+private void cancelLegacyOrder(
+        Order order,
+        List<UUID> cancelUnitIds,
+        List<UUID> returnUnitIds
+) {
+    refundPrepaidHoldIfApplicable(order);
+
+    // Xử lý trạng thái order legacy
+    switch (order.getStatus()) {
+        case CREATED,
+             PARTIALLY_ASSIGNED,
+             ASSIGNED,
+             PICKING_UP ->
+                order.setStatus(OrderStatus.CANCELED);
+
+        case PICKED_UP,
+             PARTIALLY_PICKED_UP,
+             PARTIALLY_IN_TRANSIT,
+             IN_TRANSIT,
+             RETURNING ->
+                order.setStatus(OrderStatus.RETURNING);
+
+        default ->
+                throw new BadRequestException(
+                        "Order cannot be cancelled in status: " + order.getStatus()
+                );
+    }
+}
+
+    private OrderStatus deriveCancellationStatus(List<ShipmentUnit> units) {
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNING)) {
+            return OrderStatus.RETURNING;
+        }
+        if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED)) {
+            return OrderStatus.CANCELED;
+        }
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) {
+            return OrderStatus.PARTIALLY_DELIVERED;
+        }
+        return OrderStatus.CANCELED;
+    }
+
+    private void saveCancellationHistory(
+            Order order,
+            ShipmentUnit unit,
+            OrderStatus status,
+            String reason,
+            UUID cancelledByUserId) {
+        orderHistoryRepository.save(OrderHistory.builder()
+                .orderId(order.getId())
+                .shipmentUnitId(unit.getId())
+                .status(status)
+                .description(reason != null && !reason.isBlank()
+                        ? "Cancellation requested: " + reason
+                        : "Cancellation requested")
+                .updatedByUserId(cancelledByUserId)
+                .build());
+    }
+
+    private void publishOrderCancellationRequested(
+            Order order,
+            List<UUID> cancelUnitIds,
+            List<UUID> returnUnitIds,
+            boolean cancelWholeOrder,
+            boolean returnWholeOrder,
+            String reason,
+            UUID cancelledByUserId) {
+        try {
+            orderEventPublisher.publishOrderCancellationRequested(OrderCancellationRequestedEvent.builder()
+                    .orderId(order.getId())
+                    .cancelShipmentUnitIds(cancelUnitIds)
+                    .returnShipmentUnitIds(returnUnitIds)
+                    .cancelWholeOrder(cancelWholeOrder)
+                    .returnWholeOrder(returnWholeOrder)
+                    .reason(reason)
+                    .requestedByUserId(cancelledByUserId)
+                    .timestamp(LocalDateTime.now())
+                    .build());
+        } catch (Exception exception) {
+            log.error("Failed to publish cancellation request for order {}", order.getId(), exception);
+        }
+    }
+
+    public static BigDecimal computeTotalDeclaredValue(Order order) {
+        if (order.getItems() == null) {
+            return BigDecimal.ZERO;
+        }
+        return order.getItems().stream()
+                .filter(item -> item.getDeclaredValue() != null)
+                .map(item -> item.getDeclaredValue().multiply(BigDecimal.valueOf(
+                        item.getQuantity() != null ? item.getQuantity() : 0)))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     private String generateOrderCode() {
@@ -299,21 +520,74 @@ public class OrderServiceImpl implements OrderService {
                     .orderId(order.getId())
                     .orderCode(order.getOrderCode())
                     .customerId(order.getCustomerId())
+                    .enterpriseId(order.getEnterpriseId())
+                    .senderName(contact != null ? contact.getSenderName() : null)
+                    .senderPhone(contact != null ? contact.getSenderPhone() : null)
                     .senderAddress(contact != null ? contact.getSenderAddress() : null)
                     .senderLat(contact != null ? contact.getSenderLat() : null)
                     .senderLng(contact != null ? contact.getSenderLng() : null)
+                    .receiverName(contact != null ? contact.getReceiverName() : null)
+                    .receiverPhone(contact != null ? contact.getReceiverPhone() : null)
                     .receiverAddress(contact != null ? contact.getReceiverAddress() : null)
                     .receiverLat(contact != null ? contact.getReceiverLat() : null)
                     .receiverLng(contact != null ? contact.getReceiverLng() : null)
                     .serviceType(order.getServiceType())
                     .priorityType(order.getPriorityType())
                     .totalWeight(totalWeight)
+                    .paymentMethod(order.getPaymentMethod())
+                    .shippingFee(order.getShippingFee())
+                    .totalDeclaredValue(computeTotalDeclaredValue(order))
+                    .shipmentUnits(toShipmentUnitDispatchDtos(order))
                     .timestamp(java.time.LocalDateTime.now())
                     .build();
             orderEventPublisher.publishOrderCreated(event);
         } catch (Exception e) {
             log.error("Failed to publish OrderCreatedEvent for order {}: {}", order.getId(), e.getMessage(), e);
         }
+    }
+
+    private void createShipmentUnits(Order order) {
+        if (order.getItems() == null) {
+            return;
+        }
+
+        int globalSequence = 1;
+        for (OrderItem item : order.getItems()) {
+            int quantity = item.getQuantity() != null ? item.getQuantity() : 0;
+            for (int itemUnitNumber = 1; itemUnitNumber <= quantity; itemUnitNumber++) {
+                String unitCode = String.format("%s-P%03d", order.getOrderCode(), globalSequence++);
+                order.addShipmentUnit(ShipmentUnit.builder()
+                        .orderItem(item)
+                        .unitCode(unitCode)
+                        .unitNumber(itemUnitNumber)
+                        .status(ShipmentUnitStatus.CREATED)
+                        .build());
+            }
+        }
+    }
+
+    private List<ShipmentUnitDispatchDto> toShipmentUnitDispatchDtos(Order order) {
+        if (order.getShipmentUnits() == null) {
+            return List.of();
+        }
+
+        return order.getShipmentUnits().stream().map(unit -> {
+            OrderItem item = unit.getOrderItem();
+            double lengthCm = item.getLength() != null ? item.getLength() : 0D;
+            double widthCm = item.getWidth() != null ? item.getWidth() : 0D;
+            double heightCm = item.getHeight() != null ? item.getHeight() : 0D;
+            return ShipmentUnitDispatchDto.builder()
+                    .shipmentUnitId(unit.getId())
+                    .orderItemId(item.getId())
+                    .unitCode(unit.getUnitCode())
+                    .weightKg(item.getWeight() != null ? item.getWeight() : 0D)
+                    .lengthCm(lengthCm)
+                    .widthCm(widthCm)
+                    .heightCm(heightCm)
+                    .volumeCbm((lengthCm * widthCm * heightCm) / 1_000_000D)
+                    .fragile(Boolean.TRUE.equals(item.getIsFragile()))
+                    .build();
+        }).toList();
     }
     private PricingQuoteRequest buildPricingQuoteRequest(CreateOrderRequest request, ServiceType serviceType) {
         if (request.getContact() == null
@@ -334,6 +608,13 @@ public class OrderServiceImpl implements OrderService {
                         .longitude(request.getContact().getReceiverLng())
                         .build())
                 .serviceType(serviceType)
+                .packages(request.getItems().stream().map(item -> PricingPackageRequest.builder()
+                        .weight(item.getWeight())
+                        .length(item.getLength())
+                        .width(item.getWidth())
+                        .height(item.getHeight())
+                        .quantity(item.getQuantity())
+                        .build()).toList())
                 .build();
     }
 }

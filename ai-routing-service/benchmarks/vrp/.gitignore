@@ -1,0 +1,3 @@
+# Benchmark run artifacts are machine-dependent (timestamps, hostnames, CPU
+# timings) and must not be committed. Curated examples live in sample_results/.
+output/

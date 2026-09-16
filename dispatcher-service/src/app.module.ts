@@ -8,21 +8,43 @@ import { ExternalHub } from './entities/external-hub.entity';
 import { Zone } from './entities/zone.entity';
 import { Manifest } from './entities/manifest.entity';
 import { ManifestStop } from './entities/manifest-stop.entity';
+import { ManifestAddonOffer } from './entities/manifest-addon-offer.entity';
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
+import { DriverAuthGuard } from './dispatch/driver-auth.guard';
+import { ManifestEtaService } from './dispatch/manifest-eta.service';
+import { ManifestViewerAuthGuard } from './dispatch/manifest-viewer-auth.guard';
+import { ArrivalGeofenceService } from './dispatch/arrival-geofence.service';
+import { RedisModule } from './redis/redis.module';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
-const dbHost = process.env.DB_HOST || 'ep-quiet-resonance-azf0tqzl-pooler.c-3.ap-southeast-1.aws.neon.tech';
+const dbHost = process.env.DB_HOST;
 const dbPort = parseInt(process.env.DB_PORT || '5432', 10);
-const dbUser = process.env.DB_USER || 'neondb_owner';
-const dbPassword = process.env.DB_PASSWORD || 'npg_Ocum4YpVeP8o';
-const dbName = process.env.DB_NAME || 'vector-fleet';
+const dbUser = process.env.DB_USER;
+const dbPassword = process.env.DB_PASSWORD;
+const dbName = process.env.DB_NAME;
+if (!dbHost || !dbUser || !dbPassword || !dbName) {
+  throw new Error('DB_HOST, DB_USER, DB_PASSWORD and DB_NAME are required for dispatcher-service.');
+}
 const isSsl = process.env.DB_SSL === 'true' || dbHost.includes('neon.tech');
+const synchronizeSchema = process.env.TYPEORM_SYNCHRONIZE !== 'false';
+const readPositiveIntegerEnv = (name: string, fallback: number): number => {
+  const value = Number.parseInt(process.env[name] || '', 10);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+};
+const dbConnectTimeoutMs = readPositiveIntegerEnv('DB_CONNECT_TIMEOUT_MS', 10_000);
+const dbPoolSize = readPositiveIntegerEnv('DB_POOL_SIZE', 10);
+const dbIdleTimeoutMs = readPositiveIntegerEnv('DB_IDLE_TIMEOUT_MS', 30_000);
+const dbRetryAttempts = readPositiveIntegerEnv('DB_RETRY_ATTEMPTS', 20);
+const dbRetryDelayMs = readPositiveIntegerEnv('DB_RETRY_DELAY_MS', 5_000);
+
+import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
   imports: [
+    ScheduleModule.forRoot(),
     TypeOrmModule.forRoot({
       type: 'postgres',
       host: dbHost,
@@ -31,12 +53,36 @@ const isSsl = process.env.DB_SSL === 'true' || dbHost.includes('neon.tech');
       password: dbPassword,
       database: dbName,
       ssl: isSsl ? { rejectUnauthorized: false } : false,
-      entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop],
-      synchronize: true,
+      entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer],
+      synchronize: synchronizeSchema,
+      // Neon can briefly fail DNS/TLS or terminate an idle pooled socket. Bound
+      // each attempt, reuse healthy connections and let Nest retry startup long
+      // enough for transient provider/network recovery without retrying writes.
+      connectTimeoutMS: dbConnectTimeoutMs,
+      retryAttempts: dbRetryAttempts,
+      retryDelay: dbRetryDelayMs,
+      verboseRetryLog: true,
+      extra: {
+        max: dbPoolSize,
+        idleTimeoutMillis: dbIdleTimeoutMs,
+        connectionTimeoutMillis: dbConnectTimeoutMs,
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 10_000,
+        maxUses: 7_500,
+      },
     }),
-    TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop]),
+    TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer]),
+    RedisModule,
   ],
   controllers: [AppController, DispatchController],
-  providers: [AppService, DispatchService, DispatchGateway],
+  providers: [
+    AppService,
+    DispatchService,
+    DispatchGateway,
+    DriverAuthGuard,
+    ManifestEtaService,
+    ManifestViewerAuthGuard,
+    ArrivalGeofenceService,
+  ],
 })
 export class AppModule {}

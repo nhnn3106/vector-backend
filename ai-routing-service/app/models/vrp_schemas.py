@@ -8,6 +8,11 @@ class LocationPoint(BaseModel):
     address: Optional[str] = Field(None, description="Physical address string")
 
 
+class TimeWindow(BaseModel):
+    startMin: float = Field(default=0.0, description="Start time window in minutes from shift start")
+    endMin: float = Field(default=1440.0, description="End time window in minutes from shift start")
+
+
 class ManifestStopInput(BaseModel):
     sequence: int = Field(..., description="1-indexed sequence order of this stop")
     orderId: str = Field(..., description="Associated Order UUID")
@@ -30,6 +35,8 @@ class OrderDispatchInput(BaseModel):
     heightCm: Optional[float] = Field(None, description="Item height in cm")
     pickup: LocationPoint = Field(..., description="Pickup location details")
     delivery: LocationPoint = Field(..., description="Delivery location details")
+    pickupTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed time window for pickup")
+    deliveryTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed time window for delivery")
 
 
 class VehicleDispatchInput(BaseModel):
@@ -44,6 +51,7 @@ class VehicleDispatchInput(BaseModel):
     currentLocation: Optional[LocationPoint] = Field(None, description="Current GPS coordinates of the vehicle")
     currentWeightKg: float = Field(default=0.0, ge=0, description="Current weight of loaded packages")
     currentVolumeCbm: float = Field(default=0.0, ge=0, description="Current volume of loaded packages")
+    shiftTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed shift working hours")
     pendingStops: List[ManifestStopInput] = Field(default_factory=list, description="Pending stops for the active route")
 
 
@@ -74,6 +82,7 @@ class ManifestPlanResponse(BaseModel):
     estimatedMinutes: float
     orderIds: List[str]
     stops: List[ManifestStopResponse]
+    packingWarnings: List[str] = Field(default_factory=list, description="3D bin packing warnings")
 
 
 class OptimizeVrpResponse(BaseModel):

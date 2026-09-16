@@ -3,6 +3,7 @@ package fit.iuh.se.orderservice.service.impl;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
+import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.exception.PricingUnavailableException;
@@ -24,6 +25,7 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
     public AiRoutingPricingQuoteService(
             @Value("${ai-routing-service.url:http://localhost:8087}") String aiRoutingServiceUrl) {
         this.restClient = RestClient.builder()
+                .requestFactory(new org.springframework.http.client.SimpleClientHttpRequestFactory())
                 .baseUrl(aiRoutingServiceUrl)
                 .build();
     }
@@ -31,12 +33,14 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
     @Override
     public PricingQuoteResponse getQuote(PricingQuoteRequest request) {
         try {
+            AiPricingQuoteRequest payload = new AiPricingQuoteRequest(
+                    List.of(toAiLocation(request.getPickup()), toAiLocation(request.getDropoff())),
+                    request.getServiceType().name());
+
             AiPricingQuoteResponse response = restClient.post()
                     .uri("/api/v1/pricing/quote")
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(new AiPricingQuoteRequest(
-                            List.of(toAiLocation(request.getPickup()), toAiLocation(request.getDropoff())),
-                            request.getServiceType().name()))
+                    .body(payload)
                     .retrieve()
                     .body(AiPricingQuoteResponse.class);
 
@@ -45,6 +49,13 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
             }
 
             AiPricingQuoteData quote = response.data();
+            int packageCount = request.getPackages().stream().mapToInt(PricingPackageRequest::getQuantity).sum();
+            double totalWeightKg = request.getPackages().stream()
+                    .mapToDouble(item -> item.getWeight() * item.getQuantity())
+                    .sum();
+            double totalVolumeCbm = request.getPackages().stream()
+                    .mapToDouble(item -> (item.getLength() * item.getWidth() * item.getHeight() / 1_000_000D) * item.getQuantity())
+                    .sum();
             return PricingQuoteResponse.builder()
                     .shippingFee(quote.shippingFee())
                     .currency(quote.currency())
@@ -56,6 +67,9 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
                     .surgeMultiplier(quote.surgeMultiplier())
                     .surgeFee(quote.surgeFee())
                     .peakTime(quote.isPeakTime())
+                    .packageCount(packageCount)
+                    .totalWeightKg(totalWeightKg)
+                    .totalVolumeCbm(totalVolumeCbm)
                     .build();
         } catch (RestClientException exception) {
             throw new PricingUnavailableException("Pricing service is temporarily unavailable", exception);
@@ -72,6 +86,11 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
     private record AiPricingQuoteRequest(
             List<AiLocation> locations,
             @JsonProperty("service_type") String serviceType) {
+        @JsonProperty("service_type")
+        @Override
+        public String serviceType() {
+            return serviceType;
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

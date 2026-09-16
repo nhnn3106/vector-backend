@@ -2,6 +2,9 @@ export interface LocationDto {
   lat: number;
   lng: number;
   address?: string;
+  /** Tên/SĐT người liên hệ thật tại điểm này (order_contacts.sender_name|receiver_name) — không phải alias sổ địa chỉ. */
+  contactName?: string;
+  contactPhone?: string;
 }
 
 export interface OrderItemDto {
@@ -16,7 +19,10 @@ export interface OrderItemDto {
 }
 
 export interface OrderInputDto {
+  /** Routing identity. A physical shipment unit uses its own UUID here. */
   orderId: string;
+  /** Physical unit carried by this routing input; absent for legacy orders. */
+  shipmentUnitId?: string;
   orderCode?: string;
   weightKg?: number;
   volumeCbm?: number;
@@ -30,11 +36,20 @@ export interface OrderInputDto {
   totalParts?: number;
   pickup: LocationDto;
   delivery: LocationDto;
+  /** Phí ship của đơn — đơn COD thì tài xế thu tiền mặt trực tiếp từ khách cùng lúc với declaredValue. */
+  shippingFee?: number;
+  /** "COD" hay "PREPAID" — đơn COD thì declaredValue cũng chính là tiền thu hộ từ người nhận. */
+  paymentMethod?: string;
+  /** Tổng giá trị khai báo của kiện hàng — cơ sở giữ escrow ví tài xế lúc lấy hàng. */
+  declaredValue?: number;
+  /** Id người dùng IAM của doanh nghiệp đặt đơn — đích đến khi tất toán tiền thu hộ. */
+  businessUserId?: string;
 }
 
 export interface ManifestStopInputDto {
   sequence: number;
   orderId: string;
+  shipmentUnitIds?: string[];
   orderCode?: string;
   type: 'PICKUP' | 'DELIVERY';
   address?: string;
@@ -42,6 +57,10 @@ export interface ManifestStopInputDto {
   lng: number;
   weightKg?: number;
   volumeCbm?: number;
+  shippingFee?: number;
+  paymentMethod?: string;
+  declaredValue?: number;
+  businessUserId?: string;
 }
 
 export interface VehicleInputDto {
@@ -65,4 +84,29 @@ export class AutoDispatchPlanRequest {
   orderIds?: string[];
   orders?: OrderInputDto[];
   vehicles?: VehicleInputDto[];
+}
+
+/**
+ * Dispatcher board drag-and-drop. Exactly one destination must be provided:
+ * - `vehicleId`: drop an order (or a subset of its shipment units) onto a
+ *   vehicle to create a brand-new OFFERED manifest.
+ * - `targetManifestId`: drop onto an ASSIGNED/IN_PROGRESS manifest to stage a
+ *   manual add-on offer against that active route.
+ */
+export class ManualAssignRequest {
+  orderId: string;
+  vehicleId?: string;
+  targetManifestId?: string;
+  /** Optional override; defaults to the vehicle's currently assigned driver. Path A only. */
+  driverId?: string;
+  /** Selected physical units; empty/absent means the whole order (backward compatible). */
+  shipmentUnitIds?: string[];
+}
+
+export class AddonOfferDecisionDto {
+  /**
+   * Temporary ownership check until Dispatcher consumes the IAM JWT directly.
+   * The mobile app always sends the id from its authenticated driver profile.
+   */
+  driverId: string;
 }

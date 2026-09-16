@@ -1,5 +1,6 @@
 package iuh.fit.se.fleetservice.config;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.amqp.core.*;
@@ -19,22 +20,48 @@ public class RabbitMQConfig {
 
     public static final String EXCHANGE_NAME = "vector.events";
     
-    public static final String ORDER_ASSIGNED_ROUTING_KEY = "order.assigned";
-    public static final String ORDER_ASSIGNED_QUEUE = "fleet.order-assigned.queue";
-    
     public static final String MANIFEST_CREATED_ROUTING_KEY = "manifest.created";
     public static final String MANIFEST_CREATED_QUEUE = "fleet.manifest-created.queue";
     
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String INCIDENT_REPORTED_ROUTING_KEY = "incident.reported";
+    // Fleet -> Dispatcher: admin real-time alert for driver-reported incidents
+    // (BREAKDOWN/WEATHER/TRAFFIC_JAM/...). Was missing — dispatcher-service's
+    // @EventPattern('incident.reported') had no queue registered for it in
+    // main.ts, so this event never actually reached dispatcher-service.
+    public static final String DISPATCHER_INCIDENT_REPORTED_QUEUE = "dispatcher.incident_reported.queue";
+
+    // Fleet -> Dispatcher: lets Dispatcher retry WAITING_FOR_DRIVER orders the
+    // moment a driver becomes AVAILABLE, instead of waiting for its next
+    // periodic recovery tick.
+    public static final String DRIVER_STATUS_CHANGED_ROUTING_KEY = "driver.status.changed";
+    public static final String DISPATCHER_DRIVER_STATUS_CHANGED_QUEUE = "dispatcher.driver_status_changed.queue";
     
     // External events from iam-service
     public static final String USER_EXCHANGE = "user.exchange";
     public static final String DRIVER_CREATED_ROUTING_KEY = "user.driver.created";
     public static final String FLEET_DRIVER_CREATED_QUEUE = "fleet.driver.created.queue";
-    
+    public static final String DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY = "user.driver.document_submitted";
+    public static final String FLEET_DRIVER_DOCUMENT_SUBMITTED_QUEUE = "fleet.driver.document_submitted.queue";
+
+    // iam-service publishes this only after an admin approves a driver's KYC —
+    // fleet must mirror it before that driver may go AVAILABLE/BUSY.
+    public static final String DRIVER_VERIFIED_ROUTING_KEY = "user.driver.verified";
+    public static final String FLEET_DRIVER_VERIFIED_QUEUE = "fleet.driver.verified.queue";
+
     // External events from location-service
     public static final String LOCATION_DRIVER_LOST_QUEUE = "location_driver_lost_queue";
+    public static final String LOCATION_DRIVER_RECOVERED_QUEUE = "fleet.driver_location_recovered.queue";
+    // 5-minute hard timeout while BUSY, published directly by location-service alongside the 60s soft one.
+    public static final String LOCATION_DRIVER_LOST_CRITICAL_QUEUE = "location_driver_lost_critical_queue";
+
+    // Fleet -> Dispatcher: push the "are you OK?" prompt down the driver's socket.
+    public static final String ACCIDENT_CHECK_REQUIRED_ROUTING_KEY = "accident.check_required";
+    public static final String DISPATCHER_ACCIDENT_CHECK_REQUIRED_QUEUE = "dispatcher.accident_check_required.queue";
+
+    // Fleet -> Dispatcher + Order: accident confirmed (reported or auto-confirmed after timeout).
+    public static final String ACCIDENT_CONFIRMED_ROUTING_KEY = "accident.confirmed";
+    public static final String DISPATCHER_ACCIDENT_CONFIRMED_QUEUE = "dispatcher.accident_confirmed.queue";
 
     @Bean
     public TopicExchange driverExchange() {
@@ -54,16 +81,6 @@ public class RabbitMQConfig {
     @Bean
     public TopicExchange eventExchange() {
         return new TopicExchange(EXCHANGE_NAME);
-    }
-
-    @Bean
-    public Queue orderAssignedQueue() {
-        return new Queue(ORDER_ASSIGNED_QUEUE, true);
-    }
-
-    @Bean
-    public Binding orderAssignedBinding(Queue orderAssignedQueue, TopicExchange eventExchange) {
-        return BindingBuilder.bind(orderAssignedQueue).to(eventExchange).with(ORDER_ASSIGNED_ROUTING_KEY);
     }
 
     @Bean
@@ -92,14 +109,90 @@ public class RabbitMQConfig {
     }
 
     @Bean
+    public Queue fleetDriverDocumentSubmittedQueue() {
+        return new Queue(FLEET_DRIVER_DOCUMENT_SUBMITTED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding fleetDriverDocumentSubmittedBinding(Queue fleetDriverDocumentSubmittedQueue, TopicExchange userExchange) {
+        return BindingBuilder.bind(fleetDriverDocumentSubmittedQueue).to(userExchange).with(DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue fleetDriverVerifiedQueue() {
+        return new Queue(FLEET_DRIVER_VERIFIED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding fleetDriverVerifiedBinding(Queue fleetDriverVerifiedQueue, TopicExchange userExchange) {
+        return BindingBuilder.bind(fleetDriverVerifiedQueue).to(userExchange).with(DRIVER_VERIFIED_ROUTING_KEY);
+    }
+
+    @Bean
     public Queue locationDriverLostQueue() {
         return new Queue(LOCATION_DRIVER_LOST_QUEUE, true);
+    }
+
+    @Bean
+    public Queue locationDriverLostCriticalQueue() {
+        return new Queue(LOCATION_DRIVER_LOST_CRITICAL_QUEUE, true);
+    }
+
+    @Bean
+    public Queue locationDriverRecoveredQueue() {
+        return new Queue(LOCATION_DRIVER_RECOVERED_QUEUE, true);
+    }
+
+    @Bean
+    public Queue dispatcherAccidentCheckRequiredQueue() {
+        return new Queue(DISPATCHER_ACCIDENT_CHECK_REQUIRED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherAccidentCheckRequiredBinding(Queue dispatcherAccidentCheckRequiredQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherAccidentCheckRequiredQueue).to(eventExchange).with(ACCIDENT_CHECK_REQUIRED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue dispatcherAccidentConfirmedQueue() {
+        return new Queue(DISPATCHER_ACCIDENT_CONFIRMED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherAccidentConfirmedBinding(Queue dispatcherAccidentConfirmedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherAccidentConfirmedQueue).to(eventExchange).with(ACCIDENT_CONFIRMED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue dispatcherIncidentReportedQueue() {
+        return new Queue(DISPATCHER_INCIDENT_REPORTED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherIncidentReportedBinding(Queue dispatcherIncidentReportedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherIncidentReportedQueue).to(eventExchange).with(INCIDENT_REPORTED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue dispatcherDriverStatusChangedQueue() {
+        return new Queue(DISPATCHER_DRIVER_STATUS_CHANGED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherDriverStatusChangedBinding(Queue dispatcherDriverStatusChangedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherDriverStatusChangedQueue).to(eventExchange).with(DRIVER_STATUS_CHANGED_ROUTING_KEY);
     }
 
     @Bean
     public MessageConverter jsonMessageConverter() {
         ObjectMapper objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
+        // A raw ObjectMapper (unlike Spring Boot's autoconfigured bean) defaults to
+        // failing on any JSON field a listener's DTO doesn't declare. Publishers
+        // (e.g. dispatcher-service's manifest.created, which serializes its full
+        // TypeORM entity) routinely send more fields than any one consumer needs —
+        // this must not break message consumption every time a publisher adds a field.
+        objectMapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
         return new Jackson2JsonMessageConverter(objectMapper);
     }
 

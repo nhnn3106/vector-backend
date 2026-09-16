@@ -41,6 +41,8 @@ public class IncidentMapper {
                 .status(incident.getStatus())
                 .createdAt(incident.getCreatedAt())
                 .resolvedAt(incident.getResolvedAt())
+                .driverConfirmationStatus(incident.getDriverConfirmationStatus())
+                .driverConfirmationDeadline(incident.getDriverConfirmationDeadline())
                 .build();
     }
 

@@ -16,6 +16,6 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     Optional<User> findByEmail(String email);
 
-    @Query("SELECT u FROM User u WHERE u.phoneNumber = :username OR u.email = :username")
+    @Query("SELECT u FROM User u WHERE u.phoneNumber = :username OR LOWER(u.email) = LOWER(:username)")
     Optional<User> findByUsername(@Param("username") String username);
 }

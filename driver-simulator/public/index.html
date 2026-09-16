@@ -6,27 +6,45 @@
     <title>Driver Simulator Web UI</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
-    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+    <style>
+        .driver-pin {
+            width: 28px; height: 28px; border-radius: 50%;
+            border: 2px solid white; box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-size: 11px; font-weight: 700; cursor: grab;
+        }
+    </style>
 </head>
 <body class="bg-gray-100 p-8 font-sans">
     <div id="app" class="max-w-6xl mx-auto">
         <h1 class="text-3xl font-bold mb-6 text-gray-800">Driver Simulator Panel</h1>
-        
+
+        <div class="bg-white rounded-xl shadow-md p-4 mb-6 border border-gray-200">
+            <p class="text-sm text-gray-500 mb-2">
+                Kéo icon tài xế trên bản đồ để di chuyển vị trí giả lập (không cần GPS thật). Đường nét đứt là chặng còn lại của đơn đang giao.
+            </p>
+            <div id="map" class="rounded-lg" style="height: 480px;"></div>
+        </div>
+
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             <div v-for="driver in drivers" :key="driver.driverId" class="bg-white rounded-xl shadow-md p-6 border border-gray-200">
                 <div class="flex justify-between items-start mb-4">
                     <div>
                         <h2 class="text-lg font-bold text-gray-800" title="Driver ID">
-                            Driver {{ driver.driverId.split('-').pop() }}
+                            {{ driver.displayName }}
                         </h2>
+                        <p class="text-sm text-gray-600">{{ driver.email }}</p>
                         <p class="text-xs text-gray-500 font-mono">{{ driver.driverId }}</p>
                     </div>
                     
-                    <button 
+                    <button
                         @click="toggleStatus(driver)"
-                        :class="driver.status === 'AVAILABLE' ? 'bg-green-100 text-green-700 hover:bg-green-200' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'"
+                        :disabled="driver.status === 'BUSY'"
+                        :class="statusButtonClass(driver.status)"
                         class="px-4 py-2 rounded-full text-sm font-semibold transition-colors duration-200">
-                        {{ driver.status === 'AVAILABLE' ? 'ONLINE' : 'OFFLINE' }}
+                        {{ driver.status }}
                     </button>
                 </div>
                 
@@ -37,6 +55,67 @@
                     <p class="text-sm text-gray-600">
                         <span class="font-semibold">Lng:</span> {{ driver.lng.toFixed(5) }}
                     </p>
+                </div>
+
+                <!-- Wallet Section (giả lập nạp tiền / ký quỹ) -->
+                <div class="mt-4 border-t pt-4">
+                    <div class="flex justify-between items-center mb-2">
+                        <h3 class="text-sm font-bold text-gray-700 uppercase tracking-wide">Ví (giả lập)</h3>
+                        <button @click="toggleOrders(driver)" class="text-xs text-indigo-600 font-semibold hover:underline">
+                            {{ isOrdersOpen(driver) ? 'Ẩn đơn' : 'Xem đơn' }}
+                        </button>
+                    </div>
+                    <div v-if="wallets[driver.driverId]" class="bg-gray-50 rounded-lg p-3 text-xs text-gray-700 space-y-1 mb-3">
+                        <div class="flex justify-between">
+                            <span>Số dư khả dụng</span>
+                            <span class="font-semibold">{{ (wallets[driver.driverId].balance || 0).toLocaleString('vi-VN') }} đ</span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span>Ký quỹ</span>
+                            <span class="font-semibold">{{ (wallets[driver.driverId].depositBalance || 0).toLocaleString('vi-VN') }} đ</span>
+                        </div>
+                        <div v-if="wallets[driver.driverId].holdBalance" class="flex justify-between">
+                            <span>Đang giữ (escrow lấy hàng)</span>
+                            <span class="font-semibold">{{ (wallets[driver.driverId].holdBalance || 0).toLocaleString('vi-VN') }} đ</span>
+                        </div>
+                    </div>
+                    <!-- Tạm tắt nạp tiền/ký quỹ giả lập: ví demo đang quá nhiều tiền,
+                         tắt để không ai vô tình bơm thêm trong lúc kiểm tra luồng
+                         thanh toán thật (giữ tiền doanh nghiệp / ký quỹ tài xế). -->
+                    <div class="flex gap-2">
+                        <button
+                            disabled
+                            title="Đã tắt tạm thời để kiểm tra luồng thanh toán thật"
+                            class="flex-1 bg-green-600 text-white py-1.5 rounded-lg text-xs font-bold opacity-50 cursor-not-allowed">
+                            Nạp tiền giả lập (đã tắt)
+                        </button>
+                        <button
+                            disabled
+                            title="Đã tắt tạm thời để kiểm tra luồng thanh toán thật"
+                            class="flex-1 bg-white border border-green-600 text-green-700 py-1.5 rounded-lg text-xs font-bold opacity-50 cursor-not-allowed">
+                            Nạp ký quỹ giả lập (đã tắt)
+                        </button>
+                    </div>
+
+                    <!-- Order history ("xem đơn giả lập") -->
+                    <div v-if="isOrdersOpen(driver)" class="mt-3 space-y-2">
+                        <p v-if="!(orderHistory[driver.driverId] || []).length" class="text-xs text-gray-400 italic">
+                            Chưa có đơn nào.
+                        </p>
+                        <div v-for="order in orderHistory[driver.driverId]" :key="order.id"
+                             class="bg-gray-50 rounded-lg p-2 flex justify-between items-center gap-2">
+                            <div class="min-w-0">
+                                <p class="text-xs font-semibold text-gray-700 truncate">{{ order.manifestCode }}</p>
+                                <p class="text-[10px] text-gray-500">
+                                    {{ order.createdAt ? new Date(order.createdAt).toLocaleString('vi-VN') : '' }}
+                                    · {{ order.totalOrders }} đơn
+                                </p>
+                            </div>
+                            <span class="px-2 py-1 rounded text-[10px] whitespace-nowrap" :class="manifestStatusBadgeClass(order.status)">
+                                {{ order.status }}
+                            </span>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- Active Manifest Section -->
@@ -50,17 +129,103 @@
                             {{ driver.activeManifest.status }}
                         </span>
                     </p>
+                    <p v-if="driver.activeManifest.status === 'OFFERED'" class="text-xs mb-3"
+                        :class="isOfferOpen(driver.activeManifest) ? 'text-indigo-700' : 'text-red-600'">
+                        {{ isOfferOpen(driver.activeManifest)
+                            ? `Respond within ${formatExpiry(driver.activeManifest.offerExpiresAt)}`
+                            : 'Offer expired — waiting for re-dispatch' }}
+                    </p>
                     
                     <div v-if="driver.activeManifest.status === 'OFFERED'" class="flex gap-2">
                         <button 
                             @click="rejectManifest(driver)"
+                            :disabled="!isOfferOpen(driver.activeManifest)"
                             class="flex-1 bg-white border border-red-500 text-red-500 hover:bg-red-50 py-2 rounded-lg text-sm font-bold transition-colors">
                             Reject
                         </button>
                         <button 
                             @click="acceptManifest(driver)"
+                            :disabled="!isOfferOpen(driver.activeManifest)"
                             class="flex-1 bg-indigo-600 text-white hover:bg-indigo-700 py-2 rounded-lg text-sm font-bold transition-colors">
                             Accept
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Stops Section -->
+                <div v-if="driver.activeManifest && driver.activeManifest.status !== 'OFFERED'
+                           && Array.isArray(driver.activeManifest.stops) && driver.activeManifest.stops.length"
+                     class="mt-4 border-t pt-4">
+                    <h3 class="text-sm font-bold text-gray-700 mb-2 uppercase tracking-wide">Stops</h3>
+                    <div v-for="stop in sortedStops(driver.activeManifest)" :key="stop.id" class="bg-gray-50 rounded-lg p-3 mb-2">
+                        <div class="flex justify-between items-start gap-2">
+                            <div class="min-w-0">
+                                <p class="text-xs font-semibold text-gray-700">#{{ stop.sequenceOrder }} · {{ stopTypeLabel(stop.stopType) }}</p>
+                                <p class="text-xs text-gray-600 truncate">{{ stop.address || 'Unknown address' }}</p>
+                            </div>
+                            <span class="px-2 py-1 rounded text-xs whitespace-nowrap" :class="stopStatusBadgeClass(stop.status)">
+                                {{ stop.status }}
+                            </span>
+                        </div>
+                        <div v-if="!isStopTerminal(stop.status)" class="flex gap-2 mt-2">
+                            <button v-if="stop.status === 'PENDING'"
+                                @click="advanceStop(driver, stop, 'IN_PROGRESS')"
+                                :disabled="isStopBusy(stop)"
+                                class="flex-1 bg-white border border-indigo-500 text-indigo-600 hover:bg-indigo-50 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">
+                                Bắt đầu di chuyển
+                            </button>
+                            <button v-if="stop.status === 'IN_PROGRESS'"
+                                @click="advanceStop(driver, stop, 'ARRIVED')"
+                                :disabled="isStopBusy(stop)"
+                                class="flex-1 bg-white border border-indigo-500 text-indigo-600 hover:bg-indigo-50 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">
+                                Xác nhận đến nơi
+                            </button>
+                            <button v-if="stop.status === 'ARRIVED'"
+                                @click="advanceStop(driver, stop, 'COMPLETED')"
+                                :disabled="isStopBusy(stop)"
+                                class="flex-1 bg-green-600 text-white hover:bg-green-700 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">
+                                {{ stop.stopType === 'DELIVERY' ? 'Giao hàng thành công' : 'Hoàn tất' }}
+                            </button>
+                        </div>
+                    </div>
+                    <button
+                        @click="reportAccident(driver)"
+                        :disabled="isReportingAccident[driver.driverId]"
+                        class="w-full mt-1 bg-white border border-red-600 text-red-600 hover:bg-red-50 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">
+                        🚨 Báo tai nạn (KB14 — tại vị trí hiện tại)
+                    </button>
+                </div>
+
+                <!-- Add-on Offer Section -->
+                <div v-if="driver.addonOffer" class="mt-4 border-t border-orange-200 pt-4">
+                    <h3 class="text-sm font-bold text-orange-600 mb-2 uppercase tracking-wide">
+                        Add-on offer
+                    </h3>
+                    <p class="text-sm text-gray-700 mb-1">
+                        <span class="font-semibold">New orders:</span>
+                        {{ driver.addonOffer.newOrderIds.length }}
+                    </p>
+                    <p v-if="getOfferStop(driver.addonOffer, 'PICKUP')" class="text-xs text-gray-600 mb-1 truncate">
+                        <span class="font-semibold">Pickup:</span>
+                        {{ getOfferStop(driver.addonOffer, 'PICKUP').address || 'Unknown address' }}
+                    </p>
+                    <p v-if="getOfferStop(driver.addonOffer, 'DELIVERY')" class="text-xs text-gray-600 mb-2 truncate">
+                        <span class="font-semibold">Delivery:</span>
+                        {{ getOfferStop(driver.addonOffer, 'DELIVERY').address || 'Unknown address' }}
+                    </p>
+                    <p class="text-xs text-orange-700 mb-3">
+                        Route impact: {{ formatRouteImpact(driver.addonOffer) }} · expires {{ formatExpiry(driver.addonOffer.expiresAt) }}
+                    </p>
+                    <div class="flex gap-2">
+                        <button
+                            @click="rejectAddonOffer(driver)"
+                            class="flex-1 bg-white border border-red-500 text-red-500 hover:bg-red-50 py-2 rounded-lg text-sm font-bold transition-colors">
+                            Reject
+                        </button>
+                        <button
+                            @click="acceptAddonOffer(driver)"
+                            class="flex-1 bg-orange-500 text-white hover:bg-orange-600 py-2 rounded-lg text-sm font-bold transition-colors">
+                            Accept add-on
                         </button>
                     </div>
                 </div>
@@ -71,114 +236,413 @@
     <script>
         const { createApp } = Vue;
 
-        const API_GATEWAY_URL = 'http://localhost:8080/api/v1';
-        const DISPATCH_SOCKET_URL = 'http://localhost:8086';
-
         createApp({
             data() {
                 return {
                     drivers: [],
-                    driverSockets: {}
+                    now: Date.now(),
+                    stopActionInFlight: {},
+                    wallets: {},
+                    walletActionInFlight: {},
+                    orderHistory: {},
+                    ordersOpenFor: {},
+                    isReportingAccident: {}
                 }
             },
-            mounted() {
-                this.fetchDrivers();
+            async mounted() {
+                this.initMap();
+                await this.fetchDrivers();
                 // Poll for location updates
                 setInterval(this.fetchDrivers, 3000);
+                setInterval(() => { this.now = Date.now(); }, 1000);
             },
             methods: {
+                initMap() {
+                    // markers/routeLines/draggingDriverIds are plain (non-reactive)
+                    // instance state: Leaflet manages these DOM objects itself, and
+                    // Vue's reactivity proxy would only get in the way.
+                    this.map = L.map('map').setView([10.775, 106.665], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                        attribution: '&copy; OpenStreetMap contributors',
+                        maxZoom: 19,
+                    }).addTo(this.map);
+                    this.markers = {};
+                    this.routeLines = {};
+                    this.draggingDriverIds = new Set();
+                    // Tailwind's CDN script applies its stylesheet asynchronously, so
+                    // the #map div is still mid-layout (wrong width) at the instant
+                    // Leaflet measures it above. A fixed setTimeout guess is racy —
+                    // watch the container itself and re-measure on every real resize.
+                    new ResizeObserver(() => this.map.invalidateSize()).observe(document.getElementById('map'));
+                },
+                driverColor(status) {
+                    if (status === 'AVAILABLE') return '#16a34a';
+                    if (status === 'BUSY') return '#d97706';
+                    return '#6b7280';
+                },
+                driverIcon(driver) {
+                    return L.divIcon({
+                        className: '',
+                        html: `<div class="driver-pin" style="background:${this.driverColor(driver.status)}">${driver.displayName.replace(/[^0-9]/g, '') || '?'}</div>`,
+                        iconSize: [28, 28],
+                        iconAnchor: [14, 14],
+                    });
+                },
+                syncMap() {
+                    if (!this.map) return;
+                    this.drivers.forEach((driver) => {
+                        this.syncDriverMarker(driver);
+                        this.syncDriverRoute(driver);
+                    });
+                },
+                syncDriverMarker(driver) {
+                    let marker = this.markers[driver.driverId];
+                    if (!marker) {
+                        // Capture only the id, not this `driver` object: fetchDrivers()
+                        // replaces `this.drivers` with brand-new objects every poll, so
+                        // closing over the object itself would silently mutate a
+                        // detached copy on the next drag after any poll tick.
+                        const driverId = driver.driverId;
+                        marker = L.marker([driver.lat, driver.lng], {
+                            icon: this.driverIcon(driver),
+                            draggable: true,
+                        }).addTo(this.map);
+                        marker.on('dragstart', () => this.draggingDriverIds.add(driverId));
+                        marker.on('dragend', (event) => this.onMarkerDragEnd(driverId, event));
+                        marker.bindTooltip(driver.displayName);
+                        this.markers[driver.driverId] = marker;
+                        return;
+                    }
+
+                    marker.setIcon(this.driverIcon(driver));
+                    // Don't overwrite the marker while the user is mid-drag, or it
+                    // snaps back to the last-polled position before dragend fires.
+                    if (!this.draggingDriverIds.has(driver.driverId)) {
+                        marker.setLatLng([driver.lat, driver.lng]);
+                    }
+                },
+                async onMarkerDragEnd(driverId, event) {
+                    const { lat, lng } = event.target.getLatLng();
+                    // Re-resolve the live driver object: `this.drivers` gets replaced
+                    // wholesale by fetchDrivers() every 3s, so any object reference
+                    // captured earlier (e.g. at marker-creation time) may already be
+                    // a detached copy that Vue no longer renders.
+                    const driver = this.drivers.find((d) => d.driverId === driverId);
+                    if (driver) {
+                        // Optimistic local update so a poll response already in flight
+                        // (fetched before this drag finished) can't overwrite this with
+                        // the pre-drag position for one tick.
+                        driver.lat = lat;
+                        driver.lng = lng;
+                    }
+                    try {
+                        await fetch(`/api/drivers/${driverId}/target`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ lat, lng }),
+                        });
+                    } catch (error) {
+                        console.error('Failed to move driver', error);
+                    } finally {
+                        this.draggingDriverIds.delete(driverId);
+                    }
+                },
+                syncDriverRoute(driver) {
+                    const stops = driver.activeManifest?.stops;
+                    const points = Array.isArray(stops)
+                        ? this.sortedStops(driver.activeManifest)
+                            .filter((stop) => !this.isStopTerminal(stop.status) && typeof stop.lat === 'number' && typeof stop.lng === 'number')
+                            .map((stop) => [stop.lat, stop.lng])
+                        : [];
+
+                    const existingLine = this.routeLines[driver.driverId];
+                    if (points.length < 1) {
+                        if (existingLine) {
+                            this.map.removeLayer(existingLine);
+                            delete this.routeLines[driver.driverId];
+                        }
+                        return;
+                    }
+
+                    const path = [[driver.lat, driver.lng], ...points];
+                    if (existingLine) {
+                        existingLine.setLatLngs(path);
+                    } else {
+                        this.routeLines[driver.driverId] = L.polyline(path, {
+                            color: '#4f46e5',
+                            weight: 3,
+                            dashArray: '6,6',
+                        }).addTo(this.map);
+                    }
+                },
                 async fetchDrivers() {
                     try {
                         const res = await fetch('/api/drivers');
                         const data = await res.json();
-                        
-                        // Merge active manifests and setup sockets
+
+                        // Preserve active offer state while the polling request refreshes.
                         data.forEach(newDriver => {
                             const existing = this.drivers.find(d => d.driverId === newDriver.driverId);
-                            if (existing) {
+                            if (!newDriver.activeManifest && existing && existing.activeManifest) {
                                 newDriver.activeManifest = existing.activeManifest;
                             }
-                            
-                            // Setup dispatcher socket if not exists
-                            if (!this.driverSockets[newDriver.driverId]) {
-                                this.setupDriverSocket(newDriver);
+                            if (!newDriver.addonOffer && existing && existing.addonOffer) {
+                                newDriver.addonOffer = existing.addonOffer;
                             }
+                            // A drag in flight (or just-finished) already knows the
+                            // truth for this driver's position better than a poll that
+                            // may have been fetched before the target POST landed.
+                            if (existing && this.draggingDriverIds.has(newDriver.driverId)) {
+                                newDriver.lat = existing.lat;
+                                newDriver.lng = existing.lng;
+                            }
+                            // Wallet balances move on their own (escrow hold on pickup,
+                            // COD collection, trip payout, ...) independent of anything
+                            // the simulator itself does, so keep polling it alongside the
+                            // driver list instead of fetching it once and going stale.
+                            this.fetchWallet(newDriver);
                         });
-                        
+
                         this.drivers = data;
+                        this.syncMap();
                     } catch (error) {
                         console.error('Failed to fetch drivers:', error);
                     }
                 },
-                setupDriverSocket(driver) {
-                    console.log(`Setting up dispatch socket for ${driver.driverId}`);
-                    const socket = io(DISPATCH_SOCKET_URL, {
-                        query: { driverId: driver.driverId }
-                    });
-
-                    socket.on('connect', () => {
-                        console.log(`Socket connected for driver ${driver.driverId}`);
-                    });
-
-                    socket.on('manifest.offered', (payload) => {
-                        console.log(`Received manifest.offered for ${driver.driverId}`, payload);
-                        // Find the driver in our local state and update
-                        const d = this.drivers.find(x => x.driverId === driver.driverId);
-                        if (d) {
-                            d.activeManifest = payload; // Assuming payload is the manifest object
-                            if (!d.activeManifest.status) d.activeManifest.status = 'OFFERED';
-                        }
-                    });
-
-                    this.driverSockets[driver.driverId] = socket;
-                },
                 async toggleStatus(driver) {
+                    if (driver.status === 'BUSY') return;
                     const newStatus = driver.status === 'AVAILABLE' ? 'OFFLINE' : 'AVAILABLE';
                     try {
-                        // Update fleet-service via API Gateway
-                        await fetch(`${API_GATEWAY_URL}/drivers/${driver.driverId}/status`, {
-                            method: 'PATCH',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ status: newStatus })
-                        });
-                        
-                        // Also update simulator's local state
-                        await fetch(`/api/drivers/${driver.driverId}/status`, {
+                        const response = await fetch(`/api/drivers/${driver.driverId}/status`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ status: newStatus })
                         });
+                        if (!response.ok) throw new Error(await response.text());
                         
                         driver.status = newStatus;
                     } catch (error) {
                         console.error('Failed to toggle status', error);
-                        alert('Failed to toggle status. Is API Gateway running?');
+                        alert('Failed to toggle status. Is fleet-service running?');
                     }
+                },
+                statusButtonClass(status) {
+                    if (status === 'AVAILABLE') return 'bg-green-100 text-green-700 hover:bg-green-200';
+                    if (status === 'BUSY') return 'bg-amber-100 text-amber-700 cursor-not-allowed';
+                    return 'bg-gray-100 text-gray-700 hover:bg-gray-200';
                 },
                 async acceptManifest(driver) {
                     if (!driver.activeManifest) return;
                     try {
-                        const res = await fetch(`${API_GATEWAY_URL}/manifests/${driver.activeManifest.id}/accept`, {
-                            method: 'POST'
+                        const res = await fetch(`/api/manifests/${driver.activeManifest.id}/accept`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ driverId: driver.driverId })
                         });
-                        if (!res.ok) throw new Error('API Error');
+                        if (!res.ok) throw new Error(await res.text());
                         driver.activeManifest.status = 'ASSIGNED';
                     } catch (error) {
                         console.error('Failed to accept manifest', error);
-                        alert('Failed to accept manifest');
+                        // dispatcher-service tra ve ly do cu the (vd. so du khong
+                        // du ky quy) trong body loi — hien thang ra thay vi thong
+                        // bao chung chung de nguoi test thay ngay nguyen nhan.
+                        let message = error.message;
+                        try {
+                            const parsed = JSON.parse(message);
+                            message = parsed.message || message;
+                        } catch { /* not JSON, keep raw text */ }
+                        alert('Không nhận được đơn: ' + message);
                     }
                 },
                 async rejectManifest(driver) {
                     if (!driver.activeManifest) return;
                     try {
-                        const res = await fetch(`${API_GATEWAY_URL}/manifests/${driver.activeManifest.id}/reject`, {
-                            method: 'POST'
+                        const res = await fetch(`/api/manifests/${driver.activeManifest.id}/reject`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ driverId: driver.driverId })
                         });
-                        if (!res.ok) throw new Error('API Error');
+                        if (!res.ok) throw new Error(await res.text());
                         driver.activeManifest = null; // Clear it so it can receive new ones
                     } catch (error) {
                         console.error('Failed to reject manifest', error);
                         alert('Failed to reject manifest');
+                    }
+                },
+                async reportAccident(driver) {
+                    if (!confirm(`Báo tai nạn cho ${driver.displayName} tại vị trí hiện tại của icon trên bản đồ?`)) return;
+                    this.isReportingAccident = { ...this.isReportingAccident, [driver.driverId]: true };
+                    try {
+                        const res = await fetch(`/api/drivers/${driver.driverId}/report-accident`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ driverId: driver.driverId })
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        alert('Đã báo tai nạn. Theo dõi log dispatcher-service / admin-web /admin/incidents để xem điều phối lại.');
+                    } catch (error) {
+                        console.error('Failed to report accident', error);
+                        let message = error.message;
+                        try {
+                            const parsed = JSON.parse(message);
+                            message = parsed.message || message;
+                        } catch { /* not JSON, keep raw text */ }
+                        alert('Không báo được tai nạn: ' + message);
+                    } finally {
+                        this.isReportingAccident = { ...this.isReportingAccident, [driver.driverId]: false };
+                    }
+                },
+                getOfferStop(offer, type) {
+                    return offer.proposedStops
+                        .filter(stop => offer.newOrderIds.includes(stop.orderId))
+                        .find(stop => stop.type === type);
+                },
+                formatRouteImpact(offer) {
+                    const distance = offer.proposedMetrics.additionalDistanceKm;
+                    const minutes = offer.proposedMetrics.additionalMinutes;
+                    return `${distance >= 0 ? '+' : ''}${distance.toFixed(1)} km, ${minutes >= 0 ? '+' : ''}${minutes} min`;
+                },
+                formatExpiry(expiresAt) {
+                    if (!expiresAt) return '—';
+                    const seconds = Math.max(0, Math.ceil((new Date(expiresAt).getTime() - this.now) / 1000));
+                    return `${seconds}s`;
+                },
+                isOfferOpen(offer) {
+                    return !offer.offerExpiresAt || new Date(offer.offerExpiresAt).getTime() > this.now;
+                },
+                async acceptAddonOffer(driver) {
+                    if (!driver.addonOffer) return;
+                    try {
+                        const res = await fetch(`/api/addon-offers/${driver.addonOffer.id}/accept`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ driverId: driver.driverId })
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        const response = await res.json();
+                        driver.activeManifest = response.data || response;
+                        driver.addonOffer = null;
+                    } catch (error) {
+                        console.error('Failed to accept add-on offer', error);
+                        alert('Failed to accept add-on offer. It may have expired.');
+                    }
+                },
+                async rejectAddonOffer(driver) {
+                    if (!driver.addonOffer) return;
+                    try {
+                        const res = await fetch(`/api/addon-offers/${driver.addonOffer.id}/reject`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ driverId: driver.driverId })
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        driver.addonOffer = null;
+                    } catch (error) {
+                        console.error('Failed to reject add-on offer', error);
+                        alert('Failed to reject add-on offer. It may have expired.');
+                    }
+                },
+                sortedStops(manifest) {
+                    return [...(manifest.stops || [])].sort((a, b) => a.sequenceOrder - b.sequenceOrder);
+                },
+                stopTypeLabel(stopType) {
+                    return { PICKUP: 'Lấy hàng', DELIVERY: 'Giao hàng', RETURN: 'Trả hàng' }[stopType] || stopType;
+                },
+                isStopTerminal(status) {
+                    return ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(status);
+                },
+                stopStatusBadgeClass(status) {
+                    if (['SUCCESS', 'COMPLETED'].includes(status)) return 'bg-green-100 text-green-800';
+                    if (status === 'FAILED' || status === 'CANCELED') return 'bg-red-100 text-red-800';
+                    if (status === 'ARRIVED') return 'bg-blue-100 text-blue-800';
+                    return 'bg-yellow-100 text-yellow-800';
+                },
+                isStopBusy(stop) {
+                    return !!this.stopActionInFlight[stop.id];
+                },
+                async fetchWallet(driver) {
+                    try {
+                        const res = await fetch(`/api/drivers/${driver.driverId}/wallet`);
+                        if (!res.ok) return;
+                        this.wallets[driver.driverId] = await res.json();
+                    } catch (error) {
+                        console.error('Failed to fetch wallet', error);
+                    }
+                },
+                isWalletBusy(driver) {
+                    return !!this.walletActionInFlight[driver.driverId];
+                },
+                async simulateDeposit(driver, type) {
+                    if (this.isWalletBusy(driver)) return;
+                    const label = type === 'COLLATERAL' ? 'ký quỹ' : 'tiền';
+                    const input = window.prompt(`Nhập số tiền muốn nạp ${label} giả lập (VNĐ):`, '500000');
+                    if (!input) return;
+                    const amount = Number(input.replace(/[^0-9]/g, ''));
+                    if (!amount || amount <= 0) {
+                        alert('Số tiền không hợp lệ');
+                        return;
+                    }
+                    this.walletActionInFlight[driver.driverId] = true;
+                    try {
+                        const res = await fetch(`/api/drivers/${driver.driverId}/wallet/deposit`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ amount, type })
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        this.wallets[driver.driverId] = await res.json();
+                    } catch (error) {
+                        console.error('Failed to simulate deposit', error);
+                        alert('Nạp tiền giả lập thất bại. payment-service có đang chạy với Spring profile "dev" không?');
+                    } finally {
+                        delete this.walletActionInFlight[driver.driverId];
+                    }
+                },
+                isOrdersOpen(driver) {
+                    return !!this.ordersOpenFor[driver.driverId];
+                },
+                async toggleOrders(driver) {
+                    if (this.isOrdersOpen(driver)) {
+                        delete this.ordersOpenFor[driver.driverId];
+                        return;
+                    }
+                    this.ordersOpenFor[driver.driverId] = true;
+                    try {
+                        const res = await fetch(`/api/drivers/${driver.driverId}/orders`);
+                        if (!res.ok) return;
+                        this.orderHistory[driver.driverId] = await res.json();
+                    } catch (error) {
+                        console.error('Failed to fetch order history', error);
+                    }
+                },
+                manifestStatusBadgeClass(status) {
+                    if (status === 'COMPLETED') return 'bg-green-100 text-green-800';
+                    if (['REJECTED', 'FAILED', 'CANCELED'].includes(status)) return 'bg-red-100 text-red-800';
+                    if (['ASSIGNED', 'IN_PROGRESS'].includes(status)) return 'bg-blue-100 text-blue-800';
+                    return 'bg-yellow-100 text-yellow-800';
+                },
+                async advanceStop(driver, stop, nextStatus) {
+                    if (this.isStopBusy(stop)) return;
+                    this.stopActionInFlight[stop.id] = true;
+                    try {
+                        const body = { driverId: driver.driverId, status: nextStatus };
+                        if (nextStatus === 'COMPLETED') {
+                            body.evidenceImageUrl = `https://placehold.co/640x480?text=POD+${stop.sequenceOrder}`;
+                            body.notes = 'Simulated via driver-simulator';
+                        }
+                        const res = await fetch(`/api/manifests/${driver.activeManifest.id}/stops/${stop.id}/status`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(body)
+                        });
+                        if (!res.ok) throw new Error(await res.text());
+                        const payload = await res.json();
+                        driver.activeManifest = payload.data || payload;
+                    } catch (error) {
+                        console.error('Failed to update stop status', error);
+                        alert('Failed to update stop status');
+                    } finally {
+                        delete this.stopActionInFlight[stop.id];
                     }
                 }
             }

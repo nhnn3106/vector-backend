@@ -17,4 +17,7 @@ public class CheckExistsRequest {
 
     @Email(message = "Email is not valid")
     private String email;
+
+    @Pattern(regexp = "^[0-9]{9,12}$", message = "National ID is not valid")
+    private String nationalId;
 }

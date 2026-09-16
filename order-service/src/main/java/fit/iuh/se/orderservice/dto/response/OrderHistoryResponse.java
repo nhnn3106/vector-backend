@@ -16,6 +16,7 @@ public class OrderHistoryResponse {
     private OrderStatus status;
     private Integer locationHubId;
     private UUID driverId;
+    private UUID shipmentUnitId;
     private String description;
     private UUID updatedByUserId;
     private String evidenceImageUrl;

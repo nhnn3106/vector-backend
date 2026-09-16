@@ -2,7 +2,6 @@ package fit.iuh.se.orderservice.controller;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
-import fit.iuh.se.orderservice.dto.request.UpdateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
 import fit.iuh.se.orderservice.dto.response.ApiResponse;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
@@ -10,16 +9,21 @@ import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.exception.ForbiddenException;
 import fit.iuh.se.orderservice.service.OrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 @Tag(name = "Orders", description = "Order management and tracking APIs")
@@ -39,8 +43,10 @@ public class OrderController {
 
     @Operation(summary = "Create a new order", description = "Creates a new shipping order along with items and contact info")
     @PostMapping
-    public ResponseEntity<ApiResponse<OrderResponse>> createOrder(@Valid @RequestBody CreateOrderRequest request) {
-        OrderResponse response = orderService.createOrder(request);
+    public ResponseEntity<ApiResponse<OrderResponse>> createOrder(
+            @Valid @RequestBody CreateOrderRequest request,
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorizationHeader) {
+        OrderResponse response = orderService.createOrder(request, authorizationHeader);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.success("Order created successfully", response));
     }
@@ -59,6 +65,9 @@ public class OrderController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    /** Roles allowed to list any customer's orders. Everyone else (BUSINESS, DRIVER) may only query their own. */
+    private static final Set<String> CROSS_CUSTOMER_ROLES = Set.of("ROLE_SUPER_ADMIN", "ROLE_DISPATCHER", "ROLE_INTERNAL");
+
     @Operation(summary = "Get paginated orders", description = "Retrieves paginated list of orders with optional filters by customer ID or status")
     @GetMapping
     public ResponseEntity<ApiResponse<PageResponse<OrderResponse>>> getAllOrders(
@@ -67,7 +76,12 @@ public class OrderController {
             @RequestParam(defaultValue = "createdAt") String sortBy,
             @RequestParam(defaultValue = "desc") String sortDir,
             @RequestParam(required = false) UUID customerId,
-            @RequestParam(required = false) OrderStatus status) {
+            @RequestParam(required = false) OrderStatus status,
+            Authentication authentication) {
+
+        if (customerId != null) {
+            assertCanViewCustomerOrders(authentication, customerId);
+        }
 
         PageResponse<OrderResponse> response;
         if (customerId != null) {
@@ -79,6 +93,36 @@ public class OrderController {
         }
 
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    /**
+     * A BUSINESS/DRIVER caller must only ever see their own orders — the JWT
+     * subject (set by JwtAuthenticationFilter from the verified token, never
+     * client-supplied) is the only trustworthy source of "who is asking".
+     * Without this, any authenticated account could read another business's
+     * full order list (customer names, phone numbers, addresses, declared
+     * values) just by passing a different customerId — this was a confirmed
+     * live IDOR, not a hypothetical.
+     */
+    private void assertCanViewCustomerOrders(Authentication authentication, UUID customerId) {
+        if (authentication == null) {
+            throw new ForbiddenException("Authentication is required to filter orders by customer.");
+        }
+        boolean privileged = authentication.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(CROSS_CUSTOMER_ROLES::contains);
+        if (privileged) {
+            return;
+        }
+        UUID callerId;
+        try {
+            callerId = UUID.fromString(authentication.getName());
+        } catch (IllegalArgumentException ex) {
+            throw new ForbiddenException("Cannot verify caller identity for this request.");
+        }
+        if (!callerId.equals(customerId)) {
+            throw new ForbiddenException("You may only view your own orders.");
+        }
     }
 
     @Operation(summary = "Get order history timeline", description = "Retrieves the status transition history for a given order")
@@ -95,15 +139,6 @@ public class OrderController {
             @Valid @RequestBody UpdateOrderStatusRequest request) {
         OrderResponse response = orderService.updateOrderStatus(id, request);
         return ResponseEntity.ok(ApiResponse.success("Order status updated successfully", response));
-    }
-
-    @Operation(summary = "Update order details", description = "Updates shipping fee, payment method/status, notes, service type, or priority type")
-    @PutMapping("/{id}")
-    public ResponseEntity<ApiResponse<OrderResponse>> updateOrderDetails(
-            @PathVariable UUID id,
-            @RequestBody UpdateOrderRequest request) {
-        OrderResponse response = orderService.updateOrderDetails(id, request);
-        return ResponseEntity.ok(ApiResponse.success("Order details updated successfully", response));
     }
 
     @Operation(summary = "Cancel order", description = "Cancels an active order with an optional reason")

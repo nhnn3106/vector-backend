@@ -3,6 +3,7 @@ package iuh.fit.se.fleetservice.dto.incidents;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
+import iuh.fit.se.fleetservice.enums.DriverConfirmationStatus;
 import iuh.fit.se.fleetservice.enums.IncidentStatus;
 import iuh.fit.se.fleetservice.enums.IncidentType;
 import iuh.fit.se.fleetservice.enums.Severity;
@@ -36,4 +37,8 @@ public class IncidentResponse {
     LocalDateTime createdAt;
 
     LocalDateTime resolvedAt;
+
+    DriverConfirmationStatus driverConfirmationStatus;
+
+    LocalDateTime driverConfirmationDeadline;
 }

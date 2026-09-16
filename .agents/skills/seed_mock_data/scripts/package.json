@@ -1,12 +1,13 @@
 {
   "name": "seed-mock-data",
   "version": "1.0.0",
-  "description": "Seeder for IAM and Fleet databases",
+  "description": "Development database reset and seed verification for Vector Backend",
   "main": "seeder.js",
   "scripts": {
     "check": "node seeder.js check",
     "seed": "node seeder.js seed",
-    "seed:reset": "node seeder.js reset --confirm-reset"
+    "reset:dev": "node seeder.js reset --confirm-reset",
+    "verify": "node seeder.js verify"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

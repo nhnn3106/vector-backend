@@ -32,6 +32,12 @@ public class Order {
     @Column(name = "customer_id")
     private UUID customerId;
 
+    @Column(name = "enterprise_id")
+    private UUID enterpriseId;
+
+    @Column(name = "driver_id")
+    private UUID driverId;
+
     @Column(name = "total_amount")
     private BigDecimal totalAmount;
 
@@ -46,9 +52,6 @@ public class Order {
 
     @Column(name = "payment_status")
     private String paymentStatus;
-
-    @Column(name = "cod_amount")
-    private BigDecimal codAmount;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status")
@@ -79,7 +82,7 @@ public class Order {
 
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, fetch = FetchType.LAZY, orphanRemoval = true)
     @Builder.Default
-    private List<OrderHistory> histories = new ArrayList<>();
+    private List<ShipmentUnit> shipmentUnits = new ArrayList<>();
 
     @OneToOne(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
     private OrderContact contact;
@@ -92,12 +95,12 @@ public class Order {
         item.setOrder(this);
     }
 
-    public void addHistory(OrderHistory history) {
-        if (histories == null) {
-            histories = new ArrayList<>();
+    public void addShipmentUnit(ShipmentUnit shipmentUnit) {
+        if (shipmentUnits == null) {
+            shipmentUnits = new ArrayList<>();
         }
-        histories.add(history);
-        history.setOrder(this);
+        shipmentUnits.add(shipmentUnit);
+        shipmentUnit.setOrder(this);
     }
 
     public void setContact(OrderContact contact) {

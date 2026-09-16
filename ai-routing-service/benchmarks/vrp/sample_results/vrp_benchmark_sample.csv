@@ -1,0 +1,10 @@
+num_orders,num_vehicles,mode,solver,status,runs,warmup,seed,dataset_fingerprint,total_p50_ms,total_p95_ms,solver_p50_ms,solver_p95_ms,matrix_p50_ms,matrix_p95_ms,assigned,unassigned,assignment_rate,num_manifests,total_distance_km,total_route_minutes,capacity_violations,precedence_violations,duplicate_assignments,split_pairs,has_invalid_runs,timeouts,errors
+10,3,solver-only,ortools,OK,10,2,20260909,9cf3a3bb4d749fce,3003.567,3004.343,3002.493,3003.27,1.083,1.37,8.0,2.0,0.8,1.0,53.55,187.1,0,0,0,0,False,0,0
+10,3,solver-only,fallback,OK,10,2,20260909,9cf3a3bb4d749fce,0.289,0.309,0.289,0.309,0.0,0.0,9.0,1.0,0.9,2.0,103.44,296.9,0,0,0,0,False,0,0
+10,3,local-integration,ortools,OK,10,2,20260909,9cf3a3bb4d749fce,3049.797,3053.93,3001.633,3003.35,47.997,52.313,8.0,2.0,0.8,1.0,85.7,251.4,0,0,0,0,False,0,0
+50,10,solver-only,ortools,OK,10,2,20260909,1b99bbe6650ef94b,3040.337,3042.872,3017.044,3018.579,23.118,24.318,42.0,8.0,0.84,5.0,163.74,747.5,0,0,0,0,False,0,0
+50,10,solver-only,fallback,OK,10,2,20260909,1b99bbe6650ef94b,1.862,1.904,1.862,1.904,0.0,0.0,46.0,4.0,0.92,8.0,443.01,1346.0,0,0,0,0,False,0,0
+50,,local-integration,ortools,SKIPPED,,,20260909,1b99bbe6650ef94bf31067c48b382bfb389f9627024b8a6f93e6ab5d6871d6d9,,,,,,,,,,,,,,,,,,,
+100,20,solver-only,ortools,OK,10,2,20260909,84e15e2b3d74a809,3157.029,3165.538,3064.159,3068.283,92.372,97.722,85.0,15.0,0.85,10.0,363.88,1577.9,0,0,0,0,False,0,0
+100,20,solver-only,fallback,OK,10,2,20260909,84e15e2b3d74a809,3.636,3.84,3.636,3.84,0.0,0.0,92.0,8.0,0.92,16.0,941.99,2804.1,0,0,0,0,False,0,0
+100,,local-integration,ortools,SKIPPED,,,20260909,84e15e2b3d74a809516c3ce5bd5ffbbe95ab17dc973fa7f63cc1b54a662a64fb,,,,,,,,,,,,,,,,,,,

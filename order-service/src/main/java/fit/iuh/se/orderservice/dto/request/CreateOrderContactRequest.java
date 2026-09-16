@@ -10,6 +10,10 @@ import lombok.*;
 @Builder
 public class CreateOrderContactRequest {
     // Sender Information
+
+    /** Tên gợi nhớ do doanh nghiệp đặt — tuỳ chọn, chỉ hiển thị lại cho chính họ. */
+    private String senderLabel;
+
     @NotBlank(message = "Sender name is required")
     private String senderName;
 
@@ -26,6 +30,10 @@ public class CreateOrderContactRequest {
     private Double senderLng;
 
     // Receiver Information
+
+    /** Tên gợi nhớ do doanh nghiệp đặt — tuỳ chọn, chỉ hiển thị lại cho chính họ. */
+    private String receiverLabel;
+
     @NotBlank(message = "Receiver name is required")
     private String receiverName;
 

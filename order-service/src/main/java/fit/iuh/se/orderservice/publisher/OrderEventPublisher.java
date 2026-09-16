@@ -1,7 +1,6 @@
 package fit.iuh.se.orderservice.publisher;
 
 import fit.iuh.se.orderservice.config.RabbitMQConfig;
-import fit.iuh.se.orderservice.dto.event.OrderAssignedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -23,12 +22,32 @@ public class OrderEventPublisher {
         );
     }
 
-    public void publishOrderAssigned(OrderAssignedEvent event) {
-        log.info("Publishing OrderAssignedEvent for orderId: {}, orderCode: {}", event.getOrderId(), event.getOrderCode());
+    public void publishOrderCancellationRequested(
+            fit.iuh.se.orderservice.dto.event.OrderCancellationRequestedEvent event) {
+        log.info("Publishing order cancellation request for orderId: {}", event.getOrderId());
         rabbitTemplate.convertAndSend(
                 RabbitMQConfig.EXCHANGE_NAME,
-                RabbitMQConfig.ORDER_ASSIGNED_ROUTING_KEY,
+                RabbitMQConfig.ORDER_CANCELLATION_REQUESTED_ROUTING_KEY,
                 event
         );
     }
+
+    public void publishOrderStatusChanged(fit.iuh.se.orderservice.dto.event.OrderStatusChangedEvent event) {
+        log.info("Publishing OrderStatusChangedEvent for orderId: {}, status: {}", event.getOrderId(), event.getStatus());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.ORDER_STATUS_CHANGED_ROUTING_KEY,
+                event
+        );
+    }
+
+    public void publishOrderDelivered(fit.iuh.se.orderservice.dto.event.OrderDeliveredEvent event) {
+        log.info("Publishing OrderDeliveredEvent for orderId: {}, orderCode: {}", event.getOrderId(), event.getOrderCode());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.ORDER_DELIVERED_ROUTING_KEY,
+                event
+        );
+    }
+
 }

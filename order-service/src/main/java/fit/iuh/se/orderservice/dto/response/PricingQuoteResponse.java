@@ -24,4 +24,7 @@ public class PricingQuoteResponse {
     private BigDecimal surgeMultiplier;
     private BigDecimal surgeFee;
     private boolean peakTime;
+    private Integer packageCount;
+    private Double totalWeightKg;
+    private Double totalVolumeCbm;
 }

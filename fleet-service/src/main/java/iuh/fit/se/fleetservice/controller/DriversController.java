@@ -58,6 +58,12 @@ public class DriversController {
         return ResponseEntity.ok(driversService.findById(id));
     }
 
+    @GetMapping("/user/{userId}")
+    @Operation(summary = "Get driver by IAM user ID", description = "Resolves the Fleet profile linked to a verified IAM user.")
+    public ResponseEntity<DriverResponse> findByUserId(@PathVariable UUID userId) {
+        return ResponseEntity.ok(driversService.findByUserId(userId));
+    }
+
     @PatchMapping("/{id}/status")
     @Operation(summary = "Update driver status", description = "Change a driver's operational status (e.g., ACTIVE, INACTIVE, BUSY).")
     public ResponseEntity<DriverResponse> updateStatus(@PathVariable UUID id, @Valid @RequestBody DriverStatusUpdateRequest request) {

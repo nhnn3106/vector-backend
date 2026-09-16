@@ -6,6 +6,7 @@ import { Manifest } from './entities/manifest.entity';
 import { Merchant } from './entities/merchant.entity';
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { DispatchService } from './dispatch/dispatch.service';
+import { DispatchGateway } from './dispatch/dispatch.gateway';
 
 @Injectable()
 export class AppService implements OnModuleInit, OnModuleDestroy {
@@ -20,6 +21,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
     @InjectRepository(Merchant)
     private merchantRepo: Repository<Merchant>,
     private readonly dispatchService: DispatchService,
+    private readonly dispatchGateway: DispatchGateway,
   ) {}
 
   async onModuleInit() {
@@ -44,35 +46,79 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
 
   async processNewOrder(data: any) {
     try {
+      if (!data.enterpriseId) {
+        console.error(`[Dispatcher] Refusing order ${data.orderId}: enterpriseId is required for merchant routing.`);
+        return;
+      }
+
       // 1. Save to DispatcherOrders
-      const dispatcherOrder = this.orderRepo.create({
-        orderId: data.orderId,
-        merchantId: '00000000-0000-0000-0000-000000000000', // Mock merchant for now
-      });
-      await this.orderRepo.save(dispatcherOrder);
-      console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
+      const existingDispatcherOrder = await this.orderRepo.findOne({ where: { orderId: data.orderId } });
+      if (existingDispatcherOrder) {
+        console.log(`[Dispatcher] Ignoring duplicate OrderCreatedEvent for ${data.orderId}.`);
+        return;
+      }
+
+      if (!existingDispatcherOrder) {
+        const dispatcherOrder = this.orderRepo.create({
+          orderId: data.orderId,
+          merchantId: data.enterpriseId,
+        });
+        await this.orderRepo.save(dispatcherOrder);
+        console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
+      }
 
       // 2. Automatically plan and dispatch this single order using AI Routing
       console.log(`[Dispatcher] Auto-dispatching order ${data.orderId} via VRP...`);
       
-      const orderInput = {
-        orderId: data.orderId,
-        orderCode: data.orderCode,
-        weightKg: data.totalWeight || 0,
-        pickup: {
-          lat: data.senderLat || 10.8,
-          lng: data.senderLng || 106.6,
-          address: data.senderAddress || 'Unknown Pickup'
-        },
-        delivery: {
-          lat: data.receiverLat || 10.8,
-          lng: data.receiverLng || 106.6,
-          address: data.receiverAddress || 'Unknown Delivery'
-        }
+      const pickup = {
+        lat: data.senderLat || 10.8,
+        lng: data.senderLng || 106.6,
+        address: data.senderAddress || 'Unknown Pickup',
+        contactName: data.senderName,
+        contactPhone: data.senderPhone,
       };
+      const delivery = {
+        lat: data.receiverLat || 10.8,
+        lng: data.receiverLng || 106.6,
+        address: data.receiverAddress || 'Unknown Delivery',
+        contactName: data.receiverName,
+        contactPhone: data.receiverPhone,
+      };
+      const orderInputs = Array.isArray(data.shipmentUnits) && data.shipmentUnits.length > 0
+        ? data.shipmentUnits.map((unit: any) => ({
+            // The routing engine needs one node per physical unit. The parent
+            // Order UUID remains in parentOrderId and is persisted on stops.
+            orderId: unit.shipmentUnitId,
+            parentOrderId: data.orderId,
+            shipmentUnitId: unit.shipmentUnitId,
+            orderCode: unit.unitCode || data.orderCode,
+            weightKg: unit.weightKg || 0,
+            volumeCbm: unit.volumeCbm || 0,
+            lengthCm: unit.lengthCm,
+            widthCm: unit.widthCm,
+            heightCm: unit.heightCm,
+            allowSplit: false,
+            pickup,
+            delivery,
+            shippingFee: data.shippingFee || 0,
+            paymentMethod: data.paymentMethod,
+            declaredValue: data.totalDeclaredValue || 0,
+            businessUserId: data.customerId,
+          }))
+        : [{
+            orderId: data.orderId,
+            orderCode: data.orderCode,
+            weightKg: data.totalWeight || 0,
+            pickup,
+            delivery,
+            shippingFee: data.shippingFee || 0,
+            paymentMethod: data.paymentMethod,
+            declaredValue: data.totalDeclaredValue || 0,
+            businessUserId: data.customerId,
+          }];
 
       await this.dispatchService.planAutoDispatch({
-        orders: [orderInput]
+        orders: orderInputs
       });
 
     } catch (error) {
@@ -80,19 +126,52 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async processOrderCancellation(data: any) {
+    if (!data?.orderId) {
+      console.error('[Dispatcher] Ignoring cancellation event without an orderId.');
+      return;
+    }
+
+    await this.dispatchService.applyOrderCancellation({
+      orderId: data.orderId,
+      cancelShipmentUnitIds: data.cancelShipmentUnitIds || [],
+      returnShipmentUnitIds: data.returnShipmentUnitIds || [],
+      cancelWholeOrder: Boolean(data.cancelWholeOrder),
+      returnWholeOrder: Boolean(data.returnWholeOrder),
+      reason: data.reason,
+    });
+  }
+
   async handleEnterpriseCreated(data: any) {
+    if (!data?.enterpriseId) {
+      console.error('[Dispatcher] Ignoring enterprise-created event without an enterpriseId.');
+      return;
+    }
     try {
-      const merchant = this.merchantRepo.create({
-        id: data.enterpriseId,
-        merchantName: data.companyLegalName,
-        phoneNumber: data.phoneNumber,
-        status: 'INACTIVE', // Step 1: Create as INACTIVE
-        address: data.streetAddress,
-        lat: data.latitude,
-        lng: data.longitude,
-      });
-      await this.merchantRepo.save(merchant);
-      console.log(`[Dispatcher] Created INACTIVE Merchant from enterprise ${data.enterpriseId}`);
+      // Idempotent: một verification event bị RabbitMQ giao lại (hoặc Neon giữ
+      // dữ liệu qua `down -v`) không được ném duplicate key. INSERT ... ON
+      // CONFLICT DO NOTHING vừa chống trùng vừa không hạ cấp một merchant đã
+      // ACTIVE (verified đến trước) trở lại INACTIVE.
+      const result = await this.merchantRepo
+        .createQueryBuilder()
+        .insert()
+        .values({
+          id: data.enterpriseId,
+          merchantName: data.companyLegalName,
+          phoneNumber: data.phoneNumber,
+          status: 'INACTIVE', // Step 1: Create as INACTIVE
+          address: data.streetAddress ?? null,
+          lat: data.latitude ?? null,
+          lng: data.longitude ?? null,
+        })
+        .orIgnore()
+        .execute();
+
+      if (result.identifiers.length > 0) {
+        console.log(`[Dispatcher] Created INACTIVE Merchant from enterprise ${data.enterpriseId}`);
+      } else {
+        console.log(`[Dispatcher] Merchant ${data.enterpriseId} is already projected; skipping.`);
+      }
     } catch (error) {
       console.error(`[Dispatcher] Error creating merchant:`, error);
     }
@@ -108,32 +187,123 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       const merchant = await this.merchantRepo.findOne({ where: { id: data.enterpriseId } });
       if (merchant) {
         merchant.status = 'ACTIVE'; // Step 2: Update to ACTIVE
+        merchant.merchantName = data.companyLegalName || merchant.merchantName;
+        merchant.phoneNumber = data.phoneNumber || merchant.phoneNumber;
+        merchant.address = data.streetAddress ?? merchant.address;
+        merchant.lat = data.latitude ?? merchant.lat;
+        merchant.lng = data.longitude ?? merchant.lng;
         await this.merchantRepo.save(merchant);
         console.log(`[Dispatcher] Activated Merchant ${data.enterpriseId} after verification.`);
       } else {
-        console.warn(`[Dispatcher] Merchant ${data.enterpriseId} not found to activate.`);
+        if (!data.companyLegalName || !data.phoneNumber) {
+          console.error(`[Dispatcher] Cannot create verified Merchant ${data.enterpriseId}: verification event lacks merchant snapshot.`);
+          return;
+        }
+        // Idempotent: nếu một CREATED event chạy song song vừa chèn hàng, upsert
+        // theo id nâng thẳng lên ACTIVE thay vì ném duplicate key.
+        await this.merchantRepo.upsert(
+          {
+            id: data.enterpriseId,
+            merchantName: data.companyLegalName,
+            phoneNumber: data.phoneNumber,
+            status: 'ACTIVE',
+            address: data.streetAddress ?? null,
+            lat: data.latitude ?? null,
+            lng: data.longitude ?? null,
+          },
+          { conflictPaths: ['id'], skipUpdateIfNoValuesChanged: true },
+        );
+        console.log(`[Dispatcher] Upserted ACTIVE Merchant ${data.enterpriseId} from out-of-order verification event.`);
       }
     } catch (error) {
       console.error(`[Dispatcher] Error verifying merchant:`, error);
     }
   }
 
+  async handleDriverBecameAvailable(data: any) {
+    if (!data?.driverId) {
+      console.error('[Dispatcher] Ignoring driver.status.changed without a driverId.');
+      return;
+    }
+    this.dispatchService.triggerFastRecoveryCheck(
+      `driver ${data.driverId} became AVAILABLE (was ${data.previousStatus || 'unknown'})`,
+    );
+  }
+
+  async handleDriverLocationRecovered(data: any) {
+    if (!data?.driverId) {
+      console.error('[Dispatcher] Ignoring driver.location.recovered without a driverId.');
+      return;
+    }
+    this.dispatchService.triggerFastRecoveryCheck(
+      `driver ${data.driverId} location became fresh again`,
+    );
+  }
+
   async handleIncidentReported(data: any) {
     try {
       console.log(`[Dispatcher] Processing IncidentReported:`, data);
-      
+
+      // NETWORK_ISSUE is background telemetry (driver went silent while BUSY),
+      // not something ops needs a popup for on every occurrence — it happens
+      // routinely on flaky connections, and anything serious enough to matter
+      // already escalates on its own via the 5-minute accident-suspicion path
+      // (accident.check_required / accident.confirmed) with its own alert.
+      // Real driver-reported incidents (BREAKDOWN/WEATHER/TRAFFIC_JAM/...)
+      // still get the immediate admin alert here.
+      if (data.incidentType === 'NETWORK_ISSUE') {
+        return;
+      }
+
       // We broadcast it to the Admin Web so they can show an alert immediately
       const alertPayload = {
         title: '⚠️ Báo Cáo Sự Cố',
         message: `Tài xế ${data.driverId || 'N/A'} gặp sự cố: ${data.description || 'Không rõ'}`,
         incidentId: data.incidentId,
         severity: data.severity,
-        type: data.type,
+        type: data.incidentType,
       };
-      
-      this.dispatchService['dispatchGateway'].emitIncidentAlert(alertPayload);
+
+      this.dispatchGateway.emitIncidentAlert(alertPayload);
     } catch (error) {
       console.error(`[Dispatcher] Error handling incident reported:`, error);
+    }
+  }
+
+  async handleAccidentCheckRequired(data: any) {
+    if (!data?.driverId) {
+      console.error('[Dispatcher] Ignoring accident.check_required without a driverId.');
+      return;
+    }
+    this.dispatchGateway.emitAccidentCheckRequired(data.driverId, {
+      incidentId: data.incidentId,
+      deadline: data.deadline,
+    });
+  }
+
+  async handleAccidentConfirmed(data: any) {
+    if (!data?.driverId) {
+      console.error('[Dispatcher] Ignoring accident.confirmed without a driverId.');
+      return;
+    }
+    console.log(`[Dispatcher] Processing AccidentConfirmed for driver ${data.driverId}:`, data);
+    try {
+      this.dispatchGateway.emitIncidentAlert({
+        title: '🚨 TAI NẠN',
+        message: `Tài xế ${data.driverId} gặp tai nạn — đang điều phối lại ${(data.orderIds || []).length} đơn cho tài xế khác.`,
+        incidentId: data.incidentId,
+        severity: 'CRITICAL',
+        type: 'ACCIDENT',
+      });
+      await this.dispatchService.abortManifestForAccident(
+        data.driverId,
+        data.vehicleId,
+        data.orderIds || [],
+        typeof data.lat === 'number' ? data.lat : null,
+        typeof data.lng === 'number' ? data.lng : null,
+      );
+    } catch (error) {
+      console.error(`[Dispatcher] Error handling accident confirmed:`, error);
     }
   }
 }

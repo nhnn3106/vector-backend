@@ -22,6 +22,7 @@ public class UserResponse {
     private String displayName;
     private String avatarUrl;
     private boolean isPhoneVerified;
+    private boolean isEmailVerified;
     private boolean isRoleSelected;
     private UserStatus status;
     private LoginType loginType;

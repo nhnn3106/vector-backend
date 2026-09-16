@@ -20,6 +20,12 @@ export class AppController {
     // channel.ack(originalMsg);
   }
 
+  @EventPattern('order.cancellation.requested')
+  async handleOrderCancellationRequested(@Payload() data: any, @Ctx() context: RmqContext) {
+    console.log(`[Dispatcher] Received cancellation request for order ${data.orderId}`);
+    await this.appService.processOrderCancellation(data);
+  }
+
   @EventPattern('enterprise.created')
   async handleEnterpriseCreated(@Payload() data: any, @Ctx() context: RmqContext) {
     console.log(`[Dispatcher] Received EnterpriseCreatedMessage:`, data);
@@ -36,5 +42,29 @@ export class AppController {
   async handleIncidentReported(@Payload() data: any, @Ctx() context: RmqContext) {
     console.log(`[Dispatcher] Received IncidentReportedEvent:`, data);
     await this.appService.handleIncidentReported(data);
+  }
+
+  @EventPattern('accident.check_required')
+  async handleAccidentCheckRequired(@Payload() data: any, @Ctx() context: RmqContext) {
+    console.log(`[Dispatcher] Received AccidentCheckRequiredEvent:`, data);
+    await this.appService.handleAccidentCheckRequired(data);
+  }
+
+  @EventPattern('accident.confirmed')
+  async handleAccidentConfirmed(@Payload() data: any, @Ctx() context: RmqContext) {
+    console.log(`[Dispatcher] Received AccidentConfirmedEvent:`, data);
+    await this.appService.handleAccidentConfirmed(data);
+  }
+
+  @EventPattern('driver.status.changed')
+  async handleDriverStatusChanged(@Payload() data: any, @Ctx() context: RmqContext) {
+    console.log(`[Dispatcher] Received DriverStatusChangedEvent:`, data);
+    await this.appService.handleDriverBecameAvailable(data);
+  }
+
+  @EventPattern('driver.location.recovered')
+  async handleDriverLocationRecovered(@Payload() data: any, @Ctx() context: RmqContext) {
+    console.log(`[Dispatcher] Received DriverLocationRecoveredEvent:`, data);
+    await this.appService.handleDriverLocationRecovered(data);
   }
 }

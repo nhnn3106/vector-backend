@@ -1,5 +1,6 @@
 package fit.iuh.se.iamservice.config;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.amqp.core.*;
@@ -24,6 +25,7 @@ public class RabbitMQConfig {
     public static final String USER_EXCHANGE = "user.exchange";
     public static final String DRIVER_CREATED_ROUTING_KEY = "user.driver.created";
     public static final String BUSINESS_CREATED_ROUTING_KEY = "user.business.created";
+    public static final String DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY = "user.driver.document_submitted";
 
     public static final String DRIVER_EXCHANGE = "driver.exchange";
     public static final String DRIVER_SETUP_QUEUE = "driver.setup.queue";
@@ -81,6 +83,10 @@ public class RabbitMQConfig {
     public MessageConverter jsonMessageConverter() {
         ObjectMapper objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
+        // A raw ObjectMapper (unlike Spring Boot's autoconfigured bean) defaults to
+        // failing on any JSON field a listener's DTO doesn't declare — a publisher
+        // adding a field to an event must not silently break every listener here.
+        objectMapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
         return new Jackson2JsonMessageConverter(objectMapper);
     }
 

@@ -26,6 +26,15 @@ public class DriverKycResponse {
     private String licenseClass;
     private String licenseFrontUrl;
     private String licenseBackUrl;
+    private String vehicleImageUrl;
+    private String vehiclePlateNumber;
+    private String vehicleType;
+    private String vehicleBrand;
+    private Double vehicleMaxWeightKg;
+    private Double vehicleBoxLengthCm;
+    private Double vehicleBoxWidthCm;
+    private Double vehicleBoxHeightCm;
+    private String vehicleInspectionExpiryDate;
     private VerifyStatus verifyStatus;
     private String rejectReason;
     private Instant createdAt;

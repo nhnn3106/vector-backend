@@ -1,7 +1,8 @@
 fastapi
-uvicorn
+uvicorn[standard]
 httpx
 pydantic
 python-dotenv
 ortools>=9.8.3296
 numpy
+websockets

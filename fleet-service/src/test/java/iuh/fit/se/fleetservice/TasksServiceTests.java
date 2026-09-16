@@ -40,6 +40,13 @@ class TasksServiceTests {
 
         var updated = tasksService.updateStatus(created.getId(), updateRequest);
         assertThat(updated.getStatus()).isEqualTo(TaskStatus.EN_ROUTE);
+
+        TaskStatusUpdateRequest arrivalRequest = new TaskStatusUpdateRequest();
+        arrivalRequest.setStatus(TaskStatus.ARRIVED);
+        org.junit.jupiter.api.Assertions.assertThrows(
+                iuh.fit.se.fleetservice.exception.BusinessRuleViolationException.class,
+                () -> tasksService.updateStatus(created.getId(), arrivalRequest)
+        );
     }
 
     @Test

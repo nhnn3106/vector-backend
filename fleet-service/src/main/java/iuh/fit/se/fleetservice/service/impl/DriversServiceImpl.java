@@ -6,15 +6,19 @@ import iuh.fit.se.fleetservice.dto.drivers.DriverStatusUpdateRequest;
 import iuh.fit.se.fleetservice.dto.drivers.DriverUpdateRequest;
 import iuh.fit.se.fleetservice.entity.Drivers;
 import iuh.fit.se.fleetservice.enums.DriverStatus;
+import iuh.fit.se.fleetservice.enums.DriverVerifyStatus;
 import iuh.fit.se.fleetservice.exception.BusinessRuleViolationException;
 import iuh.fit.se.fleetservice.exception.ResourceNotFoundException;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.service.DriversService;
 import iuh.fit.se.fleetservice.service.DriverEventPublisherService;
 import iuh.fit.se.fleetservice.dto.event.DriverSetupCompletedEvent;
+import iuh.fit.se.fleetservice.dto.event.DriverStatusChangedEvent;
+import iuh.fit.se.fleetservice.publisher.FleetEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,10 +28,12 @@ public class DriversServiceImpl implements DriversService {
 
     private final DriversRepository driversRepository;
     private final DriverEventPublisherService driverEventPublisherService;
+    private final FleetEventPublisher fleetEventPublisher;
 
-    public DriversServiceImpl(DriversRepository driversRepository, DriverEventPublisherService driverEventPublisherService) {
+    public DriversServiceImpl(DriversRepository driversRepository, DriverEventPublisherService driverEventPublisherService, FleetEventPublisher fleetEventPublisher) {
         this.driversRepository = driversRepository;
         this.driverEventPublisherService = driverEventPublisherService;
+        this.fleetEventPublisher = fleetEventPublisher;
     }
 
     @Override
@@ -36,10 +42,14 @@ public class DriversServiceImpl implements DriversService {
             throw new BusinessRuleViolationException("Driver profile already exists for this user");
         });
 
+        // Starts OFFLINE/PENDING regardless of who creates the row — only the
+        // iam-service KYC approval event (see UserEventListener) may flip
+        // verifyStatus to APPROVED, which is what updateStatus requires
+        // before this driver can go AVAILABLE/BUSY and receive dispatch.
         Drivers driver = Drivers.builder()
                 .userId(request.getUserId())
                 .licenseNumber(request.getLicenseNumber())
-                .status(DriverStatus.AVAILABLE)
+                .status(DriverStatus.OFFLINE)
                 .build();
 
         Drivers savedDriver = driversRepository.save(driver);
@@ -74,17 +84,51 @@ public class DriversServiceImpl implements DriversService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public DriverResponse findByUserId(UUID userId) {
+        return toResponse(driversRepository.findByUserId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Driver not found for user: " + userId)));
+    }
+
+    @Override
     public DriverResponse updateStatus(UUID id, DriverStatusUpdateRequest request) {
         Drivers driver = getDriver(id);
-        if (driver.getCurrentVehicleId() != null && request.getStatus() != DriverStatus.BUSY) {
-            throw new BusinessRuleViolationException("Assigned driver must keep BUSY status until the vehicle is revoked");
+        if (driver.getStatus() == DriverStatus.INCIDENT) {
+            throw new BusinessRuleViolationException(
+                    "Driver has an open accident incident — resolve the incident before changing status");
+        }
+        if (request.getStatus() == DriverStatus.INCIDENT) {
+            throw new BusinessRuleViolationException(
+                    "Driver status INCIDENT can only be set by the accident-handling flow, not via this endpoint");
         }
         if (driver.getCurrentVehicleId() == null && request.getStatus() == DriverStatus.BUSY) {
             throw new BusinessRuleViolationException("Driver cannot be BUSY without an assigned vehicle");
         }
+        if (request.getStatus() != DriverStatus.OFFLINE
+                && driver.getVerifyStatus() != DriverVerifyStatus.APPROVED) {
+            throw new BusinessRuleViolationException(
+                    "Driver KYC has not been approved yet — cannot go online or receive dispatch");
+        }
 
+        DriverStatus previousStatus = driver.getStatus();
         driver.setStatus(request.getStatus());
-        return toResponse(driversRepository.save(driver));
+        DriverResponse response = toResponse(driversRepository.save(driver));
+
+        // Dispatcher keeps a WAITING_FOR_DRIVER queue for orders it couldn't
+        // assign; this is the signal that lets it retry immediately instead
+        // of waiting for its next periodic recovery tick.
+        if (previousStatus != DriverStatus.AVAILABLE && request.getStatus() == DriverStatus.AVAILABLE) {
+            fleetEventPublisher.publishDriverStatusChanged(
+                    DriverStatusChangedEvent.builder()
+                            .driverId(driver.getId())
+                            .previousStatus(previousStatus.name())
+                            .newStatus(request.getStatus().name())
+                            .timestamp(LocalDateTime.now())
+                            .build()
+            );
+        }
+
+        return response;
     }
 
     private Drivers getDriver(UUID id) {
@@ -99,8 +143,14 @@ public class DriversServiceImpl implements DriversService {
                 .fullName(driver.getFullName())
                 .phoneNumber(driver.getPhoneNumber())
                 .licenseNumber(driver.getLicenseNumber())
+                .licenseClass(driver.getLicenseClass())
+                .licenseIssueDate(driver.getLicenseIssueDate())
+                .licenseExpiryDate(driver.getLicenseExpiryDate())
+                .licenseFrontImageUrl(driver.getLicenseFrontImageUrl())
+                .licenseBackImageUrl(driver.getLicenseBackImageUrl())
                 .currentVehicleId(driver.getCurrentVehicleId())
                 .status(driver.getStatus())
+                .verifyStatus(driver.getVerifyStatus())
                 .build();
     }
 }

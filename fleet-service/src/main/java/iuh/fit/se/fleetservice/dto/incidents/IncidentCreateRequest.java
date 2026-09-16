@@ -13,7 +13,7 @@ public class IncidentCreateRequest {
     @NotNull(message = "Driver is required!")
     private UUID driverId;
 
-    @NotNull(message = "Task is required!")
+    /** Optional: not every incident happens mid-task (e.g. breakdown while idle between stops). */
     private UUID taskId;
 
     private UUID vehicleId;
@@ -27,9 +27,8 @@ public class IncidentCreateRequest {
     @NotBlank(message = "Description is required!")
     private String description;
 
-    @NotNull(message = "Latitude is required!")
+    /** Optional: driver app may fail to get a GPS fix (no permission, indoors...). Reporting must not be blocked on it. */
     private Double lat;
-    @NotNull(message = "Longitude is required!")
     private Double lng;
     @NotNull(message = "Evidence image is required!")
     private String evidenceImages;

@@ -20,10 +20,14 @@ import fit.iuh.se.iamservice.repository.DriverRepository;
 import fit.iuh.se.iamservice.model.Role;
 import fit.iuh.se.iamservice.security.JwtTokenProvider;
 import fit.iuh.se.iamservice.service.AuthService;
+import fit.iuh.se.iamservice.service.OtpService;
+import fit.iuh.se.iamservice.service.ResendEmailService;
+import fit.iuh.se.iamservice.service.ZaloZnsService;
 import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -34,13 +38,23 @@ import fit.iuh.se.iamservice.dto.message.EnterpriseCreatedMessage;
 import fit.iuh.se.iamservice.model.VerifyStatus;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Service
 public class AuthServiceImpl implements AuthService {
+
+    private static final String PENDING_DRIVER_DOCUMENT_URL = "https://example.invalid/pending-driver-document";
+
+    /** Xem revokeAllSessions(): key thu hoi 1 session cu the, TTL = doi token con song bao lau. */
+    private static final String REVOKED_SESSION_PREFIX = "revoked:sid:";
+    /** Cac gateway (api-gateway, location-service, dispatcher-service) subscribe kenh nay
+     *  de ngat ngay lap tuc bat ky socket nao dang mo cua session vua bi thu hoi. */
+    private static final String SESSION_REVOKED_CHANNEL = "session:revoked";
 
     private final UserRepository userRepository;
     private final SessionRepository sessionRepository;
@@ -52,6 +66,14 @@ public class AuthServiceImpl implements AuthService {
     private final EnterpriseMessagePublisher enterpriseMessagePublisher;
     private final String googleClientId;
     private final UserEventPublisherService userEventPublisherService;
+    private final OtpService otpService;
+    private final ResendEmailService resendEmailService;
+    private final ZaloZnsService zaloZnsService;
+    private final StringRedisTemplate redisTemplate;
+    private final long refreshExpirationMs;
+
+    private static final int PASSWORD_RESET_OTP_EXPIRY_MINUTES = 10;
+    private static final int ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES = 10;
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
@@ -59,7 +81,12 @@ public class AuthServiceImpl implements AuthService {
                            EnterpriseRepository enterpriseRepository,
                            EnterpriseMessagePublisher enterpriseMessagePublisher,
                            @org.springframework.beans.factory.annotation.Value("${app.google.client-id}") String googleClientId,
-                           UserEventPublisherService userEventPublisherService) {
+                           UserEventPublisherService userEventPublisherService,
+                           OtpService otpService,
+                           ResendEmailService resendEmailService,
+                           ZaloZnsService zaloZnsService,
+                           StringRedisTemplate redisTemplate,
+                           @org.springframework.beans.factory.annotation.Value("${app.jwt.refresh-expiration-ms}") long refreshExpirationMs) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.tokenProvider = tokenProvider;
@@ -70,9 +97,39 @@ public class AuthServiceImpl implements AuthService {
         this.enterpriseMessagePublisher = enterpriseMessagePublisher;
         this.googleClientId = googleClientId;
         this.userEventPublisherService = userEventPublisherService;
+        this.otpService = otpService;
+        this.resendEmailService = resendEmailService;
+        this.zaloZnsService = zaloZnsService;
+        this.redisTemplate = redisTemplate;
+        this.refreshExpirationMs = refreshExpirationMs;
+    }
+
+    /**
+     * Thu hoi tat ca session hien co cua user: xoa khoi DB (refresh token chet
+     * ngay) + danh dau "revoked" trong Redis kem TTL bang doi song access token
+     * (de gateway/socket tu choi ngay ca khi access token cu chua het han theo
+     * JWT) + bao qua pub/sub de gateway dang giu socket mo cua session do ngat
+     * ket noi tuc thi thay vi cho request REST tiep theo moi phat hien ra.
+     */
+    private void revokeAllSessions(java.util.UUID userId) {
+        java.util.List<Session> existingSessions = sessionRepository.findByUser_Id(userId);
+        if (existingSessions.isEmpty()) {
+            return;
+        }
+        for (Session existing : existingSessions) {
+            redisTemplate.opsForValue().set(
+                    REVOKED_SESSION_PREFIX + existing.getId(),
+                    "1",
+                    tokenProvider.getJwtExpirationMs(),
+                    java.util.concurrent.TimeUnit.MILLISECONDS
+            );
+            redisTemplate.convertAndSend(SESSION_REVOKED_CHANNEL, existing.getId().toString());
+        }
+        sessionRepository.deleteByUser_Id(userId);
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public AuthResponse login(LoginRequest request) {
         log.info("Attempting login for username: {}", request.getUsername());
         Optional<User> userOpt = userRepository.findByUsername(request.getUsername());
@@ -115,6 +172,78 @@ public class AuthServiceImpl implements AuthService {
         return createTokensForUser(user);
     }
 
+
+    @Override
+    public AuthResponse forgotPassword(ForgotPasswordRequest request) {
+        String username = request.getUsername().trim();
+        Optional<User> userOpt = userRepository.findByUsername(username);
+
+        if (userOpt.isPresent()) {
+            User user = userOpt.get();
+            if (user.getLoginType() == LoginType.LOCAL && user.getPasswordHash() != null) {
+                try {
+                    String otp = otpService.generatePasswordResetOtp(user.getId(), PASSWORD_RESET_OTP_EXPIRY_MINUTES);
+                    sendPasswordResetOtp(user, username, otp);
+                    log.info("Password reset code issued for user {}", user.getId());
+                } catch (RuntimeException exception) {
+                    try {
+                        otpService.deletePasswordResetOtp(user.getId());
+                    } catch (RuntimeException cleanupException) {
+                        log.error("Unable to remove undelivered password reset code for user {}", user.getId(), cleanupException);
+                    }
+                    log.error("Unable to deliver password reset code for user {}", user.getId(), exception);
+                }
+            }
+        }
+
+        return AuthResponse.builder()
+                .status(200)
+                .message("If an account matches the supplied contact, a verification code has been sent")
+                .build();
+    }
+
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse resetPassword(ResetPasswordRequest request) {
+        Optional<User> userOpt = userRepository.findByUsername(request.getUsername().trim());
+        if (userOpt.isEmpty() || userOpt.get().getLoginType() != LoginType.LOCAL || userOpt.get().getPasswordHash() == null) {
+            return AuthResponse.builder().status(400).message("Invalid or expired verification code").build();
+        }
+
+        User user = userOpt.get();
+        if (!otpService.validatePasswordResetOtp(user.getId(), request.getOtp())) {
+            return AuthResponse.builder().status(400).message("Invalid or expired verification code").build();
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        user.setFailedLoginAttempts(0);
+        user.setLockedUntil(null);
+        user.setStatus(UserStatus.ACTIVE);
+        userRepository.save(user);
+        revokeAllSessions(user.getId());
+
+        log.info("Password reset successfully for user {}", user.getId());
+        return AuthResponse.builder().status(200).message("Password reset successfully").build();
+    }
+
+    private void sendPasswordResetOtp(User user, String username, String otp) {
+        if (user.getEmail() != null && user.getEmail().equalsIgnoreCase(username)) {
+            resendEmailService.sendOtpEmail(user.getEmail(), otp);
+            return;
+        }
+        if (user.getPhoneNumber() != null && user.getPhoneNumber().equals(username)) {
+            zaloZnsService.sendOtpSms(user.getPhoneNumber(), otp);
+            return;
+        }
+        if (user.getEmail() != null && !user.getEmail().isBlank()) {
+            resendEmailService.sendOtpEmail(user.getEmail(), otp);
+        } else if (user.getPhoneNumber() != null && !user.getPhoneNumber().isBlank()) {
+            zaloZnsService.sendOtpSms(user.getPhoneNumber(), otp);
+        }
+    }
+
+
     @Override
     public AuthResponse register(RegisterRequest request) {
         log.info("Processing registration for phone: {}", request.getPhoneNumber());
@@ -141,6 +270,67 @@ public class AuthServiceImpl implements AuthService {
         userRepository.save(user);
 
         log.info("User registered successfully: {}", request.getPhoneNumber());
+        return createTokensForUser(user);
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse registerDriver(DriverRegisterRequest request) {
+        log.info("Processing driver registration for phone: {}", request.getPhoneNumber());
+        if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Phone number already exists").build();
+        }
+        if (request.getEmail() != null && !request.getEmail().trim().isEmpty()
+                && userRepository.findByEmail(request.getEmail()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Email already exists").build();
+        }
+        if (driverRepository.findByNationalId(request.getNationalId()).isPresent()) {
+            return AuthResponse.builder().status(400).message("National ID already exists").build();
+        }
+        if (driverRepository.findByLicenseNumber(request.getLicenseNumber()).isPresent()) {
+            return AuthResponse.builder().status(400).message("License number already exists").build();
+        }
+
+        Role driverRole = roleRepository.findByName(RoleType.DRIVER)
+                .orElseGet(() -> roleRepository.save(Role.builder().name(RoleType.DRIVER).build()));
+        User user = userRepository.save(User.builder()
+                .phoneNumber(request.getPhoneNumber())
+                .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
+                .passwordHash(passwordEncoder.encode(request.getPassword()))
+                .displayName(request.getFullName())
+                .roles(new HashSet<>(Set.of(driverRole)))
+                .status(UserStatus.ACTIVE)
+                .isRoleSelected(true)
+                .isPhoneVerified(false)
+                .isEmailVerified(false)
+                .loginType(LoginType.LOCAL)
+                .build());
+
+        Driver driver = driverRepository.save(Driver.builder()
+                .user(user)
+                .fullName(request.getFullName())
+                .nationalId(request.getNationalId())
+                .nationalIdFrontUrl(PENDING_DRIVER_DOCUMENT_URL)
+                .nationalIdBackUrl(PENDING_DRIVER_DOCUMENT_URL)
+                .licenseNumber(request.getLicenseNumber())
+                .licenseClass(request.getLicenseClass() == null || request.getLicenseClass().isBlank()
+                        ? "PENDING" : request.getLicenseClass())
+                .licenseFrontUrl(PENDING_DRIVER_DOCUMENT_URL)
+                .licenseBackUrl(PENDING_DRIVER_DOCUMENT_URL)
+                .verifyStatus(VerifyStatus.PENDING)
+                .driverStatus(DriverStatus.NONE)
+                .build());
+
+        userEventPublisherService.publishDriverCreated(DriverUserCreatedEvent.builder()
+                .userId(user.getId())
+                .email(user.getEmail())
+                .phoneNumber(user.getPhoneNumber())
+                .displayName(driver.getFullName())
+                .licenseNumber(driver.getLicenseNumber())
+                .licenseClass(driver.getLicenseClass())
+                .build());
+
+        log.info("Driver registration completed for user: {}", user.getId());
         return createTokensForUser(user);
     }
 
@@ -215,6 +405,13 @@ public class AuthServiceImpl implements AuthService {
                 
         enterpriseMessagePublisher.publishEnterpriseCreatedEvent(message);
 
+        userEventPublisherService.publishBusinessCreated(BusinessUserCreatedEvent.builder()
+                .userId(user.getId())
+                .email(user.getEmail())
+                .phoneNumber(user.getPhoneNumber())
+                .displayName(user.getDisplayName())
+                .build());
+
         log.info("Enterprise registered successfully: {}", enterprise.getId());
         return createTokensForUser(user);
     }
@@ -249,19 +446,20 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = session.getUser();
-        String newAccessToken = tokenProvider.generateTokenFromUser(user);
+        String newAccessToken = tokenProvider.generateTokenFromUser(user, session.getId());
         String newRefreshToken = UUID.randomUUID().toString();
 
         // Update session with new refresh token and extend expiration
         session.setRefreshToken(newRefreshToken);
-        session.setExpiresAt(Instant.now().plus(30, ChronoUnit.DAYS));
+        session.setExpiresAt(Instant.now().plusMillis(refreshExpirationMs));
         sessionRepository.save(session);
 
         TokenResponse tokenResponse = TokenResponse.builder()
                 .accessToken(newAccessToken)
                 .refreshToken(newRefreshToken)
                 .tokenType("Bearer")
-                .expiresIn(1800) // 30 mins
+                .expiresIn(tokenProvider.getJwtExpirationMs() / 1000)
+                .refreshTokenExpiresAt(session.getExpiresAt().toEpochMilli())
                 .isRoleSelected(user.isRoleSelected())
                 .build();
 
@@ -270,6 +468,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public AuthResponse socialLogin(SocialLoginRequest request) {
         log.info("Processing social login for provider: {}", request.getProvider());
         if (!"GOOGLE".equalsIgnoreCase(request.getProvider())) {
@@ -332,25 +531,37 @@ public class AuthServiceImpl implements AuthService {
         if (request.getEmail() != null && !request.getEmail().isEmpty() && userRepository.findByEmail(request.getEmail()).isPresent()) {
             return AuthResponse.builder().status(400).message("Email đã tồn tại").build();
         }
+        if (request.getNationalId() != null && !request.getNationalId().isEmpty()
+                && driverRepository.findByNationalId(request.getNationalId()).isPresent()) {
+            return AuthResponse.builder().status(400).message("Số CCCD đã được đăng ký").build();
+        }
         return AuthResponse.builder().status(200).message("Tài khoản chưa tồn tại").build();
     }
 
     private AuthResponse createTokensForUser(User user) {
-        String accessToken = tokenProvider.generateTokenFromUser(user);
+        // Mot tai khoan chi duoc dang nhap tren 1 thiet bi tai 1 thoi diem: dang
+        // nhap moi thu hoi (va da cung, xem revokeAllSessions) moi session cu.
+        revokeAllSessions(user.getId());
+
         String refreshToken = UUID.randomUUID().toString();
+        Instant refreshExpiresAt = Instant.now().plusMillis(refreshExpirationMs);
 
         Session session = Session.builder()
                 .user(user)
                 .refreshToken(refreshToken)
-                .expiresAt(Instant.now().plus(30, ChronoUnit.DAYS))
+                .expiresAt(refreshExpiresAt)
                 .build();
-        sessionRepository.save(session);
+        session = sessionRepository.save(session);
+
+        // sid (id cua session vua tao) duoc nhung vao JWT sau khi da co id tu DB.
+        String accessToken = tokenProvider.generateTokenFromUser(user, session.getId());
 
         TokenResponse tokenResponse = TokenResponse.builder()
                 .accessToken(accessToken)
                 .refreshToken(refreshToken)
                 .tokenType("Bearer")
-                .expiresIn(1800) // 30 mins
+                .expiresIn(tokenProvider.getJwtExpirationMs() / 1000)
+                .refreshTokenExpiresAt(refreshExpiresAt.toEpochMilli())
                 .isRoleSelected(user.isRoleSelected())
                 .build();
 
@@ -381,6 +592,7 @@ public class AuthServiceImpl implements AuthService {
                 .displayName(user.getDisplayName())
                 .avatarUrl(user.getAvatarUrl())
                 .isPhoneVerified(user.isPhoneVerified())
+                .isEmailVerified(user.isEmailVerified())
                 .isRoleSelected(user.isRoleSelected())
                 .status(user.getStatus())
                 .loginType(user.getLoginType())
@@ -410,5 +622,216 @@ public class AuthServiceImpl implements AuthService {
                 .build();
 
         return AuthResponse.builder().status(200).message("Success").data(userResponse).build();
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse updateProfile(UUID userId, UpdateProfileRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        if (request.getDisplayName() != null) {
+            String trimmed = request.getDisplayName().trim();
+            if (trimmed.isEmpty()) {
+                return AuthResponse.builder().status(400).message("Tên hiển thị không được để trống").build();
+            }
+            user.setDisplayName(trimmed);
+        }
+        if (request.getAvatarUrl() != null) {
+            user.setAvatarUrl(request.getAvatarUrl().trim());
+        }
+        userRepository.save(user);
+
+        log.info("Profile updated for user {}", userId);
+        return getMe(userId);
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse changePassword(UUID userId, ChangePasswordRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        if (user.getLoginType() != LoginType.LOCAL || user.getPasswordHash() == null) {
+            return AuthResponse.builder().status(400)
+                    .message("Tài khoản đăng nhập bằng mạng xã hội, không thể đổi mật khẩu tại đây").build();
+        }
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPasswordHash())) {
+            return AuthResponse.builder().status(400).message("Mật khẩu hiện tại không đúng").build();
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        userRepository.save(user);
+        revokeAllSessions(user.getId());
+
+        log.info("Password changed for user {}", userId);
+        return AuthResponse.builder().status(200).message("Đổi mật khẩu thành công. Vui lòng đăng nhập lại.").build();
+    }
+
+    @Override
+    public AuthResponse requestEmailChange(UUID userId, RequestEmailChangeRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        String newEmail = request.getNewEmail().trim();
+        if (newEmail.equalsIgnoreCase(user.getEmail())) {
+            return AuthResponse.builder().status(400).message("Email mới trùng với email hiện tại").build();
+        }
+        if (userRepository.findByEmail(newEmail).isPresent()) {
+            return AuthResponse.builder().status(400).message("Email đã được sử dụng").build();
+        }
+
+        String otp = otpService.generateOtp(emailChangeOtpTarget(userId, newEmail), ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES);
+        resendEmailService.sendOtpEmail(newEmail, otp, "Your Vector email verification code",
+                "<p>Your verification code to update your Vector account email is <strong>" + otp
+                        + "</strong>.</p><p>It expires in 10 minutes. If you did not request this, you can ignore this email.</p>");
+
+        log.info("Email change verification code issued for user {}", userId);
+        return AuthResponse.builder().status(200).message("Mã xác thực đã được gửi tới email mới").build();
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse confirmEmailChange(UUID userId, ConfirmEmailChangeRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        String newEmail = request.getNewEmail().trim();
+        if (!otpService.validateOtp(emailChangeOtpTarget(userId, newEmail), request.getOtp())) {
+            return AuthResponse.builder().status(400).message("Mã xác thực không đúng hoặc đã hết hạn").build();
+        }
+        if (userRepository.findByEmail(newEmail).isPresent()) {
+            return AuthResponse.builder().status(400).message("Email đã được sử dụng").build();
+        }
+
+        user.setEmail(newEmail);
+        user.setEmailVerified(true);
+        userRepository.save(user);
+
+        log.info("Email changed for user {}", userId);
+        return getMe(userId);
+    }
+
+    @Override
+    public AuthResponse requestPhoneChange(UUID userId, RequestPhoneChangeRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        String newPhone = request.getNewPhoneNumber().trim();
+        if (newPhone.equals(user.getPhoneNumber())) {
+            return AuthResponse.builder().status(400).message("Số điện thoại mới trùng với số hiện tại").build();
+        }
+        if (userRepository.findByPhoneNumber(newPhone).isPresent()) {
+            return AuthResponse.builder().status(400).message("Số điện thoại đã được sử dụng").build();
+        }
+
+        String otp = otpService.generateOtp(phoneChangeOtpTarget(userId, newPhone), ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES);
+        zaloZnsService.sendOtpSms(newPhone, otp);
+
+        log.info("Phone change verification code issued for user {}", userId);
+        return AuthResponse.builder().status(200).message("Mã xác thực đã được gửi tới số điện thoại mới").build();
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse confirmPhoneChange(UUID userId, ConfirmPhoneChangeRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+
+        User user = userOpt.get();
+        String newPhone = request.getNewPhoneNumber().trim();
+        if (!otpService.validateOtp(phoneChangeOtpTarget(userId, newPhone), request.getOtp())) {
+            return AuthResponse.builder().status(400).message("Mã xác thực không đúng hoặc đã hết hạn").build();
+        }
+        if (userRepository.findByPhoneNumber(newPhone).isPresent()) {
+            return AuthResponse.builder().status(400).message("Số điện thoại đã được sử dụng").build();
+        }
+
+        user.setPhoneNumber(newPhone);
+        user.setPhoneVerified(true);
+        userRepository.save(user);
+
+        log.info("Phone number changed for user {}", userId);
+        return getMe(userId);
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse updateEnterpriseAddress(UUID userId, UpdateEnterpriseAddressRequest request) {
+        Optional<Enterprise> enterpriseOpt = enterpriseRepository.findByUserId(userId);
+        if (enterpriseOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("Không tìm thấy hồ sơ doanh nghiệp").build();
+        }
+
+        Enterprise enterprise = enterpriseOpt.get();
+        enterprise.setStreetAddress(request.getStreetAddress().trim());
+        enterprise.setLongitude(request.getLongitude());
+        enterprise.setLatitude(request.getLatitude());
+        enterpriseRepository.save(enterprise);
+
+        log.info("Enterprise address updated for user {}", userId);
+        return getMe(userId);
+    }
+
+    /**
+     * Cap access token cho driver-simulator: KHONG tao dong Session nao, nen
+     * co che single-session (chi nhin vao bang sessions/Redis "revoked:sid:*")
+     * khong bao gio thay/dung toi no. Nho vay simulator co the bam vi tri gia
+     * lap cho mot tai khoan driver test trong khi app mobile that cung dang
+     * dang nhap chinh tai khoan do de test nhan cuoc - hai ben khong tranh
+     * chap session cua nhau. Endpoint goi ham nay da tu chan ngoai moi truong
+     * dev qua AuthController (property + X-Internal-Api-Key), khong lap lai o
+     * day.
+     */
+    @Override
+    public AuthResponse issueSimulatorToken(SimulatorTokenRequest request) {
+        Optional<User> userOpt = userRepository.findByUsername(request.getUsername());
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("Không tìm thấy tài khoản").build();
+        }
+
+        User user = userOpt.get();
+        boolean isDriver = user.getRoles().stream().anyMatch(role -> role.getName() == RoleType.DRIVER);
+        if (!isDriver) {
+            return AuthResponse.builder().status(403).message("Chỉ cấp token giả lập cho tài khoản tài xế").build();
+        }
+
+        String accessToken = tokenProvider.generateTokenFromUser(user);
+        TokenResponse tokenResponse = TokenResponse.builder()
+                .accessToken(accessToken)
+                .refreshToken(null)
+                .tokenType("Bearer")
+                .expiresIn(tokenProvider.getJwtExpirationMs() / 1000)
+                .refreshTokenExpiresAt(0)
+                .isRoleSelected(user.isRoleSelected())
+                .build();
+
+        log.info("Issued simulator-only access token for driver test account {}", user.getId());
+        return AuthResponse.builder().status(200).message("Success").data(tokenResponse).build();
+    }
+
+    private String emailChangeOtpTarget(UUID userId, String newEmail) {
+        return "EMAIL_CHANGE_" + userId + "_" + newEmail.toLowerCase();
+    }
+
+    private String phoneChangeOtpTarget(UUID userId, String newPhoneNumber) {
+        return "PHONE_CHANGE_" + userId + "_" + newPhoneNumber;
     }
 }

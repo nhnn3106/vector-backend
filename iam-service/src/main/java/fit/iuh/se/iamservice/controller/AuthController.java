@@ -5,8 +5,12 @@ import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.service.AuthService;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
 @Slf4j
 @RestController
@@ -14,6 +18,20 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
 
     private final AuthService authService;
+
+    /**
+     * Chi driver-simulator dung, va chi ton tai o dev/test. KHONG dung
+     * @Profile("dev") tren method - da co tien le trong payment-service
+     * (WalletController) chung minh Spring bo qua @Profile o cap method,
+     * khong chan duoc gi ca. Kiem tra tuong minh bang property + so sanh
+     * hang so thoi gian (constant-time) voi khoa noi bo, tra 404 (khong phai
+     * 403) khi tat de endpoint nay coi nhu khong ton tai ngoai dev.
+     */
+    @Value("${app.driver-simulator.enabled:false}")
+    private boolean driverSimulatorEnabled;
+
+    @Value("${app.internal-api-key:}")
+    private String internalApiKey;
 
     public AuthController(AuthService authService) {
         this.authService = authService;
@@ -26,10 +44,29 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
+    @PostMapping("/forgot-password")
+    public ResponseEntity<AuthResponse> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
+        AuthResponse response = authService.forgotPassword(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
+    @PostMapping("/reset-password")
+    public ResponseEntity<AuthResponse> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+        AuthResponse response = authService.resetPassword(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
     @PostMapping("/register")
     public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest request) {
         log.info("Received registration request for phone: {}", request.getPhoneNumber());
         AuthResponse response = authService.register(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
+    @PostMapping("/register-driver")
+    public ResponseEntity<AuthResponse> registerDriver(@Valid @RequestBody DriverRegisterRequest request) {
+        log.info("Received driver registration request for phone: {}", request.getPhoneNumber());
+        AuthResponse response = authService.registerDriver(request);
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
@@ -66,6 +103,28 @@ public class AuthController {
         log.info("Received social login request for provider: {}", request.getProvider());
         AuthResponse response = authService.socialLogin(request);
         return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
+    @PostMapping("/simulator-token")
+    public ResponseEntity<AuthResponse> issueSimulatorToken(
+            @RequestHeader(value = "X-Internal-Api-Key", required = false) String providedKey,
+            @Valid @RequestBody SimulatorTokenRequest request) {
+        if (!driverSimulatorEnabled || !isValidInternalKey(providedKey)) {
+            return ResponseEntity.notFound().build();
+        }
+        log.info("Received driver-simulator token request for username: {}", request.getUsername());
+        AuthResponse response = authService.issueSimulatorToken(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
+    private boolean isValidInternalKey(String provided) {
+        if (internalApiKey.isEmpty() || provided == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                provided.getBytes(StandardCharsets.UTF_8),
+                internalApiKey.getBytes(StandardCharsets.UTF_8)
+        );
     }
 
     @GetMapping("/me")

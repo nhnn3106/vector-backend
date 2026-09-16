@@ -16,6 +16,10 @@ export class ManifestStop {
   @Column({ name: 'order_id', type: 'uuid' })
   orderId: string;
 
+  /** Physical unit IDs handled at this route stop. Empty means a legacy order-level stop. */
+  @Column({ name: 'shipment_unit_ids', type: 'jsonb', nullable: true })
+  shipmentUnitIds: string[] | null;
+
   @Column({ name: 'order_code', type: 'varchar', nullable: true })
   orderCode: string | null;
 
@@ -40,8 +44,43 @@ export class ManifestStop {
   @Column({ name: 'volume_cbm', type: 'float', default: 0 })
   volumeCbm: number;
 
-  @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, COMPLETED, FAILED
+  /** Phí ship của đơn — đơn COD thì tài xế thu tiền mặt trực tiếp từ khách cùng lúc với declaredValue. */
+  @Column({ name: 'shipping_fee', type: 'numeric', precision: 15, scale: 2, nullable: true })
+  shippingFee: number | null;
+
+  /** "COD" hay "PREPAID" — cách doanh nghiệp trả phí ship của đơn này. */
+  @Column({ name: 'payment_method', type: 'varchar', nullable: true })
+  paymentMethod: string | null;
+
+  /** Tổng giá trị khai báo của kiện hàng — cơ sở ký quỹ, và với đơn COD cũng chính là số tiền cần thu hộ từ người nhận. */
+  @Column({ name: 'declared_value', type: 'numeric', precision: 15, scale: 2, nullable: true })
+  declaredValue: number | null;
+
+  /** Id người dùng IAM của doanh nghiệp đặt đơn. */
+  @Column({ name: 'business_user_id', type: 'varchar', nullable: true })
+  businessUserId: string | null;
+
+  /** Tên người liên hệ thật tại điểm dừng (order_contacts.sender_name/receiver_name) — không phải alias sổ địa chỉ. */
+  @Column({ name: 'customer_name', type: 'varchar', nullable: true })
+  customerName: string | null;
+
+  /** SĐT người liên hệ thật tại điểm dừng (order_contacts.sender_phone/receiver_phone). */
+  @Column({ name: 'customer_phone', type: 'varchar', nullable: true })
+  customerPhone: string | null;
+
+  // PENDING -> IN_PROGRESS -> ARRIVED -> SUCCESS is the operational lifecycle.
+  // COMPLETED remains readable for records created by older mobile clients.
+  @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, ARRIVED, SUCCESS, FAILED, CANCELED
   status: string;
+
+  @Column({ name: 'evidence_image_url', type: 'text', nullable: true })
+  evidenceImageUrl: string | null;
+
+  @Column({ name: 'completion_notes', type: 'text', nullable: true })
+  completionNotes: string | null;
+
+  @Column({ name: 'actual_arrival_at', type: 'timestamptz', nullable: true })
+  actualArrivalAt: Date | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

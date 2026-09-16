@@ -24,6 +24,16 @@ public class OrderContact {
     private Order order;
 
     // Sender Information
+
+    /**
+     * Tên gợi nhớ điểm lấy hàng do doanh nghiệp tự đặt (VD: "Kho Quận 7").
+     * Chỉ phục vụ giao diện của chính doanh nghiệp — cố ý KHÔNG đưa vào
+     * OrderCreatedEvent/OrderAssignedEvent nên dispatcher, fleet và app tài xế
+     * không bao giờ nhìn thấy. Tài xế luôn làm việc trên địa chỉ thật.
+     */
+    @Column(name = "sender_label", length = 100)
+    private String senderLabel;
+
     @Column(name = "sender_name", length = 50)
     private String senderName;
 
@@ -49,6 +59,11 @@ public class OrderContact {
     private Double senderLng;
 
     // Receiver Information
+
+    /** Tên gợi nhớ điểm giao hàng — nội bộ doanh nghiệp, xem senderLabel. */
+    @Column(name = "receiver_label", length = 100)
+    private String receiverLabel;
+
     @Column(name = "receiver_name", length = 50)
     private String receiverName;
 
