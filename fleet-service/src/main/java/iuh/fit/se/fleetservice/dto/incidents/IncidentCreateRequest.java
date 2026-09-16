@@ -27,9 +27,8 @@ public class IncidentCreateRequest {
     @NotBlank(message = "Description is required!")
     private String description;
 
-    @NotNull(message = "Latitude is required!")
+    /** Optional: driver app may fail to get a GPS fix (no permission, indoors...). Reporting must not be blocked on it. */
     private Double lat;
-    @NotNull(message = "Longitude is required!")
     private Double lng;
     @NotNull(message = "Evidence image is required!")
     private String evidenceImages;

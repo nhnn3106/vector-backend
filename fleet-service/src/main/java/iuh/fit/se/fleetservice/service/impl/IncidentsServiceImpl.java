@@ -23,6 +23,7 @@ import iuh.fit.se.fleetservice.repository.IncidentsRepository;
 import iuh.fit.se.fleetservice.repository.TasksRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
 import iuh.fit.se.fleetservice.service.IncidentsService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,8 +47,14 @@ import iuh.fit.se.fleetservice.dto.event.IncidentReportedEvent;
 @RequiredArgsConstructor
 public class IncidentsServiceImpl implements IncidentsService {
 
-    /** How long a driver has to answer the "are you OK?" prompt before a suspected accident is confirmed. */
-    private static final long DRIVER_CONFIRMATION_WINDOW_SECONDS = 30;
+    /**
+     * How long a driver has to answer the "are you OK?" prompt before a
+     * suspected accident is confirmed. Overridable via
+     * ACCIDENT_CONFIRMATION_WINDOW_SECONDS for local testing — never change
+     * the default here, set the env var in your local config instead.
+     */
+    @Value("${accident.confirmation-window-seconds:30}")
+    private long driverConfirmationWindowSeconds = 30;
 
     private final IncidentsRepository incidentsRepository;
     private final DriversRepository driversRepository;
@@ -165,7 +172,7 @@ public class IncidentsServiceImpl implements IncidentsService {
                 ? vehiclesRepository.findById(driver.getCurrentVehicleId()).orElse(null)
                 : null;
         Tasks activeTask = findActiveTask(driverId);
-        LocalDateTime deadline = LocalDateTime.now().plusSeconds(DRIVER_CONFIRMATION_WINDOW_SECONDS);
+        LocalDateTime deadline = LocalDateTime.now().plusSeconds(driverConfirmationWindowSeconds);
 
         Incidents incident = Incidents.builder()
                 .driver(driver)
@@ -274,6 +281,8 @@ public class IncidentsServiceImpl implements IncidentsService {
                             .orderIds(orderIds)
                             .description(incident.getDescription())
                             .timestamp(LocalDateTime.now())
+                            .lat(incident.getLat())
+                            .lng(incident.getLng())
                             .build()
             );
         } catch (Exception e) {

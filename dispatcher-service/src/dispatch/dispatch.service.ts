@@ -535,13 +535,27 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           const deliveryStops = returnStops.filter(
             (stop) => stop.stopType === 'DELIVERY',
           );
+          // Goods already handed to the customer (SUCCESS/COMPLETED) cannot be
+          // "returned" — this instruction raced a delivery that finished first
+          // (order-service's own copy of the shipment unit's status was still
+          // lagging behind when it decided to request a return). Creating a
+          // RETURN stop here would send the driver back to collect goods the
+          // customer already has. A FAILED delivery attempt is NOT excluded —
+          // the driver still physically holds those goods.
+          const returnableDeliveryStops = deliveryStops.filter(
+            (stop) => stop.status !== 'SUCCESS' && stop.status !== 'COMPLETED',
+          );
 
           if (!pickupStop || deliveryStops.length === 0) {
             this.logger.error(
               `Cannot create a return stop for order ${instruction.orderId} on manifest ${manifest.manifestCode}: pickup or delivery stop is missing.`,
             );
+          } else if (returnableDeliveryStops.length === 0) {
+            this.logger.warn(
+              `Return requested for order ${instruction.orderId} on manifest ${manifest.manifestCode}, but delivery already succeeded before the request arrived — ignoring stale return instruction.`,
+            );
           } else {
-            for (const deliveryStop of deliveryStops) {
+            for (const deliveryStop of returnableDeliveryStops) {
               if (!this.isStopTerminal(deliveryStop.status)) {
                 deliveryStop.status = 'CANCELED';
                 deliveryStop.completionNotes =
@@ -550,7 +564,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             }
 
             const returnSequence = Math.min(
-              ...deliveryStops.map((stop) => stop.sequenceOrder),
+              ...returnableDeliveryStops.map((stop) => stop.sequenceOrder),
             );
             for (const stop of manifest.stops) {
               if (
@@ -561,12 +575,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               }
             }
 
+            // returnWholeOrder only applies to legacy orders with no
+            // shipmentUnits (a single conceptual unit, see OrderServiceImpl —
+            // the non-legacy path always goes through returnUnitIds instead),
+            // so there is no partial-delivery case to reconcile there: reaching
+            // this branch already means that one delivery stop wasn't SUCCESS.
+            const returnableUnitIds = this.uniqueIds(
+              returnableDeliveryStops.flatMap(
+                (stop) => stop.shipmentUnitIds || [],
+              ),
+            );
             const returnStop = this.stopRepo.create({
               manifestId: manifest.id,
               orderId: instruction.orderId,
               shipmentUnitIds: instruction.returnWholeOrder
                 ? null
-                : returnUnitIdsInManifest,
+                : returnableUnitIds,
               orderCode: pickupStop.orderCode,
               sequenceOrder: returnSequence,
               stopType: 'RETURN',
@@ -575,11 +599,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               lng: pickupStop.lng,
               customerName: pickupStop.customerName,
               customerPhone: pickupStop.customerPhone,
-              weightKg: deliveryStops.reduce(
+              weightKg: returnableDeliveryStops.reduce(
                 (total, stop) => total + (stop.weightKg || 0),
                 0,
               ),
-              volumeCbm: deliveryStops.reduce(
+              volumeCbm: returnableDeliveryStops.reduce(
                 (total, stop) => total + (stop.volumeCbm || 0),
                 0,
               ),
@@ -2363,17 +2387,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   /**
    * Called from AppService when fleet-service confirms a driver's accident
    * (accident.confirmed). Aborts whatever route that driver still had open
-   * and hands the not-yet-picked-up orders to a fresh driver, same pipeline
+   * and hands every cancelled stop to a fresh driver, same pipeline
    * `redispatchClosedManifestOffer` already uses for a rejected/expired
    * manifest offer.
    *
-   * Orders whose pickup stop was already completed are deliberately NOT
-   * auto-redispatched here: the goods are physically wherever the crashed
-   * vehicle is, not at the original merchant address, and this service has
-   * no reliable signal for that location (the driver app doesn't currently
-   * capture GPS on an incident report). Auto-generating a route to the old
-   * merchant address for those would send a new driver somewhere the goods
-   * no longer are, which is worse than surfacing it to ops. Those go through
+   * Orders whose pickup stop was already completed (in progress on a
+   * DELIVERY or RETURN leg) can only be auto-redispatched when this event
+   * carries the accident's GPS coordinates (`incidentLat`/`incidentLng` —
+   * from the driver's own incident report, see ReportIncidentScreen; absent
+   * for the silent/unresponsive-driver detection path). When present, that
+   * location becomes the new "pickup" point — a fresh driver is routed there
+   * to collect the goods from the crashed vehicle and continue to the
+   * original destination. Without coordinates there is no reliable signal
+   * for where the goods physically are, so those go through
    * notifyManualInterventionRequired instead, same as the "no eligible
    * driver" case below.
    */
@@ -2381,6 +2407,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     driverId: string,
     vehicleId: string | null,
     orderIds: string[],
+    incidentLat: number | null = null,
+    incidentLng: number | null = null,
   ): Promise<void> {
     if (!driverId) {
       this.logger.warn('abortManifestForAccident called without a driverId.');
@@ -2420,8 +2448,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     manifest.status = 'ABORTED_INCIDENT';
     await this.manifestRepo.save(manifest);
 
-    const { redispatchable, needsManualIntervention } =
-      this.splitAccidentStopsByPickupState(manifest.stops, incompleteStops);
+    const incidentLocation =
+      incidentLat != null && incidentLng != null ? { lat: incidentLat, lng: incidentLng } : null;
+
+    const { redispatchable, needsManualIntervention } = this.splitAccidentStopsByPickupState(
+      manifest.stops,
+      incompleteStops,
+      incidentLocation,
+    );
 
     this.logger.warn(
       `Manifest ${manifest.manifestCode} aborted after driver ${driverId}'s accident at ${now.toISOString()}: ` +
@@ -2432,7 +2466,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       await this.notifyManualInterventionRequired({
         orderIds: this.uniqueIds(needsManualIntervention.map((o) => o.parentOrderId || o.orderId)),
         zoneId: manifest.zoneId || 'HCM-ALL',
-        reason: `Goods already picked up by driver ${driverId} before their accident on manifest ${manifest.manifestCode} — needs manual handoff to a new driver.`,
+        reason: `Goods already picked up/being returned by driver ${driverId} before their accident on manifest ${manifest.manifestCode} — no GPS was captured for this report, needs manual handoff to a new driver.`,
       });
     }
 
@@ -2458,10 +2492,25 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * status the moment this manifest was made, so the status=CREATED fetch
    * gatherCandidateOrders normally does against order-service would never
    * find them.
+   *
+   * Three cases per group, matching where the driver was in the route:
+   *  1. Pickup stop not yet done ("trên đường lấy hàng") — unchanged:
+   *     redispatch to the original merchant pickup address.
+   *  2. Pickup done, no RETURN stop ("trên đường giao hàng") — goods are on
+   *     the crashed vehicle. With `incidentLocation`, redispatch using that
+   *     as the new pickup ("go collect from the old driver") and the
+   *     original delivery address as the destination.
+   *  3. Pickup done, an open RETURN stop exists ("trên đường hoàn hàng",
+   *     created by applyOrderCancellation) — same idea, but the destination
+   *     is the RETURN stop's own address (where the goods are being
+   *     returned to), not the original delivery address.
+   * Cases 2 and 3 fall back to needsManualIntervention when no GPS was
+   * captured for the accident.
    */
   private splitAccidentStopsByPickupState(
     allStops: ManifestStop[],
     canceledStops: ManifestStop[],
+    incidentLocation: { lat: number; lng: number } | null,
   ): { redispatchable: OrderInputDto[]; needsManualIntervention: OrderInputDto[] } {
     const groupKey = (stop: ManifestStop) =>
       `${stop.orderId}:${(stop.shipmentUnitIds || []).slice().sort().join(',')}`;
@@ -2480,16 +2529,24 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         );
         continue;
       }
+      const returnStop = groupStops.find(
+        (stop) => stop.stopType === 'RETURN' && !this.isStopTerminal(stop.status),
+      );
+      // Money/weight fields always come from deliveryStop — they don't
+      // change with stop status, so this stays correct even when the
+      // physical destination (below) is the RETURN stop instead.
+      const destinationStop = returnStop || deliveryStop;
 
       // OrderInputDto is per shipment-unit (see gatherCandidateOrders' own
       // fan-out), but a stop only carries aggregate weight/volume/value for
       // every unit it covers — split evenly across units of a batched stop.
       // Approximate, but this only feeds a capacity check on a fallback
       // re-dispatch path, not the original assignment.
-      const unitIds = deliveryStop.shipmentUnitIds && deliveryStop.shipmentUnitIds.length > 0
-        ? deliveryStop.shipmentUnitIds
-        : [deliveryStop.orderId];
+      const unitIds = destinationStop.shipmentUnitIds && destinationStop.shipmentUnitIds.length > 0
+        ? destinationStop.shipmentUnitIds
+        : [destinationStop.orderId];
       const unitCount = unitIds.length;
+      const pickupAlreadyDone = this.isStopTerminal(pickupStop.status);
 
       for (const unitId of unitIds) {
         const orderInput: OrderInputDto = {
@@ -2499,15 +2556,26 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           orderCode: deliveryStop.orderCode || undefined,
           weightKg: (deliveryStop.weightKg || 0) / unitCount,
           volumeCbm: (deliveryStop.volumeCbm || 0) / unitCount,
-          pickup: { lat: pickupStop.lat ?? 0, lng: pickupStop.lng ?? 0, address: pickupStop.address || undefined },
-          delivery: { lat: deliveryStop.lat ?? 0, lng: deliveryStop.lng ?? 0, address: deliveryStop.address || undefined },
+          pickup:
+            pickupAlreadyDone && incidentLocation
+              ? {
+                  lat: incidentLocation.lat,
+                  lng: incidentLocation.lng,
+                  address: 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ',
+                }
+              : { lat: pickupStop.lat ?? 0, lng: pickupStop.lng ?? 0, address: pickupStop.address || undefined },
+          delivery: {
+            lat: destinationStop.lat ?? 0,
+            lng: destinationStop.lng ?? 0,
+            address: destinationStop.address || undefined,
+          },
           shippingFee: (deliveryStop.shippingFee || 0) / unitCount,
           paymentMethod: deliveryStop.paymentMethod || undefined,
           declaredValue: (deliveryStop.declaredValue || 0) / unitCount,
           businessUserId: deliveryStop.businessUserId || undefined,
         };
 
-        if (this.isStopTerminal(pickupStop.status)) {
+        if (pickupAlreadyDone && !incidentLocation) {
           needsManualIntervention.push(orderInput);
         } else {
           redispatchable.push(orderInput);

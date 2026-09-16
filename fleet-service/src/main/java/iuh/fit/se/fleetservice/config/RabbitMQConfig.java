@@ -1,5 +1,6 @@
 package iuh.fit.se.fleetservice.config;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.amqp.core.*;
@@ -186,6 +187,12 @@ public class RabbitMQConfig {
     public MessageConverter jsonMessageConverter() {
         ObjectMapper objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
+        // A raw ObjectMapper (unlike Spring Boot's autoconfigured bean) defaults to
+        // failing on any JSON field a listener's DTO doesn't declare. Publishers
+        // (e.g. dispatcher-service's manifest.created, which serializes its full
+        // TypeORM entity) routinely send more fields than any one consumer needs —
+        // this must not break message consumption every time a publisher adds a field.
+        objectMapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
         return new Jackson2JsonMessageConverter(objectMapper);
     }
 

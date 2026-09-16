@@ -295,7 +295,13 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         severity: 'CRITICAL',
         type: 'ACCIDENT',
       });
-      await this.dispatchService.abortManifestForAccident(data.driverId, data.vehicleId, data.orderIds || []);
+      await this.dispatchService.abortManifestForAccident(
+        data.driverId,
+        data.vehicleId,
+        data.orderIds || [],
+        typeof data.lat === 'number' ? data.lat : null,
+        typeof data.lng === 'number' ? data.lng : null,
+      );
     } catch (error) {
       console.error(`[Dispatcher] Error handling accident confirmed:`, error);
     }

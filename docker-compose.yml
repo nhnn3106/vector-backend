@@ -142,6 +142,8 @@ services:
       - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
       - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      # Chi de test cuc bo nhanh chuoi phat hien tai nan (mac dinh giu nguyen 30s).
+      - ACCIDENT_CONFIRMATION_WINDOW_SECONDS=${ACCIDENT_CONFIRMATION_WINDOW_SECONDS:-30}
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -267,6 +269,9 @@ services:
       - RABBITMQ_URL=amqp://${RABBITMQ_USERNAME:-admin}:${RABBITMQ_PASSWORD:-rabbit123}@rabbitmq:${RABBITMQ_PORT:-5672}
       - FLEET_SERVICE_URL=http://fleet-service:8082
       - JWT_SECRET=${JWT_SECRET}
+      # Chi de test cuc bo nhanh chuoi phat hien tai nan (mac dinh giu nguyen 60s/5 phut).
+      - DRIVER_SOFT_TIMEOUT_MS=${DRIVER_SOFT_TIMEOUT_MS:-60000}
+      - DRIVER_CRITICAL_TIMEOUT_MS=${DRIVER_CRITICAL_TIMEOUT_MS:-300000}
     depends_on:
       redis:
         condition: service_healthy
