@@ -3398,6 +3398,25 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // Cả đơn (unitIds = null) hay chỉ tập kiện được kéo — dùng chung một cách
     // tính để chặn cứng quá tải/quá khổ nhất quán giữa hai trường hợp.
     const payload = this.resolveManualAssignUnits(order, shipmentUnitIds);
+
+    // conflictingManifest ở trên chỉ bắt xe/tài xế đang bận — không bắt được
+    // trường hợp CHÍNH ĐƠN NÀY đã nằm trong một chuyến active khác (vd vừa
+    // được processNewOrder auto-dispatch, hoặc đã bị kéo tay trước đó).
+    // resolveManualAssignUnits() cũng không đủ: nó chỉ chặn qua
+    // shipmentUnit.status ở order-service, mà trạng thái đó chỉ được cập
+    // nhật khi tài xế ACCEPT manifest — trong lúc manifest còn ở OFFERED
+    // (chưa ai accept), shipment unit vẫn còn CREATED nên không bắt được.
+    // Phải tự tra thẳng bảng manifest/stop của chính dispatcher-service.
+    const conflictingOrderManifest = await this.findActiveManifestForOrderUnits(
+      order.id,
+      payload.unitIds,
+    );
+    if (conflictingOrderManifest) {
+      throw new ConflictException(
+        `Đơn ${order.orderCode} đã có kiện đang nằm trong chuyến ${conflictingOrderManifest.manifestCode} (${conflictingOrderManifest.status}). Huỷ/chờ chuyến đó xử lý xong trước khi gán thủ công lại.`,
+      );
+    }
+
     const totalWeightKg = payload.weightKg;
     const totalVolumeCbm = payload.volumeCbm;
     const totalDeclaredValue = payload.declaredValue;
@@ -3553,6 +3572,41 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * tính đúng các kiện đó và stop mang chính các kiện — nhờ đó `task.status.changed`
    * và POD cập nhật đúng từng kiện ở order-service.
    */
+  /**
+   * Checks dispatcher-service's own manifest/stop tables — not order-service's
+   * shipment-unit status, which lags until a driver ACCEPTs — for whether the
+   * requested order (or specific unit IDs, when scoped) already has a stop on
+   * a still-active (OFFERED/ASSIGNED/IN_PROGRESS) manifest. `unitIds: null`
+   * means "the whole order", which conflicts with ANY active stop for it;
+   * a legacy stop with no unit-level granularity (`shipmentUnitIds` empty)
+   * is treated as covering the whole order too, so it conflicts with any
+   * requested subset.
+   */
+  private async findActiveManifestForOrderUnits(
+    orderId: string,
+    unitIds: string[] | null,
+  ): Promise<Manifest | null> {
+    const activeManifests = (await this.manifestRepo.find({
+      where: { status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
+      relations: { stops: true },
+    })) ?? [];
+
+    for (const manifest of activeManifests) {
+      for (const stop of manifest.stops || []) {
+        if (stop.orderId !== orderId) continue;
+        if (stop.status === 'FAILED' || stop.status === 'CANCELED') continue;
+
+        const stopUnitIds = stop.shipmentUnitIds?.length ? stop.shipmentUnitIds : null;
+        const overlaps =
+          !unitIds || !stopUnitIds
+            ? true
+            : stopUnitIds.some((id) => unitIds.includes(id));
+        if (overlaps) return manifest;
+      }
+    }
+    return null;
+  }
+
   private resolveManualAssignUnits(
     order: any,
     shipmentUnitIds?: string[],
