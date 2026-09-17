@@ -278,6 +278,7 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
     const { service, manifestRepo, stopRepo, gateway } = buildService();
     mockFetchSequence(ORDER, OK_VEHICLE);
     manifestRepo.findOne.mockResolvedValue(null); // no conflicting active manifest
+    manifestRepo.find.mockResolvedValue([]); // no other active manifest already carries this order
     manifestRepo.save.mockImplementation(async (m: any) => ({ ...m, id: 'mnf-1' }));
 
     const manifest = await service.manualAssignOrder('order-uuid', 'veh-1', undefined, ['unit-1']);
@@ -294,6 +295,7 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
     const heavyOrder = { ...ORDER, items: [ITEM({ weight: 5000 })] };
     mockFetchSequence(heavyOrder, OK_VEHICLE);
     manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([]);
 
     await expect(service.manualAssignOrder('order-uuid', 'veh-1')).rejects.toBeInstanceOf(BadRequestException);
   });
@@ -304,6 +306,46 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
     manifestRepo.findOne.mockResolvedValue({ manifestCode: 'MNF-BUSY' });
 
     await expect(service.manualAssignOrder('order-uuid', 'veh-1')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('rejects with 409 when the order already has a unit on another active manifest (auto-dispatch/manual-assign race)', async () => {
+    const { service, manifestRepo } = buildService();
+    mockFetchSequence(ORDER, OK_VEHICLE);
+    manifestRepo.findOne.mockResolvedValue(null); // vehicle/driver themselves are free
+    manifestRepo.find.mockResolvedValue([
+      {
+        manifestCode: 'MNF-AUTO',
+        status: 'OFFERED',
+        stops: [
+          { orderId: 'order-uuid', status: 'PENDING', shipmentUnitIds: ['unit-1'] },
+        ],
+      },
+    ]);
+
+    await expect(
+      service.manualAssignOrder('order-uuid', 'veh-1', undefined, ['unit-1']),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('allows manual assign when the order only has FAILED/CANCELED stops on other manifests', async () => {
+    const { service, manifestRepo, stopRepo } = buildService();
+    mockFetchSequence(ORDER, OK_VEHICLE);
+    manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([
+      {
+        manifestCode: 'MNF-OLD',
+        status: 'IN_PROGRESS',
+        stops: [
+          { orderId: 'order-uuid', status: 'FAILED', shipmentUnitIds: ['unit-1'] },
+        ],
+      },
+    ]);
+    manifestRepo.save.mockImplementation(async (m: any) => ({ ...m, id: 'mnf-2' }));
+
+    const manifest = await service.manualAssignOrder('order-uuid', 'veh-1', undefined, ['unit-1']);
+
+    expect(manifest.status).toBe('OFFERED');
+    expect(stopRepo.save).toHaveBeenCalled();
   });
 });
 
