@@ -744,3 +744,29 @@ describe('DispatchService — accident re-dispatch (where the replacement driver
     expect(result.needsManualIntervention).toHaveLength(1);
   });
 });
+
+describe('DispatchService — gatherCandidateOrders keeps item dimensions', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('passes length/width/height of every shipment unit to AI Routing, not just the volume', async () => {
+    const { service, manifestRepo, addonOfferRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]); // no active manifests
+    addonOfferRepo.find.mockResolvedValue([]); // no pending add-on offers
+    const order = {
+      id: 'order-1',
+      orderCode: 'ORD-1',
+      customerId: 'cust-1',
+      paymentMethod: 'PREPAID',
+      shippingFee: 12000,
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69 },
+      items: [{ id: 'item-1', weight: 50, length: 600, width: 100, height: 100, quantity: 1, declaredValue: 10000 }],
+      shipmentUnits: [{ id: 'unit-1', orderItemId: 'item-1', status: 'CREATED', unitCode: 'ORD-1-P001' }],
+    };
+    jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ data: { content: [order] } }) } as any);
+
+    const [unit] = await (service as any).gatherCandidateOrders({});
+
+    expect(unit).toMatchObject({ shipmentUnitId: 'unit-1', weightKg: 50, lengthCm: 600, widthCm: 100, heightCm: 100 });
+    expect(unit.volumeCbm).toBeCloseTo(6, 5);
+  });
+});

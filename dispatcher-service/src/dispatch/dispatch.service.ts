@@ -1954,6 +1954,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                   orderCode: unit.unitCode || o.orderCode,
                   weightKg: item.weight || 0,
                   volumeCbm: (lengthCm * widthCm * heightCm) / 1_000_000,
+                  // AI Routing screens each unit against the cargo box with these;
+                  // without them an over-long item passes on volume alone.
+                  lengthCm,
+                  widthCm,
+                  heightCm,
                 };
               });
           }
