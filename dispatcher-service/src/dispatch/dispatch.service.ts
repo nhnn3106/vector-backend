@@ -7,6 +7,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -29,6 +30,8 @@ import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway } from './dispatch.gateway';
 import { ArrivalGeofenceService } from './arrival-geofence.service';
+import { haversineKm } from './geo.util';
+import { readServiceDurationSeconds } from './service-time';
 
 type DispatchRetryContext = {
   attempt: number;
@@ -80,6 +83,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv('MANIFEST_MAX_REDISPATCH_ATTEMPTS', 3);
   private readonly pickupClusterRadiusKm = this.readPositiveNumberEnv('DISPATCH_PICKUP_CLUSTER_RADIUS_KM', 3);
   private readonly fleetRequestTimeoutMs = this.readPositiveIntegerEnv('FLEET_REQUEST_TIMEOUT_MS', 10_000);
+  /** Busy drivers within this radius of the new pickup are tried for an add-on insertion. */
+  private readonly addonSearchRadiusKm = this.readPositiveNumberEnv('ADDON_SEARCH_RADIUS_KM', 15);
+  private readonly addonMaxCandidates = this.readPositiveIntegerEnv('ADDON_MAX_CANDIDATES', 5);
+  /** An existing delivery stop may arrive at most this many minutes later than before. */
+  private readonly addonMaxDelayMinutes = this.readPositiveNumberEnv('ADDON_MAX_DELAY_MINUTES', 2);
+  /** Reject an insertion that adds more than this many minutes to the running route. */
+  private readonly addonMaxExtraMinutes = this.readPositiveNumberEnv('ADDON_MAX_EXTRA_MINUTES', 30);
+  private readonly aiRoutingInsertTimeoutMs = this.readPositiveIntegerEnv('AI_ROUTING_INSERT_TIMEOUT_MS', 8_000);
 
   constructor(
     @InjectRepository(Manifest)
@@ -362,6 +373,56 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       })
       .where('order_id IN (:...ids)', { ids: parentOrderIds })
       .execute();
+  }
+
+  /**
+   * Báo tài xế có offer mới qua notification-service (push tới cả app ở nền /
+   * đã tắt). Socket chỉ tới được tài xế đang mở app, nên đây là kênh bổ sung,
+   * không thay thế. Không chặn luồng điều phối nếu RabbitMQ lỗi.
+   */
+  private async publishOfferCreated(
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const channel = await this.ensureRabbitPublisherChannel();
+    if (!channel) {
+      this.logger.warn('Could not publish dispatch.offer.created: no RabbitMQ channel.');
+      return;
+    }
+    try {
+      channel.publish(
+        'vector.events',
+        'dispatch.offer.created',
+        Buffer.from(JSON.stringify(payload)),
+      );
+    } catch (error: any) {
+      this.logger.error(`Failed to publish dispatch.offer.created: ${error.message}`);
+    }
+  }
+
+  private announceManifestOffer(manifest: Manifest): void {
+    if (!manifest.driverId) return;
+    void this.publishOfferCreated({
+      kind: 'MANIFEST',
+      driverId: manifest.driverId,
+      manifestId: manifest.id,
+      manifestCode: manifest.manifestCode,
+      totalOrders: manifest.totalOrders,
+      totalDistanceKm: manifest.totalDistanceKm,
+      expiresAt: manifest.offerExpiresAt?.toISOString?.() ?? null,
+    });
+  }
+
+  private announceAddonOffer(offer: ManifestAddonOffer): void {
+    void this.publishOfferCreated({
+      kind: 'ADDON',
+      driverId: offer.driverId,
+      manifestId: offer.manifestId,
+      offerId: offer.id,
+      newOrderCount: offer.newOrderIds?.length ?? 0,
+      additionalMinutes: offer.proposedMetrics?.additionalMinutes,
+      firstStopChanged: Boolean(offer.proposedMetrics?.firstStopChanged),
+      expiresAt: offer.expiresAt?.toISOString?.() ?? null,
+    });
   }
 
   /**
@@ -994,25 +1055,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private haversineDistance(
-    lat1: number,
-    lon1: number,
-    lat2: number,
-    lon2: number,
-  ): number {
-    const R = 6371; // km
-    const dLat = ((lat2 - lat1) * Math.PI) / 180;
-    const dLon = ((lon2 - lon1) * Math.PI) / 180;
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos((lat1 * Math.PI) / 180) *
-        Math.cos((lat2 * Math.PI) / 180) *
-        Math.sin(dLon / 2) *
-        Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return R * c;
-  }
-
   /**
    * Groups nearby pickup points before searching for drivers. This is a
    * deterministic geographic cluster, not a persistent zone: the current
@@ -1034,7 +1076,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       let nearestDistanceKm = Number.POSITIVE_INFINITY;
 
       for (const cluster of clusters) {
-        const distanceKm = this.haversineDistance(
+        const distanceKm = haversineKm(
           order.pickup.lat,
           order.pickup.lng,
           cluster.centerLat,
@@ -1087,10 +1129,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     this.logger.log('Starting Auto-Dispatch Optimization process...');
 
     // 1. Gather Candidate Orders
-    const orders = await this.gatherCandidateOrders(request);
-    request.orders = orders; // Sync it to request object for passing around
+    const candidateOrders = await this.gatherCandidateOrders(request);
+    request.orders = candidateOrders; // Sync it to request object for passing around
 
-    if (!orders || orders.length === 0) {
+    if (!candidateOrders || candidateOrders.length === 0) {
       return {
         success: true,
         message: 'No pending CREATED orders found to dispatch.',
@@ -1100,10 +1142,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (!skipPickupClustering) {
-      const pickupClusters = this.clusterOrdersByPickup(orders);
+      const pickupClusters = this.clusterOrdersByPickup(candidateOrders);
       if (pickupClusters.length > 1) {
         this.logger.log(
-          `Split ${orders.length} order unit(s) into ${pickupClusters.length} pickup clusters at ${this.pickupClusterRadiusKm}km.`,
+          `Split ${candidateOrders.length} order unit(s) into ${pickupClusters.length} pickup clusters at ${this.pickupClusterRadiusKm}km.`,
         );
         const clusterResults: any[] = [];
 
@@ -1148,8 +1190,38 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const centerLng = orders[0]?.pickup?.lng || 106.6881;
-    const centerLat = orders[0]?.pickup?.lat || 10.8225;
+    const centerLng = candidateOrders[0]?.pickup?.lng || 106.6881;
+    const centerLat = candidateOrders[0]?.pickup?.lat || 10.8225;
+
+    // Busy vehicles are handled by the insertion router: it merges the new
+    // orders into the running route (and may re-sequence the remaining stops)
+    // as long as no existing delivery arrives more than the tolerance later.
+    // Only what it cannot place continues to the VRP with idle vehicles.
+    const addon = await this.offerAddonInsertions(
+      candidateOrders,
+      centerLng,
+      centerLat,
+      resolvedRetryContext,
+    );
+    const orders = candidateOrders.filter(
+      (order) => !addon.acceptedOrderIds.has(order.orderId),
+    );
+    if (addon.acceptedOrderIds.size > 0) {
+      await this.markOrdersDispatched(
+        this.toParentOrderIds([...addon.acceptedOrderIds], candidateOrders),
+      );
+    }
+    if (orders.length === 0) {
+      return {
+        success: true,
+        message: `Offered ${addon.offers.length} add-on route change(s).`,
+        totalManifests: 0,
+        totalOrdersDispatched: candidateOrders.length,
+        unassignedOrderIds: [],
+        manifests: [],
+        addonOffers: addon.offers,
+      };
+    }
 
     let currentRadius = 3;
     const maxRadius = 50;
@@ -1200,20 +1272,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         }
       } else {
         const diagnostics = this.lastVehicleSearchDiagnostics;
-        if (
-          diagnostics?.availableDrivers === 0 &&
-          diagnostics?.busyDriversWithActiveManifest === 0
-        ) {
-          // Neither a free driver nor a BUSY driver with an active manifest
-          // exists anywhere in the fleet right now — both counts are
-          // radius-independent (fleet-wide fetch), so expanding further can't
-          // help. Bail out early instead of burning 20+ more fleet/location
-          // calls. A BUSY driver with capacity must NOT trip this early exit:
-          // they may simply be outside the current radius and reachable once
-          // it expands, which is exactly how add-on dispatch is supposed to
-          // find them.
+        if (diagnostics?.availableDrivers === 0) {
+          // No free driver exists anywhere in the fleet right now — the count
+          // is radius-independent (fleet-wide fetch), so expanding further
+          // can't help this loop. Busy drivers are handled earlier by the
+          // add-on insertion step, not here.
           this.logger.log(
-            'No AVAILABLE driver and no BUSY driver with an active manifest online in the whole fleet. Stopping radius expansion early.',
+            'No AVAILABLE driver online in the whole fleet. Stopping radius expansion early.',
           );
           break;
         }
@@ -1254,14 +1319,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         unassignedOrderIds: pendingOrderIds,
         waitingReason,
         manifests: [],
-        addonOffers: [],
+        addonOffers: addon.offers,
       };
     }
 
     // 4. Persist new manifests. Changes to an active manifest are staged as an
     // add-on offer and do not alter its route until the driver accepts.
     const savedManifests: Manifest[] = [];
-    const addonOffers: ManifestAddonOffer[] = [];
+    const addonOffers: ManifestAddonOffer[] = [...addon.offers];
 
     for (const plan of vrpResult.manifests) {
       const activeManifest = await this.manifestRepo.findOne({
@@ -1329,6 +1394,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           activeManifest.driverId,
           savedOffer,
         );
+        this.announceAddonOffer(savedOffer);
         this.logger.log(
           `Created add-on offer ${savedOffer.id} for manifest ${activeManifest.manifestCode}.`,
         );
@@ -1418,6 +1484,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           savedManifest.driverId,
           savedManifest,
         );
+        this.announceManifestOffer(savedManifest);
       }
 
       // Delay RMQ events until accepted? Actually we can publish manifest.offered to RMQ if needed.
@@ -1450,7 +1517,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       success: true,
       message: `Successfully planned and dispatched ${savedManifests.length} manifest(s).`,
       totalOrdersDispatched:
-        orders.length - (vrpResult.unassignedOrders?.length || 0),
+        addon.acceptedOrderIds.size +
+        orders.length -
+        (vrpResult.unassignedOrders?.length || 0),
       unassignedOrderIds: vrpResult.unassignedOrders || [],
       manifests: savedManifests,
       addonOffers,
@@ -1501,13 +1570,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const order =
         effectiveOrders.find((item) => item.orderId === stop.orderId) ||
         orders.find((item) => item.orderId === stop.orderId);
-      const pendingStop = vehicle?.pendingStops?.find(
-        (item) => item.orderId === stop.orderId,
-      );
+      // Insertion plans echo the persisted stop id, which is the only
+      // unambiguous key (one order can have both a pickup and a delivery
+      // pending). VRP plans have no stop id, so they still match by order.
+      const pendingStop = stop.stopId
+        ? vehicle?.pendingStops?.find((item) => item.stopId === stop.stopId)
+        : vehicle?.pendingStops?.find((item) => item.orderId === stop.orderId);
       const contactPoint =
         stop.type === 'PICKUP' ? order?.pickup : order?.delivery;
 
       return {
+        stopId: stop.stopId || undefined,
+        status: pendingStop?.status,
+        etaMin: stop.etaMin ?? undefined,
+        delayMin: stop.delayMin ?? undefined,
+        isNew: stop.isNew ? true : undefined,
         // AI routes by a shipment-unit UUID. Persist the parent order UUID
         // and keep the physical IDs separately so cross-service UUID fields
         // never receive synthetic split identifiers.
@@ -1548,7 +1625,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     for (const snapshot of snapshots) {
       const key = `${snapshot.orderId}:${snapshot.type}`;
       const last = groupedStops[groupedStops.length - 1];
-      if (last && lastKey === key) {
+      // Existing stops keep their identity (stopId) and are never merged.
+      if (last && lastKey === key && !last.stopId && !snapshot.stopId) {
         last.weightKg = (last.weightKg || 0) + (snapshot.weightKg || 0);
         last.volumeCbm = (last.volumeCbm || 0) + (snapshot.volumeCbm || 0);
         last.shipmentUnitIds = Array.from(
@@ -1586,6 +1664,216 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         plan.estimatedMinutes - manifest.estimatedDurationMinutes,
       ),
     };
+  }
+
+  /**
+   * Metrics for an offer produced by the insertion router. The additional
+   * minutes/km are measured against the route as it is today, not against the
+   * manifest totals (which describe the whole trip, not just what is left).
+   */
+  private buildInsertionMetrics(insertion: any): AddonOfferMetrics {
+    const plan = insertion.plan;
+    return {
+      totalOrders: plan.orderIds.length,
+      totalWeightKg: plan.totalWeightKg,
+      totalVolumeCbm: plan.totalVolumeCbm,
+      totalDistanceKm: plan.totalDistanceKm,
+      estimatedMinutes: plan.estimatedMinutes,
+      weightUtilizationPercent: plan.weightUtilizationPercent,
+      volumeUtilizationPercent: plan.volumeUtilizationPercent,
+      additionalDistanceKm:
+        Math.round((insertion.additionalDistanceKm || 0) * 10) / 10,
+      additionalMinutes: Math.round(insertion.additionalMinutes || 0),
+      reordered: Boolean(insertion.reordered),
+      firstStopChanged: Boolean(insertion.firstStopChanged),
+      previousTargetStopId: insertion.previousFirstStop?.stopId ?? null,
+      newTargetStopId: insertion.newFirstStop?.stopId ?? null,
+      maxOldDeliveryDelayMin: insertion.maxOldDeliveryDelayMin ?? 0,
+    };
+  }
+
+  /**
+   * Ask the AI Routing insertion router to merge `orders` into a vehicle that
+   * is already on the road. Returns null when the router is unreachable — the
+   * caller then simply makes no add-on offer (the orders fall through to idle
+   * vehicles) instead of guessing a route with a lower-quality fallback.
+   */
+  private async callAiRoutingInsert(
+    orders: OrderInputDto[],
+    vehicle: VehicleInputDto,
+    options: { maxAdditionalMin?: number | null } = {},
+  ): Promise<any | null> {
+    const service = readServiceDurationSeconds();
+    try {
+      const res = await fetch(
+        `${this.aiRoutingUrl}/api/v1/routing/insert-orders`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            vehicle,
+            orders,
+            maxDelayMin: this.addonMaxDelayMinutes,
+            maxAdditionalMin:
+              options.maxAdditionalMin === undefined
+                ? this.addonMaxExtraMinutes
+                : options.maxAdditionalMin,
+            serviceMinutes: {
+              PICKUP: service.PICKUP / 60,
+              DELIVERY: service.DELIVERY / 60,
+            },
+          }),
+          signal: AbortSignal.timeout(this.aiRoutingInsertTimeoutMs),
+        },
+      );
+      if (res.ok) {
+        return await res.json();
+      }
+      this.logger.warn(
+        `AI Routing insert-orders returned HTTP ${res.status}; no add-on offer for vehicle ${vehicle.vehicleId}.`,
+      );
+    } catch (error: any) {
+      this.logger.warn(
+        `AI Routing insert-orders failed for vehicle ${vehicle.vehicleId}: ${error.message}`,
+      );
+    }
+    return null;
+  }
+
+  private buildInsertionOffer(
+    manifest: Manifest,
+    vehicle: VehicleInputDto,
+    insertion: any,
+    orders: OrderInputDto[],
+    expiresInMs: number,
+  ): ManifestAddonOffer {
+    const acceptedIds: string[] = insertion.acceptedOrderIds;
+    return this.addonOfferRepo.create({
+      manifestId: manifest.id,
+      driverId: manifest.driverId!,
+      vehicleId: manifest.vehicleId!,
+      baseManifestVersion: manifest.version,
+      newOrderIds: acceptedIds,
+      newOrderSnapshots: this.getSourceOrdersForPlan(acceptedIds, orders),
+      proposedStops: this.buildStopSnapshots(insertion.plan, orders, [vehicle]),
+      proposedMetrics: this.buildInsertionMetrics(insertion),
+      status: 'PENDING',
+      expiresAt: new Date(Date.now() + expiresInMs),
+    });
+  }
+
+  /**
+   * Try to place `orders` on vehicles that are already running a route. Each
+   * busy vehicle within the add-on radius is asked in parallel; the one that
+   * takes the most orders (then adds the least time) gets an add-on offer, and
+   * the rest are offered to the next best vehicle. Orders nobody can take
+   * without breaking an existing delivery's tolerance stay in the pool for the
+   * normal VRP over idle vehicles.
+   */
+  private async offerAddonInsertions(
+    orders: OrderInputDto[],
+    centerLng: number,
+    centerLat: number,
+    retryContext: DispatchRetryContext,
+  ): Promise<{ offers: ManifestAddonOffer[]; acceptedOrderIds: Set<string> }> {
+    const outcome = {
+      offers: [] as ManifestAddonOffer[],
+      acceptedOrderIds: new Set<string>(),
+    };
+
+    const activeManifests = await this.manifestRepo.count({
+      where: [{ status: 'ASSIGNED' }, { status: 'IN_PROGRESS' }],
+    });
+    if (activeManifests === 0) return outcome;
+
+    const candidates = (
+      await this.gatherAvailableVehicles(
+        { orders },
+        centerLng,
+        centerLat,
+        this.addonSearchRadiusKm,
+        retryContext.excludedVehicleIds,
+        retryContext.excludedDriverIds,
+        'BUSY',
+      )
+    ).slice(0, this.addonMaxCandidates);
+
+    let remaining = [...orders];
+    const usedVehicleIds = new Set<string>();
+    while (remaining.length > 0) {
+      const pool = candidates.filter(
+        (vehicle) => !usedVehicleIds.has(vehicle.vehicleId),
+      );
+      if (pool.length === 0) break;
+
+      const answers = await Promise.all(
+        pool.map(async (vehicle) => ({
+          vehicle,
+          insertion: await this.callAiRoutingInsert(remaining, vehicle),
+        })),
+      );
+      const viable = answers.filter(
+        (answer) =>
+          answer.insertion?.plan && answer.insertion.acceptedOrderIds?.length,
+      );
+      if (viable.length === 0) break;
+      viable.sort(
+        (left, right) =>
+          right.insertion.acceptedOrderIds.length -
+            left.insertion.acceptedOrderIds.length ||
+          left.insertion.additionalMinutes - right.insertion.additionalMinutes,
+      );
+
+      const best = viable[0];
+      usedVehicleIds.add(best.vehicle.vehicleId);
+      const manifest = await this.manifestRepo.findOne({
+        where: [
+          { vehicleId: best.vehicle.vehicleId, status: 'IN_PROGRESS' },
+          { vehicleId: best.vehicle.vehicleId, status: 'ASSIGNED' },
+        ],
+        relations: { stops: true },
+      });
+      if (!manifest?.driverId || !manifest.vehicleId) continue;
+      const existingOffer = await this.addonOfferRepo.findOne({
+        where: { manifestId: manifest.id, status: 'PENDING' },
+      });
+      if (existingOffer) continue;
+
+      const offer = this.buildInsertionOffer(
+        manifest,
+        best.vehicle,
+        best.insertion,
+        remaining,
+        60_000,
+      );
+      let savedOffer: ManifestAddonOffer;
+      try {
+        savedOffer = await this.addonOfferRepo.save(offer);
+      } catch (error: any) {
+        // The partial unique index protects against two dispatch workers
+        // offering conflicting route changes for the same manifest.
+        this.logger.warn(
+          `Could not create add-on offer for ${manifest.manifestCode}: ${error.message}`,
+        );
+        continue;
+      }
+      outcome.offers.push(savedOffer);
+      for (const id of best.insertion.acceptedOrderIds as string[]) {
+        outcome.acceptedOrderIds.add(id);
+      }
+      remaining = remaining.filter(
+        (order) => !outcome.acceptedOrderIds.has(order.orderId),
+      );
+      this.dispatchGateway.emitManifestAddonOffered(
+        manifest.driverId,
+        savedOffer,
+      );
+      this.announceAddonOffer(savedOffer);
+      this.logger.log(
+        `Created add-on offer ${savedOffer.id} for manifest ${manifest.manifestCode} (+${savedOffer.proposedMetrics.additionalMinutes} min, reordered=${savedOffer.proposedMetrics.reordered}).`,
+      );
+    }
+    return outcome;
   }
 
   /**
@@ -1746,6 +2034,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     radius: number = 1000,
     blacklistedVehicleIds: string[] = [],
     blacklistedDriverIds: string[] = [],
+    mode: 'IDLE' | 'BUSY' = 'IDLE',
   ): Promise<VehicleInputDto[]> {
     this.lastVehicleSearchDiagnostics = null;
     try {
@@ -1942,80 +2231,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           // once at the boundary to AI Routing's metre/cubic-metre contract.
           const maxVolumeCbm =
             (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000;
-          let currentWeightKg = 0;
-          let currentVolumeCbm = 0;
-          const pendingStops: ManifestStopInputDto[] = [];
+          if (mode === 'IDLE' && activeManifest) return null;
+          if (mode === 'BUSY' && !activeManifest) return null;
 
-          if (activeManifest?.stops) {
-            const sortedStops = [...activeManifest.stops].sort(
-              (left, right) => left.sequenceOrder - right.sequenceOrder,
-            );
-            for (const stop of sortedStops) {
-              if (['SUCCESS', 'COMPLETED'].includes(stop.status)) {
-                if (stop.stopType === 'PICKUP') {
-                  currentWeightKg += stop.weightKg;
-                  currentVolumeCbm += stop.volumeCbm;
-                } else if (stop.stopType === 'DELIVERY') {
-                  currentWeightKg -= stop.weightKg;
-                  currentVolumeCbm -= stop.volumeCbm;
-                }
-              } else if (stop.status === 'PENDING') {
-                pendingStops.push({
-                  sequence: stop.sequenceOrder,
-                  orderId: stop.orderId,
-                  orderCode: stop.orderCode || '',
-                  type: stop.stopType as 'PICKUP' | 'DELIVERY',
-                  address: stop.address || '',
-                  lat: stop.lat || 0,
-                  lng: stop.lng || 0,
-                  weightKg: stop.weightKg,
-                  volumeCbm: stop.volumeCbm,
-                });
-              }
-            }
-          }
+          const { currentWeightKg, currentVolumeCbm, pendingStops } =
+            this.summarizeActiveManifest(activeManifest);
 
-          // Weight/volume/dimension fit is decided once, by AI Routing
-          // (BinPackingService + the OR-Tools capacity dimensions) — this used
-          // to be re-checked here too with an independently-written copy of
-          // the same sorted-dimension/volume comparison, which could silently
-          // drift from the Python version (see the buildStopSnapshots fix in
-          // this file's history for what that drift costs). A vehicle a
-          // driver is idle on is always worth offering as a VRP candidate; AI
-          // Routing leaves it unassigned if nothing actually fits. The one
-          // check that stays local is route-proximity for an already-BUSY
-          // driver: AI Routing has no notion of "close enough to this
-          // in-progress route to bother offering as an add-on", so a BUSY
-          // vehicle only qualifies when at least one order's pickup is near
-          // its current position and delivers near an existing pending stop.
-          let canFitAnyOrder = !pendingStops.length;
-          if (!canFitAnyOrder) {
-            canFitAnyOrder = (request.orders || []).some((order) => {
-              const pickupDistanceKm = this.haversineDistance(
-                location.latitude,
-                location.longitude,
-                order.pickup.lat,
-                order.pickup.lng,
-              );
-              const deliveryIsNearActiveRoute = pendingStops
-                .filter((stop) => stop.type === 'DELIVERY')
-                .some(
-                  (stop) =>
-                    this.haversineDistance(
-                      order.delivery.lat,
-                      order.delivery.lng,
-                      stop.lat,
-                      stop.lng,
-                    ) <= 5,
-                );
-              return pickupDistanceKm <= 5 && deliveryIsNearActiveRoute;
-            });
-          }
-
-          if (!canFitAnyOrder && (request.orders || []).length > 0) {
-            return null;
-          }
-
+          // Weight/volume/dimension fit and route feasibility are decided by
+          // AI Routing (the VRP for idle vehicles, the insertion router for
+          // busy ones) — not re-checked here, so the two copies cannot drift.
           return {
             distanceKm: Number(location.distanceKm),
             vehicle: {
@@ -2161,7 +2385,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: pending.lat,
             lng: pending.lng,
           });
-          totalDist += this.haversineDistance(
+          totalDist += haversineKm(
             prevLat,
             prevLng,
             pending.lat,
@@ -2182,7 +2406,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: ord.pickup.lat,
             lng: ord.pickup.lng,
           });
-          totalDist += this.haversineDistance(
+          totalDist += haversineKm(
             prevLat,
             prevLng,
             ord.pickup.lat,
@@ -2203,7 +2427,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: ord.delivery.lat,
             lng: ord.delivery.lng,
           });
-          totalDist += this.haversineDistance(
+          totalDist += haversineKm(
             prevLat,
             prevLng,
             ord.delivery.lat,
@@ -2785,6 +3009,87 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /**
+   * Applies an insertion-router offer to the manifest without deleting stops:
+   * existing stops keep their id (and evidence, fee, contact data) and only get
+   * a new sequence; only the new orders' stops are created. Returns null when
+   * the route on the road is no longer the one the offer was computed for.
+   */
+  private async resequenceStopsInPlace(
+    stopRepository: Repository<ManifestStop>,
+    existingStops: ManifestStop[],
+    offer: ManifestAddonOffer,
+  ): Promise<ManifestStop[] | null> {
+    const open = ['PENDING', 'IN_PROGRESS', 'ARRIVED'];
+    const proposed = [...offer.proposedStops].sort(
+      (left, right) => left.sequence - right.sequence,
+    );
+    const proposedOldIds = new Set(
+      proposed.filter((stop) => stop.stopId).map((stop) => stop.stopId!),
+    );
+    const openStops = existingStops.filter((stop) => open.includes(stop.status));
+    if (
+      openStops.length !== proposedOldIds.size ||
+      openStops.some((stop) => !proposedOldIds.has(stop.id))
+    ) {
+      return null;
+    }
+    const byId = new Map(existingStops.map((stop) => [stop.id, stop]));
+    for (const snapshot of proposed) {
+      if (
+        snapshot.stopId &&
+        snapshot.status !== 'ARRIVED' &&
+        byId.get(snapshot.stopId)?.status === 'ARRIVED'
+      ) {
+        return null;
+      }
+    }
+
+    const closedStops = existingStops.filter(
+      (stop) => !open.includes(stop.status),
+    );
+    const offset = Math.max(0, ...closedStops.map((stop) => stop.sequenceOrder));
+    const updated: ManifestStop[] = [];
+    const created: ManifestStop[] = [];
+    proposed.forEach((snapshot, index) => {
+      const sequenceOrder = offset + index + 1;
+      if (snapshot.stopId) {
+        const stop = byId.get(snapshot.stopId)!;
+        stop.sequenceOrder = sequenceOrder;
+        // The driver was heading here, but the new route goes elsewhere first.
+        if (stop.status === 'IN_PROGRESS' && index !== 0) {
+          stop.status = 'PENDING';
+        }
+        updated.push(stop);
+        return;
+      }
+      created.push(
+        stopRepository.create({
+          manifestId: offer.manifestId,
+          orderId: snapshot.orderId,
+          shipmentUnitIds: snapshot.shipmentUnitIds || null,
+          orderCode: snapshot.orderCode || null,
+          sequenceOrder,
+          stopType: snapshot.type,
+          address: snapshot.address || null,
+          lat: snapshot.lat,
+          lng: snapshot.lng,
+          weightKg: snapshot.weightKg || 0,
+          volumeCbm: snapshot.volumeCbm || 0,
+          shippingFee: snapshot.shippingFee || null,
+          paymentMethod: snapshot.paymentMethod || null,
+          declaredValue: snapshot.declaredValue || null,
+          businessUserId: snapshot.businessUserId || null,
+          customerName: snapshot.customerName || null,
+          customerPhone: snapshot.customerPhone || null,
+          status: 'PENDING',
+        }),
+      );
+    });
+    await stopRepository.save([...updated, ...created]);
+    return [...closedStops, ...updated, ...created];
+  }
+
   async acceptAddonOffer(id: string, driverId: string): Promise<Manifest> {
     const result = await this.manifestRepo.manager.transaction(
       async (manager) => {
@@ -2847,6 +3152,26 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           };
         }
 
+        // Offers from the insertion router carry stop ids and re-sequence the
+        // existing stops in place; older offers (VRP) rebuild the pending stops.
+        let finalStops: ManifestStop[] | null = null;
+        if (offer.proposedStops.some((stop) => stop.stopId)) {
+          finalStops = await this.resequenceStopsInPlace(
+            stopRepository,
+            existingStops,
+            offer,
+          );
+          if (!finalStops) {
+            offer.status = 'SUPERSEDED';
+            await offerRepository.save(offer);
+            return {
+              offer,
+              expired: false,
+              superseded: true,
+              manifest: null as Manifest | null,
+            };
+          }
+        } else {
         const stopSnapshotKey = (
           orderId: string,
           stopType: string,
@@ -2903,20 +3228,45 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           }),
         );
         await stopRepository.save(replacementStops);
+        finalStops = [...preservedStops, ...replacementStops];
+        }
 
         const metrics = offer.proposedMetrics;
-        manifest.totalWeight = metrics.totalWeightKg;
-        manifest.totalVolume = metrics.totalVolumeCbm;
-        manifest.totalDistanceKm = metrics.totalDistanceKm;
-        manifest.estimatedDurationMinutes = metrics.estimatedMinutes;
+        if (offer.proposedStops.some((stop) => stop.stopId)) {
+          // Offer của router chèn đơn mô tả phần tuyến CÒN LẠI, không phải cả
+          // chuyến; cộng phần tăng thêm vào tổng của chuyến để số km/phút/kg
+          // trên app (Home, chi tiết chuyến) vẫn là số của cả chuyến như trước
+          // khi ghép đơn, thay vì đột ngột co về phần còn lại.
+          const newPickups = offer.proposedStops.filter(
+            (stop) => !stop.stopId && stop.type === 'PICKUP',
+          );
+          manifest.totalWeight =
+            (manifest.totalWeight || 0) +
+            newPickups.reduce((sum, stop) => sum + (stop.weightKg || 0), 0);
+          manifest.totalVolume =
+            (manifest.totalVolume || 0) +
+            newPickups.reduce((sum, stop) => sum + (stop.volumeCbm || 0), 0);
+          manifest.totalDistanceKm =
+            Math.round(
+              ((manifest.totalDistanceKm || 0) + (metrics.additionalDistanceKm || 0)) * 10,
+            ) / 10;
+          manifest.estimatedDurationMinutes = Math.round(
+            (manifest.estimatedDurationMinutes || 0) + (metrics.additionalMinutes || 0),
+          );
+        } else {
+          manifest.totalWeight = metrics.totalWeightKg;
+          manifest.totalVolume = metrics.totalVolumeCbm;
+          manifest.totalDistanceKm = metrics.totalDistanceKm;
+          manifest.estimatedDurationMinutes = metrics.estimatedMinutes;
+        }
         manifest.weightUtilizationPercent =
           metrics.weightUtilizationPercent || 0;
         manifest.volumeUtilizationPercent =
           metrics.volumeUtilizationPercent || 0;
         manifest.totalOrders = new Set(
-          [...preservedStops, ...replacementStops].map((stop) => stop.orderId),
+          finalStops.map((stop) => stop.orderId),
         ).size;
-        manifest.stops = [...preservedStops, ...replacementStops];
+        manifest.stops = finalStops;
         const savedManifest = await manifestRepository.save(manifest);
         savedManifest.stops = manifest.stops;
 
@@ -2939,11 +3289,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           result.offer,
         );
         this.redispatchAddonOrders(result.offer);
+      } else if (result.superseded) {
+        // Tuyến đang chạy đã khác lúc offer được tính (vd tài xế vừa xong một
+        // điểm): báo qua socket để app đóng hộp thoại có lý do, và trả đơn về
+        // hàng chờ để điều phối lại thay vì đợi cron.
+        this.dispatchGateway.emitManifestAddonResolved(
+          result.offer.driverId,
+          'manifest.addon.superseded',
+          result.offer,
+        );
+        this.redispatchAddonOrders(result.offer);
       }
       throw new ConflictException(
         result.expired
           ? 'Add-on offer has expired'
-          : 'The active route changed; a new offer is required',
+          : 'Lộ trình đã thay đổi, đề xuất này không còn phù hợp. Vui lòng chờ đề xuất mới.',
       );
     }
 
@@ -3452,7 +3812,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     const distanceKm =
       order.contact.senderLat && order.contact.receiverLat
-        ? this.haversineDistance(
+        ? haversineKm(
             order.contact.senderLat,
             order.contact.senderLng,
             order.contact.receiverLat,
@@ -3547,6 +3907,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     savedManifest.stops = stops;
 
     this.dispatchGateway.emitManifestOffered(driverId, savedManifest);
+    this.announceManifestOffer(savedManifest);
     this.logger.log(
       `Manual assign: order ${order.orderCode} -> vehicle ${vehicle.plateNumber} (manifest ${manifestCode}).`,
     );
@@ -3759,21 +4120,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Dựng VehicleInputDto cho xe của một manifest đang chạy: tải đang chở, các
-   * điểm dừng chưa xong, và điểm xuất phát = GPS hiện tại. Tách từ chính logic
-   * trong gatherAvailableVehicles để nhánh chèn add-on thủ công dùng lại.
+   * Tải đang chở (từ các điểm đã xong) và các điểm dừng chưa xong của một
+   * manifest đang chạy — gồm cả điểm đang hướng tới (IN_PROGRESS) và điểm đã
+   * tới (ARRIVED), kèm stopId/status để router chèn đơn đổi thứ tự tại chỗ.
    */
-  private buildActiveVehicleInput(manifest: Manifest, vehicle: any, currentLocation: { lat: number; lng: number }): VehicleInputDto {
-    const boxLengthCm = Number(vehicle.boxLength);
-    const boxWidthCm = Number(vehicle.boxWidth);
-    const boxHeightCm = Number(vehicle.boxHeight);
-    const maxWeightKg = Number(vehicle.maxWeight);
-    const maxVolumeCbm = (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000;
-
+  private summarizeActiveManifest(manifest?: Manifest | null): {
+    currentWeightKg: number;
+    currentVolumeCbm: number;
+    pendingStops: ManifestStopInputDto[];
+  } {
     let currentWeightKg = 0;
     let currentVolumeCbm = 0;
     const pendingStops: ManifestStopInputDto[] = [];
-    const sortedStops = [...(manifest.stops || [])].sort((left, right) => left.sequenceOrder - right.sequenceOrder);
+    const sortedStops = [...(manifest?.stops || [])].sort(
+      (left, right) => left.sequenceOrder - right.sequenceOrder,
+    );
     for (const stop of sortedStops) {
       if (['SUCCESS', 'COMPLETED'].includes(stop.status)) {
         if (stop.stopType === 'PICKUP') {
@@ -3783,13 +4144,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           currentWeightKg -= stop.weightKg;
           currentVolumeCbm -= stop.volumeCbm;
         }
-      } else if (stop.status === 'PENDING' || stop.status === 'IN_PROGRESS' || stop.status === 'ARRIVED') {
+      } else if (['PENDING', 'IN_PROGRESS', 'ARRIVED'].includes(stop.status)) {
         pendingStops.push({
+          stopId: stop.id,
+          status: stop.status,
           sequence: stop.sequenceOrder,
           orderId: stop.orderId,
           shipmentUnitIds: stop.shipmentUnitIds || undefined,
           orderCode: stop.orderCode || '',
-          type: stop.stopType as 'PICKUP' | 'DELIVERY',
+          // AI Routing only knows PICKUP/DELIVERY; a RETURN stop unloads goods
+          // at the original pickup, which is a delivery for routing purposes.
+          type: stop.stopType === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
           address: stop.address || '',
           lat: stop.lat || 0,
           lng: stop.lng || 0,
@@ -3798,6 +4163,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         });
       }
     }
+    return { currentWeightKg, currentVolumeCbm, pendingStops };
+  }
+
+  /**
+   * Dựng VehicleInputDto cho xe của một manifest đang chạy: tải đang chở, các
+   * điểm dừng chưa xong, và điểm xuất phát = GPS hiện tại. Dùng chung logic
+   * với gatherAvailableVehicles (summarizeActiveManifest).
+   */
+  private buildActiveVehicleInput(manifest: Manifest, vehicle: any, currentLocation: { lat: number; lng: number }): VehicleInputDto {
+    const boxLengthCm = Number(vehicle.boxLength);
+    const boxWidthCm = Number(vehicle.boxWidth);
+    const boxHeightCm = Number(vehicle.boxHeight);
+    const maxWeightKg = Number(vehicle.maxWeight);
+    const maxVolumeCbm = (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000;
+
+    const { currentWeightKg, currentVolumeCbm, pendingStops } = this.summarizeActiveManifest(manifest);
 
     return {
       vehicleId: manifest.vehicleId!,
@@ -3871,27 +4252,27 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const currentLocation = (await this.fetchDriverCurrentLocation(manifest.driverId)) || fallbackLocation;
     const vehicleInput = this.buildActiveVehicleInput(manifest, vehicle, currentLocation);
 
-    const vrpResult = await this.callAiRoutingVrp(newOrderInputs, [vehicleInput]);
-    const plan = vrpResult?.manifests?.find((candidate: any) => candidate.vehicleId === manifest.vehicleId);
-    const newPlanOrderIds = plan ? this.getNewPlanOrderIds(plan.orderIds, newOrderInputs) : [];
-    if (!plan || newPlanOrderIds.length === 0) {
-      throw new BadRequestException(
-        `Không xếp được kiện vào xe ${vehicle.plateNumber}: vượt tải trọng, thể tích hoặc kích thước thùng còn lại của chuyến.`,
-      );
+    // Điều phối viên chủ động chọn nên không áp trần thời gian phụ trội; dung
+    // sai trễ của các đơn giao cũ vẫn được giữ.
+    const insertion = await this.callAiRoutingInsert(newOrderInputs, vehicleInput, { maxAdditionalMin: null });
+    if (!insertion) {
+      throw new ServiceUnavailableException('Dịch vụ tính lộ trình (AI Routing) không phản hồi. Vui lòng thử lại.');
+    }
+    if (!insertion.plan || !insertion.acceptedOrderIds?.length) {
+      const reasons = (insertion.rejectedOrders || []).map((item: any) => item.reason);
+      const detail = reasons.includes('CAPACITY')
+        ? 'vượt tải trọng, thể tích hoặc kích thước thùng còn lại của chuyến'
+        : 'làm trễ quá dung sai của các đơn đang giao trên chuyến';
+      throw new BadRequestException(`Không xếp được kiện vào xe ${vehicle.plateNumber}: ${detail}.`);
     }
 
-    const offer = this.addonOfferRepo.create({
-      manifestId: manifest.id,
-      driverId: manifest.driverId,
-      vehicleId: manifest.vehicleId,
-      baseManifestVersion: manifest.version,
-      newOrderIds: newPlanOrderIds,
-      newOrderSnapshots: this.getSourceOrdersForPlan(newPlanOrderIds, newOrderInputs),
-      proposedStops: this.buildStopSnapshots(plan, newOrderInputs, [vehicleInput]),
-      proposedMetrics: this.buildAddonOfferMetrics(plan, manifest),
-      status: 'PENDING',
-      expiresAt: new Date(Date.now() + this.manifestOfferTimeoutSeconds * 1_000),
-    });
+    const offer = this.buildInsertionOffer(
+      manifest,
+      vehicleInput,
+      insertion,
+      newOrderInputs,
+      this.manifestOfferTimeoutSeconds * 1_000,
+    );
 
     let savedOffer: ManifestAddonOffer;
     try {
@@ -3906,6 +4287,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.dispatchGateway.emitManifestAddonOffered(manifest.driverId, savedOffer);
+    this.announceAddonOffer(savedOffer);
     this.logger.log(`Manual add-on: order ${order.orderCode} -> manifest ${manifest.manifestCode} (offer ${savedOffer.id}).`);
     return savedOffer;
   }

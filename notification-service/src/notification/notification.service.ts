@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Notification } from './schemas/notification.schema';
 import { DeviceToken } from './schemas/device-token.schema';
-import { ExpoPushService } from '../push/expo-push.service';
+import { ExpoPushService, PushOptions } from '../push/expo-push.service';
 
 export type CreateNotificationInput = {
   userId: string;
@@ -11,6 +11,7 @@ export type CreateNotificationInput = {
   body: string;
   type: string;
   data?: Record<string, unknown>;
+  push?: PushOptions;
 };
 
 @Injectable()
@@ -53,7 +54,7 @@ export class NotificationService {
     const tokens = await this.deviceTokenModel.find({ userId: input.userId }).exec();
     await Promise.all(
       tokens.map((device) =>
-        this.expoPush.send(device.expoPushToken, input.title, input.body, input.data),
+        this.expoPush.send(device.expoPushToken, input.title, input.body, input.data, input.push),
       ),
     );
 
