@@ -552,6 +552,7 @@ describe('DispatchService — add-on insertion (route re-sequencing)', () => {
 
     it('creates an add-on offer from the router answer and takes the order out of the VRP pool', async () => {
       const { service, manifestRepo, addonOfferRepo, gateway } = buildService();
+      const publish = jest.spyOn(service as any, 'publishOfferCreated').mockResolvedValue(undefined);
       manifestRepo.count.mockResolvedValue(1);
       manifestRepo.findOne.mockResolvedValue({ id: 'mnf-1', manifestCode: 'MNF-1', driverId: 'drv-1', vehicleId: 'veh-1', version: 3, stops: [] });
       addonOfferRepo.findOne.mockResolvedValue(null);
@@ -601,6 +602,10 @@ describe('DispatchService — add-on insertion (route re-sequencing)', () => {
       });
       expect(offer.proposedStops.every((stop: any) => stop.isNew)).toBe(true);
       expect(gateway.emitManifestAddonOffered).toHaveBeenCalledWith('drv-1', expect.anything());
+      // The driver is also told through notification-service, so a backgrounded app still gets a push.
+      expect(publish).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'ADDON', driverId: 'drv-1', offerId: 'offer-1', newOrderCount: 1, firstStopChanged: true }),
+      );
     });
 
     it('makes no offer when the router rejects every order or is unreachable', async () => {

@@ -374,6 +374,56 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Báo tài xế có offer mới qua notification-service (push tới cả app ở nền /
+   * đã tắt). Socket chỉ tới được tài xế đang mở app, nên đây là kênh bổ sung,
+   * không thay thế. Không chặn luồng điều phối nếu RabbitMQ lỗi.
+   */
+  private async publishOfferCreated(
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const channel = await this.ensureRabbitPublisherChannel();
+    if (!channel) {
+      this.logger.warn('Could not publish dispatch.offer.created: no RabbitMQ channel.');
+      return;
+    }
+    try {
+      channel.publish(
+        'vector.events',
+        'dispatch.offer.created',
+        Buffer.from(JSON.stringify(payload)),
+      );
+    } catch (error: any) {
+      this.logger.error(`Failed to publish dispatch.offer.created: ${error.message}`);
+    }
+  }
+
+  private announceManifestOffer(manifest: Manifest): void {
+    if (!manifest.driverId) return;
+    void this.publishOfferCreated({
+      kind: 'MANIFEST',
+      driverId: manifest.driverId,
+      manifestId: manifest.id,
+      manifestCode: manifest.manifestCode,
+      totalOrders: manifest.totalOrders,
+      totalDistanceKm: manifest.totalDistanceKm,
+      expiresAt: manifest.offerExpiresAt?.toISOString?.() ?? null,
+    });
+  }
+
+  private announceAddonOffer(offer: ManifestAddonOffer): void {
+    void this.publishOfferCreated({
+      kind: 'ADDON',
+      driverId: offer.driverId,
+      manifestId: offer.manifestId,
+      offerId: offer.id,
+      newOrderCount: offer.newOrderIds?.length ?? 0,
+      additionalMinutes: offer.proposedMetrics?.additionalMinutes,
+      firstStopChanged: Boolean(offer.proposedMetrics?.firstStopChanged),
+      expiresAt: offer.expiresAt?.toISOString?.() ?? null,
+    });
+  }
+
+  /**
    * A missing driver is actionable information for Operations. Keep the
    * dashboard event and the durable order-history event in sync, but avoid
    * adding the same warning every time the recovery cron runs.
@@ -1342,6 +1392,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           activeManifest.driverId,
           savedOffer,
         );
+        this.announceAddonOffer(savedOffer);
         this.logger.log(
           `Created add-on offer ${savedOffer.id} for manifest ${activeManifest.manifestCode}.`,
         );
@@ -1431,6 +1482,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           savedManifest.driverId,
           savedManifest,
         );
+        this.announceManifestOffer(savedManifest);
       }
 
       // Delay RMQ events until accepted? Actually we can publish manifest.offered to RMQ if needed.
@@ -1814,6 +1866,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         manifest.driverId,
         savedOffer,
       );
+      this.announceAddonOffer(savedOffer);
       this.logger.log(
         `Created add-on offer ${savedOffer.id} for manifest ${manifest.manifestCode} (+${savedOffer.proposedMetrics.additionalMinutes} min, reordered=${savedOffer.proposedMetrics.reordered}).`,
       );
@@ -3234,11 +3287,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           result.offer,
         );
         this.redispatchAddonOrders(result.offer);
+      } else if (result.superseded) {
+        // Tuyến đang chạy đã khác lúc offer được tính (vd tài xế vừa xong một
+        // điểm): báo qua socket để app đóng hộp thoại có lý do, và trả đơn về
+        // hàng chờ để điều phối lại thay vì đợi cron.
+        this.dispatchGateway.emitManifestAddonResolved(
+          result.offer.driverId,
+          'manifest.addon.superseded',
+          result.offer,
+        );
+        this.redispatchAddonOrders(result.offer);
       }
       throw new ConflictException(
         result.expired
           ? 'Add-on offer has expired'
-          : 'The active route changed; a new offer is required',
+          : 'Lộ trình đã thay đổi, đề xuất này không còn phù hợp. Vui lòng chờ đề xuất mới.',
       );
     }
 
@@ -3842,6 +3905,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     savedManifest.stops = stops;
 
     this.dispatchGateway.emitManifestOffered(driverId, savedManifest);
+    this.announceManifestOffer(savedManifest);
     this.logger.log(
       `Manual assign: order ${order.orderCode} -> vehicle ${vehicle.plateNumber} (manifest ${manifestCode}).`,
     );
@@ -4221,6 +4285,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.dispatchGateway.emitManifestAddonOffered(manifest.driverId, savedOffer);
+    this.announceAddonOffer(savedOffer);
     this.logger.log(`Manual add-on: order ${order.orderCode} -> manifest ${manifest.manifestCode} (offer ${savedOffer.id}).`);
     return savedOffer;
   }
