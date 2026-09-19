@@ -2654,6 +2654,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     const now = new Date();
+    // The stops below are the same objects as manifest.stops, so remember what
+    // state each one was really in before it is marked CANCELED: whether the
+    // pickup was done / a RETURN leg was open decides where the replacement
+    // driver has to go.
+    const originalStatusByStopId = new Map(
+      manifest.stops.map((stop) => [stop.id, stop.status]),
+    );
     for (const stop of incompleteStops) {
       stop.status = 'CANCELED';
       stop.completionNotes = 'Manifest aborted: driver reported an accident.';
@@ -2669,6 +2676,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       manifest.stops,
       incompleteStops,
       incidentLocation,
+      originalStatusByStopId,
     );
 
     this.logger.warn(
@@ -2725,7 +2733,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     allStops: ManifestStop[],
     canceledStops: ManifestStop[],
     incidentLocation: { lat: number; lng: number } | null,
+    originalStatusByStopId?: Map<string, string>,
   ): { redispatchable: OrderInputDto[]; needsManualIntervention: OrderInputDto[] } {
+    // Status before the abort marked the open stops CANCELED (falls back to the
+    // current one when the caller did not snapshot it).
+    const statusOf = (stop: ManifestStop) =>
+      originalStatusByStopId?.get(stop.id) ?? stop.status;
     const groupKey = (stop: ManifestStop) =>
       `${stop.orderId}:${(stop.shipmentUnitIds || []).slice().sort().join(',')}`;
 
@@ -2744,7 +2757,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       const returnStop = groupStops.find(
-        (stop) => stop.stopType === 'RETURN' && !this.isStopTerminal(stop.status),
+        (stop) => stop.stopType === 'RETURN' && !this.isStopTerminal(statusOf(stop)),
       );
       // Money/weight fields always come from deliveryStop — they don't
       // change with stop status, so this stays correct even when the
@@ -2760,7 +2773,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         ? destinationStop.shipmentUnitIds
         : [destinationStop.orderId];
       const unitCount = unitIds.length;
-      const pickupAlreadyDone = this.isStopTerminal(pickupStop.status);
+      const pickupAlreadyDone = this.isStopTerminal(statusOf(pickupStop));
 
       for (const unitId of unitIds) {
         const orderInput: OrderInputDto = {

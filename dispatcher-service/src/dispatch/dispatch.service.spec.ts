@@ -675,3 +675,72 @@ describe('DispatchService — add-on insertion (route re-sequencing)', () => {
     });
   });
 });
+
+describe('DispatchService — accident re-dispatch (where the replacement driver goes)', () => {
+  const CRASH = { lat: 10.769, lng: 106.696 };
+  const MERCHANT = { lat: 10.7798, lng: 106.699, address: 'Merchant' };
+  const CUSTOMER = { lat: 10.7716, lng: 106.6985, address: 'Customer' };
+  const RETURN_POINT = { lat: 10.79, lng: 106.68, address: 'Return depot' };
+
+  const stop = (id: string, stopType: string, status: string, at: any, over: Partial<any> = {}) => ({
+    id, orderId: 'order-1', orderCode: 'ORD-1', shipmentUnitIds: ['unit-1'], stopType, status,
+    lat: at.lat, lng: at.lng, address: at.address, weightKg: 10, volumeCbm: 0.1,
+    shippingFee: 12000, paymentMethod: 'PREPAID', declaredValue: 50000, ...over,
+  });
+
+  // abortManifestForAccident marks every open stop CANCELED (same objects as
+  // manifest.stops) and snapshots the status they had before.
+  const abort = (stops: any[]) => {
+    const { service } = buildService();
+    const original = new Map<string, string>(stops.map((s) => [s.id, s.status]));
+    const open = stops.filter((s) => !['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(s.status));
+    open.forEach((s) => { s.status = 'CANCELED'; });
+    return (service as any).splitAccidentStopsByPickupState(stops, open, CRASH, original);
+  };
+
+  it('before the pickup: the replacement goes to the merchant, not to the crash site', () => {
+    const { redispatchable, needsManualIntervention } = abort([
+      stop('p', 'PICKUP', 'IN_PROGRESS', MERCHANT),
+      stop('d', 'DELIVERY', 'PENDING', CUSTOMER),
+    ]);
+
+    expect(needsManualIntervention).toEqual([]);
+    expect(redispatchable).toHaveLength(1);
+    expect(redispatchable[0].pickup).toMatchObject({ lat: MERCHANT.lat, lng: MERCHANT.lng });
+    expect(redispatchable[0].delivery).toMatchObject({ lat: CUSTOMER.lat, lng: CUSTOMER.lng });
+  });
+
+  it('while delivering: the replacement collects the goods at the crash site', () => {
+    const { redispatchable } = abort([
+      stop('p', 'PICKUP', 'SUCCESS', MERCHANT),
+      stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER),
+    ]);
+
+    expect(redispatchable[0].pickup).toMatchObject({ lat: CRASH.lat, lng: CRASH.lng });
+    expect(redispatchable[0].delivery).toMatchObject({ lat: CUSTOMER.lat, lng: CUSTOMER.lng });
+  });
+
+  it('while returning goods: the replacement collects at the crash site and returns to the RETURN point', () => {
+    const { redispatchable } = abort([
+      stop('p', 'PICKUP', 'SUCCESS', MERCHANT),
+      stop('d', 'DELIVERY', 'FAILED', CUSTOMER),
+      stop('r', 'RETURN', 'IN_PROGRESS', RETURN_POINT),
+    ]);
+
+    expect(redispatchable).toHaveLength(1);
+    expect(redispatchable[0].pickup).toMatchObject({ lat: CRASH.lat, lng: CRASH.lng });
+    expect(redispatchable[0].delivery).toMatchObject({ lat: RETURN_POINT.lat, lng: RETURN_POINT.lng });
+  });
+
+  it('goods already picked up but no GPS in the report: needs manual handoff', () => {
+    const { service } = buildService();
+    const stops = [stop('p', 'PICKUP', 'SUCCESS', MERCHANT), stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER)];
+    const original = new Map<string, string>(stops.map((s) => [s.id, s.status]));
+    stops[1].status = 'CANCELED';
+
+    const result = (service as any).splitAccidentStopsByPickupState(stops, [stops[1]], null, original);
+
+    expect(result.redispatchable).toEqual([]);
+    expect(result.needsManualIntervention).toHaveLength(1);
+  });
+});
