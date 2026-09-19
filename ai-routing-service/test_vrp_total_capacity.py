@@ -19,13 +19,17 @@ PICKUP = LocationPoint(lat=10.7798, lng=106.6990, address="pickup")
 DELIVERY = LocationPoint(lat=10.7716, lng=106.6985, address="delivery")  # ~1 km away: serving units back to back looks cheap
 
 
-def unit(index: int, weight: float) -> OrderDispatchInput:
+def unit(index: int, weight: float, dims=(100, 80, 60)) -> OrderDispatchInput:
+    length, width, height = dims
     return OrderDispatchInput(
         orderId=f"u{index}",
         shipmentUnitId=f"u{index}",
         orderCode="T",
         weightKg=weight,
-        volumeCbm=0.48,
+        volumeCbm=round(length * width * height / 1_000_000, 4),
+        lengthCm=length,
+        widthCm=width,
+        heightCm=height,
         pickup=PICKUP,
         delivery=DELIVERY,
     )
@@ -70,6 +74,34 @@ class VrpTotalCapacityTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(result.manifests), 2, "3600 kg cannot fit one vehicle")
         assigned = sum(m.totalWeightKg for m in result.manifests)
         self.assertAlmostEqual(assigned + 600 * len(result.unassignedOrders), 3600, delta=1)
+
+    async def test_item_longer_than_a_van_box_goes_to_a_truck(self):
+        # van box 300 x 160 x 160 cm, truck box 500 x 220 x 220 cm
+        orders = [unit(0, 50, dims=(400, 100, 100))]
+        vehicles = [vehicle("van-1", 1000, 10.7716, 106.6985), vehicle("truck-1", 3000, 10.7255, 106.7388)]
+        result = await self.solve(orders, vehicles)
+
+        self.assertEqual([m.vehicleId for m in result.manifests], ["truck-1"])
+        self.assertEqual(result.unassignedOrders, [])
+
+    async def test_item_longer_than_every_vehicle_is_left_unassigned(self):
+        orders = [unit(0, 50, dims=(600, 100, 100))]
+        vehicles = [vehicle("van-1", 1000, 10.7716, 106.6985), vehicle("truck-1", 3000, 10.7255, 106.7388)]
+        result = await self.solve(orders, vehicles)
+
+        self.assertEqual(result.manifests, [])
+        self.assertEqual(result.unassignedOrders, ["u0"])
+
+    async def test_total_volume_of_a_manifest_never_exceeds_the_box(self):
+        # each unit 200 x 140 x 140 cm = 3.92 m3 fits a van (7.68 m3) alone, two do not.
+        orders = [unit(i, 100, dims=(200, 140, 140)) for i in range(4)]
+        vehicles = [vehicle("van-1", 1000, 10.7716, 106.6985), vehicle("van-2", 1000, 10.8221, 106.6593)]
+        result = await self.solve(orders, vehicles)
+
+        for manifest in result.manifests:
+            self.assertLessEqual(manifest.totalVolumeCbm, 7.68 + 1e-6, manifest.vehicleId)
+        self.assertEqual(sorted(m.totalVolumeCbm for m in result.manifests), [3.92, 3.92])
+        self.assertEqual(len(result.unassignedOrders), 2)
 
     async def test_order_that_fits_one_vehicle_stays_on_one_vehicle(self):
         orders = [unit(i, 100) for i in range(4)]  # 400 kg
