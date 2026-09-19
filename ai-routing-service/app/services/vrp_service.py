@@ -1,6 +1,6 @@
 import math
 import logging
-from typing import List, Dict, Any, Tuple, Optional
+from typing import List, Dict, Any, Tuple, Optional, Set
 from app.models.vrp_schemas import (
     OptimizeVrpRequest,
     OptimizeVrpResponse,
@@ -13,6 +13,9 @@ from app.services.osrm_service import OsrmService
 from app.services.bin_packing_service import BinPackingService
 
 logger = logging.getLogger("vrp_service")
+
+# How many times a plan is re-solved after the packing check rejected items.
+MAX_PACKING_REPAIRS = 6
 
 # Try to import Google OR-Tools
 try:
@@ -88,7 +91,35 @@ class VrpService:
         # 1. Prefer Google OR-Tools if available
         if ORTOOLS_AVAILABLE and len(orders) > 0:
             try:
-                result = await self._solve_with_ortools(orders, vehicles)
+                # The solver only sees weight/volume totals and per-item box limits. After
+                # each solve, arrange every manifest's items in its cargo box (3D packing
+                # with rotation); an item that does not fit is forbidden on that vehicle
+                # and the plan is solved again, so it goes to another vehicle or stays
+                # unassigned instead of being loaded into a box it cannot fit.
+                forbidden: Set[Tuple[str, str]] = set()
+                pinned: Dict[str, str] = {}
+                result = None
+                for attempt in range(MAX_PACKING_REPAIRS + 1):
+                    result = await self._solve_with_ortools(orders, vehicles, forbidden, pinned)
+                    if result is None:
+                        break
+                    rejected = self._packing_rejects(result, orders, vehicles)
+                    if not rejected:
+                        break
+                    logger.warning(
+                        f"Packing check rejected {sum(len(v) for v in rejected.values())} item(s) "
+                        f"on attempt {attempt + 1}; re-solving without them on those vehicles."
+                    )
+                    # Keep what already fits where it is and only let the rejected items look
+                    # for another vehicle (otherwise the solver just moves the whole load to
+                    # the next vehicle and is rejected again).
+                    for manifest in result.manifests:
+                        for order_id in manifest.orderIds:
+                            pinned[order_id] = manifest.vehicleId
+                    for vehicle_id, ids in rejected.items():
+                        for order_id in ids:
+                            pinned.pop(order_id, None)
+                            forbidden.add((order_id, vehicle_id))
                 if result is not None:
                     logger.info(f"OR-Tools solver successfully optimized {result.totalManifests} manifests.")
                     return result
@@ -102,11 +133,36 @@ class VrpService:
     # =========================================================================
     # GOOGLE OR-TOOLS SOLVER (VRP-PDP with Dual-Capacity Constraints & En-route)
     # =========================================================================
+    def _packing_rejects(
+        self,
+        result: OptimizeVrpResponse,
+        orders: List[OrderDispatchInput],
+        vehicles: List[VehicleDispatchInput],
+    ) -> Dict[str, List[str]]:
+        """vehicleId -> orderIds of its manifest that cannot be arranged in the cargo box."""
+        order_by_id = {o.orderId: o for o in orders}
+        vehicle_by_id = {v.vehicleId: v for v in vehicles}
+        packer = BinPackingService()
+        rejected: Dict[str, List[str]] = {}
+        for manifest in result.manifests:
+            vehicle = vehicle_by_id.get(manifest.vehicleId)
+            items = [order_by_id[oid] for oid in manifest.orderIds if oid in order_by_id]
+            if vehicle is None or len(items) < 2:
+                continue
+            unfit = packer.unpackable_orders(items, vehicle)
+            if unfit:
+                rejected[manifest.vehicleId] = unfit
+        return rejected
+
     async def _solve_with_ortools(
         self,
         orders: List[OrderDispatchInput],
-        vehicles: List[VehicleDispatchInput]
+        vehicles: List[VehicleDispatchInput],
+        forbidden: Optional[Set[Tuple[str, str]]] = None,
+        pinned: Optional[Dict[str, str]] = None,
     ) -> Optional[OptimizeVrpResponse]:
+        forbidden = forbidden or set()
+        pinned = pinned or {}
         num_orders = len(orders)
         num_vehicles = len(vehicles)
 
@@ -420,8 +476,15 @@ class VrpService:
                     (order.weightKg or 0.0) <= remaining_weight
                     and self.get_order_volume(order) <= remaining_volume
                     and packing_eval.get("is_feasible", False)
+                    and (order.orderId, vehicle.vehicleId) not in forbidden
                 ):
                     allowed_vehicle_indices.append(vehicle_index)
+
+            pinned_vehicle = pinned.get(order.orderId)
+            if pinned_vehicle is not None:
+                pinned_indices = [i for i, v in enumerate(vehicles) if v.vehicleId == pinned_vehicle]
+                if pinned_indices and pinned_indices[0] in allowed_vehicle_indices:
+                    allowed_vehicle_indices = pinned_indices
 
             if allowed_vehicle_indices:
                 disallowed_vehicle_indices = (

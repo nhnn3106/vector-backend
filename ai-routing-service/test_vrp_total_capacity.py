@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from app.models.vrp_schemas import (
     LocationPoint,
+    OptimizeVrpRequest,
     OrderDispatchInput,
     VehicleDispatchInput,
 )
@@ -57,7 +58,7 @@ def vehicle(vehicle_id: str, max_weight: float, lat: float, lng: float) -> Vehic
 class VrpTotalCapacityTests(unittest.IsolatedAsyncioTestCase):
     async def solve(self, orders, vehicles):
         with patch.object(OsrmService, "get_distance_matrix", side_effect=RuntimeError("osrm down")):
-            return await VrpOptimizationService()._solve_with_ortools(orders, vehicles)
+            return await VrpOptimizationService().optimize_routes(OptimizeVrpRequest(orders=orders, vehicles=vehicles))
 
     async def test_heavy_order_is_split_across_vehicles_not_stacked_on_one(self):
         orders = [unit(i, 600) for i in range(6)]  # 3600 kg in total
@@ -101,6 +102,23 @@ class VrpTotalCapacityTests(unittest.IsolatedAsyncioTestCase):
         for manifest in result.manifests:
             self.assertLessEqual(manifest.totalVolumeCbm, 7.68 + 1e-6, manifest.vehicleId)
         self.assertEqual(sorted(m.totalVolumeCbm for m in result.manifests), [3.92, 3.92])
+        self.assertEqual(len(result.unassignedOrders), 2)
+
+    async def test_items_that_fit_by_volume_but_not_geometrically_are_spread_over_vans(self):
+        # 4 x 120 cm cubes = 6.9 m3 fits the van's 7.68 m3, yet only 2 cubes fit its 160 x 160 cross-section.
+        orders = [unit(i, 100, dims=(120, 120, 120)) for i in range(4)]
+        vehicles = [vehicle("van-1", 1000, 10.7716, 106.6985), vehicle("van-2", 1000, 10.8221, 106.6593)]
+        result = await self.solve(orders, vehicles)
+
+        self.assertEqual(result.unassignedOrders, [])
+        self.assertEqual(sorted(len(m.orderIds) for m in result.manifests), [2, 2])
+
+    async def test_a_single_van_keeps_only_the_cubes_that_really_fit(self):
+        orders = [unit(i, 100, dims=(120, 120, 120)) for i in range(4)]
+        result = await self.solve(orders, [vehicle("van-1", 1000, 10.7716, 106.6985)])
+
+        self.assertEqual(len(result.manifests), 1)
+        self.assertEqual(len(result.manifests[0].orderIds), 2)
         self.assertEqual(len(result.unassignedOrders), 2)
 
     async def test_order_that_fits_one_vehicle_stays_on_one_vehicle(self):
