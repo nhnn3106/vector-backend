@@ -4,6 +4,13 @@ import type { OrderInputDto } from '../dispatch/dto/dispatch.dto';
 export type ManifestAddonOfferStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'SUPERSEDED';
 
 export interface AddonOfferStopSnapshot {
+  /** Existing ManifestStop id; absent for stops of the newly added orders. */
+  stopId?: string;
+  status?: string;
+  /** Minutes from now, and how much later than before (existing delivery stops). */
+  etaMin?: number;
+  delayMin?: number;
+  isNew?: boolean;
   orderId: string;
   shipmentUnitIds?: string[];
   orderCode?: string;
@@ -32,6 +39,12 @@ export interface AddonOfferMetrics {
   volumeUtilizationPercent?: number;
   additionalDistanceKm: number;
   additionalMinutes: number;
+  /** Set when the offer re-sequences existing stops (insertion router). */
+  reordered?: boolean;
+  firstStopChanged?: boolean;
+  previousTargetStopId?: string | null;
+  newTargetStopId?: string | null;
+  maxOldDeliveryDelayMin?: number;
 }
 
 /**

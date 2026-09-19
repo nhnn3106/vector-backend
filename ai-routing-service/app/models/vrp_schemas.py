@@ -23,6 +23,9 @@ class ManifestStopInput(BaseModel):
     lng: float = Field(..., description="Longitude")
     weightKg: float = Field(default=0.0, description="Weight to load (positive) or unload (negative) at this stop")
     volumeCbm: float = Field(default=0.0, description="Volume to load (positive) or unload (negative) at this stop")
+    stopId: Optional[str] = Field(None, description="Existing ManifestStop id, echoed back so callers can re-sequence in place")
+    status: Optional[str] = Field(None, description="PENDING, IN_PROGRESS or ARRIVED; ARRIVED stops are pinned first")
+    shipmentUnitIds: Optional[List[str]] = Field(None, description="Shipment units handled at this stop")
 
 
 class OrderDispatchInput(BaseModel):
@@ -68,6 +71,10 @@ class ManifestStopResponse(BaseModel):
     address: Optional[str] = Field(None, description="Stop address")
     lat: float = Field(..., description="Latitude")
     lng: float = Field(..., description="Longitude")
+    stopId: Optional[str] = Field(None, description="Existing ManifestStop id; null for stops of new orders")
+    etaMin: Optional[float] = Field(None, description="Estimated arrival, minutes from now")
+    delayMin: Optional[float] = Field(None, description="Minutes later than the original ETA (existing delivery stops only)")
+    isNew: bool = Field(default=False, description="True for stops that belong to newly inserted orders")
 
 
 class ManifestPlanResponse(BaseModel):
@@ -90,3 +97,48 @@ class OptimizeVrpResponse(BaseModel):
     totalManifests: int
     unassignedOrders: List[str] = []
     manifests: List[ManifestPlanResponse]
+
+
+class ServiceMinutes(BaseModel):
+    PICKUP: float = Field(default=10.0, ge=0, description="Minutes spent at a pickup stop")
+    DELIVERY: float = Field(default=5.0, ge=0, description="Minutes spent at a delivery stop")
+
+
+class InsertOrdersRequest(BaseModel):
+    vehicle: VehicleDispatchInput = Field(..., description="Running vehicle; pendingStops are its not-yet-completed stops")
+    orders: List[OrderDispatchInput] = Field(..., min_length=1, description="New orders to merge into the route")
+    maxDelayMin: float = Field(default=2.0, ge=0, description="Max minutes an existing delivery stop may arrive later than before")
+    serviceMinutes: ServiceMinutes = Field(default_factory=ServiceMinutes)
+    timeBudgetMs: int = Field(default=1500, ge=0, le=10000, description="Local-search time budget")
+    maxAdditionalMin: Optional[float] = Field(
+        default=None, ge=0,
+        description="Reject an order whose cheapest insertion adds more than this many minutes to the route",
+    )
+
+
+class RejectedOrder(BaseModel):
+    orderId: str
+    reason: Literal["CAPACITY", "PRECEDENCE", "DELAY_TOLERANCE", "EXTRA_TIME"]
+    detail: Optional[str] = None
+
+
+class StopRef(BaseModel):
+    stopId: Optional[str] = None
+    orderId: str
+    type: Literal["PICKUP", "DELIVERY"]
+    isNew: bool = False
+
+
+class InsertOrdersResponse(BaseModel):
+    success: bool
+    acceptedOrderIds: List[str] = Field(default_factory=list)
+    rejectedOrders: List[RejectedOrder] = Field(default_factory=list)
+    plan: Optional[ManifestPlanResponse] = None
+    reordered: bool = False
+    firstStopChanged: bool = False
+    previousFirstStop: Optional[StopRef] = None
+    newFirstStop: Optional[StopRef] = None
+    additionalMinutes: float = 0.0
+    additionalDistanceKm: float = 0.0
+    maxOldDeliveryDelayMin: float = 0.0
+    provider: Literal["osrm", "haversine"] = "osrm"

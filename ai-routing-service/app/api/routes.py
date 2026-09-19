@@ -1,9 +1,15 @@
 from fastapi import APIRouter, HTTPException
 from app.models.schemas import PricingQuoteRequest, PricingRequest, RouteRequest
-from app.models.vrp_schemas import OptimizeVrpRequest, OptimizeVrpResponse
+from app.models.vrp_schemas import (
+    InsertOrdersRequest,
+    InsertOrdersResponse,
+    OptimizeVrpRequest,
+    OptimizeVrpResponse,
+)
 from app.services.mapbox_service import MapboxService
 from app.services.osrm_service import OsrmService
 from app.services.pricing_service import PricingService
+from app.services.route_insertion import RouteInsertionService
 from app.services.vrp_service import VrpOptimizationService
 
 router = APIRouter()
@@ -11,6 +17,7 @@ osrm_service = OsrmService()
 mapbox_service = MapboxService()
 pricing_service = PricingService()
 vrp_service = VrpOptimizationService()
+route_insertion_service = RouteInsertionService()
 MAX_ETA_ROUTE_LOCATIONS = 100
 
 @router.post("/routes/calculate")
@@ -148,4 +155,17 @@ async def optimize_vrp(request: OptimizeVrpRequest):
         return await vrp_service.optimize_routes(request)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"VRP optimization failed: {str(e)}")
+
+
+@router.post("/routing/insert-orders", response_model=InsertOrdersResponse)
+async def insert_orders(request: InsertOrdersRequest):
+    """
+    Merge new orders into a vehicle that is already on the road and re-sequence
+    its remaining stops. Existing delivery stops may arrive at most
+    `maxDelayMin` later than their current ETA.
+    """
+    try:
+        return await route_insertion_service.insert_orders(request)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Route insertion failed: {str(e)}")
 

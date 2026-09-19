@@ -47,6 +47,10 @@ export interface OrderInputDto {
 }
 
 export interface ManifestStopInputDto {
+  /** Id of the persisted ManifestStop this input was built from; routing echoes it back. */
+  stopId?: string;
+  /** PENDING, IN_PROGRESS or ARRIVED. ARRIVED stops are pinned first by the insertion router. */
+  status?: string;
   sequence: number;
   orderId: string;
   shipmentUnitIds?: string[];

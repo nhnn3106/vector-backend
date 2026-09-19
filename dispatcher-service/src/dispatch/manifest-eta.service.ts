@@ -64,20 +64,8 @@ export class ManifestEtaService {
     'ETA_FALLBACK_SPEED_KPH',
     30,
   );
-  private readonly serviceDurationSeconds: Record<string, number> = {
-    PICKUP: this.readNonNegativeIntegerEnv(
-      'ETA_PICKUP_SERVICE_DURATION_SECONDS',
-      600,
-    ),
-    DELIVERY: this.readNonNegativeIntegerEnv(
-      'ETA_DELIVERY_SERVICE_DURATION_SECONDS',
-      300,
-    ),
-    RETURN: this.readNonNegativeIntegerEnv(
-      'ETA_RETURN_SERVICE_DURATION_SECONDS',
-      300,
-    ),
-  };
+  private readonly serviceDurationSeconds: Record<string, number> =
+    readServiceDurationSeconds();
 
   constructor(
     @InjectRepository(Manifest)
@@ -559,11 +547,6 @@ export class ManifestEtaService {
   private readPositiveIntegerEnv(name: string, fallback: number): number {
     const value = Number.parseInt(process.env[name] || '', 10);
     return Number.isInteger(value) && value > 0 ? value : fallback;
-  }
-
-  private readNonNegativeIntegerEnv(name: string, fallback: number): number {
-    const value = Number.parseInt(process.env[name] || '', 10);
-    return Number.isInteger(value) && value >= 0 ? value : fallback;
   }
 
   private readPositiveNumberEnv(name: string, fallback: number): number {
