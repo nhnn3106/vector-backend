@@ -336,6 +336,36 @@ class VrpService:
             "Volume"
         )
 
+        # The Weight/Volume dimensions above only bound the load on board at any
+        # moment, so one vehicle could still be handed a manifest whose total is far
+        # above its capacity by serving units back to back (pick up, deliver, pick
+        # up, ...). A manifest is a single trip, so also cap the cumulative amount
+        # picked up along the route: only pickups count, deliveries add nothing.
+        total_weight_demands = [max(0, d) for d in weight_demands]
+        total_volume_demands = [max(0, d) for d in volume_demands]
+
+        def total_weight_callback(from_index: int) -> int:
+            return total_weight_demands[manager.IndexToNode(from_index)]
+
+        routing.AddDimensionWithVehicleCapacity(
+            routing.RegisterUnaryTransitCallback(total_weight_callback),
+            0,
+            vehicle_weight_capacities,
+            True,
+            "TotalWeight"
+        )
+
+        def total_volume_callback(from_index: int) -> int:
+            return total_volume_demands[manager.IndexToNode(from_index)]
+
+        routing.AddDimensionWithVehicleCapacity(
+            routing.RegisterUnaryTransitCallback(total_volume_callback),
+            0,
+            vehicle_volume_capacities,
+            True,
+            "TotalVolume"
+        )
+
         penalty = 1_000_000
         
         # New Orders Constraints (Pickup & Delivery pair)
