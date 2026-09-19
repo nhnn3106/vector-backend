@@ -28,6 +28,7 @@ import {
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway } from './dispatch.gateway';
+import { haversineKm } from './geo.util';
 
 type DispatchRetryContext = {
   attempt: number;
@@ -992,25 +993,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private haversineDistance(
-    lat1: number,
-    lon1: number,
-    lat2: number,
-    lon2: number,
-  ): number {
-    const R = 6371; // km
-    const dLat = ((lat2 - lat1) * Math.PI) / 180;
-    const dLon = ((lon2 - lon1) * Math.PI) / 180;
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos((lat1 * Math.PI) / 180) *
-        Math.cos((lat2 * Math.PI) / 180) *
-        Math.sin(dLon / 2) *
-        Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return R * c;
-  }
-
   /**
    * Groups nearby pickup points before searching for drivers. This is a
    * deterministic geographic cluster, not a persistent zone: the current
@@ -1032,7 +1014,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       let nearestDistanceKm = Number.POSITIVE_INFINITY;
 
       for (const cluster of clusters) {
-        const distanceKm = this.haversineDistance(
+        const distanceKm = haversineKm(
           order.pickup.lat,
           order.pickup.lng,
           cluster.centerLat,
@@ -1989,7 +1971,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           let canFitAnyOrder = !pendingStops.length;
           if (!canFitAnyOrder) {
             canFitAnyOrder = (request.orders || []).some((order) => {
-              const pickupDistanceKm = this.haversineDistance(
+              const pickupDistanceKm = haversineKm(
                 location.latitude,
                 location.longitude,
                 order.pickup.lat,
@@ -1999,7 +1981,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                 .filter((stop) => stop.type === 'DELIVERY')
                 .some(
                   (stop) =>
-                    this.haversineDistance(
+                    haversineKm(
                       order.delivery.lat,
                       order.delivery.lng,
                       stop.lat,
@@ -2159,7 +2141,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: pending.lat,
             lng: pending.lng,
           });
-          totalDist += this.haversineDistance(
+          totalDist += haversineKm(
             prevLat,
             prevLng,
             pending.lat,
@@ -2180,7 +2162,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: ord.pickup.lat,
             lng: ord.pickup.lng,
           });
-          totalDist += this.haversineDistance(
+          totalDist += haversineKm(
             prevLat,
             prevLng,
             ord.pickup.lat,
@@ -2201,7 +2183,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: ord.delivery.lat,
             lng: ord.delivery.lng,
           });
-          totalDist += this.haversineDistance(
+          totalDist += haversineKm(
             prevLat,
             prevLng,
             ord.delivery.lat,
@@ -3450,7 +3432,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     const distanceKm =
       order.contact.senderLat && order.contact.receiverLat
-        ? this.haversineDistance(
+        ? haversineKm(
             order.contact.senderLat,
             order.contact.senderLng,
             order.contact.receiverLat,

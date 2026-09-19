@@ -27,9 +27,6 @@ class PricingService:
     biến môi trường.
     """
 
-    RATE_PER_KM = Decimal("5000")
-    EXPRESS_MULTIPLIER = Decimal("1.5")
-    PEAK_HOUR_MULTIPLIER = Decimal("1.5")
     # Vietnam is UTC+7 all year, so a fixed offset avoids depending on host tzdata.
     LOCAL_TIMEZONE = timezone(timedelta(hours=7), name="Asia/Ho_Chi_Minh")
 
