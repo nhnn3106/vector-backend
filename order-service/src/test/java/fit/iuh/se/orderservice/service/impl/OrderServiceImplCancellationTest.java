@@ -24,6 +24,7 @@ import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -167,9 +168,12 @@ class OrderServiceImplCancellationTest {
 
     private void stubPersistence(Order order) {
         when(orderRepository.findById(order.getId())).thenReturn(Optional.of(order));
+        when(orderRepository.existsById(order.getId())).thenReturn(true);
         when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(orderHistoryRepository.save(any(OrderHistory.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderHistoryRepository.findByOrderIdOrderByCreatedAtDesc(order.getId())).thenReturn(List.of());
         when(orderMapper.toResponse(any(Order.class))).thenReturn(new OrderResponse());
+        when(orderHistoryMapper.toResponseList(any())).thenReturn(List.of());
     }
 
     private Order orderWithUnit(UUID orderId, OrderStatus orderStatus, UUID unitId, ShipmentUnitStatus unitStatus) {
