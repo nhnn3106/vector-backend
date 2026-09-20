@@ -175,6 +175,13 @@ export class ProxyMiddleware implements NestMiddleware {
     // every downstream service and for pathRewrite rules below.
     req.url = req.originalUrl;
 
+    // Internal service contracts are reachable only on the private Docker
+    // network. Never proxy them from the public gateway, even for a valid
+    // end-user JWT; AuthMiddleware also strips any client-supplied internal key.
+    if (/^\/api\/v1\/orders\/internal(?:\/|$)/.test(pathname)) {
+      return res.status(404).json({ message: 'Not found' });
+    }
+
     // Match the full path segment before generic substring routes. Ownership
     // requests must reach IAM, including malformed IDs that IAM will reject.
     if (/^\/(?:api\/)?v1\/enterprises(?:\/|$)/.test(pathname)) {

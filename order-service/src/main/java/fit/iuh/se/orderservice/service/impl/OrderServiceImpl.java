@@ -328,6 +328,12 @@ public class OrderServiceImpl implements OrderService {
                 }
             }
             order.setStatus(deriveCancellationStatus(units));
+            // Dispatcher matches a whole-order cancellation by the parent order id.
+            // Without this flag, an order whose every physical unit was cancelled
+            // still left its OFFERED manifest alive because Dispatcher only tried
+            // to match selected shipment-unit ids.
+            cancelWholeOrder = units.stream()
+                    .allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED);
             refundPrepaidHoldIfApplicable(order);
         }
 
@@ -347,7 +353,7 @@ public class OrderServiceImpl implements OrderService {
         // hoàn lại ngay, bất kể huỷ trước hay sau khi lấy hàng. An toàn khi gọi
         // trùng với nhánh huỷ/trả hàng của FleetEventListener vì payment-service
         // tự no-op nếu không còn escrow để hoàn.
-        if (cancelledOrder.getDriverId() != null) {
+        if (cancelledOrder.getDriverId() != null && cancelledOrder.getStatus() == OrderStatus.CANCELED) {
             driverEscrowService.refundForCancellation(cancelledOrder);
         }
 
@@ -378,7 +384,12 @@ public class OrderServiceImpl implements OrderService {
  * bên ví doanh nghiệp, không có gì hoàn lại.
  */
 private void refundPrepaidHoldIfApplicable(Order order) {
-    if (!"PREPAID".equals(order.getPaymentMethod()) || !"HELD".equals(order.getPaymentStatus())) {
+    // Once any goods are already on the vehicle, cancellation becomes a return
+    // flow and the held amount must remain available for manual reconciliation.
+    // Only a fully pre-pickup cancellation is safe to refund automatically.
+    if (order.getStatus() != OrderStatus.CANCELED
+            || !"PREPAID".equals(order.getPaymentMethod())
+            || !"HELD".equals(order.getPaymentStatus())) {
         return;
     }
     // Dùng đúng IAM customerId để payment service xác định wallet.

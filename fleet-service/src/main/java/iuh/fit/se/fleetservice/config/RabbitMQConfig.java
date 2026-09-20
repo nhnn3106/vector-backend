@@ -5,11 +5,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.amqp.core.*;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
+import org.springframework.amqp.rabbit.config.RetryInterceptorBuilder;
+import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.retry.RepublishMessageRecoverer;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.annotation.Value;
 
 @Configuration
 public class RabbitMQConfig {
@@ -48,6 +52,8 @@ public class RabbitMQConfig {
     // fleet must mirror it before that driver may go AVAILABLE/BUSY.
     public static final String DRIVER_VERIFIED_ROUTING_KEY = "user.driver.verified";
     public static final String FLEET_DRIVER_VERIFIED_QUEUE = "fleet.driver.verified.queue";
+    public static final String FLEET_LISTENER_DLX = "fleet.listener.dlx";
+    public static final String FLEET_LISTENER_DLQ = "fleet.listener.dlq";
 
     // External events from location-service
     public static final String LOCATION_DRIVER_LOST_QUEUE = "location_driver_lost_queue";
@@ -129,6 +135,24 @@ public class RabbitMQConfig {
     }
 
     @Bean
+    public TopicExchange fleetListenerDeadLetterExchange() {
+        return new TopicExchange(FLEET_LISTENER_DLX, true, false);
+    }
+
+    @Bean
+    public Queue fleetListenerDeadLetterQueue() {
+        return QueueBuilder.durable(FLEET_LISTENER_DLQ).build();
+    }
+
+    @Bean
+    public Binding fleetListenerDeadLetterBinding(
+            Queue fleetListenerDeadLetterQueue,
+            TopicExchange fleetListenerDeadLetterExchange) {
+        return BindingBuilder.bind(fleetListenerDeadLetterQueue)
+                .to(fleetListenerDeadLetterExchange).with("#");
+    }
+
+    @Bean
     public Queue locationDriverLostQueue() {
         return new Queue(LOCATION_DRIVER_LOST_QUEUE, true);
     }
@@ -201,5 +225,28 @@ public class RabbitMQConfig {
         RabbitTemplate template = new RabbitTemplate(connectionFactory);
         template.setMessageConverter(jsonMessageConverter);
         return template;
+    }
+
+    @Bean
+    public SimpleRabbitListenerContainerFactory rabbitListenerContainerFactory(
+            ConnectionFactory connectionFactory,
+            MessageConverter jsonMessageConverter,
+            RabbitTemplate rabbitTemplate,
+            @Value("${spring.rabbitmq.listener.simple.auto-startup:true}") boolean autoStartup) {
+        RepublishMessageRecoverer recoverer = new RepublishMessageRecoverer(
+                rabbitTemplate, FLEET_LISTENER_DLX, "failed");
+        var retry = RetryInterceptorBuilder.stateless()
+                .maxRetries(2)
+                .backOffOptions(500, 2.0, 5_000)
+                .recoverer(recoverer)
+                .build();
+
+        SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
+        factory.setConnectionFactory(connectionFactory);
+        factory.setMessageConverter(jsonMessageConverter);
+        factory.setDefaultRequeueRejected(false);
+        factory.setAutoStartup(autoStartup);
+        factory.setAdviceChain(retry);
+        return factory;
     }
 }

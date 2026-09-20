@@ -28,4 +28,12 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
     Optional<PaymentTransaction> findFirstByOrderIdAndTransactionTypeAndStatus(
             String orderId, TransactionType transactionType, fit.iuh.se.paymentservice.entity.TransactionStatus status);
     Optional<PaymentTransaction> findFirstByOrderIdAndTransactionType(String orderId, TransactionType transactionType);
+    Optional<PaymentTransaction> findFirstByOrderIdAndReferenceIdAndTransactionTypeAndStatus(
+            String orderId, String referenceId, TransactionType transactionType,
+            fit.iuh.se.paymentservice.entity.TransactionStatus status);
+    Optional<PaymentTransaction> findFirstByOrderIdAndReferenceIdAndTransactionType(
+            String orderId, String referenceId, TransactionType transactionType);
+    boolean existsByOrderIdAndReferenceIdAndTransactionTypeAndStatus(
+            String orderId, String referenceId, TransactionType transactionType,
+            fit.iuh.se.paymentservice.entity.TransactionStatus status);
 }

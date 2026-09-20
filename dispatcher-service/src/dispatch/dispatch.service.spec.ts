@@ -770,3 +770,39 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
     expect(unit.volumeCbm).toBeCloseTo(6, 5);
   });
 });
+
+describe('DispatchService order cancellation cleanup', () => {
+  it('terminalizes a whole-order retry record even when no manifest exists yet', async () => {
+    const { service, orderRepo, stopRepo, manifestRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]);
+
+    await service.applyOrderCancellation({
+      orderId: 'order-waiting',
+      cancelShipmentUnitIds: ['unit-1'],
+      returnShipmentUnitIds: [],
+      cancelWholeOrder: true,
+      returnWholeOrder: false,
+    });
+
+    expect(orderRepo.update).toHaveBeenCalledWith(
+      { orderId: 'order-waiting' },
+      { dispatchStatus: 'CANCELED', waitingReason: null },
+    );
+    expect(manifestRepo.find).not.toHaveBeenCalled();
+  });
+
+  it('keeps a partial cancellation eligible for its remaining shipment units', async () => {
+    const { service, orderRepo, stopRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]);
+
+    await service.applyOrderCancellation({
+      orderId: 'order-partial',
+      cancelShipmentUnitIds: ['unit-1'],
+      returnShipmentUnitIds: [],
+      cancelWholeOrder: false,
+      returnWholeOrder: false,
+    });
+
+    expect(orderRepo.update).not.toHaveBeenCalled();
+  });
+});

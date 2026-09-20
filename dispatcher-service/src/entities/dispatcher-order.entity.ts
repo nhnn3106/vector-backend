@@ -27,9 +27,9 @@ export class DispatcherOrder {
   @Column({ name: 'external_delivery_hub_id', type: 'uuid', nullable: true })
   externalDeliveryHubId: string | null;
 
-  /** PENDING until the first dispatch attempt runs; WAITING_FOR_DRIVER while no manifest could be created. */
+  /** PENDING until dispatch starts; WAITING_FOR_DRIVER while retryable; CANCELED is terminal. */
   @Column({ name: 'dispatch_status', type: 'varchar', default: 'PENDING' })
-  dispatchStatus: 'PENDING' | 'WAITING_FOR_DRIVER' | 'DISPATCHED';
+  dispatchStatus: 'PENDING' | 'WAITING_FOR_DRIVER' | 'DISPATCHED' | 'CANCELED';
 
   @Column({ name: 'waiting_reason', type: 'varchar', nullable: true })
   waitingReason:

@@ -77,8 +77,8 @@ Kỳ vọng ở ví driver01: bút toán `DRIVER_ESCROW_HOLD` (-400.000đ, lúc 
 5. (Tuỳ chọn) Giả lập webhook ngân hàng xác nhận đã chuyển khoản, để thấy giao dịch chuyển `SUCCESS`:
    ```bash
    curl -X POST http://localhost:8080/api/v1/payments/sepay-webhook \
-     -H "Content-Type: application/json" -H "X-Sepay-Api-Key: X2LFARP3DHW5IU9YEKGGB6CSNRSCEY2HLZR07AJZXGY7VXFTKCTBUPNJARO4V1ZK" \
-     -d '{"id":"SEED-GIAO-1","gateway":"Test","transactionDate":"2026-09-02T00:00:00","accountNumber":"0","transferAmount":400000,"content":"VEC GIAO <orderCode>","transferType":1,"accumulated":0}'
+     -H "Content-Type: application/json" -H "X-Sepay-Api-Key: <SEPAY_WEBHOOK_API_KEY>" \
+     -d '{"id":"SEED-GIAO-1","gateway":"Test","transactionDate":"2026-09-02T00:00:00","accountNumber":"0","transferAmount":400000,"content":"VEC GIAO <orderCode>","transferType":"in","accumulated":0}'
    ```
 
 ## Kịch bản 3 — Giao thành công, Prepaid

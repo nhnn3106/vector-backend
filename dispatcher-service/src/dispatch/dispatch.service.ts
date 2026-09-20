@@ -493,6 +493,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const cancelUnitIds = new Set(instruction.cancelShipmentUnitIds || []);
     const returnUnitIds = new Set(instruction.returnShipmentUnitIds || []);
 
+    // Recovery scans dispatcher_orders, not manifests. A whole-order cancellation
+    // can arrive while the order is still WAITING_FOR_DRIVER and therefore has no
+    // stops to clean up; terminalize that retry record before the early return.
+    if (instruction.cancelWholeOrder) {
+      await this.orderRepo.update(
+        { orderId: instruction.orderId },
+        { dispatchStatus: 'CANCELED', waitingReason: null },
+      );
+    }
+
     // Một lệnh huỷ chỉ chạm tới các manifest đang chở đúng đơn đó. Nạp cả bảng
     // manifest kèm toàn bộ stop rồi lọc trong bộ nhớ là quét toàn bảng cho mỗi
     // sự kiện huỷ.
