@@ -44,7 +44,7 @@ public class UserEventPublisherServiceImpl implements UserEventPublisherService 
         log.info("Publishing DriverVerifiedEvent for userId: {}", event.getUserId());
         rabbitTemplate.convertAndSend(
                 RabbitMQConfig.USER_EXCHANGE,
-                "user.driver.verified",
+                RabbitMQConfig.DRIVER_VERIFIED_ROUTING_KEY,
                 event
         );
     }

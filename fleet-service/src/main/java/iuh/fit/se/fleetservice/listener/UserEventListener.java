@@ -8,12 +8,11 @@ import iuh.fit.se.fleetservice.dto.event.DriverVerifiedEvent;
 import iuh.fit.se.fleetservice.entity.Drivers;
 import iuh.fit.se.fleetservice.entity.VehicleCategories;
 import iuh.fit.se.fleetservice.entity.Vehicles;
-import iuh.fit.se.fleetservice.enums.DriverStatus;
-import iuh.fit.se.fleetservice.enums.DriverVerifyStatus;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
+import iuh.fit.se.fleetservice.service.DriverProjectionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -37,6 +36,7 @@ public class UserEventListener {
     private final VehiclesRepository vehiclesRepository;
     private final VehicleCategoryRepository vehicleCategoryRepository;
     private final ObjectProvider<DemoFleetFixture> demoFleetFixtureProvider;
+    private final DriverProjectionService driverProjectionService;
 
     @RabbitListener(queues = RabbitMQConfig.FLEET_DRIVER_CREATED_QUEUE)
     @Transactional
@@ -44,19 +44,9 @@ public class UserEventListener {
         log.info("Received DriverUserCreatedEvent from iam-service for userId: {}", event.getUserId());
 
         try {
-            Drivers driver = driversRepository.findByUserId(event.getUserId()).orElseGet(() -> {
-                Drivers newDriver = Drivers.builder()
-                        .userId(event.getUserId())
-                        .fullName(event.getDisplayName())
-                        .phoneNumber(event.getPhoneNumber())
-                        .licenseNumber(event.getLicenseNumber())
-                        .licenseClass(event.getLicenseClass())
-                        .status(DriverStatus.OFFLINE)
-                        .build();
-                log.info("Created Fleet driver projection for userId: {}", event.getUserId());
-                return driversRepository.save(newDriver);
-            });
-
+            DriverProjectionService.ProjectionResult result = driverProjectionService.applyCreated(event);
+            Drivers driver = driverProjectionService.requireProjection(event.getUserId());
+            log.info("Processed eventType=user.driver.created userId={} result={}", event.getUserId(), result);
             demoFleetFixtureProvider.ifAvailable(fixture -> fixture.ensureVehicleForDemoDriver(event, driver));
         } catch (Exception e) {
             log.error("Failed to process DriverUserCreatedEvent for userId: {}: {}", event.getUserId(), e.getMessage());
@@ -111,10 +101,8 @@ public class UserEventListener {
         log.info("Received DriverVerifiedEvent from iam-service for userId: {}", event.getUserId());
 
         try {
-            driversRepository.findByUserId(event.getUserId()).ifPresentOrElse(driver -> {
-                driver.setVerifyStatus(DriverVerifyStatus.valueOf(event.getVerifyStatus()));
-                driversRepository.save(driver);
-            }, () -> log.warn("No Fleet driver projection yet for userId: {}; verify status skipped.", event.getUserId()));
+            DriverProjectionService.ProjectionResult result = driverProjectionService.applyVerified(event);
+            log.info("Processed eventType=user.driver.verified userId={} result={}", event.getUserId(), result);
         } catch (Exception e) {
             log.error("Failed to process DriverVerifiedEvent for userId {}: {}", event.getUserId(), e.getMessage());
             throw e;
