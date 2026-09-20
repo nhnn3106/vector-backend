@@ -4,8 +4,7 @@
  */
 
 const GATEWAY = process.env.GATEWAY_URL || 'http://localhost:8080';
-const SEPAY_KEY = process.env.SEPAY_WEBHOOK_API_KEY
-  || 'X2LFARP3DHW5IU9YEKGGB6CSNRSCEY2HLZR07AJZXGY7VXFTKCTBUPNJARO4V1ZK';
+const SEPAY_KEY = process.env.SEPAY_WEBHOOK_API_KEY;
 const DEMO_PASSWORD = 'VectorDemo123!';
 
 function vnd(n) {
@@ -39,20 +38,48 @@ async function login(username, password = DEMO_PASSWORD) {
   return { token, profile: me.data, email: username };
 }
 
+function buildSepayWebhookPayload(content, amount, id = `SEED-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`) {
+  return {
+    id,
+    gateway: 'SeedScript',
+    transactionDate: new Date().toISOString(),
+    accountNumber: '0000000000',
+    transferAmount: amount,
+    content,
+    // Sepay's current contract sends the direction as "in"/"out". A numeric
+    // value is accepted by JSON/Jackson as text but is intentionally ignored
+    // by SepayWebhookController, so the seed must use the real provider shape.
+    transferType: 'in',
+    accumulated: 0,
+  };
+}
+
+function validateSepayWebhookPayload(payload) {
+  if (!payload || payload.transferType !== 'in') {
+    throw new Error('Sepay fixture requires transferType="in".');
+  }
+  if (!payload.id || !payload.content || !Number.isFinite(payload.transferAmount) || payload.transferAmount <= 0) {
+    throw new Error('Sepay fixture requires id, content, and a positive transferAmount.');
+  }
+  return payload;
+}
+
+function assertSepayWebhookProcessed(result) {
+  if (typeof result !== 'string' || !result.endsWith('Processed')) {
+    throw new Error(`Sepay webhook was not processed: ${JSON.stringify(result)}`);
+  }
+  return result;
+}
+
 async function sepayWebhook(content, amount) {
-  return http('POST', '/api/v1/payments/sepay-webhook', {
-    body: {
-      id: `SEED-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      gateway: 'SeedScript',
-      transactionDate: new Date().toISOString(),
-      accountNumber: '0000000000',
-      transferAmount: amount,
-      content,
-      transferType: 1,
-      accumulated: 0,
-    },
+  if (!SEPAY_KEY) {
+    throw new Error('SEPAY_WEBHOOK_API_KEY is required for the local Sepay fixture.');
+  }
+  const result = await http('POST', '/api/v1/payments/sepay-webhook', {
+    body: validateSepayWebhookPayload(buildSepayWebhookPayload(content, amount)),
     headers: { 'X-Sepay-Api-Key': SEPAY_KEY },
   });
+  return assertSepayWebhookProcessed(result);
 }
 
 /**
@@ -85,5 +112,6 @@ async function getWallet(token, userId) {
 
 module.exports = {
   GATEWAY, DEMO_PASSWORD, vnd, http, login, sepayWebhook,
+  buildSepayWebhookPayload, validateSepayWebhookPayload, assertSepayWebhookProcessed,
   topUpBalance, topUpDeposit, getWallet,
 };
