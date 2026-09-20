@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -92,7 +93,16 @@ class OrderServiceImplCancellationTest {
         // Dispatcher chỉ đối chiếu theo shipment unit id khi cờ này là false.
         // Stop không mang unit id sẽ không khớp, nên huỷ cả đơn phải bật cờ.
         UUID orderId = UUID.randomUUID();
-        Order order = orderWithUnit(orderId, OrderStatus.CREATED, UUID.randomUUID(), ShipmentUnitStatus.CREATED);
+        UUID firstUnitId = UUID.randomUUID();
+        UUID secondUnitId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.CREATED, firstUnitId, ShipmentUnitStatus.CREATED);
+        ShipmentUnit secondUnit = ShipmentUnit.builder()
+                .id(secondUnitId)
+                .unitCode("UNIT-002")
+                .status(ShipmentUnitStatus.ASSIGNED)
+                .build();
+        secondUnit.setOrder(order);
+        order.getShipmentUnits().add(secondUnit);
         stubPersistence(order);
 
         orderService.cancelOrder(orderId, "Merchant cancelled everything", UUID.randomUUID());
@@ -101,6 +111,12 @@ class OrderServiceImplCancellationTest {
         verify(orderEventPublisher).publishOrderCancellationRequested(eventCaptor.capture());
         assertTrue(eventCaptor.getValue().isCancelWholeOrder());
         assertFalse(eventCaptor.getValue().isReturnWholeOrder());
+        assertEquals(List.of(firstUnitId, secondUnitId), eventCaptor.getValue().getCancelShipmentUnitIds());
+        assertTrue(order.getShipmentUnits().stream()
+                .allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED));
+        verify(orderHistoryRepository).save(argThat(history ->
+                history.getStatus() == OrderStatus.CANCELED
+                        && history.getDescription().contains("Order cancelled before pickup")));
     }
 
     @Test
