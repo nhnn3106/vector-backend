@@ -180,6 +180,7 @@ services:
       - RABBITMQ_USER=${RABBITMQ_USERNAME:-admin}
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
       - PAYMENT_SERVICE_URL=http://payment-service:8084
+      - FLEET_SERVICE_URL=http://fleet-service:8082
       - IAM_SERVICE_URL=http://iam-service:8081
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
       - JWT_SECRET=${JWT_SECRET}
