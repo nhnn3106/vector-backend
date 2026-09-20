@@ -376,3 +376,320 @@ tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
   đã có; `AuthMiddleware` xóa internal header của client). **RabbitMQ/Event Registry: no-op.
   Driver App: no-op.** Không có publisher/consumer/event
   mới và không thay shared mobile contract.
+
+## 10. Đối chiếu source hiện hành — 20/09/2026
+
+### Mốc source và trạng thái workspace
+
+- Backend đang ở nhánh `develop`, HEAD `0cca761` (`Check real 3D packing (with rotation)
+  instead of only the volume sum`). Trước khi cập nhật tài liệu, working tree sạch, không có
+  thay đổi chưa commit.
+- So với mốc geofence đã merge ngày 13/09 (`ec7feaa`), source hiện tại thay đổi **80 file**,
+  thêm 4.323 dòng và xoá 447 dòng. Phần thay đổi chính nằm ở Dispatcher/AI Routing, xử lý sự
+  cố, single-session, thông báo offer và thanh toán Sepay.
+- Docker Desktop không chạy tại thời điểm kiểm tra nên `docker compose ps` không kết nối được
+  Docker Engine. Vì vậy mục này **không tuyên bố 14/14 container healthy** và không thay thế các
+  kết quả runtime ngày 13/09 ở trên.
+- Compose hiện cảnh báo bốn biến `COMPANY_BANK_ID`, `COMPANY_BANK_NAME`,
+  `COMPANY_ACCOUNT_NO`, `COMPANY_ACCOUNT_NAME` chưa có trong `.env` đang dùng. Mẫu cấu hình đã
+  có trong `.env.example`; cần điền tài khoản nhận tiền thật trước khi nghiệm thu VietQR/Sepay.
+
+### Ghép đơn mới vào chuyến đang chạy và sắp lại tuyến
+
+- Dispatcher ưu tiên thử các xe/tài xế `BUSY` ở gần điểm lấy hàng mới qua AI Routing endpoint
+  nội bộ `POST /api/v1/routing/insert-orders`; đơn không ghép được mới đi tiếp sang luồng xe
+  rảnh. Bán kính và giới hạn ứng viên được cấu hình bằng `ADDON_SEARCH_RADIUS_KM` (mặc định
+  15 km) và `ADDON_MAX_CANDIDATES` (mặc định 5).
+- Solver chèn cặp `PICKUP → DELIVERY`, giữ precedence, tải trọng kg, thể tích m³ và tải đang có
+  trên xe. Stop `ARRIVED` được ghim đầu; stop cũ có thể đổi thứ tự nếu vẫn thỏa độ trễ delivery
+  tối đa. Dispatcher dùng mặc định `ADDON_MAX_DELAY_MINUTES=2` và
+  `ADDON_MAX_EXTRA_MINUTES=30`; OSRM lỗi thì thuật toán đánh dấu provider `haversine` thay vì
+  âm thầm báo là OSRM.
+- Kết quả chỉ được lưu dưới dạng `ManifestAddonOffer` trạng thái `PENDING`; tuyến thật và
+  `ManifestStop` chưa đổi cho đến khi tài xế chấp nhận. Mỗi manifest chỉ có tối đa một proposal
+  pending bằng unique partial index. Khi accept, Dispatcher kiểm tra `baseManifestVersion`, thay
+  route trong transaction, tăng version và làm cache ETA cũ mất hiệu lực; proposal cũ/xung đột
+  chuyển `SUPERSEDED`. Reject/expire không phá tuyến đang chạy và chỉ giải phóng đơn mới.
+- Gán tay đã chặn thêm race với auto-dispatch: ngoài kiểm tra xe/tài xế bận, Dispatcher tra trực
+  tiếp stop thuộc manifest `OFFERED/ASSIGNED/IN_PROGRESS`. Không còn cửa sổ một đơn/kiện bị đưa
+  vào hai chuyến trong lúc trạng thái shipment unit ở Order Service chưa kịp đổi.
+
+### Capacity và xếp hàng 3D
+
+- VRP hiện chặn cả tổng tải kg và tổng thể tích m³ tại mọi thời điểm trên tuyến; đường scheduled
+  dispatch đã truyền đủ `lengthCm/widthCm/heightCm` sang AI Routing, không chỉ truyền volume.
+- Giới hạn cũ trong mục 9 về việc “chưa chứng minh bố trí 3D không chồng lấn” đã được **khắc phục
+  một phần** tại HEAD: `BinPackingService` dựng một bố trí hình hộp trục song song thật, thử đủ
+  sáu hướng xoay, kiểm tra nằm trong thùng, không giao nhau và có ít nhất 50% mặt đáy được đỡ.
+  VRP loại các kiện không xếp được rồi solve lại, nên trường hợp tổng volume vừa nhưng hình học
+  không vừa không còn được nhận chỉ vì phép cộng thể tích.
+- Đây vẫn là **heuristic extreme-point**, thử một số thứ tự tham lam và chọn phương án đặt được
+  nhiều thể tích nhất; kết quả “fit” có bố trí hợp lệ theo mô hình, nhưng kết quả “không fit” có
+  thể bảo thủ. Chưa mô hình hóa tải trọng chồng lớp, hàng dễ vỡ, thứ tự bốc dỡ vật lý hay cân bằng
+  trục xe. Đây là đánh đổi hợp lý cho thời gian điều phối, nhưng chưa phải chứng minh tối ưu 3D.
+
+### Xử lý tai nạn và điều phối lại
+
+- Fleet phát `accident.confirmed` kèm driver, vehicle, các order đang chạy và GPS sự cố nếu có.
+  Dispatcher chuyển manifest đang `ASSIGNED/IN_PROGRESS` sang `ABORTED_INCIDENT`, huỷ các stop
+  chưa hoàn tất và loại tài xế/xe cũ khỏi lần điều phối lại đầu tiên.
+- Hàng chưa pickup được điều phối lại từ địa chỉ lấy ban đầu. Hàng đã pickup hoặc đang trên
+  chặng RETURN chỉ tự động điều phối lại khi event có GPS: vị trí tai nạn trở thành điểm bàn giao
+  cho tài xế mới, còn đích giữ là delivery/return phù hợp. Thiếu GPS thì fail-safe sang cảnh báo
+  can thiệp thủ công, không giả định hàng vẫn ở điểm lấy.
+- Source hiện giữ snapshot trạng thái stop **trước khi abort** để phân biệt đúng ba trường hợp
+  trên; sửa lỗi trước đó khi mọi stop đã bị đổi thành `CANCELED` rồi mới suy luận. Lệnh return đến
+  trễ cũng không tạo điểm RETURN cho kiện đã `SUCCESS/COMPLETED`, tránh quay lại thu hàng đã giao.
+- Fleet đã xử lý trường hợp report không có `vehicleId`: vẫn tìm xe gắn với tài xế để chuyển
+  `BROKEN`; khi Operations xử lý xong incident, tài xế về `OFFLINE`, không tự trở lại nhận đơn.
+
+### Single-session và kênh realtime
+
+- Đăng nhập thường/social mới thu hồi toàn bộ session cũ trong cùng transaction. Access token
+  mới mang claim `sid`; IAM xoá refresh session cũ, ghi `revoked:sid:{sid}` vào Redis với TTL bằng
+  phần đời access token còn hiệu lực và publish kênh `session:revoked`.
+- API Gateway từ chối access token có `sid` đã revoke. Dispatch và Location WebSocket kiểm tra
+  revoke khi handshake, đồng thời subscribe pub/sub để ngắt ngay socket đang mở khi người dùng
+  đăng nhập thiết bị khác hoặc đổi/reset mật khẩu. REST Gateway đang chọn **fail-open khi Redis
+  lỗi**: chữ ký và hạn JWT vẫn được kiểm tra, nhưng hiệu lực single-session tức thời bị giảm cho
+  đến khi Redis phục hồi — đánh đổi availability lấy khả năng thu hồi tức thời.
+- Driver Simulator có endpoint cấp access token riêng, không tạo `Session` và không đá phiên
+  mobile thật; endpoint được khóa bằng cờ môi trường và `X-Internal-Api-Key`, chỉ dành cho dev.
+
+### Thông báo offer và thanh toán nhận hàng
+
+- Ngay khi tạo manifest offer hoặc add-on offer, Dispatcher vừa emit Socket.IO vừa publish
+  `dispatch.offer.created`. Notification Service gửi Expo push cho app nền/đã đóng; lỗi RabbitMQ
+  hoặc push được log nhưng không rollback offer, nên offer bền vững vẫn là nguồn sự thật.
+- Payment Service đã có QR thu tiền lúc giao (`GET /api/v1/wallets/delivery-collection/qr`) và
+  endpoint polling trạng thái tương ứng. Sepay webhook nhận giao dịch tiền vào, khớp nội dung
+  `VEC GIAO {orderCode}`, chống xử lý trùng theo reference và chỉ chuyển transaction
+  `COD_REMITTANCE_TO_BUSINESS` từ `PENDING` sang `SUCCESS` khi tiền thật đã về.
+- Chuyển khoản Sepay không khớp không bị bỏ im lặng: hệ thống ghi transaction
+  `UNMATCHED_SEPAY_TRANSFER/NEEDS_REVIEW` để Operations đối soát. Đây là hàng đợi nghiệp vụ trong
+  DB, chưa phải DLQ RabbitMQ; vẫn cần màn hình/quy trình xử lý vận hành nếu đưa vào production.
+
+### Kiểm tra thực tế ngày 20/09
+
+| Phạm vi | Kết quả |
+| :--- | :--- |
+| `python -m unittest test_bin_packing test_vrp_total_capacity test_route_insertion -v` | **29/29 pass** trên Python 3.8 cục bộ; các test có chủ đích dùng Haversine khi OSRM không chạy. |
+| Dispatcher `npx --no-install tsc --noEmit` | **Pass** sau `npm ci`; Node 22.12.0. |
+| Dispatcher `jest dispatch.service.spec --runInBand --forceExit` | **36/36 pass**. |
+| API Gateway `npx --no-install tsc --noEmit` | **Pass** sau `npm ci`. |
+| API Gateway `jest auth.middleware.spec --runInBand --forceExit` | **29/29 pass**. |
+| IAM Maven: `AuthServiceImplTest` và hai `AuthControllerSimulatorToken*Test` | **9/9 pass**, không failure/error/skip. |
+| Docker Compose/E2E | **Chưa chạy được** vì Docker Engine không hoạt động; chưa nghiệm thu lại RabbitMQ, Redis pub/sub, PostgreSQL transaction, Expo push, OSRM và Sepay webhook thật. |
+
+- `npm ci` cảnh báo Node hiện tại `22.12.0` thấp hơn engine mà một số dependency mới yêu cầu
+  (`>=22.13.0` hoặc `>=22.15.0` tùy package). Compile/test mục tiêu vẫn pass, nhưng CI/runtime nên
+  nâng Node ít nhất lên **22.15.x** hoặc pin dependency tương thích để tránh sai khác môi trường.
+- Đợt đối chiếu này chỉ cập nhật tài liệu; không sửa entity, API contract, migration, publisher,
+  consumer hay business logic.
+
+## 11. Nghiệm thu Docker và E2E tổng hợp — 20/09/2026
+
+> Mục này thay thế kết luận "Docker Engine không hoạt động" ở cuối mục 10. Docker Desktop đã
+> hoạt động trở lại và các kết quả dưới đây được chạy trên container/service thật, không dùng mock
+> để tuyên bố E2E pass.
+
+### Snapshot, công cụ và cấu hình
+
+- Cả ba repo ở nhánh `develop`, trước/sau nghiệm thu không đổi commit:
+  backend `0cca761621afd83a46abb6ce6c32bdb66e00ccfc`, Admin Web
+  `a2179f3d63185d1bc8034cc7ad381393d73b6974`, Driver App
+  `da0d318aa8e4a821c9daa95c5400b13fc4d9f470`; ba HEAD đều bằng `origin/develop` sau `git fetch`.
+- Phiên bản máy nghiệm thu: Docker Engine `29.7.2`, Compose `5.4.0`, Node `22.12.0`, npm
+  `11.8.0`, Java `23`, Python host `3.8`; image AI Routing dùng Python `3.11`. Node host thấp
+  hơn engine `>=22.13/22.15` của một số dependency mới, dù các suite backend Node vẫn chạy được.
+- `docker compose config` hợp lệ. `INTERNAL_API_KEY`, JWT, Redis, RabbitMQ, PostgreSQL và Sepay
+  webhook key đều **present**; `EXPO_ACCESS_TOKEN` và bốn biến `COMPANY_BANK_ID`,
+  `COMPANY_BANK_NAME`, `COMPANY_ACCOUNT_NO`, `COMPANY_ACCOUNT_NAME` **missing**. Không ghi giá trị
+  secret vào tài liệu hoặc source.
+- PostgreSQL managed ban đầu từ chối kết nối với SQLSTATE `53000` (quota hạ tầng). Đợt nghiệm thu
+  dùng một PostgreSQL 16 cô lập trong cùng Docker network, database riêng có hậu tố `_e2e`, thông
+  qua override local tạm thời; không xoá volume/dữ liệu cũ và file override đã được gỡ sau test.
+- Kết thúc đợt test: **14/14 service của Compose healthy**; PostgreSQL E2E cô lập cũng healthy.
+  `GET /api/v1/wallets/user/1` không token trả `401` đúng yêu cầu.
+
+### Ma trận kết quả
+
+| Chức năng | Unit/contract | Container integration | E2E qua Gateway | External/device |
+| :--- | :--- | :--- | :--- | :--- |
+| Route insertion/add-on | **PASS** | **PASS** | **PASS** | N/A |
+| Accident recovery | **PASS** | **PASS** | **PASS** | N/A |
+| Single-session/WebSocket | **PASS** | **PASS** | **PASS** | N/A |
+| Expo Push | **NOT_EXECUTED** — không có suite unit riêng | **PASS** — RabbitMQ → Notification DB và nhánh Expo error | **PASS** — offer được tạo qua Gateway, lỗi push không rollback | **BLOCKED** — thiếu Expo credential/token thật; thiết bị **NOT_EXECUTED** |
+| VietQR/Sepay | **PASS** — fixture contract `transferType=in` | **PASS** — duplicate/unmatched trên Payment DB thật | **PASS** — QR/webhook local qua Gateway | **BLOCKED** — thiếu cấu hình tài khoản ngân hàng thật |
+| 3D packing | **PASS** | **PASS** | **PASS** — Gateway → Dispatcher → AI → manifest | N/A |
+
+`PASS` ở cột E2E chỉ áp dụng cho các ca đã nêu dưới đây. Những biến thể chưa chạy được liệt kê
+riêng, không được suy rộng thành pass.
+
+### Dataset và bằng chứng chính
+
+- Seeder chính thức tạo 9 đơn từ `business01@vector.test` (user
+  `301896f0-4f1b-4b77-ad6b-fb4e5e47d040`, enterprise
+  `d227e2e9-...`). Các order ID đại diện:
+  `e3b3158c-...` (COD cash), `dbf7e0c5-...` (COD QR), `31d30822-...` (PREPAID),
+  `f8303291-...` (incident), `e02d02db-...` (add-on base). Dữ liệu test được thêm qua API/script,
+  không insert trực tiếp DB và không xoá dữ liệu có sẵn.
+- Fleet driver ID dùng khi chạy thật: driver01 `e54db660-...`, driver02 `4b116869-...`,
+  driver03 `2962910f-...`, driver04 `0032f0af-...`, driver05 `69b00a33-...`.
+- **3D/E2E:** Order events kích hoạt Dispatcher gọi AI Routing thật và lưu manifest
+  `MNF-381673-LQWN`, sau khi offer đầu hết hạn hệ thống re-dispatch thành
+  `MNF-447369-DT19` (`85defe94-8183-4bb7-ae60-ec1749123f43`), 10 order/20 stop, 32 kg,
+  0,156 m³, 13,14 km. Accept đầu tiên trả `409` do ví ký quỹ không đủ; sau top-up qua Sepay trả
+  `201` và manifest sang `IN_PROGRESS`. Điều này chứng minh đường Gateway → Dispatcher → AI → DB,
+  không chỉ gọi riêng `BinPackingService`.
+- **Add-on:** order `ORD-534476-F482` (`b7d9d306-...`) tạo offer
+  `edd6ce94-91a0-47d9-a285-daa728363ba0`. Hai request accept đồng thời cho kết quả đúng một
+  `201` và một `409`; manifest version `3 → 4`, tổng order `10 → 11`, không nhân đôi stop/unit.
+  Offer `93ef1b72-9372-40e2-8c08-39c76aa37f9c` đạt `REJECTED`; offer
+  `1b2a0931-cb46-4d37-b4e7-28b6bad67995` đạt `EXPIRED`; route cũ không bị thay ở hai nhánh này.
+- **Accident/GPS:** manifest driver02 sang `ABORTED_INCIDENT`; recovery cuối cùng tạo
+  `MNF-928531-2D7F` (`427a618c-a85e-46be-b2f6-8c09ef360902`). Kiện đã pickup có handoff stop
+  tại đúng GPS sự cố `10.7801,106.6702`, địa chỉ snapshot “Vị trí xảy ra sự cố — bàn giao từ tài
+  xế cũ”, còn delivery giữ nguyên. Lần sự cố tiếp theo không có GPS ghi log `10 auto-redispatchable,
+  1 need manual handoff` và phát cảnh báo can thiệp thủ công cho parent order `1a42344f-...`, không
+  giả định hàng đã pickup vẫn nằm ở điểm lấy.
+- **Single-session:** socket A của driver05 đang kết nối bị server ngắt ngay khi login phiên B
+  (`io server disconnect`). Token A gọi API Gateway được bảo vệ trả `401` với thông báo phiên đã bị
+  thu hồi; token B trả `200`. Redis có key `revoked:sid:55ed2072-...`. Route alias công khai
+  `/v1/auth/me` của IAM không phải bằng chứng kiểm tra revoke; kết luận dùng route `/api/v1/**` được
+  Gateway bảo vệ.
+- **Notification/Expo:** ba event add-on `dispatch.offer.created` được RabbitMQ chuyển thành ba
+  notification `DISPATCH_OFFER` đúng driver/offer trong Notification DB. Token giả hợp lệ về cú pháp
+  `ExponentPushToken[...]` đi qua provider code path; Expo trả ticket error “token not valid”, và
+  offer vẫn tồn tại. Đây là container integration pass, **không** phải thiết bị nhận push pass.
+- **Sepay:** reference `E2E-SEP-DUP-20260920` gửi hai lần; lần đầu trả `200 Deposit Processed`,
+  lần hai trả `200 Deposit Code Not Found`, số dư chỉ tăng đúng `123456` một lần và DB chỉ có một
+  `DEPOSIT/SUCCESS`. Reference `E2E-SEP-UNMATCH-20260920` trả `200 Received` và tạo đúng một
+  `UNMATCHED_SEPAY_TRANSFER/NEEDS_REVIEW` số tiền `654321`, không gán nhầm order.
+- **VietQR local contract:** Gateway trả `200`, transfer content đúng định dạng; tuy nhiên bank/account
+  rỗng làm URL provider thành `/image/--compact2.png`. Vì bốn biến ngân hàng thiếu, chỉ contract và
+  authorization local được nghiệm thu; QR dùng được với provider thật là **BLOCKED**, không pass.
+- **Biên 3D trực tiếp qua Gateway → AI:** kiện đúng kích thước thùng `3 × 1,6 × 1,6 m` cho một
+  manifest và utilization 100%; kiện dài `3,01 m` bị đưa vào `unassignedOrders`; kiện thiếu dimensions
+  dùng fallback cube từ volume `0,125 m³` và fit. Heuristic extreme-point xác nhận placement hợp lệ
+  theo mô hình, không phải chứng minh tối ưu hình học toàn cục.
+
+### Test/build regression thực tế
+
+- AI Routing: **48/48 pass** cho bin packing 3D, total capacity, OR-Tools và route insertion trong
+  container Python 3.11.
+- Dispatcher: TypeScript pass; Jest **73/73 pass**. Jest còn cảnh báo worker buộc thoát do timer/handle
+  chưa đóng sạch, nhưng không có assertion fail.
+- API Gateway: TypeScript pass; Jest **37/37 pass**. Location: Jest **3/3 pass**.
+- IAM Maven: **33 pass, 0 failure, 1 error**; error duy nhất là `contextLoads` do PostgreSQL managed
+  báo quota `53000`. `AuthServiceImplTest` single-session **6/6 pass**.
+- Fleet Maven: **0 pass, 0 failure, 3 error** vì test context thiếu `app.jwt.secret`; đây là lỗi cấu
+  hình test baseline, không phải kết quả runtime Fleet (container Fleet vẫn healthy và luồng incident
+  đã chạy thật).
+- Order Maven: các test nghiệp vụ **16/16 pass**; riêng `contextLoads` có **1 error** vì test không có
+  JDBC local. `OrderServiceImplCancellationTest` sau sửa **6/6 pass**. Image Order mới build thành
+  công và smoke qua Gateway: `ORD-156786-9C85` (`bbca32ed-e389-40ac-bc04-6f39bd7daa0c`)
+  chuyển `CREATED → CANCELED`, publish `order.cancellation.requested`, Dispatcher nhận đúng parent ID.
+- Payment Maven: test nghiệp vụ **13/13 pass**; `contextLoads` có **1 error** vì test trỏ
+  `localhost:5432` không tồn tại. Runtime Payment dùng DB E2E vẫn healthy và các ca Sepay ở trên pass.
+- Script contract Sepay: Node test **1/1 pass**.
+- Admin Web lint **FAIL baseline**: Next `16.3.0` nhưng `eslint-config-next` bị ghim ở `0.2.4`, ESLint
+  không resolve được `eslint-config-next/core-web-vitals`. Driver App `tsc --noEmit` **FAIL baseline**:
+  TypeScript `6.0.3` từ chối `baseUrl` cũ (`TS5101`). Không nâng dependency hay sửa UI ngoài phạm vi
+  sáu luồng backend này.
+
+### Lỗi phát hiện và sửa tối thiểu
+
+1. Fixture Sepay dùng `transferType: 1`, trong khi contract provider/service nhận chuỗi `"in"`, nên
+   webhook bị ignore mà script vẫn tiếp tục. Đã sửa `scripts/lib/vectorApi.js`, thêm
+   `scripts/lib/vectorApi.test.js`, bỏ fallback API key hard-code và cập nhật guide dùng placeholder.
+2. `OrderServiceImplCancellationTest` không mock các dependency/history được thêm trước đó nên toàn
+   bộ cancel test lỗi setup. Đã hoàn thiện fixture test.
+3. Khi mọi shipment unit bị hủy trước pickup, event vẫn phát `cancelWholeOrder=false`; Dispatcher chỉ
+   đối chiếu parent order ID nên offer cũ tiếp tục re-dispatch. Đã tính lại cờ từ trạng thái toàn bộ
+   unit, thêm regression test và smoke container. Đồng thời không auto-refund PREPAID khi order đã sang
+   `RETURNING`, vì hàng đã pickup cần đối soát thủ công thay vì hoàn tiền sớm.
+4. Seed IAM phát `user.driver.verified` trước `user.driver.created` trong một lần khởi động, làm Fleet
+   projection còn `PENDING`. Đợt test replay đúng event bị mất qua RabbitMQ để phục hồi projection;
+   đây là gap ordering/idempotent upsert cần xử lý riêng, chưa sửa lớn trong đợt nghiệm thu.
+
+Các sửa đổi trên không đổi schema DB, public API, Gateway route, RabbitMQ event name/schema hay Event
+Registry. Không có migration. Không commit, push, merge hoặc tạo PR.
+
+### Phần chưa kiểm chứng hoặc bị chặn
+
+- Expo provider success và notification xuất hiện trên điện thoại/emulator: **BLOCKED_EXTERNAL_CREDENTIAL**
+  và **NOT_EXECUTED_DEVICE** (`adb` không cài, không có token thiết bị thật).
+- VietQR provider với tài khoản nhận tiền thật: **BLOCKED_EXTERNAL_CREDENTIAL** do thiếu bốn biến ngân hàng.
+- Accident recovery cho kiện đang `RETURN`, duplicate incident event và incident không có `vehicleId`
+  có coverage source/unit nhưng chưa chạy E2E riêng trong dataset này.
+- Add-on với stop đang `ARRIVED` được pin, ca hình học add-on không fit, đổi/reset password và Redis
+  outage fail-open chưa chạy E2E phá huỷ/gián đoạn; không dừng Redis vì môi trường đang giữ dữ liệu test.
+- Mười biến thể packing trong checklist không phải tất cả đều chạy qua toàn chuỗi Gateway; E2E đầy đủ
+  chứng minh happy path manifest, còn exact-fit/oversize/missing-dimensions là Gateway → AI contract và
+  các biên collision/rotation/support/capacity còn lại được chứng minh bằng 48 unit/container tests.
+
+## 12. COD atomic settlement và IAM → Fleet order independence — 20/09/2026
+
+> Mục này là nguồn sự thật mới nhất cho COD và thay thế mô tả lịch sử ngày 03/09 rằng mọi QR/webhook
+> COD đã bị gỡ. Phần **công nợ tài xế** (`codHoldingBalance`, `codLimit`, `isCodLocked`, trang
+> cod-outstanding) vẫn đã bị gỡ; QR hiện hành là lựa chọn thanh toán của **người nhận tại lúc giao**,
+> không phải tài xế chuyển khoản nộp công nợ sau chuyến.
+
+### Luồng COD hiện hành
+
+- Doanh nghiệp tạo đơn `paymentMethod=COD`; tổng `declaredValue` của các shipment unit do một tài xế
+  phụ trách đồng thời là số tiền người nhận phải trả cho phần giao đó. Phí vận chuyển được xử lý riêng
+  qua payout/waterfall của chuyến, không cộng vào settlement COD này.
+- Khi nhận phần hàng, ví tài xế giữ escrow bằng đúng declared value. Fleet driver profile ID chỉ dùng
+  để xác minh unit; khóa ví luôn là IAM `driverUserId`. Order cung cấp contract nội bộ gồm cả hai ID,
+  `businessUserId`, order code, trạng thái, amount và eligibility; Payment không tin các giá trị tài
+  chính do Driver App gửi.
+- Người nhận có thể trả **tiền mặt** hoặc quét **VietQR**. QR chuyển vào tài khoản ngân hàng công ty đã
+  cấu hình; Redis session chỉ định tuyến nội dung `VEC GIAO {collectionCode}` tới settlement và có TTL.
+  QR `PENDING` chỉ là ý định, không chứng minh tiền đã về.
+- `cod_settlements` dùng khóa `(order_id, driver_user_id)` và state
+  `OPEN → CASH_SETTLED | QR_SETTLED | CANCELLED`. Payment khóa row, ví và ghi ledger trong cùng
+  transaction PostgreSQL, nên cash/QR đồng thời chỉ có một nhánh thắng.
+- Cash: trừ driver `holdBalance`, ghi `DRIVER_ESCROW_REMITTED`, cộng business balance và hoàn tất
+  `COD_REMITTANCE_TO_BUSINESS`. QR matched đúng amount: trừ hold, hoàn escrow vào driver balance,
+  cộng business balance từ tiền ngân hàng và gắn Sepay reference thắng.
+- Webhook trùng cùng reference là no-op. Webhook đến sau cash hoặc reference thứ hai sau terminal không
+  ghi có lần hai; mỗi giao dịch ngân hàng thật được lưu `UNMATCHED_SEPAY_TRANSFER/NEEDS_REVIEW` để
+  Operations refund/đối soát. Description chỉ để hiển thị, không phải khóa matching.
+- Hủy trước pickup có thể `OPEN → CANCELLED` và hoàn escrow đúng một lần. `RETURNING` chỉ chặn QR mới,
+  chưa hoàn escrow. Return `SUCCESS/COMPLETED` hiện được Order/Fleet ánh xạ về terminal `CANCELED` mới
+  gọi refund; return thất bại về `DELAYED`, không được xem là đã trả hàng.
+- Public Driver App API không đổi. Internal Order contract bị Gateway trả 404 và Order yêu cầu
+  `ROLE_INTERNAL`; Gateway vẫn xóa mọi `X-Internal-Api-Key` do client tự gắn.
+
+### Migration và kiểm thử PostgreSQL trước merge
+
+- Payment nhận Flyway với `baseline-version=0`; `V1__create_cod_settlements.sql` chỉ tạo schema,
+  constraint/index, không backfill suy đoán. Testcontainers xác nhận DB sạch, schema legacy chưa có
+  history và lần migrate/restart thứ hai: **2/2 pass**.
+- `CodSettlementConcurrencyTest` trên PostgreSQL 16 thật: **7/7 pass**, bao phủ race cash/QR, QR trước
+  delivery, cash trước late webhook, duplicate event/reference, hai reference, mất Redis, session hợp
+  lệ khi row chưa tồn tại, sai amount, cancel idempotent, số dư/hold và số ledger.
+- Order contract/cancellation: **11/11 pass**; Gateway internal-route regression: **8/8 pass**.
+
+### IAM → Fleet
+
+- Event name/schema không đổi: `user.driver.created` và `user.driver.verified` trên `user.exchange`.
+  Fleet xử lý cả hai bằng PostgreSQL `INSERT ... ON CONFLICT` trong transaction. Verified đến trước
+  tạo projection tối thiểu `APPROVED`; created đến sau chỉ lấp profile field còn trống và không thể
+  hạ `APPROVED` về `PENDING`.
+- Duplicate/redelivery không tạo row thứ hai nhờ unique `drivers.user_id`; concurrency created/verified
+  được serialize bởi unique-index conflict + conditional update. Event thiếu user ID hoặc sai
+  `role/verifyStatus` bị từ chối; listener retry hai lần sau lần đầu rồi republish vào
+  `fleet.listener.dlx` / `fleet.listener.dlq`.
+- Testcontainers PostgreSQL chạy created→verified, verified→created, duplicate/redelivery, profile fill,
+  invalid event và 10 race gần đồng thời: **5/5 test pass**. IAM publisher contract: **2/2 pass**.
+
+### Ảnh hưởng contract
+
+- Database migration: có, chỉ Payment V1. Public API: không đổi. Internal API: thêm Order COD contract.
+- Gateway: thêm deny rule cho `/api/v1/orders/internal/**`, không thêm route public.
+- RabbitMQ payload/name: không đổi; Event Registry cập nhật Fleet là consumer thật của
+  `DriverVerifiedEvent`. Fleet bổ sung retry/DLQ hạ tầng, không đổi payload nghiệp vụ.
+- Admin Web và Driver App: no-op.

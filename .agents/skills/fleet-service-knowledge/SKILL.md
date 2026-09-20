@@ -80,6 +80,14 @@ description: Knowledge about database tables, entities, controllers, and service
   - `licenseFrontImageUrl` (`String`)
   - `licenseBackImageUrl` (`String`)
   - `currentVehicleId` (`UUID`)
+  - `verifyStatus` (`PENDING | APPROVED | REJECTED`)
+
+### IAM driver projection ordering
+
+- `DriverProjectionService` applies `user.driver.created` and `user.driver.verified` with PostgreSQL `INSERT ... ON CONFLICT` under transactions.
+- `verified` can create a minimal `APPROVED` row. A later `created` event fills only blank profile fields and preserves `APPROVED`.
+- Duplicates and concurrent reversed delivery cannot create two rows because `drivers.user_id` is unique and the state-preserving update is atomic.
+- Listener failures retry twice after the initial attempt, then are republished to `fleet.listener.dlx` / `fleet.listener.dlq` with error headers.
 
 ### Entity: `VehicleBookings`
 - **Table Name**: `vehicle_bookings`

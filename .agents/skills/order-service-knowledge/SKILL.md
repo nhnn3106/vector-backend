@@ -86,6 +86,13 @@ description: Knowledge about database tables, entities, controllers, and service
   - `PUT /api/v1/orders/{id}`
   - `POST /api/v1/orders/{id}/cancel`
 
+### Internal COD collection contract
+
+- `GET /api/v1/orders/internal/{orderId}/cod-collection?fleetDriverId=...` requires `ROLE_INTERNAL` from `X-Internal-Api-Key` and is blocked at the public Gateway.
+- Response distinguishes `fleetDriverId`, canonical IAM `driverUserId`, and IAM `businessUserId`; it calculates `declaredValue` only from shipment units owned by that Fleet driver.
+- Collection is eligible only for COD units in `PICKED_UP`/`IN_TRANSIT`. `RETURNING`, returned, or canceled units cannot create a new QR.
+- `RETURNING` does not trigger an escrow refund. Refund occurs only on the existing successful return terminal/cancellation path; failed returns remain non-terminal for finance.
+
 ## 3. Services
 
 ### Service: `OrderService`
