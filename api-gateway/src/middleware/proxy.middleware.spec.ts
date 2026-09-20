@@ -148,4 +148,12 @@ describe('Enterprise ownership gateway route', () => {
     expect(response.body.upstream).toBe('ai-routing');
     expect(response.body.internalApiKey).toBeUndefined();
   });
+
+  it('does not expose the internal COD collection contract through the gateway', async () => {
+    await request(app)
+      .get(`/api/v1/orders/internal/${enterpriseId}/cod-collection?fleetDriverId=${ownerId}`)
+      .set('Authorization', bearer())
+      .set('X-Internal-Api-Key', 'client-spoofed-key')
+      .expect(404, { message: 'Not found' });
+  });
 });

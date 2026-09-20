@@ -353,7 +353,7 @@ public class OrderServiceImpl implements OrderService {
         // hoàn lại ngay, bất kể huỷ trước hay sau khi lấy hàng. An toàn khi gọi
         // trùng với nhánh huỷ/trả hàng của FleetEventListener vì payment-service
         // tự no-op nếu không còn escrow để hoàn.
-        if (cancelledOrder.getDriverId() != null) {
+        if (cancelledOrder.getDriverId() != null && cancelledOrder.getStatus() == OrderStatus.CANCELED) {
             driverEscrowService.refundForCancellation(cancelledOrder);
         }
 

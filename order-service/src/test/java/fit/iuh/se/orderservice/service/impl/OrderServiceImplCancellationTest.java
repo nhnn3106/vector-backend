@@ -13,6 +13,7 @@ import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
+import fit.iuh.se.orderservice.service.DriverEscrowService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -49,6 +50,7 @@ class OrderServiceImplCancellationTest {
     @Mock private PricingQuoteService pricingQuoteService;
     @Mock private SimpMessagingTemplate messagingTemplate;
     @Mock private RestTemplate restTemplate;
+    @Mock private DriverEscrowService driverEscrowService;
 
     @InjectMocks private OrderServiceImpl orderService;
 
@@ -180,6 +182,36 @@ class OrderServiceImplCancellationTest {
         assertEquals(OrderStatus.RETURNING, order.getStatus());
         assertEquals("HELD", order.getPaymentStatus());
         verify(restTemplate, never()).postForEntity(any(String.class), any(), eq(String.class));
+    }
+
+    @Test
+    void doesNotRefundCodEscrowWhileGoodsAreReturning() {
+        UUID orderId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.IN_TRANSIT, UUID.randomUUID(), ShipmentUnitStatus.IN_TRANSIT);
+        order.setDriverId(UUID.randomUUID());
+        order.setPaymentMethod("COD");
+        order.setFinalAmount(new BigDecimal("120000"));
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Return requested after pickup", UUID.randomUUID());
+
+        assertEquals(OrderStatus.RETURNING, order.getStatus());
+        verify(driverEscrowService, never()).refundForCancellation(any(Order.class));
+    }
+
+    @Test
+    void refundsCodEscrowAfterCancellationBeforePickup() {
+        UUID orderId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.ASSIGNED, UUID.randomUUID(), ShipmentUnitStatus.ASSIGNED);
+        order.setDriverId(UUID.randomUUID());
+        order.setPaymentMethod("COD");
+        order.setFinalAmount(new BigDecimal("120000"));
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Cancelled before pickup", UUID.randomUUID());
+
+        assertEquals(OrderStatus.CANCELED, order.getStatus());
+        verify(driverEscrowService).refundForCancellation(order);
     }
 
     private void stubPersistence(Order order) {

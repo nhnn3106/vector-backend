@@ -4,6 +4,7 @@ import tools.jackson.databind.ObjectMapper;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionSessionDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionStatusDto;
+import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.dto.event.OrderDeliveredEvent;
@@ -49,6 +50,7 @@ public class WalletService {
     private final WalletKeyResolver walletKeyResolver;
     private final ObjectMapper objectMapper;
     private final CashflowAllocationService cashflowAllocationService;
+    private final CodSettlementService codSettlementService;
 
     private static final BigDecimal DEFAULT_ADVANCE_FEE_RATE = BigDecimal.valueOf(0.015); // 1.5% instant T+0 fee
 
@@ -629,14 +631,7 @@ public class WalletService {
         BigDecimal declaredValue = event.getDeclaredValue();
         if (declaredValue != null && declaredValue.compareTo(BigDecimal.ZERO) > 0) {
             if (isCod) {
-                boolean paidViaQr = transactionRepository.existsByOrderIdAndTransactionTypeIn(
-                        orderId, List.of(TransactionType.COD_REMITTANCE_TO_BUSINESS));
-                if (paidViaQr) {
-                    log.info("Đơn {} đang/đã thu tiền hàng qua QR chuyển khoản, hoàn escrow về tài xế thay vì chuyển cho doanh nghiệp.", orderId);
-                    refundDriverEscrow(event.getDriverId(), orderId, event.getOrderCode(), declaredValue);
-                } else {
-                    remitEscrowToBusiness(event.getDriverId(), event.getBusinessUserId(), orderId, event.getOrderCode(), declaredValue);
-                }
+                codSettlementService.settleCash(event);
             } else {
                 refundDriverEscrow(event.getDriverId(), orderId, event.getOrderCode(), declaredValue);
             }
@@ -674,61 +669,25 @@ public class WalletService {
      * trước lúc khách thật sự chuyển khoản.
      */
     @Transactional
-    public DeliveryCollectionQrDto generateDeliveryCollectionQr(String orderId, String orderCode,
-            String rawDriverId, String rawBusinessUserId, BigDecimal declaredValue) {
-        String driverId = walletKeyResolver.canonical(rawDriverId);
-        String businessUserId = walletKeyResolver.canonical(rawBusinessUserId);
-        // orderCode thật ("ORD-946078-98EF-P001") có dấu "-", nhưng ngân hàng
-        // (MB) tự lược bỏ mọi ký tự đặc biệt khi chuyển tiếp nội dung CK cho
-        // Sepay — nội dung webhook nhận được không còn dấu "-" nào cả. Nếu dùng
-        // thẳng orderCode có dấu "-" để build content/khoá Redis thì webhook
-        // KHÔNG BAO GIỜ khớp được, dù khách chuyển khoản đúng số tiền, đúng nội
-        // dung hiển thị trên QR (đã từng làm mất 2 khoản thu hộ thật, xem
-        // SepayWebhookController#GIAO_PATTERN). Chuẩn hoá cả hai chiều giống
-        // ngân hàng làm — chỉ giữ chữ và số — để khoá Redis khớp với những gì
-        // webhook thực sự nhận được.
-        String normalizedOrderCode = normalizeOrderCode(orderCode);
-        String content = "VEC GIAO " + normalizedOrderCode;
-
-        DeliveryCollectionSessionDto session = DeliveryCollectionSessionDto.builder()
-                .orderId(orderId)
-                .orderCode(orderCode)
-                .driverId(driverId)
-                .businessUserId(businessUserId)
-                .declaredValue(declaredValue)
-                .build();
-        try {
-            stringRedisTemplate.opsForValue().set(
-                    "delivery-collection:" + normalizedOrderCode,
-                    objectMapper.writeValueAsString(session),
-                    DELIVERY_COLLECTION_TTL);
-        } catch (Exception e) {
-            log.warn("Could not cache delivery-collection session for order {}: {}", orderCode, e.getMessage());
+    public DeliveryCollectionQrDto generateDeliveryCollectionQr(CodCollectionContractDto contract,
+            String clientOrderCode, String clientBusinessUserId, BigDecimal clientDeclaredValue) {
+        if (!contract.getOrderCode().equals(clientOrderCode)
+                || !contract.getBusinessUserId().equals(clientBusinessUserId)
+                || contract.getDeclaredValue().compareTo(clientDeclaredValue) != 0) {
+            throw new IllegalArgumentException("COD collection input does not match authoritative order data.");
         }
-
-        boolean alreadyPending = transactionRepository.existsByOrderIdAndTransactionTypeIn(
-                orderId, List.of(TransactionType.COD_REMITTANCE_TO_BUSINESS));
-        if (!alreadyPending) {
-            transactionRepository.save(PaymentTransaction.builder()
-                    .wallet(getOrCreateWallet(businessUserId))
-                    .amount(declaredValue)
-                    .orderId(orderId)
-                    .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS)
-                    .status(TransactionStatus.PENDING)
-                    .description("Chờ khách chuyển khoản tiền hàng đơn " + orderCode)
-                    .build());
-        }
-
+        CodSettlementService.QrIntent intent = codSettlementService.prepareQr(contract);
+        String content = "VEC GIAO " + intent.getCollectionCode();
         return DeliveryCollectionQrDto.builder()
-                .orderId(orderId)
-                .orderCode(orderCode)
-                .amount(declaredValue)
+                .orderId(contract.getOrderId())
+                .orderCode(contract.getOrderCode())
+                .amount(contract.getDeclaredValue())
                 .bankName(companyBankName)
                 .accountNumber(companyAccountNo)
                 .accountHolder(companyAccountName)
                 .transferContent(content)
-                .qrImageUrl(buildVietQrUrl(declaredValue, content))
-                .expiresAt(LocalDateTime.now().plus(DELIVERY_COLLECTION_TTL))
+                .qrImageUrl(buildVietQrUrl(contract.getDeclaredValue(), content))
+                .expiresAt(intent.getExpiresAt())
                 .build();
     }
 
@@ -737,91 +696,14 @@ public class WalletService {
      * Sepay đã khớp và ghi có cho doanh nghiệp thật hay chưa — tránh cho hoàn
      * tất giao hàng ngay khi tài xế mới chỉ BẤM chọn "khách chuyển khoản".
      */
-    public DeliveryCollectionStatusDto getDeliveryCollectionStatus(String orderId) {
-        Optional<PaymentTransaction> tx = transactionRepository.findFirstByOrderIdAndTransactionType(
-                orderId, TransactionType.COD_REMITTANCE_TO_BUSINESS);
-
-        if (tx.isEmpty()) {
-            return DeliveryCollectionStatusDto.builder()
-                    .orderId(orderId)
-                    .status("NOT_FOUND")
-                    .build();
-        }
-
-        PaymentTransaction transaction = tx.get();
-        String status = transaction.getStatus() == TransactionStatus.SUCCESS ? "SUCCESS" : "PENDING";
-        return DeliveryCollectionStatusDto.builder()
-                .orderId(orderId)
-                .status(status)
-                .amount(transaction.getAmount())
-                .build();
+    public DeliveryCollectionStatusDto getDeliveryCollectionStatus(String orderId, String driverUserId) {
+        return codSettlementService.status(orderId, driverUserId);
     }
 
     /** Webhook Sepay gọi vào khi khách quét mã "VEC GIAO {orderCode}" chuyển khoản. */
     @Transactional
     public void processDeliveryCollectionPayment(String orderCode, BigDecimal amount, String referenceCode) {
-        log.info("Processing delivery collection payment for order {} amount {}", orderCode, amount);
-
-        if (transactionRepository.findByReferenceCode(referenceCode).isPresent()) {
-            log.warn("Delivery collection reference code {} already processed", referenceCode);
-            return;
-        }
-
-        String content = "VEC GIAO " + orderCode;
-        String raw;
-        try {
-            raw = stringRedisTemplate.opsForValue().get("delivery-collection:" + orderCode);
-        } catch (Exception e) {
-            log.error("Redis error resolving delivery-collection session for order {}: {}", orderCode, e.getMessage());
-            recordUnmatchedTransfer(referenceCode, amount, "Lỗi Redis khi tra phiên thu hộ đơn " + orderCode, content);
-            return;
-        }
-        if (raw == null) {
-            log.warn("No delivery-collection session found for order {}, cannot process payment.", orderCode);
-            recordUnmatchedTransfer(referenceCode, amount, "Không có phiên thu hộ cho đơn " + orderCode, content);
-            return;
-        }
-
-        DeliveryCollectionSessionDto session;
-        try {
-            session = objectMapper.readValue(raw, DeliveryCollectionSessionDto.class);
-        } catch (Exception e) {
-            log.error("Could not parse delivery-collection session for order {}: {}", orderCode, e.getMessage());
-            recordUnmatchedTransfer(referenceCode, amount, "Lỗi đọc phiên thu hộ đơn " + orderCode, content);
-            return;
-        }
-
-        if (session.getDeclaredValue() != null && session.getDeclaredValue().compareTo(BigDecimal.ZERO) > 0) {
-            refundDriverEscrow(session.getDriverId(), session.getOrderId(), session.getOrderCode(), session.getDeclaredValue());
-        }
-
-        if (session.getBusinessUserId() == null) {
-            log.warn("Delivery-collection session cho đơn {} thiếu businessUserId, bỏ qua ghi có.", orderCode);
-            recordUnmatchedTransfer(referenceCode, amount, "Phiên thu hộ đơn " + orderCode + " thiếu businessUserId", content);
-            return;
-        }
-
-        Wallet businessWallet = getOrCreateWallet(session.getBusinessUserId());
-        BigDecimal balanceBefore = businessWallet.getBalance();
-        businessWallet.setBalance(balanceBefore.add(amount));
-        walletRepository.save(businessWallet);
-
-        Optional<PaymentTransaction> pending = transactionRepository.findFirstByOrderIdAndTransactionTypeAndStatus(
-                session.getOrderId(), TransactionType.COD_REMITTANCE_TO_BUSINESS, TransactionStatus.PENDING);
-
-        PaymentTransaction tx = pending.orElseGet(() -> PaymentTransaction.builder()
-                .wallet(businessWallet)
-                .amount(amount)
-                .orderId(session.getOrderId())
-                .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS)
-                .build());
-        tx.setWallet(businessWallet);
-        tx.setAmount(amount);
-        tx.setStatus(TransactionStatus.SUCCESS);
-        tx.setReferenceCode(referenceCode);
-        tx.setBalanceBefore(balanceBefore);
-        tx.setBalanceAfter(businessWallet.getBalance());
-        tx.setDescription("Khách chuyển khoản tiền hàng đơn " + orderCode);
-        transactionRepository.save(tx);
+        log.info("Processing delivery collection payment for collection code {} amount {}", orderCode, amount);
+        codSettlementService.settleQr(orderCode, amount, referenceCode);
     }
 }

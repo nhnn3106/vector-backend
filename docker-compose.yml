@@ -210,6 +210,7 @@ services:
       - JAVA_OPTS=-XX:MaxRAMPercentage=60.0 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
       - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
       - FLEET_SERVICE_URL=http://fleet-service:8082
+      - ORDER_SERVICE_URL=http://order-service:8083
       - JWT_SECRET=${JWT_SECRET}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - DB_HOST=${DB_HOST}

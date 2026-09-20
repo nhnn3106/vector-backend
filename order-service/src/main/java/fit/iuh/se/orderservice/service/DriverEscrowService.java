@@ -70,6 +70,7 @@ public class DriverEscrowService {
                 + "?driverId=" + order.getDriverId()
                 + "&orderId=" + order.getId()
                 + "&orderCode=" + order.getOrderCode()
+                + "&paymentMethod=" + order.getPaymentMethod()
                 + "&amount=" + totalDeclaredValue;
         if (!postWithRetry(url, "hoàn escrow huỷ đơn", order.getId())) {
             recordFailure(order,
@@ -94,6 +95,7 @@ public class DriverEscrowService {
                 + "?driverId=" + driverId
                 + "&orderId=" + order.getId()
                 + "&orderCode=" + order.getOrderCode()
+                + "&paymentMethod=" + order.getPaymentMethod()
                 + "&amount=" + amount;
         if (!postWithRetry(url, "hoàn escrow do tài xế gặp tai nạn", order.getId())) {
             recordFailure(order,
