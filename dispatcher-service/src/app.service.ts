@@ -62,6 +62,8 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         const dispatcherOrder = this.orderRepo.create({
           orderId: data.orderId,
           merchantId: data.enterpriseId,
+          pickupLat: Number.isFinite(data.senderLat) ? data.senderLat : null,
+          pickupLng: Number.isFinite(data.senderLng) ? data.senderLng : null,
         });
         await this.orderRepo.save(dispatcherOrder);
         console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);

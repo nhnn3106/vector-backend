@@ -1,6 +1,7 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 
 @Entity('dispatcher_orders')
+@Index('idx_dispatcher_orders_created_at', ['createdAt'])
 export class DispatcherOrder {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -46,6 +47,13 @@ export class DispatcherOrder {
     nullable: true,
   })
   lastDispatchAttemptAt: Date | null;
+
+  /** Pickup point captured from order.created; feeds the driver demand heatmap. */
+  @Column({ name: 'pickup_lat', type: 'double precision', nullable: true })
+  pickupLat: number | null;
+
+  @Column({ name: 'pickup_lng', type: 'double precision', nullable: true })
+  pickupLng: number | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

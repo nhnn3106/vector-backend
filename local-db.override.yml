@@ -1,0 +1,57 @@
+services:
+  iam-service:
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_NAME=iam-service
+      - DB_USER=postgres
+      - DB_USERNAME=postgres
+      - DB_PASSWORD=postgres
+      - SEED_DEMO_DATA=true
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://vector_pg:5432/iam-service
+      - SPRING_DATASOURCE_USERNAME=postgres
+      - SPRING_DATASOURCE_PASSWORD=postgres
+  fleet-service:
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_NAME=vector-fleet
+      - DB_USER=postgres
+      - DB_USERNAME=postgres
+      - DB_PASSWORD=postgres
+      - SEED_DEMO_DATA=true
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://vector_pg:5432/vector-fleet
+      - SPRING_DATASOURCE_USERNAME=postgres
+      - SPRING_DATASOURCE_PASSWORD=postgres
+  order-service:
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_NAME=order-service
+      - DB_USER=postgres
+      - DB_USERNAME=postgres
+      - DB_PASSWORD=postgres
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://vector_pg:5432/order-service
+      - SPRING_DATASOURCE_USERNAME=postgres
+      - SPRING_DATASOURCE_PASSWORD=postgres
+  payment-service:
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_NAME=payment-service
+      - DB_USER=postgres
+      - DB_USERNAME=postgres
+      - DB_PASSWORD=postgres
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://vector_pg:5432/payment-service
+      - SPRING_DATASOURCE_USERNAME=postgres
+      - SPRING_DATASOURCE_PASSWORD=postgres
+      - DB_PARAMS=
+  dispatcher-service:
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_NAME=dispatcher-service
+      - DB_USER=postgres
+      - DB_USERNAME=postgres
+      - DB_PASSWORD=postgres
+      - DB_SSL=false
