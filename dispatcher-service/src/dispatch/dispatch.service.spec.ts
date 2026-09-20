@@ -772,6 +772,28 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
 });
 
 describe('DispatchService order cancellation cleanup', () => {
+  it.each([
+    ['markOrdersWaitingForDriver', ['order-1'], 'NO_AVAILABLE_DRIVER'],
+    ['markOrdersDispatched', ['order-1'], undefined],
+  ])('does not let %s overwrite a concurrent cancellation', async (method, ids, reason) => {
+    const { service, orderRepo } = buildService();
+    const execute = jest.fn().mockResolvedValue({ affected: 0 });
+    const andWhere = jest.fn().mockReturnValue({ execute });
+    const where = jest.fn().mockReturnValue({ andWhere });
+    const set = jest.fn().mockReturnValue({ where });
+    const update = jest.fn().mockReturnValue({ set });
+    orderRepo.createQueryBuilder.mockReturnValue({ update });
+
+    if (reason) {
+      await (service as any)[method](ids, reason);
+    } else {
+      await (service as any)[method](ids);
+    }
+
+    expect(andWhere).toHaveBeenCalledWith("dispatch_status <> 'CANCELED'");
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
   it('terminalizes a whole-order retry record even when no manifest exists yet', async () => {
     const { service, orderRepo, stopRepo, manifestRepo } = buildService();
     stopRepo.find.mockResolvedValue([]);

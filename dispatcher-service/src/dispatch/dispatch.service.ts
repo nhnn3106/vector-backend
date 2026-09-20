@@ -359,6 +359,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         dispatchAttemptCount: () => '"dispatch_attempt_count" + 1',
       })
       .where('order_id IN (:...ids)', { ids: parentOrderIds })
+      // A cancellation event can race an in-flight order.created dispatch.
+      // Never resurrect a terminal retry row after cancellation won.
+      .andWhere("dispatch_status <> 'CANCELED'")
       .execute();
   }
 
@@ -372,6 +375,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         waitingReason: null,
       })
       .where('order_id IN (:...ids)', { ids: parentOrderIds })
+      // The same guard is required when a slow planning pass found a driver
+      // after the enterprise already canceled the order.
+      .andWhere("dispatch_status <> 'CANCELED'")
       .execute();
   }
 
