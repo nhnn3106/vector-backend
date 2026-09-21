@@ -70,14 +70,15 @@ public class WalletController {
     @GetMapping("/delivery-collection/qr")
     public ResponseEntity<DeliveryCollectionQrDto> getDeliveryCollectionQr(
             @RequestParam String orderId,
-            @RequestParam String orderCode,
+            @RequestParam(required = false) String orderCode,
             @RequestParam String driverId,
-            @RequestParam String businessUserId,
-            @RequestParam BigDecimal declaredValue) {
+            @RequestParam(required = false) String businessUserId,
+            @RequestParam(required = false) BigDecimal declaredValue) {
+        // orderCode/businessUserId/declaredValue are accepted only for app
+        // compatibility; the contract from order-service is authoritative.
         CodCollectionContractDto contract = orderCodContractClient.get(orderId, driverId);
         walletAccessGuard.assertCanAccessWallet(contract.getDriverUserId());
-        return ResponseEntity.ok(walletService.generateDeliveryCollectionQr(
-                contract, orderCode, businessUserId, declaredValue));
+        return ResponseEntity.ok(walletService.generateDeliveryCollectionQr(contract));
     }
 
     /**

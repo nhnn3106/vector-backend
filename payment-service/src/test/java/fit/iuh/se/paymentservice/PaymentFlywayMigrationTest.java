@@ -47,6 +47,23 @@ class PaymentFlywayMigrationTest {
         assertEquals(1, successfulVersionOneRows(schema));
     }
 
+    @Test
+    void adoptsSchemaWhereHibernateAlreadyCreatedCodSettlements() throws Exception {
+        String schema = schema("hibernate_made");
+        createSchema(schema);
+        try (Connection connection = connection(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE " + schema + ".wallets (id BIGSERIAL PRIMARY KEY)");
+            statement.execute("CREATE TABLE " + schema + ".cod_settlements ("
+                    + "id BIGSERIAL PRIMARY KEY, order_id VARCHAR(100), driver_user_id VARCHAR(100), "
+                    + "state VARCHAR(24), winning_reference_code VARCHAR(100))");
+        }
+
+        Flyway flyway = flyway(schema);
+        assertEquals(1, flyway.migrate().migrationsExecuted);
+        assertEquals(0, flyway.migrate().migrationsExecuted);
+        assertEquals(1, successfulVersionOneRows(schema));
+    }
+
     private Flyway flyway(String schema) {
         return Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
