@@ -900,6 +900,30 @@ describe('DispatchService — one order never gets two open manifests (BUG-5)', 
     expect(saved.status).toBe('OFFERED');
   });
 
+  it('lets the OTHER units of a multi-unit order go to a second vehicle (split load is legitimate)', async () => {
+    const { service, table } = buildWithTable();
+    // units 1-2 of order-1 are already offered on van A; units 3-4 (same parent order) go to van B
+    table.push({ id: 'van-a', manifestCode: 'MNF-A', status: 'OFFERED', stops: [{ orderId: 'order-1', shipmentUnitIds: ['unit-1', 'unit-2'], status: 'PENDING' }] });
+    jest.spyOn(service as any, 'buildStopSnapshots').mockReturnValue([
+      { orderId: 'order-1', shipmentUnitIds: ['unit-3', 'unit-4'], type: 'PICKUP', sequence: 1, lat: 1, lng: 1 },
+    ]);
+    const units = ['unit-3', 'unit-4'].map((id) => ({ orderId: id, parentOrderId: 'order-1', orderCode: 'ORD-1' })) as any;
+    const plan = { ...planFor('drv-B', 'veh-B'), orderIds: ['unit-3', 'unit-4'] };
+
+    const saved = await (service as any).persistNewManifest(plan, units, [], {}, retry);
+
+    expect(saved).not.toBeNull();
+  });
+
+  it('still blocks a plan that re-uses a single unit already carried by another manifest', async () => {
+    const { service, table } = buildWithTable();
+    table.push({ id: 'van-a', manifestCode: 'MNF-A', status: 'OFFERED', stops: [{ orderId: 'order-1', shipmentUnitIds: ['unit-1', 'unit-2'], status: 'PENDING' }] });
+    const units = ['unit-2', 'unit-3'].map((id) => ({ orderId: id, parentOrderId: 'order-1', orderCode: 'ORD-1' })) as any;
+    const plan = { ...planFor('drv-B', 'veh-B'), orderIds: ['unit-2', 'unit-3'] };
+
+    expect(await (service as any).persistNewManifest(plan, units, [], {}, retry)).toBeNull();
+  });
+
   it('a failed save does not block the next one (lock is released)', async () => {
     const { service, manifestRepo } = buildWithTable();
     manifestRepo.save.mockRejectedValueOnce(new Error('db down'));

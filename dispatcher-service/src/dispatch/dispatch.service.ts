@@ -1522,12 +1522,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return run;
   }
 
-  /** The open (not rejected/aborted) manifest that already carries any of these order units, if any. */
-  private async findOpenManifestForOrders(
+  /**
+   * The open (not rejected/aborted) manifest that already carries any of these
+   * shipment units, if any. Matching is per unit, never per parent order: an
+   * order with several units may legitimately span several manifests (its units
+   * split over vehicles), but each unit rides in exactly one. Orders without
+   * shipment units are matched by order id.
+   */
+  private async findOpenManifestForUnits(
     unitIds: string[],
-    parentIds: string[],
   ): Promise<Manifest | null> {
-    const wanted = new Set([...unitIds, ...parentIds]);
+    const wanted = new Set(unitIds);
     const openManifests = await this.manifestRepo.find({
       where: [
         { status: 'OFFERED' },
@@ -1539,7 +1544,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     for (const manifest of openManifests) {
       for (const stop of manifest.stops || []) {
         if (stop.status === 'FAILED' || stop.status === 'CANCELED') continue;
-        const carried = [stop.orderId, ...(stop.shipmentUnitIds || [])];
+        const carried = stop.shipmentUnitIds?.length
+          ? stop.shipmentUnitIds
+          : [stop.orderId];
         if (carried.some((id) => wanted.has(id))) return manifest;
       }
     }
@@ -1555,9 +1562,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     resolvedRetryContext: DispatchRetryContext,
   ): Promise<Manifest | null> {
     return this.withManifestPersistLock(async () => {
-      const claimedBy = await this.findOpenManifestForOrders(
+      const claimedBy = await this.findOpenManifestForUnits(
         plan.orderIds || [],
-        this.toParentOrderIds(plan.orderIds || [], orders),
       );
       if (claimedBy) {
         this.logger.warn(
