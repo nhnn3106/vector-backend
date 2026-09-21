@@ -669,13 +669,10 @@ public class WalletService {
      * trước lúc khách thật sự chuyển khoản.
      */
     @Transactional
-    public DeliveryCollectionQrDto generateDeliveryCollectionQr(CodCollectionContractDto contract,
-            String clientOrderCode, String clientBusinessUserId, BigDecimal clientDeclaredValue) {
-        if (!contract.getOrderCode().equals(clientOrderCode)
-                || !contract.getBusinessUserId().equals(clientBusinessUserId)
-                || contract.getDeclaredValue().compareTo(clientDeclaredValue) != 0) {
-            throw new IllegalArgumentException("COD collection input does not match authoritative order data.");
-        }
+    public DeliveryCollectionQrDto generateDeliveryCollectionQr(CodCollectionContractDto contract) {
+        // The order-service contract is the only source of truth. The driver app's
+        // stop carries the shipment-unit code (ORD-...-P001), not the parent order
+        // code, so client-supplied order code / owner / amount are never compared.
         CodSettlementService.QrIntent intent = codSettlementService.prepareQr(contract);
         String content = "VEC GIAO " + intent.getCollectionCode();
         return DeliveryCollectionQrDto.builder()

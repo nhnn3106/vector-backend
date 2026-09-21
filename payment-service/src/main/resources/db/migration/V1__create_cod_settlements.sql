@@ -1,4 +1,6 @@
-CREATE TABLE cod_settlements (
+-- IF NOT EXISTS: databases that already ran a build with Hibernate ddl-auto=update
+-- have this table before Flyway is baselined.
+CREATE TABLE IF NOT EXISTS cod_settlements (
     id BIGSERIAL PRIMARY KEY,
     order_id VARCHAR(100) NOT NULL,
     driver_user_id VARCHAR(100) NOT NULL,
@@ -19,13 +21,13 @@ CREATE TABLE cod_settlements (
     )
 );
 
-CREATE INDEX idx_cod_settlement_lookup
+CREATE INDEX IF NOT EXISTS idx_cod_settlement_lookup
     ON cod_settlements (order_id, driver_user_id);
 
-CREATE INDEX idx_cod_settlement_state
+CREATE INDEX IF NOT EXISTS idx_cod_settlement_state
     ON cod_settlements (state);
 
-CREATE UNIQUE INDEX uk_cod_settlement_winning_reference
+CREATE UNIQUE INDEX IF NOT EXISTS uk_cod_settlement_winning_reference
     ON cod_settlements (winning_reference_code)
     WHERE winning_reference_code IS NOT NULL;
 
