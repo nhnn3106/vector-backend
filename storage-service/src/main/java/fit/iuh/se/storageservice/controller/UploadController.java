@@ -29,6 +29,16 @@ public class UploadController {
         this.s3Service = s3Service;
     }
 
+    /** URL đọc tạm thời cho ảnh bằng chứng lấy/giao hàng (bucket private). */
+    @GetMapping("/evidence/view-url")
+    public ResponseEntity<Map<String, String>> getEvidenceViewUrl(@RequestParam String fileUrl) {
+        try {
+            return ResponseEntity.ok(Map.of("url", s3Service.generateEvidenceViewUrl(fileUrl)));
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
     @GetMapping("/enterprise/business-license/presigned-url")
     public ResponseEntity<Map<String, String>> getBusinessLicensePresignedUrl(
             @RequestParam String fileName,

@@ -3,7 +3,9 @@ package fit.iuh.se.storageservice.service;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
@@ -18,6 +20,8 @@ import org.slf4j.LoggerFactory;
 public class S3Service {
 
     private static final Logger log = LoggerFactory.getLogger(S3Service.class);
+
+    private static final String EVIDENCE_KEY_PREFIX = "evidences/";
 
     private final S3Presigner s3Presigner;
 
@@ -75,6 +79,34 @@ public class S3Service {
             log.error("Lỗi khi tạo Presigned URL: {}", e.getMessage());
             throw new RuntimeException("Could not generate presigned URL", e);
         }
+    }
+
+    /**
+     * Đổi URL S3 gốc của ảnh bằng chứng thành URL đọc có hạn. Bucket là private
+     * nên URL gốc không xem được trực tiếp từ trình duyệt.
+     *
+     * Chỉ ký cho đúng bucket và prefix {@code evidences/}, để endpoint này không
+     * bị dùng lấy giấy tờ tài xế hay giấy phép kinh doanh.
+     */
+    public String generateEvidenceViewUrl(String fileUrl) {
+        String urlPrefix = String.format("https://%s.s3.%s.amazonaws.com/", bucketName, region);
+        if (fileUrl == null || !fileUrl.startsWith(urlPrefix)) {
+            throw new IllegalArgumentException("URL không thuộc bucket lưu trữ");
+        }
+        String key = fileUrl.substring(urlPrefix.length());
+        int query = key.indexOf('?');
+        if (query >= 0) {
+            key = key.substring(0, query);
+        }
+        if (!key.startsWith(EVIDENCE_KEY_PREFIX) || key.contains("..")) {
+            throw new IllegalArgumentException("Chỉ hỗ trợ ảnh bằng chứng");
+        }
+
+        GetObjectPresignRequest presignRequest = GetObjectPresignRequest.builder()
+                .signatureDuration(Duration.ofMinutes(15))
+                .getObjectRequest(GetObjectRequest.builder().bucket(bucketName).key(key).build())
+                .build();
+        return s3Presigner.presignGetObject(presignRequest).url().toString();
     }
 
     public record PresignedUrlResponse(String uploadUrl, String fileUrl) {}
