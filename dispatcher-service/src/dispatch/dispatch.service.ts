@@ -1417,81 +1417,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
 
-      const pendingResourceOffer = await this.manifestRepo.findOne({
-        where: [
-          { driverId: plan.driverId, status: 'OFFERED' },
-          { vehicleId: plan.vehicleId, status: 'OFFERED' },
-        ],
-      });
-      if (pendingResourceOffer) {
-        this.logger.warn(
-          `Skipping manifest plan for driver ${plan.driverId}: resource is already reserved by ${pendingResourceOffer.manifestCode}.`,
-        );
-        continue;
-      }
-
-      const manifestCode = `MNF-${Date.now().toString().slice(-6)}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-      const stopSnapshots = this.buildStopSnapshots(plan, orders, vehicles);
-      const manifest = this.manifestRepo.create({
-        manifestCode,
-        driverId: plan.driverId,
-        vehicleId: plan.vehicleId,
-        zoneId: request.zoneId || 'HCM-ALL',
-        status: 'OFFERED',
-        offerExpiresAt: new Date(
-          Date.now() + this.manifestOfferTimeoutSeconds * 1_000,
-        ),
-        offerAttempt: resolvedRetryContext.attempt,
-        excludedVehicleIds: resolvedRetryContext.excludedVehicleIds,
-        excludedDriverIds: resolvedRetryContext.excludedDriverIds,
-        offerResolution: null,
-        totalOrders: new Set(stopSnapshots.map((stop) => stop.orderId)).size,
-        totalWeight: plan.totalWeightKg,
-        totalVolume: plan.totalVolumeCbm,
-        totalDistanceKm: plan.totalDistanceKm,
-        estimatedDurationMinutes: plan.estimatedMinutes,
-        weightUtilizationPercent: plan.weightUtilizationPercent,
-        volumeUtilizationPercent: plan.volumeUtilizationPercent,
-      });
-      let savedManifest: Manifest;
-      try {
-        savedManifest = await this.manifestRepo.save(manifest);
-      } catch (error: any) {
-        // Partial unique indexes make OFFERED/ASSIGNED/IN_PROGRESS a durable
-        // lock even if two dispatch workers race after candidate selection.
-        if (error?.code === '23505') {
-          this.logger.warn(
-            `Skipping manifest plan for driver ${plan.driverId}: Fleet resource was locked concurrently.`,
-          );
-          continue;
-        }
-        throw error;
-      }
-      const stopsToSave = stopSnapshots.map((stop) =>
-        this.stopRepo.create({
-          manifestId: savedManifest.id,
-          orderId: stop.orderId,
-          shipmentUnitIds: stop.shipmentUnitIds || null,
-          orderCode: stop.orderCode || null,
-          sequenceOrder: stop.sequence,
-          stopType: stop.type,
-          address: stop.address || null,
-          lat: stop.lat,
-          lng: stop.lng,
-          weightKg: stop.weightKg || 0,
-          volumeCbm: stop.volumeCbm || 0,
-          shippingFee: stop.shippingFee || null,
-          paymentMethod: stop.paymentMethod || null,
-          declaredValue: stop.declaredValue || null,
-          businessUserId: stop.businessUserId || null,
-          customerName: stop.customerName || null,
-          customerPhone: stop.customerPhone || null,
-          status: 'PENDING',
-        }),
+      const savedManifest = await this.persistNewManifest(
+        plan,
+        orders,
+        vehicles,
+        request,
+        resolvedRetryContext,
       );
-
-      await this.stopRepo.save(stopsToSave);
-      savedManifest.stops = stopsToSave;
+      if (!savedManifest) continue;
       savedManifests.push(savedManifest);
 
       // 5. Emit Socket Event to Driver and publish RabbitMQ
@@ -1572,6 +1505,144 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         this.isOrderFromDispatchBatch(planOrderId, order.orderId),
       ),
     );
+  }
+
+  /**
+   * Serialises "is this order still free?" + "save the manifest" so two dispatch
+   * paths (the 20 s recovery cron and a re-dispatch after a rejection) cannot
+   * both turn the same order into a manifest. The reservation locks are per
+   * driver/vehicle, so without this two different drivers could each get an
+   * offer for one order. The dispatcher runs as a single instance.
+   */
+  private manifestPersistQueue: Promise<unknown> = Promise.resolve();
+
+  private async withManifestPersistLock<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.manifestPersistQueue.then(work, work);
+    this.manifestPersistQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** The open (not rejected/aborted) manifest that already carries any of these order units, if any. */
+  private async findOpenManifestForOrders(
+    unitIds: string[],
+    parentIds: string[],
+  ): Promise<Manifest | null> {
+    const wanted = new Set([...unitIds, ...parentIds]);
+    const openManifests = await this.manifestRepo.find({
+      where: [
+        { status: 'OFFERED' },
+        { status: 'ASSIGNED' },
+        { status: 'IN_PROGRESS' },
+      ],
+      relations: { stops: true },
+    });
+    for (const manifest of openManifests) {
+      for (const stop of manifest.stops || []) {
+        if (stop.status === 'FAILED' || stop.status === 'CANCELED') continue;
+        const carried = [stop.orderId, ...(stop.shipmentUnitIds || [])];
+        if (carried.some((id) => wanted.has(id))) return manifest;
+      }
+    }
+    return null;
+  }
+
+  /** Persists one VRP plan as an OFFERED manifest, or returns null when it must be skipped. */
+  private async persistNewManifest(
+    plan: any,
+    orders: OrderInputDto[],
+    vehicles: VehicleInputDto[],
+    request: AutoDispatchPlanRequest,
+    resolvedRetryContext: DispatchRetryContext,
+  ): Promise<Manifest | null> {
+    return this.withManifestPersistLock(async () => {
+      const claimedBy = await this.findOpenManifestForOrders(
+        plan.orderIds || [],
+        this.toParentOrderIds(plan.orderIds || [], orders),
+      );
+      if (claimedBy) {
+        this.logger.warn(
+          `Skipping manifest plan for driver ${plan.driverId}: its order(s) already belong to ${claimedBy.manifestCode} (${claimedBy.status}).`,
+        );
+        return null;
+      }
+
+      const pendingResourceOffer = await this.manifestRepo.findOne({
+        where: [
+          { driverId: plan.driverId, status: 'OFFERED' },
+          { vehicleId: plan.vehicleId, status: 'OFFERED' },
+        ],
+      });
+      if (pendingResourceOffer) {
+        this.logger.warn(
+          `Skipping manifest plan for driver ${plan.driverId}: resource is already reserved by ${pendingResourceOffer.manifestCode}.`,
+        );
+        return null;
+      }
+
+      const manifestCode = `MNF-${Date.now().toString().slice(-6)}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+      const stopSnapshots = this.buildStopSnapshots(plan, orders, vehicles);
+      const manifest = this.manifestRepo.create({
+        manifestCode,
+        driverId: plan.driverId,
+        vehicleId: plan.vehicleId,
+        zoneId: request.zoneId || 'HCM-ALL',
+        status: 'OFFERED',
+        offerExpiresAt: new Date(
+          Date.now() + this.manifestOfferTimeoutSeconds * 1_000,
+        ),
+        offerAttempt: resolvedRetryContext.attempt,
+        excludedVehicleIds: resolvedRetryContext.excludedVehicleIds,
+        excludedDriverIds: resolvedRetryContext.excludedDriverIds,
+        offerResolution: null,
+        totalOrders: new Set(stopSnapshots.map((stop) => stop.orderId)).size,
+        totalWeight: plan.totalWeightKg,
+        totalVolume: plan.totalVolumeCbm,
+        totalDistanceKm: plan.totalDistanceKm,
+        estimatedDurationMinutes: plan.estimatedMinutes,
+        weightUtilizationPercent: plan.weightUtilizationPercent,
+        volumeUtilizationPercent: plan.volumeUtilizationPercent,
+      });
+      let savedManifest: Manifest;
+      try {
+        savedManifest = await this.manifestRepo.save(manifest);
+      } catch (error: any) {
+        // Partial unique indexes make OFFERED/ASSIGNED/IN_PROGRESS a durable
+        // lock even if two dispatch workers race after candidate selection.
+        if (error?.code === '23505') {
+          this.logger.warn(
+            `Skipping manifest plan for driver ${plan.driverId}: Fleet resource was locked concurrently.`,
+          );
+          return null;
+        }
+        throw error;
+      }
+      const stopsToSave = stopSnapshots.map((stop) =>
+        this.stopRepo.create({
+          manifestId: savedManifest.id,
+          orderId: stop.orderId,
+          shipmentUnitIds: stop.shipmentUnitIds || null,
+          orderCode: stop.orderCode || null,
+          sequenceOrder: stop.sequence,
+          stopType: stop.type,
+          address: stop.address || null,
+          lat: stop.lat,
+          lng: stop.lng,
+          weightKg: stop.weightKg || 0,
+          volumeCbm: stop.volumeCbm || 0,
+          shippingFee: stop.shippingFee || null,
+          paymentMethod: stop.paymentMethod || null,
+          declaredValue: stop.declaredValue || null,
+          businessUserId: stop.businessUserId || null,
+          customerName: stop.customerName || null,
+          customerPhone: stop.customerPhone || null,
+          status: 'PENDING',
+        }),
+      );
+
+      await this.stopRepo.save(stopsToSave);
+      savedManifest.stops = stopsToSave;
+      return savedManifest;
+    });
   }
 
   private buildStopSnapshots(

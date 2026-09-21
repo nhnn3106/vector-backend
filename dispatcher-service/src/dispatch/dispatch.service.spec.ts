@@ -828,3 +828,84 @@ describe('DispatchService order cancellation cleanup', () => {
     expect(orderRepo.update).not.toHaveBeenCalled();
   });
 });
+
+describe('DispatchService — one order never gets two open manifests (BUG-5)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const order = { orderId: 'unit-1', parentOrderId: 'order-1', orderCode: 'ORD-1' } as any;
+  const planFor = (driverId: string, vehicleId: string) => ({
+    driverId,
+    vehicleId,
+    orderIds: ['unit-1'],
+    totalWeightKg: 5,
+    totalVolumeCbm: 0.03,
+    totalDistanceKm: 2,
+    estimatedMinutes: 10,
+    weightUtilizationPercent: 1,
+    volumeUtilizationPercent: 1,
+  });
+  const retry = { attempt: 1, excludedVehicleIds: [], excludedDriverIds: [] } as any;
+
+  /** In-memory manifest table so the second persist sees what the first one saved. */
+  function buildWithTable() {
+    const ctx = buildService();
+    const table: any[] = [];
+    ctx.manifestRepo.findOne.mockResolvedValue(null); // no per-driver/vehicle reservation
+    ctx.manifestRepo.find.mockImplementation(async () => table.filter((m) => ['OFFERED', 'ASSIGNED', 'IN_PROGRESS'].includes(m.status)));
+    ctx.manifestRepo.save.mockImplementation(async (m: any) => {
+      await new Promise((resolve) => setTimeout(resolve, 5)); // a real INSERT is not instantaneous
+      const saved = { ...m, id: `mnf-${table.length + 1}`, stops: [] };
+      table.push(saved);
+      return saved;
+    });
+    ctx.stopRepo.save.mockImplementation(async (stops: any[]) => {
+      table[table.length - 1].stops = stops;
+      return stops;
+    });
+    jest.spyOn(ctx.service as any, 'buildStopSnapshots').mockReturnValue([
+      { orderId: 'order-1', shipmentUnitIds: ['unit-1'], type: 'PICKUP', sequence: 1, lat: 1, lng: 1 },
+      { orderId: 'order-1', shipmentUnitIds: ['unit-1'], type: 'DELIVERY', sequence: 2, lat: 2, lng: 2 },
+    ]);
+    return { ...ctx, table };
+  }
+
+  it('two dispatch paths racing for the same order create only one manifest', async () => {
+    const { service, table } = buildWithTable();
+    const persist = (plan: any) => (service as any).persistNewManifest(plan, [order], [], {}, retry);
+
+    // e.g. the 20 s recovery cron (picks D02) and the re-dispatch after a rejection (picks D01)
+    const results = await Promise.all([persist(planFor('drv-D01', 'veh-1')), persist(planFor('drv-D02', 'veh-2'))]);
+
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(table).toHaveLength(1);
+  });
+
+  it('skips an order that already sits in an OFFERED manifest of another driver', async () => {
+    const { service, table, manifestRepo } = buildWithTable();
+    table.push({ id: 'existing', manifestCode: 'MNF-X', status: 'OFFERED', stops: [{ orderId: 'order-1', shipmentUnitIds: ['unit-1'], status: 'PENDING' }] });
+
+    const saved = await (service as any).persistNewManifest(planFor('drv-D02', 'veh-2'), [order], [], {}, retry);
+
+    expect(saved).toBeNull();
+    expect(manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('still creates a manifest when the earlier one was rejected (normal re-dispatch)', async () => {
+    const { service, table } = buildWithTable();
+    table.push({ id: 'old', manifestCode: 'MNF-OLD', status: 'REJECTED', stops: [{ orderId: 'order-1', shipmentUnitIds: ['unit-1'], status: 'CANCELED' }] });
+
+    const saved = await (service as any).persistNewManifest(planFor('drv-D01', 'veh-1'), [order], [], {}, retry);
+
+    expect(saved).not.toBeNull();
+    expect(saved.status).toBe('OFFERED');
+  });
+
+  it('a failed save does not block the next one (lock is released)', async () => {
+    const { service, manifestRepo } = buildWithTable();
+    manifestRepo.save.mockRejectedValueOnce(new Error('db down'));
+    const persist = () => (service as any).persistNewManifest(planFor('drv-D01', 'veh-1'), [order], [], {}, retry);
+
+    await expect(persist()).rejects.toThrow('db down');
+    await expect(persist()).resolves.toBeTruthy();
+  });
+});
