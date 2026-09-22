@@ -22,4 +22,15 @@ public class DriverAssignedEvent implements Serializable {
     private UUID driverId;
     private String manifestCode;
     private String assignedAt; // received as ISO string
+
+    // Điểm lấy hàng THẬT của manifest vừa gán (thường trùng merchant gốc,
+    // nhưng sau tai nạn/điều phối lại là điểm + người liên hệ bàn giao tại
+    // hiện trường) — dùng để đồng bộ lại OrderContact, xem
+    // FleetEventListener#applyPickupHandoffIfProvided. Có thể null với các
+    // event cũ hoặc khi dispatcher-service không xác định được stop.
+    private String pickupAddress;
+    private Double pickupLat;
+    private Double pickupLng;
+    private String pickupContactName;
+    private String pickupContactPhone;
 }

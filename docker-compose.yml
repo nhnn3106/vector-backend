@@ -302,7 +302,12 @@ services:
       - DB_NAME=${DISPATCHER_DB_NAME}
       - DB_USER=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
-      - DB_SSL=true
+      # Trước đây hardcode "true" — không override được khi trỏ DB_HOST về
+      # Postgres local (vector_pg) không hỗ trợ SSL, làm container luôn
+      # unhealthy khi bị recreate. app.module.ts đã tự nhận diện Neon qua
+      # dbHost.includes('neon.tech') nên default true vẫn đúng cho production,
+      # chỉ cần cho phép ghi đè=false lúc chạy local.
+      - DB_SSL=${DB_SSL:-true}
       - DB_CONNECT_TIMEOUT_MS=${DB_CONNECT_TIMEOUT_MS:-10000}
       - DB_POOL_SIZE=${DISPATCHER_DB_POOL_SIZE:-10}
       - DB_IDLE_TIMEOUT_MS=${DB_IDLE_TIMEOUT_MS:-30000}
