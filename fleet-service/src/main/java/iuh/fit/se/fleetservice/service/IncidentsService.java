@@ -42,7 +42,8 @@ public interface IncidentsService {
      * driver's app instead of declaring the accident outright — a dead phone
      * or a dropped connection is more common than a real accident.
      */
-    void createSuspectedAccident(UUID driverId);
+    /** lat/lng are the driver's last known fix before going silent — null when it was never captured. */
+    void createSuspectedAccident(UUID driverId, Double lat, Double lng);
 
     /** Driver taps "I'm OK" within the confirmation window — cancels the suspicion, no heavy flow. */
     IncidentResponse confirmDriverSafe(UUID incidentId, UUID driverId);

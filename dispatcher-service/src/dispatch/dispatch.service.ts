@@ -1980,25 +1980,58 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      const res = await fetch(
-        `${this.orderServiceUrl}/api/v1/orders?status=CREATED`,
-        {
+      // CREATED = never dispatched yet. DELAYED also needs to be retried here:
+      // an accident/incident whose redispatch attempt failed for lack of an
+      // eligible vehicle (see abortManifestForAccident) leaves the order
+      // DELAYED with no active manifest at all — order-service never puts it
+      // back to CREATED, so without this it would sit stuck forever, only
+      // reachable by a human hitting a DISPATCHER-only manual-assign endpoint.
+      // The activeOrderIds check below still excludes any DELAYED order whose
+      // manifest is merely running late but genuinely still active (e.g. a
+      // non-accident incident like BREAKDOWN, which never aborts the route).
+      const [createdRes, delayedRes] = await Promise.all([
+        fetch(`${this.orderServiceUrl}/api/v1/orders?status=CREATED`, {
           headers: this.internalHeaders(),
-        },
-      );
-      if (res.ok) {
-        const data = await res.json();
-        let rawOrders = [];
-        if (Array.isArray(data)) {
-          rawOrders = data;
-        } else if (data.data && Array.isArray(data.data.content)) {
-          rawOrders = data.data.content;
-        } else if (data.data && Array.isArray(data.data)) {
-          rawOrders = data.data;
-        } else if (Array.isArray(data.content)) {
-          rawOrders = data.content;
-        } else if (Array.isArray(data.value)) {
-          rawOrders = data.value;
+        }),
+        fetch(`${this.orderServiceUrl}/api/v1/orders?status=DELAYED`, {
+          headers: this.internalHeaders(),
+        }),
+      ]);
+      const extractOrders = (data: any): any[] => {
+        if (Array.isArray(data)) return data;
+        if (data?.data && Array.isArray(data.data.content)) return data.data.content;
+        if (data?.data && Array.isArray(data.data)) return data.data;
+        if (Array.isArray(data?.content)) return data.content;
+        if (Array.isArray(data?.value)) return data.value;
+        return [];
+      };
+      if (createdRes.ok || delayedRes.ok) {
+        const [createdOrders, delayedOrders] = await Promise.all([
+          createdRes.ok ? createdRes.json().then(extractOrders) : [],
+          delayedRes.ok ? delayedRes.json().then(extractOrders) : [],
+        ]);
+        if (!createdRes.ok) {
+          this.logger.warn(`Could not fetch CREATED orders from order-service: HTTP ${createdRes.status}`);
+        }
+        if (!delayedRes.ok) {
+          this.logger.warn(`Could not fetch DELAYED orders from order-service: HTTP ${delayedRes.status}`);
+        }
+        const rawOrders = [...createdOrders, ...delayedOrders];
+
+        // DELAYED orders may carry a crash-site handoff recorded by
+        // abortManifestForAccident (see DispatcherOrder.handoffLat/handoffLng
+        // above) — one query for the whole batch rather than per order.
+        const delayedParentIds = this.uniqueIds(delayedOrders.map((o: any) => o.id));
+        const handoffByOrderId = new Map<string, DispatcherOrder>();
+        if (delayedParentIds.length > 0) {
+          const handoffRows = await this.orderRepo.find({
+            where: { orderId: In(delayedParentIds) },
+          });
+          for (const row of handoffRows) {
+            if (row.handoffLat != null && row.handoffLng != null) {
+              handoffByOrderId.set(row.orderId, row);
+            }
+          }
         }
 
         const mappedOrders = rawOrders.flatMap((o: any) => {
@@ -2033,14 +2066,39 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           );
           if (Array.isArray(o.shipmentUnits) && o.shipmentUnits.length > 0) {
             return o.shipmentUnits
-              .filter((unit: any) => unit.status === 'CREATED')
+              // A never-touched unit is CREATED. A unit stuck after a failed
+              // accident redispatch is whatever order-service's own lifecycle
+              // left it at when the crash happened — PICKED_UP/IN_TRANSIT/
+              // DELAYED, never rewound back to CREATED (order-service has no
+              // reason to, since the outer order-level DELAYED fetch above is
+              // what surfaces it here). Exclude only the genuinely terminal or
+              // already-elsewhere states; activeOrderIds below is what
+              // actually keeps a unit still on a live manifest from being
+              // offered twice.
+              .filter(
+                (unit: any) =>
+                  !['DELIVERED', 'CANCELED', 'RETURNED', 'RETURNING'].includes(unit.status),
+              )
               .map((unit: any) => {
                 const item: any = itemById.get(unit.orderItemId) || {};
                 const lengthCm = item.length || 0;
                 const widthCm = item.width || 0;
                 const heightCm = item.height || 0;
+                const handoff = unit.status !== 'CREATED' ? handoffByOrderId.get(o.id) : undefined;
                 return {
                   ...base,
+                  // A unit that was already picked up before its driver's accident
+                  // must be collected from the crash site, not the merchant this
+                  // order's `base.pickup` still points to.
+                  pickup: handoff
+                    ? {
+                        lat: handoff.handoffLat!,
+                        lng: handoff.handoffLng!,
+                        address: 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ',
+                        contactName: handoff.handoffContactName || undefined,
+                        contactPhone: handoff.handoffContactPhone || undefined,
+                      }
+                    : base.pickup,
                   orderId: unit.id,
                   parentOrderId: o.id,
                   shipmentUnitId: unit.id,
@@ -2055,9 +2113,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                 };
               });
           }
+          const legacyHandoff = handoffByOrderId.get(o.id);
           return [
             {
               ...base,
+              pickup: legacyHandoff
+                ? {
+                    lat: legacyHandoff.handoffLat!,
+                    lng: legacyHandoff.handoffLng!,
+                    address: 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ',
+                    contactName: legacyHandoff.handoffContactName || undefined,
+                    contactPhone: legacyHandoff.handoffContactPhone || undefined,
+                  }
+                : base.pickup,
               orderId: o.id,
               weightKg: o.items
                 ? o.items.reduce(
@@ -2721,6 +2789,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     orderIds: string[],
     incidentLat: number | null = null,
     incidentLng: number | null = null,
+    crashedDriver?: { driverName?: string; driverPhone?: string; vehiclePlateNumber?: string },
   ): Promise<void> {
     if (!driverId) {
       this.logger.warn('abortManifestForAccident called without a driverId.');
@@ -2775,6 +2844,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       incompleteStops,
       incidentLocation,
       originalStatusByStopId,
+      crashedDriver,
     );
 
     this.logger.warn(
@@ -2788,6 +2858,37 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         zoneId: manifest.zoneId || 'HCM-ALL',
         reason: `Goods already picked up/being returned by driver ${driverId} before their accident on manifest ${manifest.manifestCode} — no GPS was captured for this report, needs manual handoff to a new driver.`,
       });
+    }
+
+    // Persist the crash-site handoff BEFORE attempting to redispatch, not
+    // after: if planAutoDispatch below finds no vehicle right now, the order
+    // is left DELAYED and only the 20s recovery cron will retry it later —
+    // by then this in-memory computation is long gone. Without a durable
+    // record, that later retry falls back to gatherCandidateOrders' generic
+    // mapping, which only knows the order's ORIGINAL merchant address and
+    // would wrongly send the replacement driver there instead of to wherever
+    // the crashed driver actually left the goods.
+    const handoffOrderIds = this.uniqueIds(
+      redispatchable
+        .filter((o) => o.pickup.address === 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ')
+        .map((o) => o.parentOrderId || o.orderId),
+    );
+    if (handoffOrderIds.length > 0 && incidentLocation) {
+      await this.orderRepo
+        .createQueryBuilder()
+        .update(DispatcherOrder)
+        .set({
+          handoffLat: incidentLocation.lat,
+          handoffLng: incidentLocation.lng,
+          handoffContactName: crashedDriver?.driverName
+            ? crashedDriver.vehiclePlateNumber
+              ? `Tài xế cũ: ${crashedDriver.driverName} — Xe ${crashedDriver.vehiclePlateNumber}`
+              : `Tài xế cũ: ${crashedDriver.driverName}`
+            : null,
+          handoffContactPhone: crashedDriver?.driverPhone || null,
+        })
+        .where('order_id IN (:...ids)', { ids: handoffOrderIds })
+        .execute();
     }
 
     if (redispatchable.length === 0) {
@@ -2824,15 +2925,29 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    *     created by applyOrderCancellation) — same idea, but the destination
    *     is the RETURN stop's own address (where the goods are being
    *     returned to), not the original delivery address.
-   * Cases 2 and 3 fall back to needsManualIntervention when no GPS was
-   * captured for the accident.
+   * Cases 2 and 3 fall back to needsManualIntervention only when no GPS at
+   * all was captured for the accident — a manual "Bao cao su co" report
+   * carries the driver's live fix, and the automatic 5-minute silent-driver
+   * path (location.cron.ts's hard timeout) falls back to the driver's last
+   * known fix from just before it went silent. `crashedDriver` (name/phone/
+   * plate) is attached as the handoff pickup's contact so the replacement
+   * driver has a way to reach whoever is still there with the goods.
    */
   private splitAccidentStopsByPickupState(
     allStops: ManifestStop[],
     canceledStops: ManifestStop[],
     incidentLocation: { lat: number; lng: number } | null,
     originalStatusByStopId?: Map<string, string>,
+    crashedDriver?: { driverName?: string; driverPhone?: string; vehiclePlateNumber?: string },
   ): { redispatchable: OrderInputDto[]; needsManualIntervention: OrderInputDto[] } {
+    // So the replacement driver can call ahead or spot the right vehicle at the
+    // handoff point, instead of a bare address with no way to reach anyone.
+    const handoffContactName = crashedDriver?.driverName
+      ? crashedDriver.vehiclePlateNumber
+        ? `Tài xế cũ: ${crashedDriver.driverName} — Xe ${crashedDriver.vehiclePlateNumber}`
+        : `Tài xế cũ: ${crashedDriver.driverName}`
+      : undefined;
+    const handoffContactPhone = crashedDriver?.driverPhone || undefined;
     // Status before the abort marked the open stops CANCELED (falls back to the
     // current one when the caller did not snapshot it).
     const statusOf = (stop: ManifestStop) =>
@@ -2887,6 +3002,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                   lat: incidentLocation.lat,
                   lng: incidentLocation.lng,
                   address: 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ',
+                  contactName: handoffContactName,
+                  contactPhone: handoffContactPhone,
                 }
               : { lat: pickupStop.lat ?? 0, lng: pickupStop.lng ?? 0, address: pickupStop.address || undefined },
           delivery: {

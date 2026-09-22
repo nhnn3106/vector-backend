@@ -108,7 +108,7 @@ public class LocationEventListener {
             return;
         }
 
-        incidentsService.createSuspectedAccident(driverOpt.get().getId());
+        incidentsService.createSuspectedAccident(driverOpt.get().getId(), event.getLat(), event.getLng());
     }
 
     @RabbitListener(queues = RabbitMQConfig.LOCATION_DRIVER_RECOVERED_QUEUE)

@@ -743,6 +743,50 @@ describe('DispatchService — accident re-dispatch (where the replacement driver
     expect(result.redispatchable).toEqual([]);
     expect(result.needsManualIntervention).toHaveLength(1);
   });
+
+  it('carries the crashed driver name/phone/plate as the handoff pickup contact', () => {
+    const { service } = buildService();
+    const stops = [stop('p', 'PICKUP', 'SUCCESS', MERCHANT), stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER)];
+    const original = new Map<string, string>(stops.map((s) => [s.id, s.status]));
+    stops[1].status = 'CANCELED';
+
+    const result = (service as any).splitAccidentStopsByPickupState(stops, [stops[1]], CRASH, original, {
+      driverName: 'Nguyễn Văn A',
+      driverPhone: '0900111222',
+      vehiclePlateNumber: '51D-DEMO-01',
+    });
+
+    expect(result.redispatchable[0].pickup).toMatchObject({
+      lat: CRASH.lat,
+      lng: CRASH.lng,
+      contactName: 'Tài xế cũ: Nguyễn Văn A — Xe 51D-DEMO-01',
+      contactPhone: '0900111222',
+    });
+  });
+
+  it('omits the plate from the contact name when the crashed driver had no vehicle on record', () => {
+    const { service } = buildService();
+    const stops = [stop('p', 'PICKUP', 'SUCCESS', MERCHANT), stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER)];
+    const original = new Map<string, string>(stops.map((s) => [s.id, s.status]));
+    stops[1].status = 'CANCELED';
+
+    const result = (service as any).splitAccidentStopsByPickupState(stops, [stops[1]], CRASH, original, {
+      driverName: 'Nguyễn Văn A',
+    });
+
+    expect(result.redispatchable[0].pickup.contactName).toBe('Tài xế cũ: Nguyễn Văn A');
+    expect(result.redispatchable[0].pickup.contactPhone).toBeUndefined();
+  });
+
+  it('leaves the handoff contact unset when no crashed-driver info was passed (backward compatible)', () => {
+    const { redispatchable } = abort([
+      stop('p', 'PICKUP', 'SUCCESS', MERCHANT),
+      stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER),
+    ]);
+
+    expect(redispatchable[0].pickup.contactName).toBeUndefined();
+    expect(redispatchable[0].pickup.contactPhone).toBeUndefined();
+  });
 });
 
 describe('DispatchService — gatherCandidateOrders keeps item dimensions', () => {
@@ -762,12 +806,112 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
       items: [{ id: 'item-1', weight: 50, length: 600, width: 100, height: 100, quantity: 1, declaredValue: 10000 }],
       shipmentUnits: [{ id: 'unit-1', orderItemId: 'item-1', status: 'CREATED', unitCode: 'ORD-1-P001' }],
     };
-    jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ data: { content: [order] } }) } as any);
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=CREATED') ? [order] : [] } }),
+      })) as any);
 
     const [unit] = await (service as any).gatherCandidateOrders({});
 
     expect(unit).toMatchObject({ shipmentUnitId: 'unit-1', weightKg: 50, lengthCm: 600, widthCm: 100, heightCm: 100 });
     expect(unit.volumeCbm).toBeCloseTo(6, 5);
+  });
+
+  it('also fetches DELAYED orders (a failed accident redispatch never goes back to CREATED)', async () => {
+    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    orderRepo.find.mockResolvedValue([]); // no handoff record for this order
+    const delayedOrder = {
+      id: 'order-2',
+      orderCode: 'ORD-2',
+      customerId: 'cust-1',
+      paymentMethod: 'PREPAID',
+      shippingFee: 12000,
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69, senderAddress: 'Merchant' },
+      items: [{ id: 'item-2', weight: 5, length: 30, width: 30, height: 30, quantity: 1, declaredValue: 30000 }],
+      // A unit that was already PICKED_UP when its driver's manifest got aborted —
+      // never rewound to CREATED, must still come through.
+      shipmentUnits: [{ id: 'unit-2', orderItemId: 'item-2', status: 'PICKED_UP', unitCode: 'ORD-2-P001' }],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=DELAYED') ? [delayedOrder] : [] } }),
+      })) as any);
+
+    const [unit] = await (service as any).gatherCandidateOrders({});
+
+    expect(unit).toMatchObject({ shipmentUnitId: 'unit-2', orderCode: 'ORD-2-P001' });
+    // No handoff record on file for this order: falls back to the normal
+    // merchant pickup, not a synthetic crash site nobody actually recorded.
+    expect(unit.pickup).toMatchObject({ address: 'Merchant' });
+  });
+
+  it('drops a DELAYED order unit that is genuinely terminal (delivered/canceled/returned)', async () => {
+    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    orderRepo.find.mockResolvedValue([]);
+    const delayedOrder = {
+      id: 'order-3',
+      orderCode: 'ORD-3',
+      customerId: 'cust-1',
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69 },
+      items: [{ id: 'item-3', weight: 5, length: 30, width: 30, height: 30, quantity: 1, declaredValue: 30000 }],
+      shipmentUnits: [{ id: 'unit-3', orderItemId: 'item-3', status: 'DELIVERED', unitCode: 'ORD-3-P001' }],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=DELAYED') ? [delayedOrder] : [] } }),
+      })) as any);
+
+    const candidates = await (service as any).gatherCandidateOrders({});
+
+    expect(candidates).toEqual([]);
+  });
+
+  it('sends a DELAYED order with a recorded handoff to the crash site, with the crashed driver as contact', async () => {
+    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    // This is exactly what abortManifestForAccident persists when the first
+    // redispatch attempt finds no vehicle (see the update() call right before
+    // planAutoDispatch in that method).
+    orderRepo.find.mockResolvedValue([
+      {
+        orderId: 'order-4',
+        handoffLat: 10.7745,
+        handoffLng: 106.6968,
+        handoffContactName: 'Tài xế cũ: Nguyễn Văn A — Xe 51D-DEMO-01',
+        handoffContactPhone: '0900111222',
+      },
+    ]);
+    const delayedOrder = {
+      id: 'order-4',
+      orderCode: 'ORD-4',
+      customerId: 'cust-1',
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69, senderAddress: 'Merchant' },
+      items: [{ id: 'item-4', weight: 5, length: 30, width: 30, height: 30, quantity: 1, declaredValue: 30000 }],
+      shipmentUnits: [{ id: 'unit-4', orderItemId: 'item-4', status: 'PICKED_UP', unitCode: 'ORD-4-P001' }],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=DELAYED') ? [delayedOrder] : [] } }),
+      })) as any);
+
+    const [unit] = await (service as any).gatherCandidateOrders({});
+
+    expect(unit.pickup).toMatchObject({
+      lat: 10.7745,
+      lng: 106.6968,
+      address: 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ',
+      contactName: 'Tài xế cũ: Nguyễn Văn A — Xe 51D-DEMO-01',
+      contactPhone: '0900111222',
+    });
   });
 });
 

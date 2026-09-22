@@ -303,6 +303,12 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         data.orderIds || [],
         typeof data.lat === 'number' ? data.lat : null,
         typeof data.lng === 'number' ? data.lng : null,
+        {
+          driverName: typeof data.driverName === 'string' ? data.driverName : undefined,
+          driverPhone: typeof data.driverPhone === 'string' ? data.driverPhone : undefined,
+          vehiclePlateNumber:
+            typeof data.vehiclePlateNumber === 'string' ? data.vehiclePlateNumber : undefined,
+        },
       );
     } catch (error) {
       console.error(`[Dispatcher] Error handling accident confirmed:`, error);

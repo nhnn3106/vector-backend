@@ -2,6 +2,7 @@ package iuh.fit.se.fleetservice.config;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.amqp.core.*;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
@@ -217,6 +218,15 @@ public class RabbitMQConfig {
         // TypeORM entity) routinely send more fields than any one consumer needs —
         // this must not break message consumption every time a publisher adds a field.
         objectMapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+        // Without this, JavaTimeModule still serializes LocalDateTime as a numeric
+        // [year,month,day,...] array (Jackson's WRITE_DATES_AS_TIMESTAMPS default).
+        // Fine for another Java consumer (its own JavaTimeModule deserializer
+        // auto-detects array vs string), but dispatcher-service (Node) forwards
+        // fields like AccidentCheckRequiredEvent.deadline straight through to the
+        // driver app's `new Date(...)`, which cannot parse an array — it silently
+        // produces an Invalid Date (NaN countdown, a confirm button that never
+        // locks). Write ISO-8601 strings instead so every consumer can read them.
+        objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         return new Jackson2JsonMessageConverter(objectMapper);
     }
 

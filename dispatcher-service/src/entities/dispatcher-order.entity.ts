@@ -55,6 +55,28 @@ export class DispatcherOrder {
   @Column({ name: 'pickup_lng', type: 'double precision', nullable: true })
   pickupLng: number | null;
 
+  /**
+   * Set by abortManifestForAccident when this order's unit(s) had already been
+   * picked up by the crashed driver: the crash-site pickup point and the
+   * crashed driver's own contact, so a LATER retry (the 20s recovery cron
+   * picking a DELAYED order back up, not just the original one-shot redispatch
+   * attempt) still sends the replacement driver to collect the goods from
+   * where they actually are — not back to the original merchant, who no
+   * longer has them. gatherCandidateOrders consults these for any shipment
+   * unit whose order-service status is not CREATED (i.e. already touched).
+   */
+  @Column({ name: 'handoff_lat', type: 'double precision', nullable: true })
+  handoffLat: number | null;
+
+  @Column({ name: 'handoff_lng', type: 'double precision', nullable: true })
+  handoffLng: number | null;
+
+  @Column({ name: 'handoff_contact_name', type: 'varchar', nullable: true })
+  handoffContactName: string | null;
+
+  @Column({ name: 'handoff_contact_phone', type: 'varchar', nullable: true })
+  handoffContactPhone: string | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
