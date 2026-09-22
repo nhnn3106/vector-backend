@@ -109,28 +109,51 @@ public class FleetEventListener {
                     && targetUnitStatus != ShipmentUnitStatus.CANCELED) {
                 continue;
             }
-            if (unit.getStatus() == targetUnitStatus
-                    || unit.getStatus().isTerminal()
-                    || targetUnitStatus.isLifecycleRegressionFrom(unit.getStatus())) {
+
+            boolean statusAdvances = unit.getStatus() != targetUnitStatus
+                    && !unit.getStatus().isTerminal()
+                    && !targetUnitStatus.isLifecycleRegressionFrom(unit.getStatus());
+            // Điều phối lại (vd. tài xế cũ gặp tai nạn) giao kiện cho một tài
+            // xế khác nhưng thường KHÔNG đổi trạng thái kiện (kiện đã
+            // IN_TRANSIT trước tai nạn thì bàn giao xong vẫn cứ là IN_TRANSIT,
+            // sự kiện "bắt đầu lấy hàng" mới của tài xế thay thế thậm chí còn
+            // bị coi là lùi trạng thái). Trước đây driverId chỉ được cập nhật
+            // BÊN TRONG nhánh statusAdvances nên các trường hợp này không bao
+            // giờ ghi nhận tài xế mới — kiện mãi mãi đứng tên tài xế đã gặp
+            // sự cố dù đã có người khác cầm/giao thật sự.
+            boolean driverChanges = event.getDriverId() != null
+                    && !event.getDriverId().equals(unit.getDriverId());
+            if (!statusAdvances && !driverChanges) {
                 continue;
             }
-            unit.setStatus(targetUnitStatus);
+
+            if (statusAdvances) {
+                unit.setStatus(targetUnitStatus);
+            }
             // Đơn có thể bị chia cho nhiều tài xế khác nhau — ghi lại đúng
             // tài xế vừa chạm tới kiện này để tất toán đúng người sau này
             // (xem ShipmentUnit#driverId), thay vì chỉ dựa vào Order#driverId
             // (chỉ còn giữ được tài xế nhận sau cùng khi đơn bị chia).
-            if (event.getDriverId() != null) {
+            if (driverChanges) {
                 unit.setDriverId(event.getDriverId());
             }
             changed = true;
+            // Không "advance" thì đừng ghi taskStatus vào history (vd. PICKING_UP
+            // của tài xế thay thế trong khi kiện đã IN_TRANSIT) — ghi đúng trạng
+            // thái hiện tại của kiện để timeline không hiện một bước lùi giả.
+            OrderStatus historyStatus = statusAdvances
+                    ? taskStatus
+                    : OrderStatus.valueOf(unit.getStatus().name());
             orderHistoryRepository.save(OrderHistory.builder()
                     .orderId(order.getId())
-                    .status(taskStatus)
+                    .status(historyStatus)
                     .shipmentUnitId(unit.getId())
                     .driverId(event.getDriverId())
                     .description(event.getNotes() != null && !event.getNotes().isBlank()
                             ? event.getNotes()
-                            : "Shipment unit " + unit.getUnitCode() + " status changed to " + event.getNewStatus())
+                            : statusAdvances
+                                    ? "Shipment unit " + unit.getUnitCode() + " status changed to " + event.getNewStatus()
+                                    : "Kiện " + unit.getUnitCode() + " được bàn giao cho tài xế khác.")
                     .evidenceImageUrl(event.getEvidenceImageUrl())
                     .updatedByUserId(event.getDriverId())
                     .build());

@@ -2651,9 +2651,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     try {
       for (const orderId of plan.orderIds) {
-        const orderCode =
-          plan.stops?.find((s: any) => s.orderId === orderId)?.orderCode ||
-          'ORD';
+        const orderStops = plan.stops?.filter(
+          (s: any) => s.orderId === orderId,
+        );
+        const orderCode = orderStops?.[0]?.orderCode || 'ORD';
+        // Đơn bị chia nhiều kiện thì mỗi kiện có thể có stop PICKUP riêng
+        // (vd. một phần đã bàn giao tại hiện trường sau tai nạn, phần khác
+        // vẫn lấy ở merchant gốc) — lấy stop theo sequenceOrder nhỏ nhất làm
+        // đại diện, đủ dùng để đồng bộ lại order_contacts phía order-service.
+        const pickupStop = orderStops
+          ?.filter((s: any) => s.stopType === 'PICKUP')
+          ?.sort((a: any, b: any) => a.sequenceOrder - b.sequenceOrder)[0];
         const orderEvent = {
           orderId: orderId,
           orderCode: orderCode,
@@ -2661,6 +2669,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           manifestId: manifest.id,
           manifestCode: manifest.manifestCode,
           assignedAt: new Date().toISOString(),
+          // Cho phép order-service đồng bộ lại "điểm lấy hàng" hiển thị cho
+          // doanh nghiệp theo đúng nơi tài xế THẬT SỰ sẽ tới — bình thường
+          // trùng địa chỉ merchant gốc (vô hại khi ghi đè lại chính nó), còn
+          // sau tai nạn thì đây chính là toạ độ + người liên hệ bàn giao tại
+          // hiện trường (xem splitAccidentStopsByPickupState), thứ mà trước
+          // đây không bao giờ được lan tới order-service.
+          pickupAddress: pickupStop?.address,
+          pickupLat: pickupStop?.lat,
+          pickupLng: pickupStop?.lng,
+          pickupContactName: pickupStop?.customerName,
+          pickupContactPhone: pickupStop?.customerPhone,
         };
 
         channel.publish(

@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import type Redis from 'ioredis';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
 import { haversineKm } from '../dispatch/geo.util';
@@ -16,8 +16,7 @@ export type DemandHeatmap = { generatedAt: string; cells: DemandCell[] };
 
 const CACHE_KEY = 'demand:buckets';
 const CACHE_TTL_SECONDS = 120;
-const NEW_ORDER_WINDOW_MS = 45 * 60_000;
-const WAITING_ORDER_WINDOW_MS = 3 * 60 * 60_000;
+const DEMAND_WINDOW_MS = 5 * 60 * 60_000;
 const WAITING_WEIGHT = 2;
 const MAX_RADIUS_KM = 15;
 const MAX_CELLS = 300;
@@ -44,15 +43,7 @@ export class DemandService {
         .createQueryBuilder('o')
         .select(['o.pickupLat', 'o.pickupLng', 'o.dispatchStatus'])
         .where('o.pickupLat IS NOT NULL AND o.pickupLng IS NOT NULL')
-        .andWhere(
-          new Brackets((qb) =>
-            qb
-              .where('o.createdAt >= :recent', { recent: new Date(now - NEW_ORDER_WINDOW_MS) })
-              .orWhere("o.dispatchStatus = 'WAITING_FOR_DRIVER' AND o.createdAt >= :waiting", {
-                waiting: new Date(now - WAITING_ORDER_WINDOW_MS),
-              }),
-          ),
-        )
+        .andWhere('o.createdAt >= :cutoff', { cutoff: new Date(now - DEMAND_WINDOW_MS) })
         .getMany();
 
       const buckets = bucketDemand(

@@ -17,6 +17,11 @@ public class ShipmentUnitResponse {
     private String unitCode;
     private Integer unitNumber;
     private ShipmentUnitStatus status;
+    // Một đơn có thể bị chia cho nhiều tài xế khác nhau (mỗi xe chở một số
+    // kiện) — trước đây field này bị bỏ sót nên phía web luôn phải suy tài
+    // xế từ order.driverId (chỉ giữ được MỘT tài xế), không bao giờ biết đơn
+    // đang có nhiều tài xế cùng lúc. Xem ShipmentUnit#driverId.
+    private UUID driverId;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }
