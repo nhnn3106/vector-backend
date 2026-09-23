@@ -57,7 +57,7 @@ public class PaymentTransaction {
     @Column(name = "description", length = 255)
     private String description;
 
-    @Column(name = "reference_code", length = 100)
+    @Column(name = "reference_code", length = 100, unique = true)
     private String referenceCode; // External ref like Sepay transaction ID
 
     @CreationTimestamp

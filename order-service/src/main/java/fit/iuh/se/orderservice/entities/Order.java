@@ -41,8 +41,23 @@ public class Order {
     @Column(name = "total_amount")
     private BigDecimal totalAmount;
 
+    /** Cước sau khi đã trừ ưu đãi hạng doanh nghiệp — số tiền thực thu và chia cho tài xế. */
     @Column(name = "shipping_fee")
     private BigDecimal shippingFee;
+
+    /** Cước gốc từ bảng giá, trước ưu đãi hạng. Null với đơn tạo trước khi có hạng. */
+    @Column(name = "base_shipping_fee")
+    private BigDecimal baseShippingFee;
+
+    @Column(name = "tier_discount_rate", precision = 5, scale = 4)
+    private BigDecimal tierDiscountRate;
+
+    @Column(name = "tier_discount_amount")
+    private BigDecimal tierDiscountAmount;
+
+    /** Lúc mọi kiện đã giao xong — mốc tính hạn 7 ngày được sửa đánh giá và số đơn xét hạng. */
+    @Column(name = "delivered_at")
+    private LocalDateTime deliveredAt;
 
     @Column(name = "final_amount")
     private BigDecimal finalAmount;

@@ -2,6 +2,7 @@ package fit.iuh.se.paymentservice.controller;
 
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionStatusDto;
+import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
@@ -10,6 +11,7 @@ import fit.iuh.se.paymentservice.entity.Wallet;
 import fit.iuh.se.paymentservice.security.WalletAccessGuard;
 import fit.iuh.se.paymentservice.service.CashflowAllocationService;
 import fit.iuh.se.paymentservice.service.MarginLoanService;
+import fit.iuh.se.paymentservice.service.OrderCodContractClient;
 import fit.iuh.se.paymentservice.service.WalletService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
@@ -34,6 +36,7 @@ public class WalletController {
     private final MarginLoanService marginLoanService;
     private final CashflowAllocationService cashflowAllocationService;
     private final WalletAccessGuard walletAccessGuard;
+    private final OrderCodContractClient orderCodContractClient;
 
     @GetMapping("/user/{userId}")
     public ResponseEntity<Wallet> getWalletByUserId(@PathVariable String userId) {
@@ -67,13 +70,15 @@ public class WalletController {
     @GetMapping("/delivery-collection/qr")
     public ResponseEntity<DeliveryCollectionQrDto> getDeliveryCollectionQr(
             @RequestParam String orderId,
-            @RequestParam String orderCode,
+            @RequestParam(required = false) String orderCode,
             @RequestParam String driverId,
-            @RequestParam String businessUserId,
-            @RequestParam BigDecimal declaredValue) {
-        walletAccessGuard.assertCanAccessWallet(driverId);
-        return ResponseEntity.ok(walletService.generateDeliveryCollectionQr(
-                orderId, orderCode, driverId, businessUserId, declaredValue));
+            @RequestParam(required = false) String businessUserId,
+            @RequestParam(required = false) BigDecimal declaredValue) {
+        // orderCode/businessUserId/declaredValue are accepted only for app
+        // compatibility; the contract from order-service is authoritative.
+        CodCollectionContractDto contract = orderCodContractClient.get(orderId, driverId);
+        walletAccessGuard.assertCanAccessWallet(contract.getDriverUserId());
+        return ResponseEntity.ok(walletService.generateDeliveryCollectionQr(contract));
     }
 
     /**
@@ -85,8 +90,9 @@ public class WalletController {
     public ResponseEntity<DeliveryCollectionStatusDto> getDeliveryCollectionStatus(
             @RequestParam String orderId,
             @RequestParam String driverId) {
-        walletAccessGuard.assertCanAccessWallet(driverId);
-        return ResponseEntity.ok(walletService.getDeliveryCollectionStatus(orderId));
+        CodCollectionContractDto contract = orderCodContractClient.get(orderId, driverId);
+        walletAccessGuard.assertCanAccessWallet(contract.getDriverUserId());
+        return ResponseEntity.ok(walletService.getDeliveryCollectionStatus(orderId, contract.getDriverUserId()));
     }
 
     @PostMapping("/advance-t0")

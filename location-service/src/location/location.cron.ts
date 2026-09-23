@@ -51,6 +51,15 @@ export class LocationCron implements OnModuleDestroy {
           // still needs it to measure total silence past this point.
           await this.locationService.markSilenceStarted(driverId, lastSeen);
 
+          // Same idea for the last good fix: if this driver goes on to trip the
+          // 5-minute hard timeout below, fleet-service needs a real pickup point
+          // for the suspected-accident incident, not "no GPS was captured" —
+          // capture it now, one query before removeDriverCurrentLocation wipes it.
+          const lastKnown = await this.locationService.getRawCoordinates(driverId);
+          if (lastKnown) {
+            await this.locationService.markSilenceLocation(driverId, lastKnown.lat, lastKnown.lng);
+          }
+
           // Remove both the heartbeat and GEO point. Keeping only the GEO
           // member would make an offline driver appear dispatchable forever.
           await this.locationService.removeDriverCurrentLocation(driverId);
@@ -85,7 +94,8 @@ export class LocationCron implements OnModuleDestroy {
       }
 
       this.logger.warn(`Driver ${driverId} silent for over 5 minutes. Raising suspected-accident check.`);
-      await this.publishDriverConnectionLostCritical(driverId);
+      const lastKnown = await this.locationService.getSilenceLocation(driverId);
+      await this.publishDriverConnectionLostCritical(driverId, lastKnown);
       await this.locationService.markAccidentSuspicionReported(driverId);
     }
   }
@@ -110,8 +120,20 @@ export class LocationCron implements OnModuleDestroy {
     );
   }
 
-  /** Same direct-queue convention as publishDriverConnectionLost above, separate queue for the 5-minute tier. */
-  private async publishDriverConnectionLostCritical(driverId: string): Promise<void> {
+  /**
+   * Same direct-queue convention as publishDriverConnectionLost above, separate
+   * queue for the 5-minute tier. `lastKnown` is the driver's last good fix
+   * before it went silent (see getRawCoordinates/markSilenceLocation above) —
+   * null when this driver never sent one. fleet-service attaches it to the
+   * suspected-accident incident it opens, so a confirmed accident can hand a
+   * replacement driver a real pickup point instead of requiring manual
+   * handoff every time (matches what a manual "Bao cao su co" report already
+   * gets from the driver's live GPS).
+   */
+  private async publishDriverConnectionLostCritical(
+    driverId: string,
+    lastKnown: { lat: number; lng: number } | null,
+  ): Promise<void> {
     const channel = await this.ensurePublisherChannel();
     if (!channel) {
       this.logger.warn(`Không publish được driver.connection.lost.critical cho ${driverId}: RabbitMQ publisher chưa sẵn sàng.`);
@@ -119,7 +141,14 @@ export class LocationCron implements OnModuleDestroy {
     }
     channel.sendToQueue(
       DRIVER_LOST_CRITICAL_QUEUE,
-      Buffer.from(JSON.stringify({ driverId, timestamp: new Date().toISOString() })),
+      Buffer.from(
+        JSON.stringify({
+          driverId,
+          timestamp: new Date().toISOString(),
+          lat: lastKnown?.lat ?? null,
+          lng: lastKnown?.lng ?? null,
+        }),
+      ),
       { persistent: true },
     );
   }

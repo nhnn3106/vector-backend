@@ -1,10 +1,15 @@
 package fit.iuh.se.paymentservice.controller;
 
 import fit.iuh.se.paymentservice.dto.PaymentRequestDto;
+import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
+import fit.iuh.se.paymentservice.service.CodSettlementService;
+import fit.iuh.se.paymentservice.service.OrderCodContractClient;
 import fit.iuh.se.paymentservice.service.PaymentService;
 import fit.iuh.se.paymentservice.service.WalletService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,6 +25,8 @@ public class PaymentController {
 
     private final PaymentService paymentService;
     private final WalletService walletService;
+    private final OrderCodContractClient orderCodContractClient;
+    private final CodSettlementService codSettlementService;
 
     @PostMapping("/order")
     public ResponseEntity<String> processOrderPayment(@RequestBody PaymentRequestDto requestDto) {
@@ -67,7 +74,9 @@ public class PaymentController {
             @RequestParam String driverId,
             @RequestParam String orderId,
             @RequestParam(required = false) String orderCode,
-            @RequestParam BigDecimal amount) {
+            @RequestParam BigDecimal amount,
+            Authentication authentication) {
+        assertInternal(authentication);
         try {
             walletService.holdDriverEscrow(driverId, orderId, orderCode, amount);
             return ResponseEntity.ok("Driver escrow held successfully");
@@ -81,8 +90,28 @@ public class PaymentController {
             @RequestParam String driverId,
             @RequestParam String orderId,
             @RequestParam(required = false) String orderCode,
-            @RequestParam BigDecimal amount) {
-        walletService.refundDriverEscrow(driverId, orderId, orderCode, amount);
+            @RequestParam(required = false) String paymentMethod,
+            @RequestParam BigDecimal amount,
+            Authentication authentication) {
+        assertInternal(authentication);
+        CodCollectionContractDto contract = orderCodContractClient.get(orderId, driverId);
+        if ("COD".equalsIgnoreCase(contract.getPaymentMethod())) {
+            if ("RETURNING".equalsIgnoreCase(contract.getOrderStatus())) {
+                throw new IllegalStateException("RETURNING is not a terminal refund state.");
+            }
+            codSettlementService.cancel(contract);
+        } else {
+            walletService.refundDriverEscrow(
+                    contract.getDriverUserId(), contract.getOrderId(), contract.getOrderCode(), contract.getDeclaredValue());
+        }
         return ResponseEntity.ok("Driver escrow refunded successfully");
+    }
+
+    private void assertInternal(Authentication authentication) {
+        boolean internal = authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_INTERNAL".equals(authority.getAuthority()));
+        if (!internal) {
+            throw new AccessDeniedException("Internal service authentication is required.");
+        }
     }
 }

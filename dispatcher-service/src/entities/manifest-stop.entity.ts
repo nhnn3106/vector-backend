@@ -82,6 +82,13 @@ export class ManifestStop {
   @Column({ name: 'actual_arrival_at', type: 'timestamptz', nullable: true })
   actualArrivalAt: Date | null;
 
+  /**
+   * ETA đã hứa, chốt lúc tài xế nhận chuyến (hoặc lúc nhận offer chèn thêm với
+   * stop mới). Không đổi về sau — là mốc xét giao đúng hạn khi xếp hạng tài xế.
+   */
+  @Column({ name: 'planned_eta_at', type: 'timestamptz', nullable: true })
+  plannedEtaAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

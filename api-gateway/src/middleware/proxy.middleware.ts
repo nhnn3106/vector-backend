@@ -175,6 +175,13 @@ export class ProxyMiddleware implements NestMiddleware {
     // every downstream service and for pathRewrite rules below.
     req.url = req.originalUrl;
 
+    // Internal service contracts are reachable only on the private Docker
+    // network. Never proxy them from the public gateway, even for a valid
+    // end-user JWT; AuthMiddleware also strips any client-supplied internal key.
+    if (/^\/api\/v1\/orders\/internal(?:\/|$)/.test(pathname)) {
+      return res.status(404).json({ message: 'Not found' });
+    }
+
     // Match the full path segment before generic substring routes. Ownership
     // requests must reach IAM, including malformed IDs that IAM will reject.
     if (/^\/(?:api\/)?v1\/enterprises(?:\/|$)/.test(pathname)) {
@@ -216,6 +223,13 @@ export class ProxyMiddleware implements NestMiddleware {
     }
     if (pathname.includes('/orders')) {
       console.log(`[API Gateway] Routing to Order Service: ${this.orderServiceUrl}`);
+      return this.orderProxy(req, res, next);
+    }
+    // Đánh giá tài xế và hạng thành viên do order-service quản lý. Phải khớp
+    // trước nhánh fleet mặc định — /api/v1/ratings/drivers/me không được rơi
+    // vào fleet chỉ vì chứa "/drivers".
+    if (/^\/api\/v1\/(?:ratings|tiers)(?:\/|$)/.test(pathname)) {
+      console.log(`[API Gateway] Routing ratings/tiers to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
     }
     if (pathname.includes('/dispatch') || pathname.includes('/manifests') || pathname.includes('/addon-offers')) {

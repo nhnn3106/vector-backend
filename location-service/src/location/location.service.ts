@@ -33,6 +33,13 @@ export class LocationService implements OnModuleDestroy {
   private readonly DRIVERS_SILENCE_STARTED_KEY = 'drivers:silence_started_at';
   /** Dedup set so the 5-minute hard timeout is only published once per silence episode. */
   private readonly DRIVERS_ACCIDENT_SUSPECTED_KEY = 'drivers:accident_suspected_reported';
+  /**
+   * The driver's last good fix, stashed at the same moment as
+   * DRIVERS_SILENCE_STARTED_KEY (right before removeDriverCurrentLocation wipes
+   * the live GEO point) so the 5-minute hard timeout can still hand a real
+   * pickup point to the suspected-accident incident instead of none at all.
+   */
+  private readonly DRIVERS_SILENCE_LOCATION_KEY = 'drivers:silence_last_location';
   /** Only fresh positions may be used to select a driver for a new order. */
   private readonly dispatchFreshnessMs = 60_000;
   /** Retain the last successful GPS fix for tracking during a temporary outage. */
@@ -73,6 +80,7 @@ export class LocationService implements OnModuleDestroy {
       this.redisClient
         .multi()
         .hdel(this.DRIVERS_SILENCE_STARTED_KEY, driverId)
+        .hdel(this.DRIVERS_SILENCE_LOCATION_KEY, driverId)
         .srem(this.DRIVERS_ACCIDENT_SUSPECTED_KEY, driverId)
         .exec()
         .catch((error: any) =>
@@ -356,6 +364,30 @@ export class LocationService implements OnModuleDestroy {
 
   async getAllSilenceStartedAt(): Promise<Record<string, string>> {
     return this.redisClient.hgetall(this.DRIVERS_SILENCE_STARTED_KEY);
+  }
+
+  /** The driver's live GEO point right now, with no freshness check — call this only right before it gets wiped. */
+  async getRawCoordinates(driverId: string): Promise<{ lat: number; lng: number } | null> {
+    const positions = await this.redisClient.geopos(this.DRIVERS_LOCATION_KEY, driverId);
+    const coordinates = (positions as Array<[string, string] | null>)[0];
+    if (!coordinates) return null;
+    return { lng: Number.parseFloat(coordinates[0]), lat: Number.parseFloat(coordinates[1]) };
+  }
+
+  /** Stash the last good fix alongside markSilenceStarted (see DRIVERS_SILENCE_LOCATION_KEY); skipped when no fix was ever recorded. */
+  async markSilenceLocation(driverId: string, lat: number, lng: number): Promise<void> {
+    await this.redisClient.hset(this.DRIVERS_SILENCE_LOCATION_KEY, driverId, JSON.stringify({ lat, lng }));
+  }
+
+  async getSilenceLocation(driverId: string): Promise<{ lat: number; lng: number } | null> {
+    const raw = await this.redisClient.hget(this.DRIVERS_SILENCE_LOCATION_KEY, driverId);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return Number.isFinite(parsed?.lat) && Number.isFinite(parsed?.lng) ? parsed : null;
+    } catch {
+      return null;
+    }
   }
 
   async hasReportedAccidentSuspicion(driverId: string): Promise<boolean> {

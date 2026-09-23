@@ -16,6 +16,7 @@ import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.OrderItem;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
+import fit.iuh.se.orderservice.enums.MembershipTier;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.enums.PriorityType;
@@ -29,6 +30,8 @@ import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
 import fit.iuh.se.orderservice.service.OrderService;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
+import fit.iuh.se.orderservice.service.TierPolicy;
+import fit.iuh.se.orderservice.service.TierService;
 import fit.iuh.se.orderservice.service.EnterpriseOwnershipResolver;
 import fit.iuh.se.orderservice.exception.ForbiddenException;
 import lombok.RequiredArgsConstructor;
@@ -66,6 +69,7 @@ public class OrderServiceImpl implements OrderService {
     private final RestTemplate restTemplate;
     private final DriverEscrowService driverEscrowService;
     private final EnterpriseOwnershipResolver enterpriseOwnershipResolver;
+    private final TierService tierService;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -73,6 +77,30 @@ public class OrderServiceImpl implements OrderService {
     @Override
     public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request) {
         return pricingQuoteService.getQuote(request);
+    }
+
+    @Override
+    public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request, UUID callerUserId) {
+        PricingQuoteResponse quote = pricingQuoteService.getQuote(request);
+        tierService.enterpriseTierForOwner(callerUserId).ifPresentOrElse(
+                tier -> applyTierDiscount(quote, tier.getDiscountRate(), tier.getTier()),
+                () -> applyTierDiscount(quote, BigDecimal.ZERO, null));
+        return quote;
+    }
+
+    /**
+     * Trừ ưu đãi hạng doanh nghiệp vào báo giá. shippingFee sau đó là cước thực
+     * thu; baseShippingFee giữ cước gốc để hiển thị dòng "ưu đãi hạng".
+     */
+    static void applyTierDiscount(PricingQuoteResponse quote, BigDecimal rate, MembershipTier tier) {
+        BigDecimal base = quote.getShippingFee() != null ? quote.getShippingFee() : BigDecimal.ZERO;
+        BigDecimal discount = TierPolicy.discountAmount(base, rate);
+        quote.setBaseShippingFee(base);
+        quote.setTier(tier);
+        quote.setTierLabel(tier != null ? tier.getLabel() : null);
+        quote.setTierDiscountRate(rate != null ? rate : BigDecimal.ZERO);
+        quote.setTierDiscountAmount(discount);
+        quote.setShippingFee(base.subtract(discount));
     }
 
     @Override
@@ -101,6 +129,12 @@ public class OrderServiceImpl implements OrderService {
             order.setPriorityType(PriorityType.NORMAL);
         }
         PricingQuoteResponse quote = getPricingQuote(buildPricingQuoteRequest(request, order.getServiceType()));
+        // Ưu đãi hạng tính theo đúng doanh nghiệp của đơn (đã xác minh chủ ở trên).
+        BigDecimal discountRate = tierService.discountRateForEnterprise(request.getEnterpriseId());
+        applyTierDiscount(quote, discountRate, null);
+        order.setBaseShippingFee(quote.getBaseShippingFee());
+        order.setTierDiscountRate(quote.getTierDiscountRate());
+        order.setTierDiscountAmount(quote.getTierDiscountAmount());
         order.setShippingFee(quote.getShippingFee());
         log.info(
                 "Calculated shipping fee: {} VND for {} km (surge multiplier: {})",
@@ -328,6 +362,12 @@ public class OrderServiceImpl implements OrderService {
                 }
             }
             order.setStatus(deriveCancellationStatus(units));
+            // Dispatcher matches a whole-order cancellation by the parent order id.
+            // Without this flag, an order whose every physical unit was cancelled
+            // still left its OFFERED manifest alive because Dispatcher only tried
+            // to match selected shipment-unit ids.
+            cancelWholeOrder = units.stream()
+                    .allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED);
             refundPrepaidHoldIfApplicable(order);
         }
 
@@ -347,7 +387,7 @@ public class OrderServiceImpl implements OrderService {
         // hoàn lại ngay, bất kể huỷ trước hay sau khi lấy hàng. An toàn khi gọi
         // trùng với nhánh huỷ/trả hàng của FleetEventListener vì payment-service
         // tự no-op nếu không còn escrow để hoàn.
-        if (cancelledOrder.getDriverId() != null) {
+        if (cancelledOrder.getDriverId() != null && cancelledOrder.getStatus() == OrderStatus.CANCELED) {
             driverEscrowService.refundForCancellation(cancelledOrder);
         }
 
@@ -378,7 +418,12 @@ public class OrderServiceImpl implements OrderService {
  * bên ví doanh nghiệp, không có gì hoàn lại.
  */
 private void refundPrepaidHoldIfApplicable(Order order) {
-    if (!"PREPAID".equals(order.getPaymentMethod()) || !"HELD".equals(order.getPaymentStatus())) {
+    // Once any goods are already on the vehicle, cancellation becomes a return
+    // flow and the held amount must remain available for manual reconciliation.
+    // Only a fully pre-pickup cancellation is safe to refund automatically.
+    if (order.getStatus() != OrderStatus.CANCELED
+            || !"PREPAID".equals(order.getPaymentMethod())
+            || !"HELD".equals(order.getPaymentStatus())) {
         return;
     }
     // Dùng đúng IAM customerId để payment service xác định wallet.

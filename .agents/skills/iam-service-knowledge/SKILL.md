@@ -136,7 +136,7 @@ description: Knowledge about database tables, entities, controllers, and service
   - `PUT /v1/admin/kyc/drivers/{id}/verify`
   - `PUT /v1/admin/kyc/enterprises/{id}/verify`
 
-## Ownership response contract (COD repair, in progress)
+## Ownership response contract
 
 - `dto/response/EnterpriseOwnerResponse`: immutable response containing non-null
   `enterpriseId` and `userId` (both UUIDs).
@@ -165,8 +165,7 @@ description: Knowledge about database tables, entities, controllers, and service
 - HTTP tests use the real IAM JWT filter, signed tokens, security chain and service
   with a mocked repository. Gateway tests use its real auth middleware and HTTP proxy
   against local stub upstreams. This is not a Docker E2E run.
-- Order-service integration is not implemented yet; the COD repair remains incomplete.
-  No RabbitMQ publisher/consumer or event contract changed in this component.
+- Order uses this IAM owner as `businessUserId`, the canonical Payment wallet key.
 
 ## 3. Services
 
@@ -174,6 +173,7 @@ description: Knowledge about database tables, entities, controllers, and service
 - **Operations**:
   - `publishDriverCreated`
   - `publishBusinessCreated`
+  - `publishDriverVerified` (`user.exchange`, `user.driver.verified`; Fleet consumer is order-independent and idempotent)
 
 ### Service: `ZaloZnsService`
 - **Operations**:

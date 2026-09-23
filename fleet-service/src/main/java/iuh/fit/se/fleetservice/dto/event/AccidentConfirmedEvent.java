@@ -32,4 +32,13 @@ public class AccidentConfirmedEvent implements Serializable {
     /** Where the accident happened, if the driver's report (or last known fix) carried GPS. Null when unavailable. */
     private Double lat;
     private Double lng;
+    /**
+     * The crashed driver's own name/phone/plate — dispatcher-service puts these on
+     * the replacement driver's handoff pickup stop so they can call ahead or spot
+     * the right vehicle, instead of a bare "Vi tri xay ra su co" with no way to
+     * reach whoever is still standing there with the goods.
+     */
+    private String driverName;
+    private String driverPhone;
+    private String vehiclePlateNumber;
 }

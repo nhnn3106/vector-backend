@@ -2,10 +2,12 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { connect, ChannelModel, Channel, ConsumeMessage } from 'amqplib';
 import { NotificationService } from './notification.service';
 import { NotificationGateway } from './notification.gateway';
+import type { PushOptions } from '../push/expo-push.service';
 
 const EXCHANGE = 'vector.events';
 const QUEUE = 'notification.events.queue';
 const ROUTING_KEYS = [
+  'dispatch.offer.created',
   'driver.assigned',
   'manifest.created',
   'manifest.completed',
@@ -79,21 +81,15 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
 
   private async dispatch(routingKey: string, payload: any): Promise<void> {
     switch (routingKey) {
-      case 'driver.assigned':
-        await this.notifyDriver(payload.driverId, {
-          title: 'Đơn hàng mới',
-          body: `Bạn vừa được gán đơn ${payload.orderCode || payload.orderId}.`,
-          type: 'DRIVER_ASSIGNED',
-          data: { orderId: payload.orderId, manifestId: payload.manifestId },
-        });
+      case 'dispatch.offer.created':
+        await this.notifyOfferCreated(payload);
         return;
+      case 'driver.assigned':
       case 'manifest.created':
-        await this.notifyDriver(payload.driverId, {
-          title: 'Chuyến hàng mới',
-          body: `Bạn có chuyến hàng mới với ${payload.totalOrders ?? ''} đơn.`,
-          type: 'MANIFEST_CREATED',
-          data: { manifestId: payload.manifestId },
-        });
+        // Hai sự kiện này chỉ bắn SAU KHI tài xế đã nhận (kể cả nhận đơn ghép,
+        // lúc đó manifest.created còn phát lại cho cả chuyến), nên push "Đơn
+        // hàng mới" ở đây vừa muộn vừa gây nhầm. Việc báo có đơn cho tài xế do
+        // dispatch.offer.created đảm nhiệm, gửi ngay lúc offer được tạo.
         return;
       case 'manifest.completed':
         await this.notifyDriver(payload.driverId, {
@@ -151,9 +147,61 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Báo tài xế có offer mới (chuyến mới hoặc đơn ghép) ngay khi offer được
+   * tạo — kênh này còn đến được khi app ở nền/đã tắt, khác với socket. Push
+   * ưu tiên cao và hết hạn cùng lúc với offer để không giao một offer đã hết
+   * hiệu lực.
+   */
+  private async notifyOfferCreated(payload: any): Promise<void> {
+    const expiresAt = payload.expiresAt ? new Date(payload.expiresAt).getTime() : NaN;
+    const secondsLeft = Number.isFinite(expiresAt)
+      ? Math.max(0, Math.round((expiresAt - Date.now()) / 1000))
+      : undefined;
+    if (secondsLeft === 0) {
+      return;
+    }
+    const hurry = secondsLeft !== undefined ? ` Nhận trong ${secondsLeft} giây.` : '';
+
+    const isAddon = payload.kind === 'ADDON';
+    const title = isAddon ? 'Đơn ghép mới trên lộ trình' : 'Có đơn mới cho bạn';
+    let body: string;
+    if (isAddon) {
+      const minutes = Number.isFinite(payload.additionalMinutes) ? `, thêm khoảng ${Math.round(payload.additionalMinutes)} phút` : '';
+      const target = payload.firstStopChanged ? ' Điểm đang đi tới sẽ đổi.' : '';
+      body = `${payload.newOrderCount ?? 1} đơn ghép${minutes}.${target}${hurry}`;
+    } else {
+      const distance = Number.isFinite(payload.totalDistanceKm) ? `, ${Number(payload.totalDistanceKm).toFixed(1)} km` : '';
+      body = `Chuyến ${payload.manifestCode || ''}: ${payload.totalOrders ?? ''} đơn${distance}.${hurry}`;
+    }
+
+    await this.notifyDriver(payload.driverId, {
+      title,
+      body,
+      type: 'DISPATCH_OFFER',
+      data: {
+        kind: payload.kind,
+        manifestId: payload.manifestId,
+        offerId: payload.offerId,
+        expiresAt: payload.expiresAt,
+      },
+      push: {
+        priority: 'high',
+        ttl: secondsLeft,
+        channelId: 'dispatch-offers',
+      },
+    });
+  }
+
   private async notifyDriver(
     driverId: string | undefined,
-    content: { title: string; body: string; type: string; data?: Record<string, unknown> },
+    content: {
+      title: string;
+      body: string;
+      type: string;
+      data?: Record<string, unknown>;
+      push?: PushOptions;
+    },
   ): Promise<void> {
     if (!driverId) {
       return;

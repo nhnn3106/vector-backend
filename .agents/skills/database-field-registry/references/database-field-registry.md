@@ -352,9 +352,9 @@ Sources: `OrderItem.java`, `OrderHistory.java`.
 
 Sources: `payment-service/src/main/java/fit/iuh/se/paymentservice/entity/`.
 
-### Identifier compatibility warning
+### Identifier contract
 
-`wallets.user_id` and `driver_advances_t0.driver_id` are `Long`, while the currently documented IAM/Fleet user and driver primary keys are UUIDs. `payment_transactions.order_id` is `String`, while Order uses UUID. Do **not** silently cast, parse, or write these cross-service identifiers. Select and implement a migration/translation contract before connecting these records to the UUID owners; then update this registry.
+`wallets.user_id` is a string representation of the canonical IAM user UUID. Fleet profile IDs are not wallet keys: resolve `fleetDriverId -> driverUserId` through Fleet before financial writes. Payment stores Order UUIDs as strings in ledger/settlement tables because they are logical cross-service references, not cross-database foreign keys.
 
 ### `wallets`
 
@@ -363,12 +363,13 @@ Source: `Wallet.java`.
 | Field (model) | Column/key | Type / constraint | Meaning |
 | --- | --- | --- | --- |
 | `id` | `id` | long, generated identity PK | Wallet record ID. |
-| `userId` | `user_id` | long, required, unique | External owner reference. Its declared type is currently incompatible with IAM UUIDs; see warning. |
+| `userId` | `user_id` | string, required, unique, max 100 | Canonical IAM wallet owner ID. |
 | `balance` | `balance` | `BigDecimal(19,2)`, required | Spendable wallet balance. |
 | `holdBalance` | `hold_balance` | `BigDecimal(19,2)`, required, default `0` | Reserved/held balance, distinct from spendable balance. |
-| `codHoldingBalance` | `cod_holding_balance` | `BigDecimal(19,2)`, required, default `0` | Balance held for COD settlement risk. |
-| `codLimit` | `cod_limit` | `BigDecimal(19,2)`, required, default `5000000` | Maximum COD exposure allowed for the wallet. |
-| `isCodLocked` | `is_cod_locked` | boolean, required, default `false` | Whether wallet/driver is blocked from COD operation. |
+| `depositBalance` | `deposit_balance` | `BigDecimal(19,2)`, required, default `0` | Driver collateral balance. |
+| `marginLoanBalance` | `margin_loan_balance` | `BigDecimal(19,2)`, required, default `0` | Outstanding margin-loan principal. |
+| `creditLimit` | `credit_limit` | `BigDecimal(19,2)`, required, default `0` | Maximum configured margin credit. |
+| `autoDeductRate` | `auto_deduct_rate` | double, required, default `0.5` | Fraction of eligible earnings automatically applied to debt. |
 | `currency` | `currency` | string, required, max 10, default `VND` | ISO/currency code for every monetary amount. |
 | `createdAt` | `created_at` | `LocalDateTime`, immutable audit | Wallet creation time. |
 | `updatedAt` | `updated_at` | `LocalDateTime`, audit | Last balance/configuration update time. |
@@ -382,13 +383,36 @@ Source: `PaymentTransaction.java`.
 | `id` | `id` | long, generated identity PK | Payment transaction ID. |
 | `wallet` | `wallet_id` | long FK, required | Wallet whose ledger movement is recorded. |
 | `amount` | `amount` | `BigDecimal(19,2)`, required | Monetary amount of this movement; direction comes from transaction type, not the sign alone. |
-| `transactionType` | `transaction_type` | enum, required: `DEPOSIT`, `WITHDRAWAL`, `PAYMENT`, `REFUND`, `COD_COLLECTED`, `COD_SETTLEMENT`, `ADVANCE_T0_DISBURSEMENT` | Ledger/business movement category. |
-| `status` | `status` | enum, required: `PENDING`, `SUCCESS`, `FAILED`, `CANCELLED` | Settlement processing state, not order fulfilment state. |
+| `balanceBefore` | `balance_before` | `BigDecimal(19,2)`, nullable | Structured balance snapshot before the wallet movement. |
+| `balanceAfter` | `balance_after` | `BigDecimal(19,2)`, nullable | Structured balance snapshot after the wallet movement. |
+| `referenceId` | `reference_id` | string, max 100, nullable | Domain reference; for COD settlement this is canonical `driverUserId`. |
+| `referenceType` | `reference_type` | string, max 50, nullable | Domain namespace; COD uses `COD_SETTLEMENT`. |
+| `transactionType` | `transaction_type` | enum, required | Includes escrow hold/refund/remittance, business COD remittance, deposits, withdrawals, payouts, and `UNMATCHED_SEPAY_TRANSFER`; legacy COD enum values remain readable only. |
+| `status` | `status` | enum, required: `PENDING`, `SUCCESS`, `FAILED`, `CANCELLED`, `NEEDS_REVIEW` | Ledger processing/reconciliation state, not order fulfilment state. |
 | `orderId` | `order_id` | string, nullable | Order reference as stored by Payment. Its type differs from Order UUID; see warning. |
 | `description` | `description` | string, max 255, nullable | Human-readable transaction description. |
-| `referenceCode` | `reference_code` | string, max 100, nullable | External idempotency/provider reference (for example, payment-provider transaction ID). Enforce uniqueness before treating it as idempotency key. |
+| `referenceCode` | `reference_code` | string, max 100, nullable, unique when non-null | Global Sepay/provider idempotency reference. |
 | `createdAt` | `created_at` | `LocalDateTime`, immutable audit | Transaction creation time. |
 | `updatedAt` | `updated_at` | `LocalDateTime`, audit | Last processing state update. |
+
+### `cod_settlements`
+
+Source: `CodSettlement.java` and Flyway `V1__create_cod_settlements.sql`.
+
+| Field (model) | Column/key | Type / constraint | Meaning |
+| --- | --- | --- | --- |
+| `id` | `id` | long, generated identity PK | Settlement row ID. |
+| `orderId` | `order_id` | string, required | Logical Order UUID. |
+| `driverUserId` | `driver_user_id` | string, required | Canonical IAM driver wallet owner; unique with `order_id`. |
+| `fleetDriverId` | `fleet_driver_id` | string, required | Fleet profile used to prove shipment-unit ownership. |
+| `businessUserId` | `business_user_id` | string, required | Canonical IAM business wallet owner. |
+| `orderCode` | `order_code` | string, nullable | Human-readable Order snapshot. |
+| `amount` | `amount` | `numeric(19,2)`, required, positive | Declared value for this driver's shipment units. |
+| `state` | `state` | string enum: `OPEN`, `CASH_SETTLED`, `QR_SETTLED`, `CANCELLED` | Mutual-exclusion state for cash, QR, and cancellation. |
+| `winningReferenceCode` | `winning_reference_code` | string, nullable, unique when non-null | Sepay reference that won a QR settlement. |
+| `settledAt` | `settled_at` | timestamp, nullable | Terminal transition time. |
+| `version` | `version` | long, required | Optimistic audit/version field; row locking is the concurrency authority. |
+| `createdAt`, `updatedAt` | `created_at`, `updated_at` | timestamp, required | Settlement audit timestamps. |
 
 ### `driver_advances_t0`
 
@@ -398,7 +422,7 @@ Source: `DriverAdvanceT0.java`.
 | --- | --- | --- | --- |
 | `id` | `id` | long, generated identity PK | T+0 advance record ID. |
 | `advanceCode` | `advance_code` | string, required, unique, max 50 | Human/business advance code. |
-| `driverId` | `driver_id` | long, required | Driver owner reference; incompatible with Fleet UUID until a mapping is designed. |
+| `driverId` | `driver_id` | string, required | Canonical IAM driver wallet owner stored as a logical reference. |
 | `manifestId` | `manifest_id` | string, required, max 100 | Dispatcher manifest reference stored as string. |
 | `manifestCode` | `manifest_code` | string, max 100, nullable | Human-readable manifest code snapshot. |
 | `tripEarnings` | `trip_earnings` | `BigDecimal(19,2)`, required | Gross earnings eligible for advance. |

@@ -1,5 +1,6 @@
 import logging
-from typing import List, Dict, Any, Tuple
+from itertools import permutations
+from typing import List, Dict, Any, Optional, Tuple
 from app.models.vrp_schemas import OrderDispatchInput, VehicleDispatchInput
 
 logger = logging.getLogger(__name__)
@@ -13,11 +14,139 @@ class BinPackingService:
 
     @staticmethod
     def _get_item_dimensions(order: OrderDispatchInput) -> Tuple[float, float, float]:
-        """Returns (L, W, H) in meters. Defaults to 0.1m if missing."""
-        l = (order.lengthCm / 100.0) if order.lengthCm else 0.1
-        w = (order.widthCm / 100.0) if order.widthCm else 0.1
-        h = (order.heightCm / 100.0) if order.heightCm else 0.1
-        return l, w, h
+        """Returns (L, W, H) in meters.
+
+        When a side is missing the item is treated as a cube of its declared volume
+        (never as a 10 cm cube, which would let anything through); with no volume
+        either it falls back to 0.1 m.
+        """
+        if order.lengthCm and order.widthCm and order.heightCm:
+            return order.lengthCm / 100.0, order.widthCm / 100.0, order.heightCm / 100.0
+        volume = order.volumeCbm or 0.0
+        if volume > 0:
+            side = volume ** (1.0 / 3.0)
+            return (
+                (order.lengthCm / 100.0) if order.lengthCm else side,
+                (order.widthCm / 100.0) if order.widthCm else side,
+                (order.heightCm / 100.0) if order.heightCm else side,
+            )
+        return 0.1, 0.1, 0.1
+
+    # ------------------------------------------------------------------
+    # Geometric packing (axis-aligned boxes, any of the 6 orientations)
+    # ------------------------------------------------------------------
+    EPS = 1e-6
+    MIN_SUPPORT = 0.5  # share of an item's base that must rest on the floor / other items
+
+    @classmethod
+    def _overlaps(cls, a: Tuple[float, ...], b: Tuple[float, ...]) -> bool:
+        """a, b = (x, y, z, dx, dy, dz)."""
+        return (
+            a[0] < b[0] + b[3] - cls.EPS and b[0] < a[0] + a[3] - cls.EPS
+            and a[1] < b[1] + b[4] - cls.EPS and b[1] < a[1] + a[4] - cls.EPS
+            and a[2] < b[2] + b[5] - cls.EPS and b[2] < a[2] + a[5] - cls.EPS
+        )
+
+    @classmethod
+    def _supported(cls, box: Tuple[float, ...], placed: List[Tuple[float, ...]]) -> bool:
+        if box[2] <= cls.EPS:
+            return True
+        base = box[3] * box[4]
+        carried = 0.0
+        for other in placed:
+            if abs(other[2] + other[5] - box[2]) > cls.EPS:
+                continue
+            ox = min(box[0] + box[3], other[0] + other[3]) - max(box[0], other[0])
+            oy = min(box[1] + box[4], other[1] + other[4]) - max(box[1], other[1])
+            if ox > cls.EPS and oy > cls.EPS:
+                carried += ox * oy
+        return carried >= cls.MIN_SUPPORT * base - cls.EPS
+
+    @classmethod
+    def _pack_in_order(
+        cls,
+        items: List[Tuple[float, float, float]],
+        bin_dims: Tuple[float, float, float],
+        order: List[int],
+    ) -> Tuple[List[Optional[Tuple[float, ...]]], List[int]]:
+        placements: List[Optional[Tuple[float, ...]]] = [None] * len(items)
+        placed: List[Tuple[float, ...]] = []
+        points: List[Tuple[float, float, float]] = [(0.0, 0.0, 0.0)]
+        unplaced: List[int] = []
+
+        for index in order:
+            orientations = sorted(set(permutations(items[index])), key=lambda o: (o[2], -o[0] * o[1]))
+            chosen: Optional[Tuple[float, ...]] = None
+            for point in sorted(points, key=lambda p: (p[2], p[1], p[0])):
+                for dx, dy, dz in orientations:
+                    box = (point[0], point[1], point[2], dx, dy, dz)
+                    if (
+                        box[0] + dx > bin_dims[0] + cls.EPS
+                        or box[1] + dy > bin_dims[1] + cls.EPS
+                        or box[2] + dz > bin_dims[2] + cls.EPS
+                    ):
+                        continue
+                    if any(cls._overlaps(box, other) for other in placed):
+                        continue
+                    if not cls._supported(box, placed):
+                        continue
+                    chosen = box
+                    break
+                if chosen:
+                    break
+            if chosen is None:
+                unplaced.append(index)
+                continue
+            placements[index] = chosen
+            placed.append(chosen)
+            x, y, z, dx, dy, dz = chosen
+            points = [p for p in points if not (abs(p[0] - x) < cls.EPS and abs(p[1] - y) < cls.EPS and abs(p[2] - z) < cls.EPS)]
+            points += [(x + dx, y, z), (x, y + dy, z), (x, y, z + dz)]
+        return placements, sorted(unplaced)
+
+    @classmethod
+    def pack_items(
+        cls,
+        items: List[Tuple[float, float, float]],
+        bin_dims: Tuple[float, float, float],
+    ) -> Tuple[List[Optional[Tuple[float, ...]]], List[int]]:
+        """Greedy extreme-point packing of boxes into one cargo box.
+
+        Every item may be turned to any of its 6 orientations and goes to the
+        lowest/left-most extreme point where it fits without overlap and with enough
+        support underneath. Several insertion orders are tried (longest side, volume,
+        base area, height first) and the arrangement that places the most volume wins.
+        Returns (placements aligned with `items`, indexes of the items that did not
+        fit). It is a heuristic: "fits" is always a real arrangement, "does not fit"
+        is conservative.
+        """
+        def volume(i: int) -> float:
+            return items[i][0] * items[i][1] * items[i][2]
+
+        indexes = list(range(len(items)))
+        strategies = [
+            sorted(indexes, key=lambda i: (-max(items[i]), -volume(i), i)),
+            sorted(indexes, key=lambda i: (-volume(i), i)),
+            sorted(indexes, key=lambda i: (-sorted(items[i])[-1] * sorted(items[i])[-2], -volume(i), i)),
+            sorted(indexes, key=lambda i: (-min(items[i]), -volume(i), i)),
+        ]
+        best: Optional[Tuple[List[Optional[Tuple[float, ...]]], List[int]]] = None
+        best_key: Optional[Tuple[int, float]] = None
+        for order in strategies:
+            placements, unplaced = cls._pack_in_order(items, bin_dims, order)
+            key = (len(unplaced), sum(volume(i) for i in unplaced))
+            if best_key is None or key < best_key:
+                best, best_key = (placements, unplaced), key
+            if not unplaced:
+                break
+        assert best is not None
+        return best
+
+    def unpackable_orders(self, orders: List[OrderDispatchInput], vehicle: VehicleDispatchInput) -> List[str]:
+        """orderIds that cannot be arranged inside the vehicle's cargo box together with the others."""
+        bin_dims = self._get_bin_dimensions(vehicle)
+        _, unplaced = self.pack_items([self._get_item_dimensions(o) for o in orders], bin_dims)
+        return [orders[i].orderId for i in unplaced]
 
     @staticmethod
     def _get_bin_dimensions(vehicle: VehicleDispatchInput) -> Tuple[float, float, float]:
@@ -69,6 +198,19 @@ class BinPackingService:
 
         if total_item_volume > bin_volume:
             warnings.append(f"Total volume ({total_item_volume:.2f} m3) exceeds vehicle capacity ({bin_volume:.2f} m3).")
+
+        # Volume alone is necessary but not sufficient: arrange the items that pass the
+        # single-item test (with rotation) and see whether they really fit together.
+        fitting = [o for o in orders if o.orderId in packed_orders]
+        if len(fitting) > 1 and total_item_volume <= bin_volume:
+            unfit = self.unpackable_orders(fitting, vehicle)
+            if unfit:
+                failed_orders.extend(unfit)
+                packed_orders = [oid for oid in packed_orders if oid not in unfit]
+                warnings.append(
+                    f"Items {', '.join(unfit)} cannot be arranged together in vehicle {vehicle.vehicleId} "
+                    f"box ({bin_l}x{bin_w}x{bin_h}m) even though their total volume fits."
+                )
 
         return {
             "vehicleId": vehicle.vehicleId,

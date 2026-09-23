@@ -278,6 +278,7 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
     const { service, manifestRepo, stopRepo, gateway } = buildService();
     mockFetchSequence(ORDER, OK_VEHICLE);
     manifestRepo.findOne.mockResolvedValue(null); // no conflicting active manifest
+    manifestRepo.find.mockResolvedValue([]); // no other active manifest already carries this order
     manifestRepo.save.mockImplementation(async (m: any) => ({ ...m, id: 'mnf-1' }));
 
     const manifest = await service.manualAssignOrder('order-uuid', 'veh-1', undefined, ['unit-1']);
@@ -294,6 +295,7 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
     const heavyOrder = { ...ORDER, items: [ITEM({ weight: 5000 })] };
     mockFetchSequence(heavyOrder, OK_VEHICLE);
     manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([]);
 
     await expect(service.manualAssignOrder('order-uuid', 'veh-1')).rejects.toBeInstanceOf(BadRequestException);
   });
@@ -304,6 +306,46 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
     manifestRepo.findOne.mockResolvedValue({ manifestCode: 'MNF-BUSY' });
 
     await expect(service.manualAssignOrder('order-uuid', 'veh-1')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('rejects with 409 when the order already has a unit on another active manifest (auto-dispatch/manual-assign race)', async () => {
+    const { service, manifestRepo } = buildService();
+    mockFetchSequence(ORDER, OK_VEHICLE);
+    manifestRepo.findOne.mockResolvedValue(null); // vehicle/driver themselves are free
+    manifestRepo.find.mockResolvedValue([
+      {
+        manifestCode: 'MNF-AUTO',
+        status: 'OFFERED',
+        stops: [
+          { orderId: 'order-uuid', status: 'PENDING', shipmentUnitIds: ['unit-1'] },
+        ],
+      },
+    ]);
+
+    await expect(
+      service.manualAssignOrder('order-uuid', 'veh-1', undefined, ['unit-1']),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('allows manual assign when the order only has FAILED/CANCELED stops on other manifests', async () => {
+    const { service, manifestRepo, stopRepo } = buildService();
+    mockFetchSequence(ORDER, OK_VEHICLE);
+    manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([
+      {
+        manifestCode: 'MNF-OLD',
+        status: 'IN_PROGRESS',
+        stops: [
+          { orderId: 'order-uuid', status: 'FAILED', shipmentUnitIds: ['unit-1'] },
+        ],
+      },
+    ]);
+    manifestRepo.save.mockImplementation(async (m: any) => ({ ...m, id: 'mnf-2' }));
+
+    const manifest = await service.manualAssignOrder('order-uuid', 'veh-1', undefined, ['unit-1']);
+
+    expect(manifest.status).toBe('OFFERED');
+    expect(stopRepo.save).toHaveBeenCalled();
   });
 });
 
@@ -422,5 +464,924 @@ describe('DispatchService — Fleet-status reconciliation', () => {
     await (service as any).reconcileTerminalManifestFleetStatus();
 
     expect(manifestRepo.find).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('DispatchService — add-on insertion (route re-sequencing)', () => {
+  const stopRow = (over: Partial<any> = {}) => ({
+    id: 's1',
+    manifestId: 'mnf-1',
+    orderId: 'o1',
+    sequenceOrder: 1,
+    stopType: 'PICKUP',
+    status: 'PENDING',
+    weightKg: 5,
+    volumeCbm: 0.1,
+    ...over,
+  });
+
+  const newSnapshot = (over: Partial<any> = {}) => ({
+    orderId: 'o2',
+    type: 'PICKUP',
+    sequence: 1,
+    lat: 10.8,
+    lng: 106.7,
+    weightKg: 5,
+    volumeCbm: 0.1,
+    shippingFee: 20000,
+    customerName: 'Khach moi',
+    isNew: true,
+    ...over,
+  });
+
+  describe('resequenceStopsInPlace', () => {
+    it('re-sequences existing stops by id and sends the driver to the new stop first', async () => {
+      const { service, stopRepo } = buildService();
+      const p1 = stopRow({ id: 'p1', status: 'IN_PROGRESS', sequenceOrder: 2, stopType: 'PICKUP' });
+      const d1 = stopRow({ id: 'd1', sequenceOrder: 3, stopType: 'DELIVERY' });
+      const done = stopRow({ id: 'done', status: 'SUCCESS', sequenceOrder: 1 });
+      const offer: any = {
+        manifestId: 'mnf-1',
+        proposedStops: [
+          newSnapshot({ sequence: 1 }),
+          { stopId: 'p1', orderId: 'o1', type: 'PICKUP', sequence: 2, status: 'IN_PROGRESS', lat: 1, lng: 1 },
+          { stopId: 'd1', orderId: 'o1', type: 'DELIVERY', sequence: 3, status: 'PENDING', lat: 1, lng: 1 },
+        ],
+      };
+
+      const result = await (service as any).resequenceStopsInPlace(stopRepo, [done, p1, d1], offer);
+
+      expect(result.map((s: any) => [s.id ?? 'new', s.sequenceOrder])).toEqual([
+        ['done', 1],
+        ['p1', 3],
+        ['d1', 4],
+        ['new', 2],
+      ]);
+      expect(p1.status).toBe('PENDING');
+      const created = result[3];
+      expect(created.orderId).toBe('o2');
+      expect(created.shippingFee).toBe(20000);
+      expect(created.status).toBe('PENDING');
+      expect(stopRepo.save).toHaveBeenCalled();
+    });
+
+    it('keeps the IN_PROGRESS stop when it is still first', async () => {
+      const { service, stopRepo } = buildService();
+      const p1 = stopRow({ id: 'p1', status: 'IN_PROGRESS', sequenceOrder: 1 });
+      const offer: any = {
+        manifestId: 'mnf-1',
+        proposedStops: [
+          { stopId: 'p1', orderId: 'o1', type: 'PICKUP', sequence: 1, status: 'IN_PROGRESS', lat: 1, lng: 1 },
+          newSnapshot({ sequence: 2 }),
+        ],
+      };
+      await (service as any).resequenceStopsInPlace(stopRepo, [p1], offer);
+      expect(p1.status).toBe('IN_PROGRESS');
+    });
+
+    it('returns null when the route on the road changed since the offer was computed', async () => {
+      const { service, stopRepo } = buildService();
+      const offer: any = {
+        manifestId: 'mnf-1',
+        proposedStops: [{ stopId: 'p1', orderId: 'o1', type: 'PICKUP', sequence: 1, lat: 1, lng: 1 }, newSnapshot({ sequence: 2 })],
+      };
+      const existing = [stopRow({ id: 'p1', status: 'SUCCESS' }), stopRow({ id: 'x9', status: 'PENDING', sequenceOrder: 2 })];
+      expect(await (service as any).resequenceStopsInPlace(stopRepo, existing, offer)).toBeNull();
+      expect(stopRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('returns null when the driver already arrived at a stop the offer planned to move', async () => {
+      const { service, stopRepo } = buildService();
+      const offer: any = {
+        manifestId: 'mnf-1',
+        proposedStops: [{ stopId: 'p1', orderId: 'o1', type: 'PICKUP', sequence: 1, status: 'IN_PROGRESS', lat: 1, lng: 1 }],
+      };
+      const existing = [stopRow({ id: 'p1', status: 'ARRIVED' })];
+      expect(await (service as any).resequenceStopsInPlace(stopRepo, existing, offer)).toBeNull();
+    });
+  });
+
+  describe('buildStopSnapshots', () => {
+    it('keys existing stops by stopId and never merges an existing stop', () => {
+      const { service } = buildService();
+      const vehicle: any = {
+        vehicleId: 'veh-1',
+        pendingStops: [
+          { stopId: 'p1', status: 'IN_PROGRESS', orderId: 'o1', type: 'PICKUP', weightKg: 5, volumeCbm: 0.1, shipmentUnitIds: ['u1'] },
+          { stopId: 'd1', status: 'PENDING', orderId: 'o1', type: 'DELIVERY', weightKg: 5, volumeCbm: 0.1, shipmentUnitIds: ['u1'] },
+        ],
+      };
+      const plan = {
+        vehicleId: 'veh-1',
+        stops: [
+          { sequence: 1, orderId: 'o1', type: 'PICKUP', lat: 1, lng: 1, stopId: 'p1', etaMin: 4, isNew: false },
+          { sequence: 2, orderId: 'o1', type: 'DELIVERY', lat: 1, lng: 1, stopId: 'd1', etaMin: 20, delayMin: 1.5, isNew: false },
+        ],
+      };
+      const snapshots = (service as any).buildStopSnapshots(plan, [], [vehicle]);
+      expect(snapshots).toHaveLength(2);
+      expect(snapshots[0]).toMatchObject({ stopId: 'p1', status: 'IN_PROGRESS', etaMin: 4, shipmentUnitIds: ['u1'] });
+      expect(snapshots[1]).toMatchObject({ stopId: 'd1', delayMin: 1.5 });
+    });
+  });
+
+  describe('offerAddonInsertions', () => {
+    const ORDER = { orderId: 'unit-1', parentOrderId: 'o2', pickup: { lat: 1, lng: 1 }, delivery: { lat: 2, lng: 2 }, weightKg: 5 } as any;
+    const retry = { attempt: 1, excludedVehicleIds: [], excludedDriverIds: [] };
+
+    it('does nothing (and calls no service) when no manifest is running', async () => {
+      const { service, manifestRepo } = buildService();
+      manifestRepo.count.mockResolvedValue(0);
+      const gather = jest.spyOn(service as any, 'gatherAvailableVehicles');
+
+      const outcome = await (service as any).offerAddonInsertions([ORDER], 106.6, 10.8, retry);
+
+      expect(outcome.offers).toEqual([]);
+      expect(gather).not.toHaveBeenCalled();
+    });
+
+    it('creates an add-on offer from the router answer and takes the order out of the VRP pool', async () => {
+      const { service, manifestRepo, addonOfferRepo, gateway } = buildService();
+      const publish = jest.spyOn(service as any, 'publishOfferCreated').mockResolvedValue(undefined);
+      manifestRepo.count.mockResolvedValue(1);
+      manifestRepo.findOne.mockResolvedValue({ id: 'mnf-1', manifestCode: 'MNF-1', driverId: 'drv-1', vehicleId: 'veh-1', version: 3, stops: [] });
+      addonOfferRepo.findOne.mockResolvedValue(null);
+      addonOfferRepo.save.mockImplementation(async (offer: any) => ({ ...offer, id: 'offer-1' }));
+      jest.spyOn(service as any, 'gatherAvailableVehicles').mockResolvedValue([{ vehicleId: 'veh-1', driverId: 'drv-1', pendingStops: [] }]);
+      jest.spyOn(service as any, 'callAiRoutingInsert').mockResolvedValue({
+        success: true,
+        acceptedOrderIds: ['unit-1'],
+        rejectedOrders: [],
+        reordered: true,
+        firstStopChanged: true,
+        previousFirstStop: { stopId: 'p1' },
+        newFirstStop: { stopId: null, isNew: true },
+        additionalMinutes: 3.4,
+        additionalDistanceKm: 1.26,
+        maxOldDeliveryDelayMin: 1.2,
+        plan: {
+          vehicleId: 'veh-1',
+          orderIds: ['unit-1'],
+          totalWeightKg: 5,
+          totalVolumeCbm: 0.1,
+          totalDistanceKm: 4,
+          estimatedMinutes: 30,
+          weightUtilizationPercent: 1,
+          volumeUtilizationPercent: 1,
+          stops: [
+            { sequence: 1, orderId: 'unit-1', type: 'PICKUP', lat: 1, lng: 1, isNew: true, etaMin: 3 },
+            { sequence: 2, orderId: 'unit-1', type: 'DELIVERY', lat: 2, lng: 2, isNew: true, etaMin: 9 },
+          ],
+        },
+      });
+
+      const outcome = await (service as any).offerAddonInsertions([ORDER], 106.6, 10.8, retry);
+
+      expect([...outcome.acceptedOrderIds]).toEqual(['unit-1']);
+      expect(outcome.offers).toHaveLength(1);
+      const offer = outcome.offers[0];
+      expect(offer.baseManifestVersion).toBe(3);
+      expect(offer.proposedMetrics).toMatchObject({
+        additionalMinutes: 3,
+        additionalDistanceKm: 1.3,
+        reordered: true,
+        firstStopChanged: true,
+        previousTargetStopId: 'p1',
+        newTargetStopId: null,
+        maxOldDeliveryDelayMin: 1.2,
+      });
+      expect(offer.proposedStops.every((stop: any) => stop.isNew)).toBe(true);
+      expect(gateway.emitManifestAddonOffered).toHaveBeenCalledWith('drv-1', expect.anything());
+      // The driver is also told through notification-service, so a backgrounded app still gets a push.
+      expect(publish).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'ADDON', driverId: 'drv-1', offerId: 'offer-1', newOrderCount: 1, firstStopChanged: true }),
+      );
+    });
+
+    it('makes no offer when the router rejects every order or is unreachable', async () => {
+      const { service, manifestRepo, addonOfferRepo } = buildService();
+      manifestRepo.count.mockResolvedValue(1);
+      jest.spyOn(service as any, 'gatherAvailableVehicles').mockResolvedValue([{ vehicleId: 'veh-1', driverId: 'drv-1' }]);
+      const call = jest.spyOn(service as any, 'callAiRoutingInsert');
+
+      call.mockResolvedValueOnce(null);
+      let outcome = await (service as any).offerAddonInsertions([ORDER], 106.6, 10.8, retry);
+      expect(outcome.offers).toEqual([]);
+
+      call.mockResolvedValueOnce({ success: true, acceptedOrderIds: [], rejectedOrders: [{ orderId: 'unit-1', reason: 'CAPACITY' }], plan: null });
+      outcome = await (service as any).offerAddonInsertions([ORDER], 106.6, 10.8, retry);
+      expect(outcome.offers).toEqual([]);
+      expect(addonOfferRepo.save).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('DispatchService — accident re-dispatch (where the replacement driver goes)', () => {
+  const CRASH = { lat: 10.769, lng: 106.696 };
+  const MERCHANT = { lat: 10.7798, lng: 106.699, address: 'Merchant' };
+  const CUSTOMER = { lat: 10.7716, lng: 106.6985, address: 'Customer' };
+  const RETURN_POINT = { lat: 10.79, lng: 106.68, address: 'Return depot' };
+
+  const stop = (id: string, stopType: string, status: string, at: any, over: Partial<any> = {}) => ({
+    id, orderId: 'order-1', orderCode: 'ORD-1', shipmentUnitIds: ['unit-1'], stopType, status,
+    lat: at.lat, lng: at.lng, address: at.address, weightKg: 10, volumeCbm: 0.1,
+    shippingFee: 12000, paymentMethod: 'PREPAID', declaredValue: 50000, ...over,
+  });
+
+  // abortManifestForAccident marks every open stop CANCELED (same objects as
+  // manifest.stops) and snapshots the status they had before.
+  const abort = (stops: any[]) => {
+    const { service } = buildService();
+    const original = new Map<string, string>(stops.map((s) => [s.id, s.status]));
+    const open = stops.filter((s) => !['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(s.status));
+    open.forEach((s) => { s.status = 'CANCELED'; });
+    return (service as any).splitAccidentStopsByPickupState(stops, open, CRASH, original);
+  };
+
+  it('before the pickup: the replacement goes to the merchant, not to the crash site', () => {
+    const { redispatchable, needsManualIntervention } = abort([
+      stop('p', 'PICKUP', 'IN_PROGRESS', MERCHANT),
+      stop('d', 'DELIVERY', 'PENDING', CUSTOMER),
+    ]);
+
+    expect(needsManualIntervention).toEqual([]);
+    expect(redispatchable).toHaveLength(1);
+    expect(redispatchable[0].pickup).toMatchObject({ lat: MERCHANT.lat, lng: MERCHANT.lng });
+    expect(redispatchable[0].delivery).toMatchObject({ lat: CUSTOMER.lat, lng: CUSTOMER.lng });
+  });
+
+  it('while delivering: the replacement collects the goods at the crash site', () => {
+    const { redispatchable } = abort([
+      stop('p', 'PICKUP', 'SUCCESS', MERCHANT),
+      stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER),
+    ]);
+
+    expect(redispatchable[0].pickup).toMatchObject({ lat: CRASH.lat, lng: CRASH.lng });
+    expect(redispatchable[0].delivery).toMatchObject({ lat: CUSTOMER.lat, lng: CUSTOMER.lng });
+  });
+
+  it('while returning goods: the replacement collects at the crash site and returns to the RETURN point', () => {
+    const { redispatchable } = abort([
+      stop('p', 'PICKUP', 'SUCCESS', MERCHANT),
+      stop('d', 'DELIVERY', 'FAILED', CUSTOMER),
+      stop('r', 'RETURN', 'IN_PROGRESS', RETURN_POINT),
+    ]);
+
+    expect(redispatchable).toHaveLength(1);
+    expect(redispatchable[0].pickup).toMatchObject({ lat: CRASH.lat, lng: CRASH.lng });
+    expect(redispatchable[0].delivery).toMatchObject({ lat: RETURN_POINT.lat, lng: RETURN_POINT.lng });
+  });
+
+  it('goods already picked up but no GPS in the report: needs manual handoff', () => {
+    const { service } = buildService();
+    const stops = [stop('p', 'PICKUP', 'SUCCESS', MERCHANT), stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER)];
+    const original = new Map<string, string>(stops.map((s) => [s.id, s.status]));
+    stops[1].status = 'CANCELED';
+
+    const result = (service as any).splitAccidentStopsByPickupState(stops, [stops[1]], null, original);
+
+    expect(result.redispatchable).toEqual([]);
+    expect(result.needsManualIntervention).toHaveLength(1);
+  });
+
+  it('carries the crashed driver name/phone/plate as the handoff pickup contact', () => {
+    const { service } = buildService();
+    const stops = [stop('p', 'PICKUP', 'SUCCESS', MERCHANT), stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER)];
+    const original = new Map<string, string>(stops.map((s) => [s.id, s.status]));
+    stops[1].status = 'CANCELED';
+
+    const result = (service as any).splitAccidentStopsByPickupState(stops, [stops[1]], CRASH, original, {
+      driverName: 'Nguyễn Văn A',
+      driverPhone: '0900111222',
+      vehiclePlateNumber: '51D-DEMO-01',
+    });
+
+    expect(result.redispatchable[0].pickup).toMatchObject({
+      lat: CRASH.lat,
+      lng: CRASH.lng,
+      contactName: 'Tài xế cũ: Nguyễn Văn A — Xe 51D-DEMO-01',
+      contactPhone: '0900111222',
+    });
+  });
+
+  it('omits the plate from the contact name when the crashed driver had no vehicle on record', () => {
+    const { service } = buildService();
+    const stops = [stop('p', 'PICKUP', 'SUCCESS', MERCHANT), stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER)];
+    const original = new Map<string, string>(stops.map((s) => [s.id, s.status]));
+    stops[1].status = 'CANCELED';
+
+    const result = (service as any).splitAccidentStopsByPickupState(stops, [stops[1]], CRASH, original, {
+      driverName: 'Nguyễn Văn A',
+    });
+
+    expect(result.redispatchable[0].pickup.contactName).toBe('Tài xế cũ: Nguyễn Văn A');
+    expect(result.redispatchable[0].pickup.contactPhone).toBeUndefined();
+  });
+
+  it('leaves the handoff contact unset when no crashed-driver info was passed (backward compatible)', () => {
+    const { redispatchable } = abort([
+      stop('p', 'PICKUP', 'SUCCESS', MERCHANT),
+      stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER),
+    ]);
+
+    expect(redispatchable[0].pickup.contactName).toBeUndefined();
+    expect(redispatchable[0].pickup.contactPhone).toBeUndefined();
+  });
+});
+
+describe('DispatchService — gatherCandidateOrders keeps item dimensions', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('passes length/width/height of every shipment unit to AI Routing, not just the volume', async () => {
+    const { service, manifestRepo, addonOfferRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]); // no active manifests
+    addonOfferRepo.find.mockResolvedValue([]); // no pending add-on offers
+    const order = {
+      id: 'order-1',
+      orderCode: 'ORD-1',
+      customerId: 'cust-1',
+      paymentMethod: 'PREPAID',
+      shippingFee: 12000,
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69 },
+      items: [{ id: 'item-1', weight: 50, length: 600, width: 100, height: 100, quantity: 1, declaredValue: 10000 }],
+      shipmentUnits: [{ id: 'unit-1', orderItemId: 'item-1', status: 'CREATED', unitCode: 'ORD-1-P001' }],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=CREATED') ? [order] : [] } }),
+      })) as any);
+
+    const [unit] = await (service as any).gatherCandidateOrders({});
+
+    expect(unit).toMatchObject({ shipmentUnitId: 'unit-1', weightKg: 50, lengthCm: 600, widthCm: 100, heightCm: 100 });
+    expect(unit.volumeCbm).toBeCloseTo(6, 5);
+  });
+
+  it('also fetches DELAYED orders (a failed accident redispatch never goes back to CREATED)', async () => {
+    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    orderRepo.find.mockResolvedValue([]); // no handoff record for this order
+    const delayedOrder = {
+      id: 'order-2',
+      orderCode: 'ORD-2',
+      customerId: 'cust-1',
+      paymentMethod: 'PREPAID',
+      shippingFee: 12000,
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69, senderAddress: 'Merchant' },
+      items: [{ id: 'item-2', weight: 5, length: 30, width: 30, height: 30, quantity: 1, declaredValue: 30000 }],
+      // A unit that was already PICKED_UP when its driver's manifest got aborted —
+      // never rewound to CREATED, must still come through.
+      shipmentUnits: [{ id: 'unit-2', orderItemId: 'item-2', status: 'PICKED_UP', unitCode: 'ORD-2-P001' }],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=DELAYED') ? [delayedOrder] : [] } }),
+      })) as any);
+
+    const [unit] = await (service as any).gatherCandidateOrders({});
+
+    expect(unit).toMatchObject({ shipmentUnitId: 'unit-2', orderCode: 'ORD-2-P001' });
+    // No handoff record on file for this order: falls back to the normal
+    // merchant pickup, not a synthetic crash site nobody actually recorded.
+    expect(unit.pickup).toMatchObject({ address: 'Merchant' });
+  });
+
+  it('drops a DELAYED order unit that is genuinely terminal (delivered/canceled/returned)', async () => {
+    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    orderRepo.find.mockResolvedValue([]);
+    const delayedOrder = {
+      id: 'order-3',
+      orderCode: 'ORD-3',
+      customerId: 'cust-1',
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69 },
+      items: [{ id: 'item-3', weight: 5, length: 30, width: 30, height: 30, quantity: 1, declaredValue: 30000 }],
+      shipmentUnits: [{ id: 'unit-3', orderItemId: 'item-3', status: 'DELIVERED', unitCode: 'ORD-3-P001' }],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=DELAYED') ? [delayedOrder] : [] } }),
+      })) as any);
+
+    const candidates = await (service as any).gatherCandidateOrders({});
+
+    expect(candidates).toEqual([]);
+  });
+
+  it('sends a DELAYED order with a recorded handoff to the crash site, with the crashed driver as contact', async () => {
+    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    // This is exactly what abortManifestForAccident persists when the first
+    // redispatch attempt finds no vehicle (see the update() call right before
+    // planAutoDispatch in that method).
+    orderRepo.find.mockResolvedValue([
+      {
+        orderId: 'order-4',
+        handoffLat: 10.7745,
+        handoffLng: 106.6968,
+        handoffContactName: 'Tài xế cũ: Nguyễn Văn A — Xe 51D-DEMO-01',
+        handoffContactPhone: '0900111222',
+      },
+    ]);
+    const delayedOrder = {
+      id: 'order-4',
+      orderCode: 'ORD-4',
+      customerId: 'cust-1',
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69, senderAddress: 'Merchant' },
+      items: [{ id: 'item-4', weight: 5, length: 30, width: 30, height: 30, quantity: 1, declaredValue: 30000 }],
+      shipmentUnits: [{ id: 'unit-4', orderItemId: 'item-4', status: 'PICKED_UP', unitCode: 'ORD-4-P001' }],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=DELAYED') ? [delayedOrder] : [] } }),
+      })) as any);
+
+    const [unit] = await (service as any).gatherCandidateOrders({});
+
+    expect(unit.pickup).toMatchObject({
+      lat: 10.7745,
+      lng: 106.6968,
+      address: 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ',
+      contactName: 'Tài xế cũ: Nguyễn Văn A — Xe 51D-DEMO-01',
+      contactPhone: '0900111222',
+    });
+  });
+});
+
+describe('DispatchService order cancellation cleanup', () => {
+  it.each([
+    ['markOrdersWaitingForDriver', ['order-1'], 'NO_AVAILABLE_DRIVER'],
+    ['markOrdersDispatched', ['order-1'], undefined],
+  ])('does not let %s overwrite a concurrent cancellation', async (method, ids, reason) => {
+    const { service, orderRepo } = buildService();
+    const execute = jest.fn().mockResolvedValue({ affected: 0 });
+    const andWhere = jest.fn().mockReturnValue({ execute });
+    const where = jest.fn().mockReturnValue({ andWhere });
+    const set = jest.fn().mockReturnValue({ where });
+    const update = jest.fn().mockReturnValue({ set });
+    orderRepo.createQueryBuilder.mockReturnValue({ update });
+
+    if (reason) {
+      await (service as any)[method](ids, reason);
+    } else {
+      await (service as any)[method](ids);
+    }
+
+    expect(andWhere).toHaveBeenCalledWith("dispatch_status <> 'CANCELED'");
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('terminalizes a whole-order retry record even when no manifest exists yet', async () => {
+    const { service, orderRepo, stopRepo, manifestRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]);
+
+    await service.applyOrderCancellation({
+      orderId: 'order-waiting',
+      cancelShipmentUnitIds: ['unit-1'],
+      returnShipmentUnitIds: [],
+      cancelWholeOrder: true,
+      returnWholeOrder: false,
+    });
+
+    expect(orderRepo.update).toHaveBeenCalledWith(
+      { orderId: 'order-waiting' },
+      { dispatchStatus: 'CANCELED', waitingReason: null },
+    );
+    expect(manifestRepo.find).not.toHaveBeenCalled();
+  });
+
+  it('keeps a partial cancellation eligible for its remaining shipment units', async () => {
+    const { service, orderRepo, stopRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]);
+
+    await service.applyOrderCancellation({
+      orderId: 'order-partial',
+      cancelShipmentUnitIds: ['unit-1'],
+      returnShipmentUnitIds: [],
+      cancelWholeOrder: false,
+      returnWholeOrder: false,
+    });
+
+    expect(orderRepo.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('DispatchService — one order never gets two open manifests (BUG-5)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const order = { orderId: 'unit-1', parentOrderId: 'order-1', orderCode: 'ORD-1' } as any;
+  const planFor = (driverId: string, vehicleId: string) => ({
+    driverId,
+    vehicleId,
+    orderIds: ['unit-1'],
+    totalWeightKg: 5,
+    totalVolumeCbm: 0.03,
+    totalDistanceKm: 2,
+    estimatedMinutes: 10,
+    weightUtilizationPercent: 1,
+    volumeUtilizationPercent: 1,
+  });
+  const retry = { attempt: 1, excludedVehicleIds: [], excludedDriverIds: [] } as any;
+
+  /** In-memory manifest table so the second persist sees what the first one saved. */
+  function buildWithTable() {
+    const ctx = buildService();
+    const table: any[] = [];
+    ctx.manifestRepo.findOne.mockResolvedValue(null); // no per-driver/vehicle reservation
+    ctx.manifestRepo.find.mockImplementation(async () => table.filter((m) => ['OFFERED', 'ASSIGNED', 'IN_PROGRESS'].includes(m.status)));
+    ctx.manifestRepo.save.mockImplementation(async (m: any) => {
+      await new Promise((resolve) => setTimeout(resolve, 5)); // a real INSERT is not instantaneous
+      const saved = { ...m, id: `mnf-${table.length + 1}`, stops: [] };
+      table.push(saved);
+      return saved;
+    });
+    ctx.stopRepo.save.mockImplementation(async (stops: any[]) => {
+      table[table.length - 1].stops = stops;
+      return stops;
+    });
+    jest.spyOn(ctx.service as any, 'buildStopSnapshots').mockReturnValue([
+      { orderId: 'order-1', shipmentUnitIds: ['unit-1'], type: 'PICKUP', sequence: 1, lat: 1, lng: 1 },
+      { orderId: 'order-1', shipmentUnitIds: ['unit-1'], type: 'DELIVERY', sequence: 2, lat: 2, lng: 2 },
+    ]);
+    return { ...ctx, table };
+  }
+
+  it('two dispatch paths racing for the same order create only one manifest', async () => {
+    const { service, table } = buildWithTable();
+    const persist = (plan: any) => (service as any).persistNewManifest(plan, [order], [], {}, retry);
+
+    // e.g. the 20 s recovery cron (picks D02) and the re-dispatch after a rejection (picks D01)
+    const results = await Promise.all([persist(planFor('drv-D01', 'veh-1')), persist(planFor('drv-D02', 'veh-2'))]);
+
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(table).toHaveLength(1);
+  });
+
+  it('skips an order that already sits in an OFFERED manifest of another driver', async () => {
+    const { service, table, manifestRepo } = buildWithTable();
+    table.push({ id: 'existing', manifestCode: 'MNF-X', status: 'OFFERED', stops: [{ orderId: 'order-1', shipmentUnitIds: ['unit-1'], status: 'PENDING' }] });
+
+    const saved = await (service as any).persistNewManifest(planFor('drv-D02', 'veh-2'), [order], [], {}, retry);
+
+    expect(saved).toBeNull();
+    expect(manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('still creates a manifest when the earlier one was rejected (normal re-dispatch)', async () => {
+    const { service, table } = buildWithTable();
+    table.push({ id: 'old', manifestCode: 'MNF-OLD', status: 'REJECTED', stops: [{ orderId: 'order-1', shipmentUnitIds: ['unit-1'], status: 'CANCELED' }] });
+
+    const saved = await (service as any).persistNewManifest(planFor('drv-D01', 'veh-1'), [order], [], {}, retry);
+
+    expect(saved).not.toBeNull();
+    expect(saved.status).toBe('OFFERED');
+  });
+
+  it('lets the OTHER units of a multi-unit order go to a second vehicle (split load is legitimate)', async () => {
+    const { service, table } = buildWithTable();
+    // units 1-2 of order-1 are already offered on van A; units 3-4 (same parent order) go to van B
+    table.push({ id: 'van-a', manifestCode: 'MNF-A', status: 'OFFERED', stops: [{ orderId: 'order-1', shipmentUnitIds: ['unit-1', 'unit-2'], status: 'PENDING' }] });
+    jest.spyOn(service as any, 'buildStopSnapshots').mockReturnValue([
+      { orderId: 'order-1', shipmentUnitIds: ['unit-3', 'unit-4'], type: 'PICKUP', sequence: 1, lat: 1, lng: 1 },
+    ]);
+    const units = ['unit-3', 'unit-4'].map((id) => ({ orderId: id, parentOrderId: 'order-1', orderCode: 'ORD-1' })) as any;
+    const plan = { ...planFor('drv-B', 'veh-B'), orderIds: ['unit-3', 'unit-4'] };
+
+    const saved = await (service as any).persistNewManifest(plan, units, [], {}, retry);
+
+    expect(saved).not.toBeNull();
+  });
+
+  it('still blocks a plan that re-uses a single unit already carried by another manifest', async () => {
+    const { service, table } = buildWithTable();
+    table.push({ id: 'van-a', manifestCode: 'MNF-A', status: 'OFFERED', stops: [{ orderId: 'order-1', shipmentUnitIds: ['unit-1', 'unit-2'], status: 'PENDING' }] });
+    const units = ['unit-2', 'unit-3'].map((id) => ({ orderId: id, parentOrderId: 'order-1', orderCode: 'ORD-1' })) as any;
+    const plan = { ...planFor('drv-B', 'veh-B'), orderIds: ['unit-2', 'unit-3'] };
+
+    expect(await (service as any).persistNewManifest(plan, units, [], {}, retry)).toBeNull();
+  });
+
+  it('a failed save does not block the next one (lock is released)', async () => {
+    const { service, manifestRepo } = buildWithTable();
+    manifestRepo.save.mockRejectedValueOnce(new Error('db down'));
+    const persist = () => (service as any).persistNewManifest(planFor('drv-D01', 'veh-1'), [order], [], {}, retry);
+
+    await expect(persist()).rejects.toThrow('db down');
+    await expect(persist()).resolves.toBeTruthy();
+  });
+});
+
+describe('DispatchService — EXPRESS orders ride alone', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const unit = (orderId: string, parentOrderId: string, serviceType: 'STANDARD' | 'EXPRESS') =>
+    ({
+      orderId,
+      parentOrderId,
+      serviceType,
+      pickup: { lat: 10.8, lng: 106.7 },
+      delivery: { lat: 10.75, lng: 106.68 },
+      weightKg: 5,
+    }) as any;
+
+  function stubPlanning(service: any) {
+    const vrpBatches: string[][] = [];
+    const addon = jest
+      .spyOn(service, 'offerAddonInsertions')
+      .mockResolvedValue({ offers: [], acceptedOrderIds: new Set() });
+    jest.spyOn(service, 'gatherAvailableVehicles').mockResolvedValue([{ vehicleId: 'veh-1', driverId: 'drv-1' }]);
+    jest.spyOn(service, 'callAiRoutingVrp').mockImplementation(async (orders: any) => {
+      vrpBatches.push(orders.map((order: any) => order.orderId));
+      return {
+        manifests: [
+          {
+            vehicleId: `veh-${vrpBatches.length}`,
+            driverId: `drv-${vrpBatches.length}`,
+            orderIds: orders.map((order: any) => order.orderId),
+            stops: [],
+          },
+        ],
+        unassignedOrders: [],
+      };
+    });
+    const persist = jest
+      .spyOn(service, 'persistNewManifest')
+      .mockImplementation(async (plan: any, _o: any, _v: any, _r: any, _c: any, serviceType: any) => ({
+        id: `mnf-${plan.vehicleId}`,
+        driverId: plan.driverId,
+        serviceType,
+      }));
+    jest.spyOn(service, 'announceManifestOffer').mockImplementation(() => undefined);
+    jest.spyOn(service, 'markOrdersDispatched').mockResolvedValue(undefined);
+    jest.spyOn(service, 'markOrdersWaitingForDriver').mockResolvedValue(undefined);
+    return { vrpBatches, addon, persist };
+  }
+
+  it('dispatches every EXPRESS order on its own, ahead of the standard batch, and never as an add-on', async () => {
+    const { service, manifestRepo } = buildService();
+    manifestRepo.findOne.mockResolvedValue(null);
+    const { vrpBatches, addon, persist } = stubPlanning(service);
+
+    await service.planAutoDispatch({
+      orders: [
+        unit('std-1', 'order-std', 'STANDARD'),
+        unit('exp-a1', 'order-exp-a', 'EXPRESS'),
+        unit('exp-b1', 'order-exp-b', 'EXPRESS'),
+        unit('exp-a2', 'order-exp-a', 'EXPRESS'),
+      ],
+    });
+
+    // Both units of one EXPRESS order stay together; the two EXPRESS orders are
+    // never planned together; the standard order goes last.
+    expect(vrpBatches).toEqual([['exp-a1', 'exp-a2'], ['exp-b1'], ['std-1']]);
+    // Only the standard batch is offered to busy drivers.
+    expect(addon).toHaveBeenCalledTimes(1);
+    expect((addon.mock.calls[0][0] as any[]).map((o) => o.orderId)).toEqual(['std-1']);
+    expect(persist.mock.calls.map((call) => call[5])).toEqual(['EXPRESS', 'EXPRESS', 'STANDARD']);
+  });
+
+  it('stops looking past the EXPRESS radius and flags the order for the dispatcher', async () => {
+    const { service, manifestRepo } = buildService();
+    manifestRepo.findOne.mockResolvedValue(null);
+    stubPlanning(service);
+    const gather = jest.spyOn(service as any, 'gatherAvailableVehicles').mockResolvedValue([]);
+    const notify = jest.spyOn(service as any, 'notifyManualInterventionRequired').mockResolvedValue(undefined);
+
+    const result: any = await service.planAutoDispatch({ orders: [unit('exp-1', 'order-exp', 'EXPRESS')] });
+
+    expect(result.success).toBe(false);
+    // 3, 5, 7, 9 km: never beyond the 10 km EXPRESS limit.
+    expect(gather.mock.calls.map((call) => call[3])).toEqual([3, 5, 7, 9]);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ reason: expect.stringContaining('HỎA TỐC') }));
+  });
+
+  it('never offers a driver on an EXPRESS route as an add-on candidate', async () => {
+    const { service, manifestRepo } = buildService();
+    const vehicle = (id: string, driverId: string) => ({
+      id,
+      currentDriverId: driverId,
+      status: 'ACTIVE',
+      maxWeight: 100,
+      boxLength: 50,
+      boxWidth: 50,
+      boxHeight: 50,
+    });
+    global.fetch = jest.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/vehicles')) {
+        return { ok: true, json: async () => [vehicle('veh-exp', 'drv-exp'), vehicle('veh-std', 'drv-std')] } as any;
+      }
+      if (u.includes('/drivers')) {
+        return {
+          ok: true,
+          json: async () => [
+            { id: 'drv-exp', status: 'BUSY', currentVehicleId: 'veh-exp' },
+            { id: 'drv-std', status: 'BUSY', currentVehicleId: 'veh-std' },
+          ],
+        } as any;
+      }
+      if (u.includes('/locations/nearest')) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: [
+              { driverId: 'drv-exp', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+              { driverId: 'drv-std', latitude: 10.8, longitude: 106.7, distanceKm: 2 },
+            ],
+          }),
+        } as any;
+      }
+      return { ok: false, status: 500, json: async () => ({}) } as any;
+    }) as any;
+    jest.spyOn(service as any, 'fetchDepositInsufficientDriverIds').mockResolvedValue(new Set());
+    manifestRepo.find.mockResolvedValue([
+      { id: 'm-exp', status: 'IN_PROGRESS', driverId: 'drv-exp', vehicleId: 'veh-exp', serviceType: 'EXPRESS', stops: [] },
+      { id: 'm-std', status: 'IN_PROGRESS', driverId: 'drv-std', vehicleId: 'veh-std', serviceType: 'STANDARD', stops: [] },
+    ]);
+
+    const busy = await (service as any).gatherAvailableVehicles({}, 106.7, 10.8, 15, [], [], 'BUSY');
+
+    expect(busy.map((v: any) => v.vehicleId)).toEqual(['veh-std']);
+  });
+
+  it('refuses to manually append anything onto an EXPRESS route', async () => {
+    const { service, manifestRepo } = buildService();
+    manifestRepo.findOne.mockResolvedValue({
+      id: 'mnf-1',
+      manifestCode: 'MNF-EXP',
+      status: 'IN_PROGRESS',
+      serviceType: 'EXPRESS',
+      driverId: 'd',
+      vehicleId: 'v',
+      stops: [],
+    });
+
+    await expect(service.manualAppendToManifest('mnf-1', 'order-uuid')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('refuses to manually append an EXPRESS order onto another route', async () => {
+    const { service, manifestRepo, addonOfferRepo } = buildService();
+    manifestRepo.findOne.mockResolvedValue({
+      id: 'mnf-1',
+      manifestCode: 'MNF-STD',
+      status: 'IN_PROGRESS',
+      serviceType: 'STANDARD',
+      driverId: 'd',
+      vehicleId: 'v',
+      stops: [],
+    });
+    addonOfferRepo.findOne.mockResolvedValue(null);
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        id: 'order-uuid',
+        orderCode: 'ORD-EXP',
+        serviceType: 'EXPRESS',
+        contact: { senderAddress: 'A', receiverAddress: 'B' },
+      }),
+    })) as any;
+
+    await expect(service.manualAppendToManifest('mnf-1', 'order-uuid')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('marks the manifest of a manually assigned EXPRESS order as EXPRESS', async () => {
+    const { service, manifestRepo } = buildService();
+    global.fetch = jest.fn(async (url: any) => {
+      if (String(url).includes('/orders/')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'order-uuid',
+            orderCode: 'ORD-EXP',
+            serviceType: 'EXPRESS',
+            contact: {
+              senderLat: 10.8,
+              senderLng: 106.6,
+              senderAddress: 'A',
+              receiverLat: 10.7,
+              receiverLng: 106.7,
+              receiverAddress: 'B',
+            },
+            items: [ITEM()],
+          }),
+        } as any;
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          id: 'veh-1',
+          plateNumber: '51K-1',
+          currentDriverId: 'drv-1',
+          status: 'ACTIVE',
+          maxWeight: 1000,
+          boxLength: 200,
+          boxWidth: 200,
+          boxHeight: 200,
+        }),
+      } as any;
+    }) as any;
+    manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([]);
+    manifestRepo.save.mockImplementation(async (m: any) => ({ ...m, id: 'mnf-1' }));
+
+    const manifest = await service.manualAssignOrder('order-uuid', 'veh-1');
+
+    expect(manifest.serviceType).toBe('EXPRESS');
+  });
+});
+
+describe('DispatchService — promised ETA for on-time scoring', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  function buildWithEta(etaStops: Array<{ stopId: string; estimatedArrivalAt: string | null }>) {
+    const ctx = buildService();
+    const etaService = { getManifestEtas: jest.fn().mockResolvedValue({ stops: etaStops }) };
+    const service = new DispatchService(
+      ctx.manifestRepo as any,
+      ctx.stopRepo as any,
+      ctx.orderRepo as any,
+      ctx.addonOfferRepo as any,
+      ctx.gateway as any,
+      ctx.arrivalGeofenceService as any,
+      etaService as any,
+    );
+    return { ...ctx, service, etaService };
+  }
+
+  it('pins the ETA only on stops that do not have one yet and are still open', async () => {
+    const { service, stopRepo, etaService } = buildWithEta([
+      { stopId: 's-new', estimatedArrivalAt: '2026-09-23T03:00:00.000Z' },
+      { stopId: 's-done', estimatedArrivalAt: '2026-09-23T02:00:00.000Z' },
+      { stopId: 's-unknown', estimatedArrivalAt: null },
+    ]);
+    // The query already excludes stops that kept their earlier promise.
+    stopRepo.find.mockResolvedValue([
+      { id: 's-new', status: 'PENDING' },
+      { id: 's-done', status: 'SUCCESS' },
+      { id: 's-unknown', status: 'PENDING' },
+    ]);
+
+    (service as any).recordPlannedEtas('mnf-1');
+    await flush();
+
+    expect(etaService.getManifestEtas).toHaveBeenCalledWith('mnf-1', expect.objectContaining({ roles: ['DISPATCHER'] }));
+    expect(stopRepo.find.mock.calls[0][0].where.manifestId).toBe('mnf-1');
+    expect(stopRepo.update).toHaveBeenCalledTimes(1);
+    expect(stopRepo.update).toHaveBeenCalledWith('s-new', { plannedEtaAt: new Date('2026-09-23T03:00:00.000Z') });
+  });
+
+  it('never fails the caller when the ETA cannot be computed', async () => {
+    const { service, stopRepo, etaService } = buildWithEta([]);
+    etaService.getManifestEtas.mockRejectedValue(new Error('OSRM down'));
+
+    expect(() => (service as any).recordPlannedEtas('mnf-1')).not.toThrow();
+    await flush();
+
+    expect(stopRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('sends the promised ETA along with a completed delivery', async () => {
+    const { service, stopRepo, manifestRepo } = buildService();
+    const stop = {
+      id: 'stop-1',
+      manifestId: 'mnf-1',
+      orderId: 'order-1',
+      shipmentUnitIds: ['unit-1'],
+      stopType: 'DELIVERY',
+      status: 'ARRIVED',
+      plannedEtaAt: new Date('2026-09-23T03:00:00.000Z'),
+    };
+    const nextStop = { id: 'stop-2', manifestId: 'mnf-1', orderId: 'order-2', status: 'PENDING', stopType: 'DELIVERY' };
+    const stopsById: Record<string, any> = { 'stop-1': stop, 'stop-2': nextStop };
+    stopRepo.findOne.mockImplementation(async ({ where }: any) => stopsById[where.id] ?? null);
+    stopRepo.save.mockImplementation(async (value: any) => value);
+    manifestRepo.findOne.mockResolvedValue({
+      id: 'mnf-1',
+      manifestCode: 'MNF-1',
+      driverId: 'drv-1',
+      status: 'IN_PROGRESS',
+      stops: [stop, nextStop],
+    });
+    const publish = jest.fn();
+    jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue({ publish });
+    jest.spyOn(service as any, 'triggerFastRecoveryCheck').mockImplementation(() => undefined);
+
+    await service.updateStopStatus('stop-1', 'SUCCESS');
+
+    const taskEvent = publish.mock.calls
+      .filter((call: any[]) => call[1] === 'task.status.changed')
+      .map((call: any[]) => JSON.parse(call[2].toString()))[0];
+    expect(taskEvent.plannedEtaAt).toBe('2026-09-23T03:00:00.000Z');
   });
 });

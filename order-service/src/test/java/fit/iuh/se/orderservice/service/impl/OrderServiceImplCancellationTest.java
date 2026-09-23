@@ -13,6 +13,7 @@ import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
+import fit.iuh.se.orderservice.service.DriverEscrowService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -24,6 +25,7 @@ import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -31,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -47,6 +50,7 @@ class OrderServiceImplCancellationTest {
     @Mock private PricingQuoteService pricingQuoteService;
     @Mock private SimpMessagingTemplate messagingTemplate;
     @Mock private RestTemplate restTemplate;
+    @Mock private DriverEscrowService driverEscrowService;
 
     @InjectMocks private OrderServiceImpl orderService;
 
@@ -91,7 +95,16 @@ class OrderServiceImplCancellationTest {
         // Dispatcher chỉ đối chiếu theo shipment unit id khi cờ này là false.
         // Stop không mang unit id sẽ không khớp, nên huỷ cả đơn phải bật cờ.
         UUID orderId = UUID.randomUUID();
-        Order order = orderWithUnit(orderId, OrderStatus.CREATED, UUID.randomUUID(), ShipmentUnitStatus.CREATED);
+        UUID firstUnitId = UUID.randomUUID();
+        UUID secondUnitId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.CREATED, firstUnitId, ShipmentUnitStatus.CREATED);
+        ShipmentUnit secondUnit = ShipmentUnit.builder()
+                .id(secondUnitId)
+                .unitCode("UNIT-002")
+                .status(ShipmentUnitStatus.ASSIGNED)
+                .build();
+        secondUnit.setOrder(order);
+        order.getShipmentUnits().add(secondUnit);
         stubPersistence(order);
 
         orderService.cancelOrder(orderId, "Merchant cancelled everything", UUID.randomUUID());
@@ -100,6 +113,12 @@ class OrderServiceImplCancellationTest {
         verify(orderEventPublisher).publishOrderCancellationRequested(eventCaptor.capture());
         assertTrue(eventCaptor.getValue().isCancelWholeOrder());
         assertFalse(eventCaptor.getValue().isReturnWholeOrder());
+        assertEquals(List.of(firstUnitId, secondUnitId), eventCaptor.getValue().getCancelShipmentUnitIds());
+        assertTrue(order.getShipmentUnits().stream()
+                .allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED));
+        verify(orderHistoryRepository).save(argThat(history ->
+                history.getStatus() == OrderStatus.CANCELED
+                        && history.getDescription().contains("Order cancelled before pickup")));
     }
 
     @Test
@@ -165,11 +184,44 @@ class OrderServiceImplCancellationTest {
         verify(restTemplate, never()).postForEntity(any(String.class), any(), eq(String.class));
     }
 
+    @Test
+    void doesNotRefundCodEscrowWhileGoodsAreReturning() {
+        UUID orderId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.IN_TRANSIT, UUID.randomUUID(), ShipmentUnitStatus.IN_TRANSIT);
+        order.setDriverId(UUID.randomUUID());
+        order.setPaymentMethod("COD");
+        order.setFinalAmount(new BigDecimal("120000"));
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Return requested after pickup", UUID.randomUUID());
+
+        assertEquals(OrderStatus.RETURNING, order.getStatus());
+        verify(driverEscrowService, never()).refundForCancellation(any(Order.class));
+    }
+
+    @Test
+    void refundsCodEscrowAfterCancellationBeforePickup() {
+        UUID orderId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.ASSIGNED, UUID.randomUUID(), ShipmentUnitStatus.ASSIGNED);
+        order.setDriverId(UUID.randomUUID());
+        order.setPaymentMethod("COD");
+        order.setFinalAmount(new BigDecimal("120000"));
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Cancelled before pickup", UUID.randomUUID());
+
+        assertEquals(OrderStatus.CANCELED, order.getStatus());
+        verify(driverEscrowService).refundForCancellation(order);
+    }
+
     private void stubPersistence(Order order) {
         when(orderRepository.findById(order.getId())).thenReturn(Optional.of(order));
+        when(orderRepository.existsById(order.getId())).thenReturn(true);
         when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(orderHistoryRepository.save(any(OrderHistory.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderHistoryRepository.findByOrderIdOrderByCreatedAtDesc(order.getId())).thenReturn(List.of());
         when(orderMapper.toResponse(any(Order.class))).thenReturn(new OrderResponse());
+        when(orderHistoryMapper.toResponseList(any())).thenReturn(List.of());
     }
 
     private Order orderWithUnit(UUID orderId, OrderStatus orderStatus, UUID unitId, ShipmentUnitStatus unitStatus) {

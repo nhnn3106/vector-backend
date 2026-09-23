@@ -2,6 +2,15 @@ import { Injectable, Logger } from '@nestjs/common';
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 
+export type PushOptions = {
+  /** "high" đánh thức thiết bị đang ngủ — dùng cho thông báo có hạn phản hồi ngắn (offer đơn). */
+  priority?: 'default' | 'normal' | 'high';
+  /** Giây; sau hạn này Expo bỏ push thay vì giao muộn một offer đã hết hiệu lực. */
+  ttl?: number;
+  /** Android notification channel. */
+  channelId?: string;
+};
+
 /** Gui push qua Expo Push Service - khong can Firebase project, dung Expo push token cua client. */
 @Injectable()
 export class ExpoPushService {
@@ -12,6 +21,7 @@ export class ExpoPushService {
     title: string,
     body: string,
     data?: Record<string, unknown>,
+    options: PushOptions = {},
   ): Promise<boolean> {
     if (!expoPushToken.startsWith('ExponentPushToken')) {
       this.logger.warn(`Skipped push: "${expoPushToken}" is not a valid Expo push token.`);
@@ -30,7 +40,18 @@ export class ExpoPushService {
       const response = await fetch(EXPO_PUSH_URL, {
         method: 'POST',
         headers,
-        body: JSON.stringify([{ to: expoPushToken, title, body, data: data ?? {}, sound: 'default' }]),
+        body: JSON.stringify([
+          {
+            to: expoPushToken,
+            title,
+            body,
+            data: data ?? {},
+            sound: 'default',
+            ...(options.priority ? { priority: options.priority } : {}),
+            ...(options.ttl !== undefined ? { ttl: options.ttl } : {}),
+            ...(options.channelId ? { channelId: options.channelId } : {}),
+          },
+        ]),
         signal: AbortSignal.timeout(10_000),
       });
 

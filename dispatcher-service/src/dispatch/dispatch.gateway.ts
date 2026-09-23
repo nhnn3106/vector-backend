@@ -147,7 +147,7 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     }
   }
 
-  emitManifestAddonResolved(driverId: string, event: 'manifest.addon.accepted' | 'manifest.addon.rejected' | 'manifest.addon.expired', payload: any) {
+  emitManifestAddonResolved(driverId: string, event: 'manifest.addon.accepted' | 'manifest.addon.rejected' | 'manifest.addon.expired' | 'manifest.addon.superseded', payload: any) {
     const socketId = this.driverSockets.get(driverId);
     if (socketId) {
       this.server.to(socketId).emit(event, payload);

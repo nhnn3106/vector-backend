@@ -9,6 +9,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
+import { haversineKm } from './geo.util';
+import { readServiceDurationSeconds } from './service-time';
 import type {
   EtaRoutingProvider,
   EtaSource,
@@ -62,20 +64,8 @@ export class ManifestEtaService {
     'ETA_FALLBACK_SPEED_KPH',
     30,
   );
-  private readonly serviceDurationSeconds: Record<string, number> = {
-    PICKUP: this.readNonNegativeIntegerEnv(
-      'ETA_PICKUP_SERVICE_DURATION_SECONDS',
-      600,
-    ),
-    DELIVERY: this.readNonNegativeIntegerEnv(
-      'ETA_DELIVERY_SERVICE_DURATION_SECONDS',
-      300,
-    ),
-    RETURN: this.readNonNegativeIntegerEnv(
-      'ETA_RETURN_SERVICE_DURATION_SECONDS',
-      300,
-    ),
-  };
+  private readonly serviceDurationSeconds: Record<string, number> =
+    readServiceDurationSeconds();
 
   constructor(
     @InjectRepository(Manifest)
@@ -451,28 +441,12 @@ export class ManifestEtaService {
   ): number[] {
     const durations: number[] = [];
     for (let index = 1; index < coordinates.length; index += 1) {
-      const distanceKm = this.haversineKm(
-        coordinates[index - 1],
-        coordinates[index],
-      );
+      const from = coordinates[index - 1];
+      const to = coordinates[index];
+      const distanceKm = haversineKm(from.lat, from.lng, to.lat, to.lng);
       durations.push((distanceKm / this.fallbackSpeedKph) * 3_600);
     }
     return durations;
-  }
-
-  private haversineKm(from: Coordinate, to: Coordinate): number {
-    const earthRadiusKm = 6_371;
-    const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
-    const latitudeDelta = toRadians(to.lat - from.lat);
-    const longitudeDelta = toRadians(to.lng - from.lng);
-    const fromLatitude = toRadians(from.lat);
-    const toLatitude = toRadians(to.lat);
-    const a =
-      Math.sin(latitudeDelta / 2) ** 2 +
-      Math.cos(fromLatitude) *
-        Math.cos(toLatitude) *
-        Math.sin(longitudeDelta / 2) ** 2;
-    return earthRadiusKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 
   private getArrivedServiceDelaySeconds(
@@ -585,11 +559,6 @@ export class ManifestEtaService {
   private readPositiveIntegerEnv(name: string, fallback: number): number {
     const value = Number.parseInt(process.env[name] || '', 10);
     return Number.isInteger(value) && value > 0 ? value : fallback;
-  }
-
-  private readNonNegativeIntegerEnv(name: string, fallback: number): number {
-    const value = Number.parseInt(process.env[name] || '', 10);
-    return Number.isInteger(value) && value >= 0 ? value : fallback;
   }
 
   private readPositiveNumberEnv(name: string, fallback: number): number {

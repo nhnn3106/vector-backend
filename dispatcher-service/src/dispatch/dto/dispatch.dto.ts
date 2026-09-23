@@ -44,9 +44,15 @@ export interface OrderInputDto {
   declaredValue?: number;
   /** Id người dùng IAM của doanh nghiệp đặt đơn — đích đến khi tất toán tiền thu hộ. */
   businessUserId?: string;
+  /** EXPRESS được dispatch trước, chỉ cho tài xế rảnh, và đi một chuyến riêng. */
+  serviceType?: 'STANDARD' | 'EXPRESS';
 }
 
 export interface ManifestStopInputDto {
+  /** Id of the persisted ManifestStop this input was built from; routing echoes it back. */
+  stopId?: string;
+  /** PENDING, IN_PROGRESS or ARRIVED. ARRIVED stops are pinned first by the insertion router. */
+  status?: string;
   sequence: number;
   orderId: string;
   shipmentUnitIds?: string[];

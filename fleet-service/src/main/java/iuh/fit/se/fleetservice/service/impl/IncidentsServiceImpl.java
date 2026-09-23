@@ -173,7 +173,7 @@ public class IncidentsServiceImpl implements IncidentsService {
     }
 
     @Override
-    public void createSuspectedAccident(UUID driverId) {
+    public void createSuspectedAccident(UUID driverId, Double lat, Double lng) {
         boolean alreadyOpen = incidentsRepository
                 .existsByDriver_IdAndIncidentTypeAndStatusNot(driverId, IncidentType.ACCIDENT, IncidentStatus.RESOLVED);
         if (alreadyOpen) {
@@ -204,6 +204,12 @@ public class IncidentsServiceImpl implements IncidentsService {
                 .description("[Tự động] Nghi vấn tai nạn — tài xế mất tín hiệu quá 5 phút khi đang giao hàng.")
                 .driverConfirmationStatus(DriverConfirmationStatus.PENDING)
                 .driverConfirmationDeadline(deadline)
+                // The driver's last good fix before it went silent (location-service
+                // captures it right before the 60s soft timeout wipes the live GEO
+                // point) — lets a confirmed accident hand dispatcher-service a real
+                // pickup point instead of always falling back to manual handoff.
+                .lat(lat)
+                .lng(lng)
                 .build();
         Incidents savedIncident = incidentsRepository.save(incident);
 
@@ -299,6 +305,9 @@ public class IncidentsServiceImpl implements IncidentsService {
                             .timestamp(LocalDateTime.now())
                             .lat(incident.getLat())
                             .lng(incident.getLng())
+                            .driverName(driver.getFullName())
+                            .driverPhone(driver.getPhoneNumber())
+                            .vehiclePlateNumber(vehicle != null ? vehicle.getPlateNumber() : null)
                             .build()
             );
         } catch (Exception e) {

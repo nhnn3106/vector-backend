@@ -62,6 +62,8 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         const dispatcherOrder = this.orderRepo.create({
           orderId: data.orderId,
           merchantId: data.enterpriseId,
+          pickupLat: Number.isFinite(data.senderLat) ? data.senderLat : null,
+          pickupLng: Number.isFinite(data.senderLng) ? data.senderLng : null,
         });
         await this.orderRepo.save(dispatcherOrder);
         console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
@@ -84,6 +86,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         contactName: data.receiverName,
         contactPhone: data.receiverPhone,
       };
+      const serviceType = data.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD';
       const orderInputs = Array.isArray(data.shipmentUnits) && data.shipmentUnits.length > 0
         ? data.shipmentUnits.map((unit: any) => ({
             // The routing engine needs one node per physical unit. The parent
@@ -104,6 +107,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
             paymentMethod: data.paymentMethod,
             declaredValue: data.totalDeclaredValue || 0,
             businessUserId: data.customerId,
+            serviceType,
           }))
         : [{
             orderId: data.orderId,
@@ -115,6 +119,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
             paymentMethod: data.paymentMethod,
             declaredValue: data.totalDeclaredValue || 0,
             businessUserId: data.customerId,
+            serviceType,
           }];
 
       await this.dispatchService.planAutoDispatch({
@@ -301,6 +306,12 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         data.orderIds || [],
         typeof data.lat === 'number' ? data.lat : null,
         typeof data.lng === 'number' ? data.lng : null,
+        {
+          driverName: typeof data.driverName === 'string' ? data.driverName : undefined,
+          driverPhone: typeof data.driverPhone === 'string' ? data.driverPhone : undefined,
+          vehiclePlateNumber:
+            typeof data.vehiclePlateNumber === 'string' ? data.vehiclePlateNumber : undefined,
+        },
       );
     } catch (error) {
       console.error(`[Dispatcher] Error handling accident confirmed:`, error);

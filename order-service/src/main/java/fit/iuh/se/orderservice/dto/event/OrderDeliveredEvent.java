@@ -22,5 +22,7 @@ public class OrderDeliveredEvent implements Serializable {
     private String paymentMethod;
     private BigDecimal declaredValue;
     private BigDecimal shippingFee;
+    /** Phí nền tảng theo hạng tài xế lúc giao (vd. 0.08); payment-service dùng mặc định khi thiếu. */
+    private BigDecimal platformFeeRate;
     private LocalDateTime deliveredAt;
 }

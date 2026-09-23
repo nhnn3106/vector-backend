@@ -180,6 +180,7 @@ services:
       - RABBITMQ_USER=${RABBITMQ_USERNAME:-admin}
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
       - PAYMENT_SERVICE_URL=http://payment-service:8084
+      - FLEET_SERVICE_URL=http://fleet-service:8082
       - IAM_SERVICE_URL=http://iam-service:8081
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
       - JWT_SECRET=${JWT_SECRET}
@@ -210,6 +211,7 @@ services:
       - JAVA_OPTS=-XX:MaxRAMPercentage=60.0 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
       - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
       - FLEET_SERVICE_URL=http://fleet-service:8082
+      - ORDER_SERVICE_URL=http://order-service:8083
       - JWT_SECRET=${JWT_SECRET}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - DB_HOST=${DB_HOST}
@@ -300,7 +302,12 @@ services:
       - DB_NAME=${DISPATCHER_DB_NAME}
       - DB_USER=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
-      - DB_SSL=true
+      # Trước đây hardcode "true" — không override được khi trỏ DB_HOST về
+      # Postgres local (vector_pg) không hỗ trợ SSL, làm container luôn
+      # unhealthy khi bị recreate. app.module.ts đã tự nhận diện Neon qua
+      # dbHost.includes('neon.tech') nên default true vẫn đúng cho production,
+      # chỉ cần cho phép ghi đè=false lúc chạy local.
+      - DB_SSL=${DB_SSL:-true}
       - DB_CONNECT_TIMEOUT_MS=${DB_CONNECT_TIMEOUT_MS:-10000}
       - DB_POOL_SIZE=${DISPATCHER_DB_POOL_SIZE:-10}
       - DB_IDLE_TIMEOUT_MS=${DB_IDLE_TIMEOUT_MS:-30000}
