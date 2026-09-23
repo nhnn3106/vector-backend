@@ -23,6 +23,8 @@ public class OrderDeliveredEvent {
     private String paymentMethod; // "COD", "PREPAID", "WALLET", etc.
     private BigDecimal declaredValue;
     private BigDecimal shippingFee;
+    /** Phí nền tảng theo hạng tài xế, chốt bên order-service lúc giao (vd. 0.08). Thiếu thì dùng mặc định. */
+    private BigDecimal platformFeeRate;
     private String currency;
     private LocalDateTime deliveredAt;
 }

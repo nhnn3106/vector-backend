@@ -14,7 +14,14 @@ import java.math.BigDecimal;
 @AllArgsConstructor
 @Builder
 public class PricingQuoteResponse {
+    /** Cước phải trả — đã trừ ưu đãi hạng doanh nghiệp nếu có. */
     private BigDecimal shippingFee;
+    /** Cước theo bảng giá, trước ưu đãi hạng. */
+    private BigDecimal baseShippingFee;
+    private fit.iuh.se.orderservice.enums.MembershipTier tier;
+    private String tierLabel;
+    private BigDecimal tierDiscountRate;
+    private BigDecimal tierDiscountAmount;
     private String currency;
     private Double distanceKm;
     private Double durationMinutes;

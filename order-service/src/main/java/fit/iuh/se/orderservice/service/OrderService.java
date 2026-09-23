@@ -15,6 +15,9 @@ import java.util.UUID;
 public interface OrderService {
     PricingQuoteResponse getPricingQuote(PricingQuoteRequest request);
 
+    /** Báo giá kèm ưu đãi theo hạng doanh nghiệp của người gọi (chủ doanh nghiệp). */
+    PricingQuoteResponse getPricingQuote(PricingQuoteRequest request, java.util.UUID callerUserId);
+
     OrderResponse createOrder(CreateOrderRequest request, String authorizationHeader);
 
     OrderResponse getOrderById(UUID id);
