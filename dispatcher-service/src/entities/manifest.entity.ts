@@ -30,6 +30,14 @@ export class Manifest {
   @Column({ type: 'varchar', default: 'ASSIGNED' }) // OFFERED, ASSIGNED, IN_PROGRESS, COMPLETED, REJECTED, CANCELED
   status: string;
 
+  /**
+   * EXPRESS là chuyến riêng: chỉ chở một đơn hỏa tốc, không bao giờ nhận thêm
+   * đơn khác (không add-on tự động, không chèn tay). Lưu trên manifest vì luồng
+   * dispatch lại sau tai nạn dựng đơn từ stop snapshot, không hỏi order-service.
+   */
+  @Column({ name: 'service_type', type: 'varchar', default: 'STANDARD' })
+  serviceType: 'STANDARD' | 'EXPRESS';
+
   /** Deadline for a driver to accept an initial manifest offer. */
   @Column({ name: 'offer_expires_at', type: 'timestamp with time zone', nullable: true })
   offerExpiresAt: Date | null;

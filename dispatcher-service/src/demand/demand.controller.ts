@@ -22,6 +22,6 @@ export class DemandController {
       throw new BadRequestException('lat and lng must be valid coordinates.');
     }
     const radius = Number(radiusKm);
-    return this.demandService.getHeatmap(latitude, longitude, Number.isFinite(radius) && radius > 0 ? radius : 5);
+    return this.demandService.getHeatmap(latitude, longitude, Number.isFinite(radius) && radius > 0 ? radius : 30);
   }
 }

@@ -86,6 +86,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         contactName: data.receiverName,
         contactPhone: data.receiverPhone,
       };
+      const serviceType = data.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD';
       const orderInputs = Array.isArray(data.shipmentUnits) && data.shipmentUnits.length > 0
         ? data.shipmentUnits.map((unit: any) => ({
             // The routing engine needs one node per physical unit. The parent
@@ -106,6 +107,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
             paymentMethod: data.paymentMethod,
             declaredValue: data.totalDeclaredValue || 0,
             businessUserId: data.customerId,
+            serviceType,
           }))
         : [{
             orderId: data.orderId,
@@ -117,6 +119,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
             paymentMethod: data.paymentMethod,
             declaredValue: data.totalDeclaredValue || 0,
             businessUserId: data.customerId,
+            serviceType,
           }];
 
       await this.dispatchService.planAutoDispatch({
