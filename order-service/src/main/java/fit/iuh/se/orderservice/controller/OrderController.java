@@ -37,8 +37,17 @@ public class OrderController {
     @Operation(summary = "Get a delivery quote", description = "Calculates the route-based shipping fee, including any active surge pricing")
     @PostMapping("/quote")
     public ResponseEntity<ApiResponse<PricingQuoteResponse>> getPricingQuote(
-            @Valid @RequestBody PricingQuoteRequest request) {
-        return ResponseEntity.ok(ApiResponse.success(orderService.getPricingQuote(request)));
+            @Valid @RequestBody PricingQuoteRequest request,
+            Authentication authentication) {
+        UUID callerUserId = null;
+        if (authentication != null) {
+            try {
+                callerUserId = UUID.fromString(authentication.getName());
+            } catch (IllegalArgumentException ignored) {
+                // Lời gọi nội bộ không mang user id — báo giá không kèm ưu đãi hạng.
+            }
+        }
+        return ResponseEntity.ok(ApiResponse.success(orderService.getPricingQuote(request, callerUserId)));
     }
 
     @Operation(summary = "Create a new order", description = "Creates a new shipping order along with items and contact info")

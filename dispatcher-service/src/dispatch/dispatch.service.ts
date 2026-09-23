@@ -7,11 +7,12 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
+import { In, IsNull, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -30,6 +31,7 @@ import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway } from './dispatch.gateway';
 import { ArrivalGeofenceService } from './arrival-geofence.service';
+import { ManifestEtaService } from './manifest-eta.service';
 import { haversineKm } from './geo.util';
 import { readServiceDurationSeconds } from './service-time';
 
@@ -113,6 +115,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly addonOfferRepo: Repository<ManifestAddonOffer>,
     private readonly dispatchGateway: DispatchGateway,
     private readonly arrivalGeofenceService: ArrivalGeofenceService,
+    @Optional()
+    private readonly manifestEtaService?: ManifestEtaService,
   ) {}
 
   async onModuleInit() {
@@ -2816,6 +2820,40 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Chốt ETA đã hứa cho các stop chưa có ETA, ngay sau khi tài xế nhận chuyến.
+   * Chạy nền: tính ETA cần GPS + router (vài giây) và không được làm chậm việc
+   * nhận chuyến. Lỗi chỉ để stop không có ETA — stop đó không tính vào tỉ lệ
+   * đúng hạn, không phạt tài xế.
+   */
+  private recordPlannedEtas(manifestId: string): void {
+    if (!this.manifestEtaService) return;
+    const etaService = this.manifestEtaService;
+    (async () => {
+      const eta = await etaService.getManifestEtas(manifestId, {
+        userId: 'dispatcher-system',
+        roles: ['DISPATCHER'],
+      });
+      const etaByStopId = new Map(
+        eta.stops.map((stop) => [stop.stopId, stop.estimatedArrivalAt]),
+      );
+      const stops = await this.stopRepo.find({
+        where: { manifestId, plannedEtaAt: IsNull() },
+      });
+      for (const stop of stops) {
+        const estimatedArrivalAt = etaByStopId.get(stop.id);
+        if (!estimatedArrivalAt || this.isStopTerminal(stop.status)) continue;
+        await this.stopRepo.update(stop.id, {
+          plannedEtaAt: new Date(estimatedArrivalAt),
+        });
+      }
+    })().catch((error: any) =>
+      this.logger.warn(
+        `Could not record planned ETAs for manifest ${manifestId}: ${error?.message}`,
+      ),
+    );
+  }
+
   async acceptManifest(id: string) {
     const manifest = await this.manifestRepo.findOne({
       where: { id },
@@ -2868,6 +2906,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // Once the driver accepts, activate only the first ready stop. Each
     // transition publishes task.status.changed so Order becomes PICKING_UP.
     const activeManifest = await this.startPickupStops(manifest);
+    this.recordPlannedEtas(manifest.id);
 
     // 1. Emit socket notification to driver and admin
     if (activeManifest.driverId) {
@@ -3663,6 +3702,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     });
 
     const activeManifest = await this.startPickupStops(result.manifest);
+    // Stop cũ giữ ETA đã hứa; chỉ stop mới (chưa có ETA) được chốt ETA mới.
+    this.recordPlannedEtas(result.manifest.id);
 
     this.dispatchGateway.emitManifestAddonResolved(
       result.offer.driverId,
@@ -4837,6 +4878,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           evidenceImageUrl: stop.evidenceImageUrl,
           notes: stop.completionNotes,
           timestamp: new Date().toISOString(),
+          plannedEtaAt: stop.plannedEtaAt
+            ? new Date(stop.plannedEtaAt).toISOString()
+            : null,
         };
         channel.publish(
           'vector.events',

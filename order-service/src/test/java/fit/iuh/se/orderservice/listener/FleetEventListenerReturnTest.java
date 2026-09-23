@@ -12,7 +12,9 @@ import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
+import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
+import fit.iuh.se.orderservice.service.TierService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -43,6 +45,8 @@ class FleetEventListenerReturnTest {
     @Mock private SimpMessagingTemplate messagingTemplate;
     @Mock private OrderEventPublisher orderEventPublisher;
     @Mock private DriverEscrowService driverEscrowService;
+    @Mock private DeliveryOutcomeService deliveryOutcomeService;
+    @Mock private TierService tierService;
 
     @InjectMocks private FleetEventListener listener;
 
@@ -165,6 +169,9 @@ class FleetEventListenerReturnTest {
         when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(order.getShipmentUnits());
         when(orderHistoryRepository.save(any(OrderHistory.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        // Tài xế A hạng Vàng (8%), tài xế B chưa có hạng (10%).
+        when(tierService.platformFeeRateFor(driverA)).thenReturn(new BigDecimal("0.08"));
+        when(tierService.platformFeeRateFor(driverB)).thenReturn(new BigDecimal("0.10"));
 
         // Tài xế A vừa giao xong kiện của mình -> mọi kiện trong đơn đều terminal.
         TaskStatusChangedEvent event = TaskStatusChangedEvent.builder()
@@ -190,6 +197,11 @@ class FleetEventListenerReturnTest {
         assertEquals(0, BigDecimal.valueOf(300_000).compareTo(forDriverA.getDeclaredValue()));
         assertEquals(0, BigDecimal.valueOf(50_000).compareTo(forDriverB.getShippingFee()));
         assertEquals(0, BigDecimal.valueOf(100_000).compareTo(forDriverB.getDeclaredValue()));
+        // Phí nền tảng được chốt theo hạng của từng tài xế ngay lúc giao.
+        assertEquals(new BigDecimal("0.08"), forDriverA.getPlatformFeeRate());
+        assertEquals(new BigDecimal("0.10"), forDriverB.getPlatformFeeRate());
+        org.junit.jupiter.api.Assertions.assertNotNull(order.getDeliveredAt());
+        verify(deliveryOutcomeService).record(event);
     }
 
     private Order order(UUID orderId, OrderStatus orderStatus, UUID unitId, ShipmentUnitStatus unitStatus) {

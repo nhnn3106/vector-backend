@@ -26,4 +26,6 @@ public class TaskStatusChangedEvent implements Serializable {
     private String evidenceImageUrl;
     private String notes;
     private LocalDateTime timestamp;
+    /** ETA đã hứa cho stop này lúc tài xế nhận chuyến (UTC); null nếu dispatcher không tính được. */
+    private LocalDateTime plannedEtaAt;
 }

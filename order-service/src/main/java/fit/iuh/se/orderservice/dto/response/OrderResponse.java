@@ -24,6 +24,11 @@ public class OrderResponse {
     private BigDecimal totalAmount;
     private BigDecimal shippingFee;
     private BigDecimal finalAmount;
+    /** Cước trước ưu đãi hạng; shippingFee là cước sau ưu đãi. */
+    private BigDecimal baseShippingFee;
+    private BigDecimal tierDiscountRate;
+    private BigDecimal tierDiscountAmount;
+    private LocalDateTime deliveredAt;
     private String paymentMethod;
     private String paymentStatus;
     private OrderStatus status;

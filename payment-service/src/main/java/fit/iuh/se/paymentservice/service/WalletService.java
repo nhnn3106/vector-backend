@@ -657,9 +657,29 @@ public class WalletService {
                 // Đơn COD: tài xế đã thu tiền mặt phí ship trực tiếp từ khách, nên
                 // không trừ ví doanh nghiệp nữa (trước đây trừ ở đây gây thu hai lần
                 // khi app tài xế đổi sang thu gộp declaredValue + shippingFee từ khách).
-                cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(), shippingFee);
+                BigDecimal feeRate = resolvePlatformFeeRate(event.getPlatformFeeRate());
+                if (feeRate != null) {
+                    cashflowAllocationService.processTripGrossEarnings(
+                            event.getDriverId(), orderId, event.getOrderCode(), shippingFee, feeRate);
+                } else {
+                    cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(), shippingFee);
+                }
             }
         }
+    }
+
+    /** Trần phí nền tảng chấp nhận từ event — chặn một giá trị lỗi lấy mất gần hết tiền tài xế. */
+    private static final BigDecimal MAX_PLATFORM_FEE_RATE = new BigDecimal("0.5");
+
+    /**
+     * Phí nền tảng theo hạng tài xế do order-service gửi kèm; null (event cũ,
+     * hoặc giá trị ngoài (0, 0.5]) nghĩa là dùng mức mặc định.
+     */
+    static BigDecimal resolvePlatformFeeRate(BigDecimal rate) {
+        if (rate == null || rate.signum() <= 0 || rate.compareTo(MAX_PLATFORM_FEE_RATE) > 0) {
+            return null;
+        }
+        return rate;
     }
 
     /**

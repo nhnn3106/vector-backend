@@ -1296,3 +1296,92 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
     expect(manifest.serviceType).toBe('EXPRESS');
   });
 });
+
+describe('DispatchService — promised ETA for on-time scoring', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  function buildWithEta(etaStops: Array<{ stopId: string; estimatedArrivalAt: string | null }>) {
+    const ctx = buildService();
+    const etaService = { getManifestEtas: jest.fn().mockResolvedValue({ stops: etaStops }) };
+    const service = new DispatchService(
+      ctx.manifestRepo as any,
+      ctx.stopRepo as any,
+      ctx.orderRepo as any,
+      ctx.addonOfferRepo as any,
+      ctx.gateway as any,
+      ctx.arrivalGeofenceService as any,
+      etaService as any,
+    );
+    return { ...ctx, service, etaService };
+  }
+
+  it('pins the ETA only on stops that do not have one yet and are still open', async () => {
+    const { service, stopRepo, etaService } = buildWithEta([
+      { stopId: 's-new', estimatedArrivalAt: '2026-09-23T03:00:00.000Z' },
+      { stopId: 's-done', estimatedArrivalAt: '2026-09-23T02:00:00.000Z' },
+      { stopId: 's-unknown', estimatedArrivalAt: null },
+    ]);
+    // The query already excludes stops that kept their earlier promise.
+    stopRepo.find.mockResolvedValue([
+      { id: 's-new', status: 'PENDING' },
+      { id: 's-done', status: 'SUCCESS' },
+      { id: 's-unknown', status: 'PENDING' },
+    ]);
+
+    (service as any).recordPlannedEtas('mnf-1');
+    await flush();
+
+    expect(etaService.getManifestEtas).toHaveBeenCalledWith('mnf-1', expect.objectContaining({ roles: ['DISPATCHER'] }));
+    expect(stopRepo.find.mock.calls[0][0].where.manifestId).toBe('mnf-1');
+    expect(stopRepo.update).toHaveBeenCalledTimes(1);
+    expect(stopRepo.update).toHaveBeenCalledWith('s-new', { plannedEtaAt: new Date('2026-09-23T03:00:00.000Z') });
+  });
+
+  it('never fails the caller when the ETA cannot be computed', async () => {
+    const { service, stopRepo, etaService } = buildWithEta([]);
+    etaService.getManifestEtas.mockRejectedValue(new Error('OSRM down'));
+
+    expect(() => (service as any).recordPlannedEtas('mnf-1')).not.toThrow();
+    await flush();
+
+    expect(stopRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('sends the promised ETA along with a completed delivery', async () => {
+    const { service, stopRepo, manifestRepo } = buildService();
+    const stop = {
+      id: 'stop-1',
+      manifestId: 'mnf-1',
+      orderId: 'order-1',
+      shipmentUnitIds: ['unit-1'],
+      stopType: 'DELIVERY',
+      status: 'ARRIVED',
+      plannedEtaAt: new Date('2026-09-23T03:00:00.000Z'),
+    };
+    const nextStop = { id: 'stop-2', manifestId: 'mnf-1', orderId: 'order-2', status: 'PENDING', stopType: 'DELIVERY' };
+    const stopsById: Record<string, any> = { 'stop-1': stop, 'stop-2': nextStop };
+    stopRepo.findOne.mockImplementation(async ({ where }: any) => stopsById[where.id] ?? null);
+    stopRepo.save.mockImplementation(async (value: any) => value);
+    manifestRepo.findOne.mockResolvedValue({
+      id: 'mnf-1',
+      manifestCode: 'MNF-1',
+      driverId: 'drv-1',
+      status: 'IN_PROGRESS',
+      stops: [stop, nextStop],
+    });
+    const publish = jest.fn();
+    jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue({ publish });
+    jest.spyOn(service as any, 'triggerFastRecoveryCheck').mockImplementation(() => undefined);
+
+    await service.updateStopStatus('stop-1', 'SUCCESS');
+
+    const taskEvent = publish.mock.calls
+      .filter((call: any[]) => call[1] === 'task.status.changed')
+      .map((call: any[]) => JSON.parse(call[2].toString()))[0];
+    expect(taskEvent.plannedEtaAt).toBe('2026-09-23T03:00:00.000Z');
+  });
+});

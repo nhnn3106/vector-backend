@@ -15,7 +15,9 @@ import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
+import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
+import fit.iuh.se.orderservice.service.TierService;
 import static fit.iuh.se.orderservice.service.impl.OrderServiceImpl.computeTotalDeclaredValue;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -45,6 +47,8 @@ public class FleetEventListener {
     private final RestTemplate restTemplate;
     private final OrderEventPublisher orderEventPublisher;
     private final DriverEscrowService driverEscrowService;
+    private final DeliveryOutcomeService deliveryOutcomeService;
+    private final TierService tierService;
     // Chỉ những mốc này mới đáng để báo khách hàng; các trạng thái nội bộ
     // (ASSIGNED, PICKING_UP, PARTIALLY_*...) sẽ làm spam thông báo vô ích.
     private static final java.util.Set<OrderStatus> CUSTOMER_NOTIFIABLE_STATUSES = java.util.Set.of(
@@ -71,6 +75,13 @@ public class FleetEventListener {
         }
 
         Order order = orderOpt.get();
+        // Kết quả từng điểm giao theo tài xế — nguồn xét hạng. Ghi trước khi
+        // xử lý trạng thái vì một stop giao thất bại chỉ còn là DELAYED ở đơn.
+        try {
+            deliveryOutcomeService.record(event);
+        } catch (Exception e) {
+            log.error("Could not record delivery outcome for task {}: {}", event.getTaskId(), e.getMessage());
+        }
         OrderStatus taskStatus = mapTaskStatusToOrderStatus(event.getTaskType(), event.getNewStatus());
         if (taskStatus == null) {
             return;
@@ -169,6 +180,7 @@ public class FleetEventListener {
         OrderStatus derivedStatus = deriveOrderStatus(allOrderUnits);
         if (!order.getStatus().isTerminal()) {
             order.setStatus(derivedStatus);
+            markDeliveredAt(order, derivedStatus, allOrderUnits);
         }
         settlePrepaidIfApplicable(order, derivedStatus, allOrderUnits);
         driverEscrowLifecycle(order, derivedStatus, allOrderUnits);
@@ -192,6 +204,7 @@ public class FleetEventListener {
         }
 
         order.setStatus(targetStatus);
+        markDeliveredAt(order, targetStatus, null);
         settlePrepaidIfApplicable(order, targetStatus, null);
         driverEscrowLifecycle(order, targetStatus, null);
         orderHistoryRepository.save(OrderHistory.builder()
@@ -206,6 +219,19 @@ public class FleetEventListener {
                 .build());
         orderRepository.save(order);
         pushOrderStatus(order, targetStatus, event.getDriverId());
+    }
+
+    /**
+     * Mốc "đã giao xong" — cả khi đơn chốt ở dạng trộn lẫn (một phần giao, phần
+     * còn lại huỷ/hoàn): các tài xế đã giao kiện của mình vẫn được đánh giá, và
+     * hạn 7 ngày sửa đánh giá tính từ mốc này.
+     */
+    private void markDeliveredAt(Order order, OrderStatus status, List<ShipmentUnit> units) {
+        boolean settled = status == OrderStatus.DELIVERED
+                || (status == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
+        if (settled && order.getDeliveredAt() == null) {
+            order.setDeliveredAt(java.time.LocalDateTime.now());
+        }
     }
 
     private OrderStatus deriveOrderStatus(List<ShipmentUnit> units) {
@@ -399,6 +425,9 @@ public class FleetEventListener {
                     .paymentMethod(order.getPaymentMethod())
                     .declaredValue(declaredValue)
                     .shippingFee(shippingFee)
+                    // Chốt phí nền tảng theo hạng tài xế ngay lúc giao — hạng
+                    // đổi sau đó không làm lệch khoản đã tất toán.
+                    .platformFeeRate(tierService.platformFeeRateFor(driverId))
                     .deliveredAt(java.time.LocalDateTime.now())
                     .build();
             orderEventPublisher.publishOrderDelivered(event);
