@@ -44,6 +44,8 @@ export interface OrderInputDto {
   declaredValue?: number;
   /** Id người dùng IAM của doanh nghiệp đặt đơn — đích đến khi tất toán tiền thu hộ. */
   businessUserId?: string;
+  /** EXPRESS được dispatch trước, chỉ cho tài xế rảnh, và đi một chuyến riêng. */
+  serviceType?: 'STANDARD' | 'EXPRESS';
 }
 
 export interface ManifestStopInputDto {

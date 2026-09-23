@@ -1077,3 +1077,222 @@ describe('DispatchService — one order never gets two open manifests (BUG-5)', 
     await expect(persist()).resolves.toBeTruthy();
   });
 });
+
+describe('DispatchService — EXPRESS orders ride alone', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const unit = (orderId: string, parentOrderId: string, serviceType: 'STANDARD' | 'EXPRESS') =>
+    ({
+      orderId,
+      parentOrderId,
+      serviceType,
+      pickup: { lat: 10.8, lng: 106.7 },
+      delivery: { lat: 10.75, lng: 106.68 },
+      weightKg: 5,
+    }) as any;
+
+  function stubPlanning(service: any) {
+    const vrpBatches: string[][] = [];
+    const addon = jest
+      .spyOn(service, 'offerAddonInsertions')
+      .mockResolvedValue({ offers: [], acceptedOrderIds: new Set() });
+    jest.spyOn(service, 'gatherAvailableVehicles').mockResolvedValue([{ vehicleId: 'veh-1', driverId: 'drv-1' }]);
+    jest.spyOn(service, 'callAiRoutingVrp').mockImplementation(async (orders: any) => {
+      vrpBatches.push(orders.map((order: any) => order.orderId));
+      return {
+        manifests: [
+          {
+            vehicleId: `veh-${vrpBatches.length}`,
+            driverId: `drv-${vrpBatches.length}`,
+            orderIds: orders.map((order: any) => order.orderId),
+            stops: [],
+          },
+        ],
+        unassignedOrders: [],
+      };
+    });
+    const persist = jest
+      .spyOn(service, 'persistNewManifest')
+      .mockImplementation(async (plan: any, _o: any, _v: any, _r: any, _c: any, serviceType: any) => ({
+        id: `mnf-${plan.vehicleId}`,
+        driverId: plan.driverId,
+        serviceType,
+      }));
+    jest.spyOn(service, 'announceManifestOffer').mockImplementation(() => undefined);
+    jest.spyOn(service, 'markOrdersDispatched').mockResolvedValue(undefined);
+    jest.spyOn(service, 'markOrdersWaitingForDriver').mockResolvedValue(undefined);
+    return { vrpBatches, addon, persist };
+  }
+
+  it('dispatches every EXPRESS order on its own, ahead of the standard batch, and never as an add-on', async () => {
+    const { service, manifestRepo } = buildService();
+    manifestRepo.findOne.mockResolvedValue(null);
+    const { vrpBatches, addon, persist } = stubPlanning(service);
+
+    await service.planAutoDispatch({
+      orders: [
+        unit('std-1', 'order-std', 'STANDARD'),
+        unit('exp-a1', 'order-exp-a', 'EXPRESS'),
+        unit('exp-b1', 'order-exp-b', 'EXPRESS'),
+        unit('exp-a2', 'order-exp-a', 'EXPRESS'),
+      ],
+    });
+
+    // Both units of one EXPRESS order stay together; the two EXPRESS orders are
+    // never planned together; the standard order goes last.
+    expect(vrpBatches).toEqual([['exp-a1', 'exp-a2'], ['exp-b1'], ['std-1']]);
+    // Only the standard batch is offered to busy drivers.
+    expect(addon).toHaveBeenCalledTimes(1);
+    expect((addon.mock.calls[0][0] as any[]).map((o) => o.orderId)).toEqual(['std-1']);
+    expect(persist.mock.calls.map((call) => call[5])).toEqual(['EXPRESS', 'EXPRESS', 'STANDARD']);
+  });
+
+  it('stops looking past the EXPRESS radius and flags the order for the dispatcher', async () => {
+    const { service, manifestRepo } = buildService();
+    manifestRepo.findOne.mockResolvedValue(null);
+    stubPlanning(service);
+    const gather = jest.spyOn(service as any, 'gatherAvailableVehicles').mockResolvedValue([]);
+    const notify = jest.spyOn(service as any, 'notifyManualInterventionRequired').mockResolvedValue(undefined);
+
+    const result: any = await service.planAutoDispatch({ orders: [unit('exp-1', 'order-exp', 'EXPRESS')] });
+
+    expect(result.success).toBe(false);
+    // 3, 5, 7, 9 km: never beyond the 10 km EXPRESS limit.
+    expect(gather.mock.calls.map((call) => call[3])).toEqual([3, 5, 7, 9]);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ reason: expect.stringContaining('HỎA TỐC') }));
+  });
+
+  it('never offers a driver on an EXPRESS route as an add-on candidate', async () => {
+    const { service, manifestRepo } = buildService();
+    const vehicle = (id: string, driverId: string) => ({
+      id,
+      currentDriverId: driverId,
+      status: 'ACTIVE',
+      maxWeight: 100,
+      boxLength: 50,
+      boxWidth: 50,
+      boxHeight: 50,
+    });
+    global.fetch = jest.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/vehicles')) {
+        return { ok: true, json: async () => [vehicle('veh-exp', 'drv-exp'), vehicle('veh-std', 'drv-std')] } as any;
+      }
+      if (u.includes('/drivers')) {
+        return {
+          ok: true,
+          json: async () => [
+            { id: 'drv-exp', status: 'BUSY', currentVehicleId: 'veh-exp' },
+            { id: 'drv-std', status: 'BUSY', currentVehicleId: 'veh-std' },
+          ],
+        } as any;
+      }
+      if (u.includes('/locations/nearest')) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: [
+              { driverId: 'drv-exp', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+              { driverId: 'drv-std', latitude: 10.8, longitude: 106.7, distanceKm: 2 },
+            ],
+          }),
+        } as any;
+      }
+      return { ok: false, status: 500, json: async () => ({}) } as any;
+    }) as any;
+    jest.spyOn(service as any, 'fetchDepositInsufficientDriverIds').mockResolvedValue(new Set());
+    manifestRepo.find.mockResolvedValue([
+      { id: 'm-exp', status: 'IN_PROGRESS', driverId: 'drv-exp', vehicleId: 'veh-exp', serviceType: 'EXPRESS', stops: [] },
+      { id: 'm-std', status: 'IN_PROGRESS', driverId: 'drv-std', vehicleId: 'veh-std', serviceType: 'STANDARD', stops: [] },
+    ]);
+
+    const busy = await (service as any).gatherAvailableVehicles({}, 106.7, 10.8, 15, [], [], 'BUSY');
+
+    expect(busy.map((v: any) => v.vehicleId)).toEqual(['veh-std']);
+  });
+
+  it('refuses to manually append anything onto an EXPRESS route', async () => {
+    const { service, manifestRepo } = buildService();
+    manifestRepo.findOne.mockResolvedValue({
+      id: 'mnf-1',
+      manifestCode: 'MNF-EXP',
+      status: 'IN_PROGRESS',
+      serviceType: 'EXPRESS',
+      driverId: 'd',
+      vehicleId: 'v',
+      stops: [],
+    });
+
+    await expect(service.manualAppendToManifest('mnf-1', 'order-uuid')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('refuses to manually append an EXPRESS order onto another route', async () => {
+    const { service, manifestRepo, addonOfferRepo } = buildService();
+    manifestRepo.findOne.mockResolvedValue({
+      id: 'mnf-1',
+      manifestCode: 'MNF-STD',
+      status: 'IN_PROGRESS',
+      serviceType: 'STANDARD',
+      driverId: 'd',
+      vehicleId: 'v',
+      stops: [],
+    });
+    addonOfferRepo.findOne.mockResolvedValue(null);
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        id: 'order-uuid',
+        orderCode: 'ORD-EXP',
+        serviceType: 'EXPRESS',
+        contact: { senderAddress: 'A', receiverAddress: 'B' },
+      }),
+    })) as any;
+
+    await expect(service.manualAppendToManifest('mnf-1', 'order-uuid')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('marks the manifest of a manually assigned EXPRESS order as EXPRESS', async () => {
+    const { service, manifestRepo } = buildService();
+    global.fetch = jest.fn(async (url: any) => {
+      if (String(url).includes('/orders/')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'order-uuid',
+            orderCode: 'ORD-EXP',
+            serviceType: 'EXPRESS',
+            contact: {
+              senderLat: 10.8,
+              senderLng: 106.6,
+              senderAddress: 'A',
+              receiverLat: 10.7,
+              receiverLng: 106.7,
+              receiverAddress: 'B',
+            },
+            items: [ITEM()],
+          }),
+        } as any;
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          id: 'veh-1',
+          plateNumber: '51K-1',
+          currentDriverId: 'drv-1',
+          status: 'ACTIVE',
+          maxWeight: 1000,
+          boxLength: 200,
+          boxWidth: 200,
+          boxHeight: 200,
+        }),
+      } as any;
+    }) as any;
+    manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([]);
+    manifestRepo.save.mockImplementation(async (m: any) => ({ ...m, id: 'mnf-1' }));
+
+    const manifest = await service.manualAssignOrder('order-uuid', 'veh-1');
+
+    expect(manifest.serviceType).toBe('EXPRESS');
+  });
+});

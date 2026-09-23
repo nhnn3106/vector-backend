@@ -18,7 +18,7 @@ const CACHE_KEY = 'demand:buckets';
 const CACHE_TTL_SECONDS = 120;
 const DEMAND_WINDOW_MS = 5 * 60 * 60_000;
 const WAITING_WEIGHT = 2;
-const MAX_RADIUS_KM = 15;
+const MAX_RADIUS_KM = 30;
 const MAX_CELLS = 300;
 
 @Injectable()

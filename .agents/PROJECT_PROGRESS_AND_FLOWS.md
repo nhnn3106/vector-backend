@@ -402,8 +402,9 @@ tài khoản admin `admin@vector.com` / `admin` (role `SUPER_ADMIN`).
   15 km) và `ADDON_MAX_CANDIDATES` (mặc định 5).
 - Solver chèn cặp `PICKUP → DELIVERY`, giữ precedence, tải trọng kg, thể tích m³ và tải đang có
   trên xe. Stop `ARRIVED` được ghim đầu; stop cũ có thể đổi thứ tự nếu vẫn thỏa độ trễ delivery
-  tối đa. Dispatcher dùng mặc định `ADDON_MAX_DELAY_MINUTES=2` và
-  `ADDON_MAX_EXTRA_MINUTES=30`; OSRM lỗi thì thuật toán đánh dấu provider `haversine` thay vì
+  tối đa. Dispatcher dùng mặc định `ADDON_MAX_DELAY_MINUTES=2` (độ trễ do đi vòng, gửi sang
+  router là `2 + thời gian lấy hàng` vì dừng lấy hàng luôn tốn đủ service time — nếu không, điểm
+  lấy tiện đường không bao giờ được xếp trước điểm giao cũ) và `ADDON_MAX_EXTRA_MINUTES=30`; OSRM lỗi thì thuật toán đánh dấu provider `haversine` thay vì
   âm thầm báo là OSRM.
 - Kết quả chỉ được lưu dưới dạng `ManifestAddonOffer` trạng thái `PENDING`; tuyến thật và
   `ManifestStop` chưa đổi cho đến khi tài xế chấp nhận. Mỗi manifest chỉ có tối đa một proposal
