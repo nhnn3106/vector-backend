@@ -12,7 +12,9 @@ import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
+import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
+import fit.iuh.se.orderservice.service.TierService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -46,6 +48,8 @@ class FleetEventListenerReturnTest {
     @Mock private OrderEventPublisher orderEventPublisher;
     @Mock private DriverEscrowService driverEscrowService;
     @Mock private JdbcTemplate jdbcTemplate;
+    @Mock private DeliveryOutcomeService deliveryOutcomeService;
+    @Mock private TierService tierService;
 
     @InjectMocks private FleetEventListener listener;
 
@@ -172,6 +176,8 @@ class FleetEventListenerReturnTest {
                 .status(OrderStatus.IN_TRANSIT)
                 .driverId(driverB) // tài xế "chính" hiện tại là người nhận sau cùng
                 .shippingFee(BigDecimal.valueOf(200_000))
+                // Doanh nghiệp được giảm theo hạng: cước gốc 210.000, trả 200.000.
+                .baseShippingFee(BigDecimal.valueOf(210_000))
                 .items(List.of(itemA, itemB))
                 .shipmentUnits(new java.util.ArrayList<>())
                 .build();
@@ -187,6 +193,9 @@ class FleetEventListenerReturnTest {
         when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(order.getShipmentUnits());
         when(orderHistoryRepository.save(any(OrderHistory.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        // Tài xế A hạng Vàng (8%), tài xế B chưa có hạng (10%).
+        when(tierService.platformFeeRateFor(driverA)).thenReturn(new BigDecimal("0.08"));
+        when(tierService.platformFeeRateFor(driverB)).thenReturn(new BigDecimal("0.10"));
 
         // Tài xế A vừa giao xong kiện của mình -> mọi kiện trong đơn đều terminal.
         TaskStatusChangedEvent event = TaskStatusChangedEvent.builder()
@@ -212,6 +221,14 @@ class FleetEventListenerReturnTest {
         assertEquals(0, BigDecimal.valueOf(300_000).compareTo(forDriverA.getDeclaredValue()));
         assertEquals(0, BigDecimal.valueOf(50_000).compareTo(forDriverB.getShippingFee()));
         assertEquals(0, BigDecimal.valueOf(100_000).compareTo(forDriverB.getDeclaredValue()));
+        // Cước gốc (cơ sở trả tài xế) chia cùng tỉ lệ 3:1 với cước thực trả.
+        assertEquals(0, BigDecimal.valueOf(157_500).compareTo(forDriverA.getBaseShippingFee()));
+        assertEquals(0, BigDecimal.valueOf(52_500).compareTo(forDriverB.getBaseShippingFee()));
+        // Phí nền tảng được chốt theo hạng của từng tài xế ngay lúc giao.
+        assertEquals(new BigDecimal("0.08"), forDriverA.getPlatformFeeRate());
+        assertEquals(new BigDecimal("0.10"), forDriverB.getPlatformFeeRate());
+        org.junit.jupiter.api.Assertions.assertNotNull(order.getDeliveredAt());
+        verify(deliveryOutcomeService).record(event);
     }
 
     private Order order(UUID orderId, OrderStatus orderStatus, UUID unitId, ShipmentUnitStatus unitStatus) {

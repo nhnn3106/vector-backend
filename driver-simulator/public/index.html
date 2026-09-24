@@ -479,7 +479,6 @@
                             body: JSON.stringify({ driverId: driver.driverId })
                         });
                         if (!res.ok) throw new Error(await res.text());
-                        alert('Đã báo tai nạn. Theo dõi log dispatcher-service / admin-web /admin/incidents để xem điều phối lại.');
                     } catch (error) {
                         console.error('Failed to report accident', error);
                         let message = error.message;

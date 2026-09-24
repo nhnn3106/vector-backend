@@ -54,6 +54,20 @@ public class CashflowAllocationService {
 
     @Transactional
     public void processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
+        processTripGrossEarnings(driverId, tripId, orderCode, grossEarnings, platformFeeRate, null);
+    }
+
+    /**
+     * Như trên, với {@code paidFare} là số doanh nghiệp THỰC TRẢ cho phần của tài
+     * xế này. Khi doanh nghiệp được giảm cước theo hạng, {@code grossEarnings}
+     * là cước GỐC: tài xế được trả như chưa giảm, nền tảng chịu toàn bộ ưu đãi.
+     * Tài xế không bao giờ nhận quá {@code paidFare} — ưu đãi doanh nghiệp cao
+     * gặp phí tài xế thấp (vd giảm 8% + phí 7%) thì phí nền tảng được nâng lên
+     * vừa đủ để nền tảng không lỗ trên đơn. {@code paidFare} null = không có ưu đãi.
+     */
+    @Transactional
+    public void processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings,
+                                         BigDecimal platformFeeRate, BigDecimal paidFare) {
         log.info("Cấn trừ dòng tiền cho tài xế {}, chuyến {}, cước gộp {}", driverId, tripId, grossEarnings);
 
         // Không throw khi tài xế chưa từng có ví: hàm này chạy trong transaction
@@ -75,6 +89,16 @@ public class CashflowAllocationService {
         BigDecimal platformFee = grossEarnings.multiply(platformFeeRate).setScale(2, RoundingMode.HALF_UP);
         String feePercent = platformFeeRate.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString();
         BigDecimal remainingNet = grossEarnings.subtract(platformFee);
+
+        // Ưu đãi hạng doanh nghiệp do nền tảng chịu: phần chênh cước gốc - thực trả.
+        BigDecimal promotionSubsidy = paidFare != null && paidFare.compareTo(grossEarnings) < 0
+                ? grossEarnings.subtract(paidFare)
+                : BigDecimal.ZERO;
+        boolean cappedAtPaidFare = paidFare != null && remainingNet.compareTo(paidFare) > 0;
+        if (cappedAtPaidFare) {
+            remainingNet = paidFare;
+            platformFee = grossEarnings.subtract(paidFare);
+        }
 
         // 3. Trừ nợ vay ký quỹ, tối đa theo tỉ lệ cấn trừ đã thoả thuận. Vẫn ghi
         //    bút toán riêng vì đây là biến động thật trên một khoản khác
@@ -106,6 +130,12 @@ public class CashflowAllocationService {
             StringBuilder desc = new StringBuilder("Thực nhận đơn ").append(orderRef).append(" sau cấn trừ")
                     .append(" (cước gộp ").append(formatVnd(grossEarnings)).append(" đ")
                     .append(", phí nền tảng ").append(feePercent).append("% -").append(formatVnd(platformFee)).append(" đ");
+            if (cappedAtPaidFare) {
+                desc.append(" (nâng phí để không vượt số doanh nghiệp trả ").append(formatVnd(paidFare)).append(" đ)");
+            }
+            if (promotionSubsidy.compareTo(BigDecimal.ZERO) > 0) {
+                desc.append(", gồm ").append(formatVnd(promotionSubsidy)).append(" đ nền tảng bù ưu đãi hạng doanh nghiệp");
+            }
             if (loanDeduction.compareTo(BigDecimal.ZERO) > 0) {
                 desc.append(", trừ nợ vay ký quỹ -").append(formatVnd(loanDeduction)).append(" đ");
             }

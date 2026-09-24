@@ -170,6 +170,29 @@ class RouteInsertionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([s.isNew for s in response.plan.stops], [False, False, True, True])
         self.assertEqual(response.maxOldDeliveryDelayMin, 0.0)
 
+    async def test_case1_pickup_next_door_goes_before_old_delivery_with_dispatcher_tolerance(self):
+        # The dispatcher sends detour tolerance + one pickup service time, so a
+        # new pickup right next to the current pickup is collected on the spot
+        # instead of after delivering o1 and driving back.
+        stops = [
+            stop(1, "o1", "PICKUP", at(1), status="IN_PROGRESS", stop_id="p1"),
+            stop(2, "o1", "DELIVERY", at(8), stop_id="d1"),
+        ]
+        service = ServiceMinutes(PICKUP=10.0, DELIVERY=5.0)
+        request = InsertOrdersRequest(
+            vehicle=vehicle(stops),
+            orders=[order("o2", at(1.3), at(8.5))],
+            maxDelayMin=2.0 + service.PICKUP,
+            serviceMinutes=service,
+        )
+        response = await self.run_insert(request)
+
+        self.assertEqual(response.acceptedOrderIds, ["o2"])
+        self.assertEqual(
+            [(s.orderId, s.type) for s in response.plan.stops],
+            [("o1", "PICKUP"), ("o2", "PICKUP"), ("o1", "DELIVERY"), ("o2", "DELIVERY")],
+        )
+
     async def test_case2_new_order_on_the_way_is_inserted_before_the_old_delivery(self):
         stops = [stop(1, "o1", "DELIVERY", at(10), stop_id="d1")]
         request = InsertOrdersRequest(

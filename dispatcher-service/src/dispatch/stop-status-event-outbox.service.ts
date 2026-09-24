@@ -128,6 +128,9 @@ export class StopStatusEventOutboxService {
           evidenceImageUrl: stop.evidenceImageUrl,
           notes: stop.completionNotes,
           timestamp: new Date().toISOString(),
+          plannedEtaAt: stop.plannedEtaAt
+            ? new Date(stop.plannedEtaAt).toISOString()
+            : null,
         };
         await manager.query(
           `INSERT INTO stop_status_event_outbox

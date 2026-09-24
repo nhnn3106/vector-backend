@@ -7,11 +7,12 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
+import { In, IsNull, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -30,6 +31,7 @@ import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway } from './dispatch.gateway';
 import { ArrivalGeofenceService } from './arrival-geofence.service';
+import { ManifestEtaService } from './manifest-eta.service';
 import { haversineKm } from './geo.util';
 import { readServiceDurationSeconds } from './service-time';
 import { StopStatusEventOutboxService } from './stop-status-event-outbox.service';
@@ -87,7 +89,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   /** Busy drivers within this radius of the new pickup are tried for an add-on insertion. */
   private readonly addonSearchRadiusKm = this.readPositiveNumberEnv('ADDON_SEARCH_RADIUS_KM', 15);
   private readonly addonMaxCandidates = this.readPositiveIntegerEnv('ADDON_MAX_CANDIDATES', 5);
-  /** An existing delivery stop may arrive at most this many minutes later than before. */
+  /**
+   * Đơn EXPRESS chỉ tìm tài xế rảnh trong bán kính này. Xa hơn thì riêng quãng
+   * chạy tới điểm lấy đã mất hết lợi thế hỏa tốc — báo điều phối viên thay vì
+   * nới tiếp đến 50km như đơn thường.
+   */
+  private readonly expressMaxSearchRadiusKm = this.readPositiveNumberEnv('EXPRESS_MAX_SEARCH_RADIUS_KM', 10);
+  /**
+   * Detour tolerance: an existing delivery stop may arrive at most this many
+   * minutes later than before, on top of one pickup service time (see
+   * callAiRoutingInsert).
+   */
   private readonly addonMaxDelayMinutes = this.readPositiveNumberEnv('ADDON_MAX_DELAY_MINUTES', 2);
   /** Reject an insertion that adds more than this many minutes to the running route. */
   private readonly addonMaxExtraMinutes = this.readPositiveNumberEnv('ADDON_MAX_EXTRA_MINUTES', 30);
@@ -105,6 +117,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly dispatchGateway: DispatchGateway,
     private readonly arrivalGeofenceService: ArrivalGeofenceService,
     private readonly stopStatusEventOutbox: StopStatusEventOutboxService,
+    @Optional()
+    private readonly manifestEtaService?: ManifestEtaService,
   ) {}
 
   async onModuleInit() {
@@ -308,9 +322,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * "no online driver at all" regardless of how far the radius search
    * expanded. A BUSY driver already running a manifest still counts as a
    * candidate pool — they're eligible for an add-on offer — so their
-   * presence must not be reported as "no driver available".
+   * presence must not be reported as "no driver available". An EXPRESS
+   * batch (`idleOnly`) never goes to a busy driver, so for it they don't count.
    */
-  private classifyWaitingReason():
+  private classifyWaitingReason(idleOnly = false):
     | 'NO_AVAILABLE_DRIVER'
     | 'NO_FRESH_LOCATION'
     | 'NO_CAPACITY' {
@@ -318,7 +333,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (
       !diagnostics ||
       (diagnostics.availableDrivers === 0 &&
-        diagnostics.busyDriversWithActiveManifest === 0)
+        (idleOnly || diagnostics.busyDriversWithActiveManifest === 0))
     ) {
       return 'NO_AVAILABLE_DRIVER';
     }
@@ -1159,7 +1174,48 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    if (!skipPickupClustering) {
+    // EXPRESS: mỗi đơn hỏa tốc là một lần dispatch riêng, chạy TRƯỚC đơn thường
+    // để giành tài xế rảnh gần nhất. Không bao giờ để VRP gộp đơn EXPRESS với
+    // đơn khác, kể cả với một đơn EXPRESS khác. Các kiện của cùng một đơn vẫn đi
+    // chung một lần gọi; VRP chỉ tách sang xe thứ hai khi một xe không chở hết,
+    // và mỗi xe đó vẫn là một chuyến EXPRESS riêng.
+    const expressGroups = this.groupExpressOrdersByParent(candidateOrders);
+    const isSingleExpressBatch =
+      expressGroups.length === 1 &&
+      expressGroups[0].length === candidateOrders.length;
+    if (expressGroups.length > 0 && !isSingleExpressBatch) {
+      const results: any[] = [];
+      for (const group of expressGroups) {
+        results.push(
+          await this.planAutoDispatch(
+            { ...request, orders: group },
+            blacklistedVehicleIds,
+            retryContext,
+            true,
+          ),
+        );
+      }
+      const standardOrders = candidateOrders.filter(
+        (order) => !this.isExpressOrder(order),
+      );
+      if (standardOrders.length > 0) {
+        results.push(
+          await this.planAutoDispatch(
+            { ...request, orders: standardOrders },
+            blacklistedVehicleIds,
+            retryContext,
+            skipPickupClustering,
+          ),
+        );
+      }
+      return this.mergeDispatchResults(
+        results,
+        `Planned ${expressGroups.length} EXPRESS order(s) ahead of ${standardOrders.length} standard order unit(s).`,
+      );
+    }
+    const isExpressBatch = isSingleExpressBatch;
+
+    if (!skipPickupClustering && !isExpressBatch) {
       const pickupClusters = this.clusterOrdersByPickup(candidateOrders);
       if (pickupClusters.length > 1) {
         this.logger.log(
@@ -1183,28 +1239,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           );
         }
 
-        const manifests = clusterResults.flatMap(
-          (result) => result.manifests || [],
+        return this.mergeDispatchResults(
+          clusterResults,
+          `Planned ${clusterResults.flatMap((result) => result.manifests || []).length} manifest(s) across ${pickupClusters.length} pickup clusters.`,
         );
-        const addonOffers = clusterResults.flatMap(
-          (result) => result.addonOffers || [],
-        );
-        const unassignedOrderIds = [
-          ...new Set(
-            clusterResults.flatMap((result) => result.unassignedOrderIds || []),
-          ),
-        ];
-        return {
-          success: clusterResults.every((result) => result.success),
-          message: `Planned ${manifests.length} manifest(s) across ${pickupClusters.length} pickup clusters.`,
-          totalOrdersDispatched: clusterResults.reduce(
-            (total, result) => total + (result.totalOrdersDispatched || 0),
-            0,
-          ),
-          unassignedOrderIds,
-          manifests,
-          addonOffers,
-        };
       }
     }
 
@@ -1215,12 +1253,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // orders into the running route (and may re-sequence the remaining stops)
     // as long as no existing delivery arrives more than the tolerance later.
     // Only what it cannot place continues to the VRP with idle vehicles.
-    const addon = await this.offerAddonInsertions(
-      candidateOrders,
-      centerLng,
-      centerLat,
-      resolvedRetryContext,
-    );
+    // EXPRESS never rides along on someone else's route: idle vehicles only.
+    const addon = isExpressBatch
+      ? { offers: [] as ManifestAddonOffer[], acceptedOrderIds: new Set<string>() }
+      : await this.offerAddonInsertions(
+          candidateOrders,
+          centerLng,
+          centerLat,
+          resolvedRetryContext,
+        );
     const orders = candidateOrders.filter(
       (order) => !addon.acceptedOrderIds.has(order.orderId),
     );
@@ -1242,7 +1283,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     let currentRadius = 3;
-    const maxRadius = 50;
+    const maxRadius = isExpressBatch
+      ? Math.max(currentRadius, this.expressMaxSearchRadiusKm)
+      : 50;
     const step = 2;
     let vrpResult = null;
     let vehicles: VehicleInputDto[] = [];
@@ -1318,14 +1361,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         pendingOrderIds,
         orders,
       );
-      const waitingReason = this.classifyWaitingReason();
+      const waitingReason = this.classifyWaitingReason(isExpressBatch);
       await this.markOrdersWaitingForDriver(
         pendingParentOrderIds,
         waitingReason,
       );
       await this.notifyManualInterventionRequired({
         orderIds: pendingOrderIds,
-        reason: `${this.describeWaitingReason(waitingReason)} (đã mở rộng bán kính quét đến ${maxRadius}km, loại trừ ${blacklistedVehicleIds.length} xe từ chối).`,
+        reason: `${isExpressBatch ? 'Đơn HỎA TỐC chưa có tài xế rảnh: ' : ''}${this.describeWaitingReason(waitingReason)} (đã mở rộng bán kính quét đến ${maxRadius}km, loại trừ ${blacklistedVehicleIds.length} xe từ chối).`,
         zoneId: request.zoneId || 'HCM-ALL',
       });
       return {
@@ -1367,6 +1410,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         if (!activeManifest.driverId || !activeManifest.vehicleId) {
           this.logger.warn(
             `Cannot create add-on offer for manifest ${activeManifest.id}: driver or vehicle is missing.`,
+          );
+          continue;
+        }
+
+        // The vehicle picked up a route between the candidate search and now.
+        // An EXPRESS order must not become an add-on, and an EXPRESS route
+        // takes nothing else; the order stays open for the next cycle.
+        if (isExpressBatch || activeManifest.serviceType === 'EXPRESS') {
+          this.logger.warn(
+            `Skipping add-on offer for ${activeManifest.manifestCode}: EXPRESS orders and routes are never merged.`,
           );
           continue;
         }
@@ -1425,6 +1478,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         vehicles,
         request,
         resolvedRetryContext,
+        isExpressBatch ? 'EXPRESS' : 'STANDARD',
       );
       if (!savedManifest) continue;
       savedManifests.push(savedManifest);
@@ -1474,6 +1528,41 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       unassignedOrderIds: vrpResult.unassignedOrders || [],
       manifests: savedManifests,
       addonOffers,
+    };
+  }
+
+  private isExpressOrder(order: OrderInputDto): boolean {
+    return order.serviceType === 'EXPRESS';
+  }
+
+  /** EXPRESS units grouped per parent order, so each order gets its own dispatch run. */
+  private groupExpressOrdersByParent(
+    orders: OrderInputDto[],
+  ): OrderInputDto[][] {
+    const groups = new Map<string, OrderInputDto[]>();
+    for (const order of orders) {
+      if (!this.isExpressOrder(order)) continue;
+      const key = order.parentOrderId || order.orderId;
+      const group = groups.get(key);
+      if (group) group.push(order);
+      else groups.set(key, [order]);
+    }
+    return [...groups.values()];
+  }
+
+  private mergeDispatchResults(results: any[], message: string) {
+    return {
+      success: results.every((result) => result.success),
+      message,
+      totalOrdersDispatched: results.reduce(
+        (total, result) => total + (result.totalOrdersDispatched || 0),
+        0,
+      ),
+      unassignedOrderIds: [
+        ...new Set(results.flatMap((result) => result.unassignedOrderIds || [])),
+      ],
+      manifests: results.flatMap((result) => result.manifests || []),
+      addonOffers: results.flatMap((result) => result.addonOffers || []),
     };
   }
 
@@ -1562,6 +1651,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     vehicles: VehicleInputDto[],
     request: AutoDispatchPlanRequest,
     resolvedRetryContext: DispatchRetryContext,
+    serviceType: 'STANDARD' | 'EXPRESS' = 'STANDARD',
   ): Promise<Manifest | null> {
     return this.withManifestPersistLock(async () => {
       const claimedBy = await this.findOpenManifestForUnits(
@@ -1595,6 +1685,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         vehicleId: plan.vehicleId,
         zoneId: request.zoneId || 'HCM-ALL',
         status: 'OFFERED',
+        serviceType,
         offerExpiresAt: new Date(
           Date.now() + this.manifestOfferTimeoutSeconds * 1_000,
         ),
@@ -1808,7 +1899,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           body: JSON.stringify({
             vehicle,
             orders,
-            maxDelayMin: this.addonMaxDelayMinutes,
+            // Stopping for any pickup costs a full pickup service time. With
+            // only the bare detour tolerance, a new pickup that sits right on
+            // the way could never go before an old delivery and was always
+            // pushed to after it (deliver order 1, drive back, pick order 2).
+            maxDelayMin: this.addonMaxDelayMinutes + service.PICKUP / 60,
             maxAdditionalMin:
               options.maxAdditionalMin === undefined
                 ? this.addonMaxExtraMinutes
@@ -2062,6 +2157,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             paymentMethod: o.paymentMethod,
             declaredValue: totalDeclaredValue,
             businessUserId: o.customerId,
+            serviceType: o.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD',
           };
           const itemById = new Map(
             (o.items || []).map((item: any) => [item.id, item]),
@@ -2331,8 +2427,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // tell "nobody online at all" apart from "only busy-with-capacity
       // drivers online", or add-on dispatch silently stops working the moment
       // every driver in the fleet is BUSY.
+      // A driver on an EXPRESS route is dedicated to that one order and is
+      // never offered anything else until it finishes.
       const isAddonCandidate = (driver: any) =>
-        driver.status === 'BUSY' && activeManifestByDriverId.has(driver.id);
+        driver.status === 'BUSY' &&
+        activeManifestByDriverId.has(driver.id) &&
+        activeManifestByDriverId.get(driver.id)!.serviceType !== 'EXPRESS';
       this.lastVehicleSearchDiagnostics = {
         availableDrivers: eligibleDrivers.filter(
           (driver: any) => driver.status === 'AVAILABLE',
@@ -2401,6 +2501,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000;
           if (mode === 'IDLE' && activeManifest) return null;
           if (mode === 'BUSY' && !activeManifest) return null;
+          if (activeManifest?.serviceType === 'EXPRESS') return null;
 
           const { currentWeightKg, currentVolumeCbm, pendingStops } =
             this.summarizeActiveManifest(activeManifest);
@@ -2653,9 +2754,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     try {
       for (const orderId of plan.orderIds) {
-        const orderCode =
-          plan.stops?.find((s: any) => s.orderId === orderId)?.orderCode ||
-          'ORD';
+        const orderStops = plan.stops?.filter(
+          (s: any) => s.orderId === orderId,
+        );
+        const orderCode = orderStops?.[0]?.orderCode || 'ORD';
+        // Đơn bị chia nhiều kiện thì mỗi kiện có thể có stop PICKUP riêng
+        // (vd. một phần đã bàn giao tại hiện trường sau tai nạn, phần khác
+        // vẫn lấy ở merchant gốc) — lấy stop theo sequenceOrder nhỏ nhất làm
+        // đại diện, đủ dùng để đồng bộ lại order_contacts phía order-service.
+        const pickupStop = orderStops
+          ?.filter((s: any) => s.stopType === 'PICKUP')
+          ?.sort((a: any, b: any) => a.sequenceOrder - b.sequenceOrder)[0];
         const orderEvent = {
           orderId: orderId,
           orderCode: orderCode,
@@ -2663,6 +2772,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           manifestId: manifest.id,
           manifestCode: manifest.manifestCode,
           assignedAt: new Date().toISOString(),
+          // Cho phép order-service đồng bộ lại "điểm lấy hàng" hiển thị cho
+          // doanh nghiệp theo đúng nơi tài xế THẬT SỰ sẽ tới — bình thường
+          // trùng địa chỉ merchant gốc (vô hại khi ghi đè lại chính nó), còn
+          // sau tai nạn thì đây chính là toạ độ + người liên hệ bàn giao tại
+          // hiện trường (xem splitAccidentStopsByPickupState), thứ mà trước
+          // đây không bao giờ được lan tới order-service.
+          pickupAddress: pickupStop?.address,
+          pickupLat: pickupStop?.lat,
+          pickupLng: pickupStop?.lng,
+          pickupContactName: pickupStop?.customerName,
+          pickupContactPhone: pickupStop?.customerPhone,
         };
 
         channel.publish(
@@ -2700,6 +2820,40 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         `Failed to publish RMQ events for manifest ${manifest.manifestCode}: ${e.message}`,
       );
     }
+  }
+
+  /**
+   * Chốt ETA đã hứa cho các stop chưa có ETA, ngay sau khi tài xế nhận chuyến.
+   * Chạy nền: tính ETA cần GPS + router (vài giây) và không được làm chậm việc
+   * nhận chuyến. Lỗi chỉ để stop không có ETA — stop đó không tính vào tỉ lệ
+   * đúng hạn, không phạt tài xế.
+   */
+  private recordPlannedEtas(manifestId: string): void {
+    if (!this.manifestEtaService) return;
+    const etaService = this.manifestEtaService;
+    (async () => {
+      const eta = await etaService.getManifestEtas(manifestId, {
+        userId: 'dispatcher-system',
+        roles: ['DISPATCHER'],
+      });
+      const etaByStopId = new Map(
+        eta.stops.map((stop) => [stop.stopId, stop.estimatedArrivalAt]),
+      );
+      const stops = await this.stopRepo.find({
+        where: { manifestId, plannedEtaAt: IsNull() },
+      });
+      for (const stop of stops) {
+        const estimatedArrivalAt = etaByStopId.get(stop.id);
+        if (!estimatedArrivalAt || this.isStopTerminal(stop.status)) continue;
+        await this.stopRepo.update(stop.id, {
+          plannedEtaAt: new Date(estimatedArrivalAt),
+        });
+      }
+    })().catch((error: any) =>
+      this.logger.warn(
+        `Could not record planned ETAs for manifest ${manifestId}: ${error?.message}`,
+      ),
+    );
   }
 
   async acceptManifest(id: string) {
@@ -2754,6 +2908,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // Once the driver accepts, activate only the first ready stop. Each
     // transition publishes task.status.changed so Order becomes PICKING_UP.
     const activeManifest = await this.startPickupStops(manifest);
+    this.recordPlannedEtas(manifest.id);
 
     // 1. Emit socket notification to driver and admin
     if (activeManifest.driverId) {
@@ -2848,6 +3003,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       originalStatusByStopId,
       crashedDriver,
     );
+    // The inputs are rebuilt from stop snapshots, not from order-service, so
+    // the service type has to be carried over from the aborted route or an
+    // EXPRESS order would be redispatched as a standard one.
+    for (const orderInput of [...redispatchable, ...needsManualIntervention]) {
+      orderInput.serviceType = manifest.serviceType || 'STANDARD';
+    }
 
     this.logger.warn(
       `Manifest ${manifest.manifestCode} aborted after driver ${driverId}'s accident at ${now.toISOString()}: ` +
@@ -3543,6 +3704,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     });
 
     const activeManifest = await this.startPickupStops(result.manifest);
+    // Stop cũ giữ ETA đã hứa; chỉ stop mới (chưa có ETA) được chốt ETA mới.
+    this.recordPlannedEtas(result.manifest.id);
 
     this.dispatchGateway.emitManifestAddonResolved(
       result.offer.driverId,
@@ -4057,6 +4220,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       vehicleId,
       zoneId: null,
       status: 'OFFERED',
+      // Một manifest gán tay chỉ chứa đúng đơn này, nên mang luôn loại dịch vụ của đơn.
+      serviceType: order.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD',
       offerExpiresAt: new Date(
         Date.now() + this.manifestOfferTimeoutSeconds * 1_000,
       ),
@@ -4449,6 +4614,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (!manifest.driverId || !manifest.vehicleId) {
       throw new ConflictException(`Chuyến ${manifest.manifestCode} thiếu tài xế hoặc xe.`);
     }
+    if (manifest.serviceType === 'EXPRESS') {
+      throw new ConflictException(
+        `Chuyến ${manifest.manifestCode} là chuyến HỎA TỐC riêng, không nhận thêm đơn khác.`,
+      );
+    }
 
     const existingOffer = await this.addonOfferRepo.findOne({
       where: { manifestId: manifest.id, status: 'PENDING' },
@@ -4467,6 +4637,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const order = orderPayload?.data || orderPayload;
     if (!order?.contact?.senderAddress || !order?.contact?.receiverAddress) {
       throw new BadRequestException('Order is missing pickup/delivery contact details.');
+    }
+    if (order.serviceType === 'EXPRESS') {
+      throw new ConflictException(
+        `Đơn ${order.orderCode} là đơn HỎA TỐC, phải đi chuyến riêng — hãy gán vào một xe đang rảnh.`,
+      );
     }
 
     const vehicleRes = await fetch(`${this.fleetServiceUrl}/api/v1/vehicles/${manifest.vehicleId}`, {
