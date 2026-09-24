@@ -70,6 +70,19 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
+    /** Buoc 1 dang ky tai xe: gui OTP toi SDT (chua dang nhap nen nam o AuthController, public). */
+    @PostMapping("/register/phone-otp")
+    public ResponseEntity<AuthResponse> requestRegistrationPhoneOtp(@Valid @RequestBody RegisterPhoneOtpRequest request) {
+        AuthResponse response = authService.requestRegistrationPhoneOtp(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
+    @PostMapping("/register/phone-otp/verify")
+    public ResponseEntity<AuthResponse> verifyRegistrationPhoneOtp(@Valid @RequestBody VerifyRegisterPhoneOtpRequest request) {
+        AuthResponse response = authService.verifyRegistrationPhoneOtp(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
     @PostMapping("/register-enterprise")
     public ResponseEntity<AuthResponse> registerEnterprise(@Valid @RequestBody EnterpriseRegisterRequest request) {
         log.info("Received enterprise registration request for company: {}", request.getCompanyLegalName());

@@ -78,6 +78,19 @@ public class AccountController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
+    @PostMapping("/phone/request-verify")
+    public ResponseEntity<AuthResponse> requestPhoneVerification(Authentication authentication) {
+        AuthResponse response = authService.requestPhoneVerification(currentUserId(authentication));
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
+    @PostMapping("/phone/confirm-verify")
+    public ResponseEntity<AuthResponse> confirmPhoneVerification(Authentication authentication,
+                                                                   @Valid @RequestBody ConfirmPhoneVerificationRequest request) {
+        AuthResponse response = authService.confirmPhoneVerification(currentUserId(authentication), request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
     @PatchMapping("/enterprise/address")
     public ResponseEntity<AuthResponse> updateEnterpriseAddress(Authentication authentication,
                                                                   @Valid @RequestBody UpdateEnterpriseAddressRequest request) {
