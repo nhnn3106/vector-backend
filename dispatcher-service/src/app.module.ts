@@ -16,6 +16,9 @@ import { DriverAuthGuard } from './dispatch/driver-auth.guard';
 import { ManifestEtaService } from './dispatch/manifest-eta.service';
 import { ManifestViewerAuthGuard } from './dispatch/manifest-viewer-auth.guard';
 import { ArrivalGeofenceService } from './dispatch/arrival-geofence.service';
+import { StopStatusEventOutboxService } from './dispatch/stop-status-event-outbox.service';
+import { StopStatusEventPublisher } from './dispatch/stop-status-event-publisher.service';
+import { StopStatusEventOutbox1760000000000 } from './migrations/1760000000000-StopStatusEventOutbox';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
 import * as dotenv from 'dotenv';
@@ -56,6 +59,8 @@ import { ScheduleModule } from '@nestjs/schedule';
       ssl: isSsl ? { rejectUnauthorized: false } : false,
       entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer],
       synchronize: synchronizeSchema,
+      migrations: [StopStatusEventOutbox1760000000000],
+      migrationsRun: true,
       // Neon can briefly fail DNS/TLS or terminate an idle pooled socket. Bound
       // each attempt, reuse healthy connections and let Nest retry startup long
       // enough for transient provider/network recovery without retrying writes.
@@ -85,6 +90,8 @@ import { ScheduleModule } from '@nestjs/schedule';
     ManifestEtaService,
     ManifestViewerAuthGuard,
     ArrivalGeofenceService,
+    StopStatusEventOutboxService,
+    StopStatusEventPublisher,
   ],
 })
 export class AppModule {}
