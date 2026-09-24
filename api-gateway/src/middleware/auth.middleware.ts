@@ -178,6 +178,11 @@ export class AuthMiddleware implements NestMiddleware {
   }
 
   private isExempt(pathname: string): boolean {
+    if (process.env.SWAGGER_ENABLED === 'true' &&
+      (pathname === '/swagger' || pathname.startsWith('/swagger/') ||
+        pathname === '/swagger-json' || pathname.startsWith('/dev/storage/v3/api-docs'))) {
+      return true;
+    }
     return [...AuthMiddleware.PUBLIC_PREFIXES, ...AuthMiddleware.SELF_AUTH_PREFIXES].some(
       (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
     );
