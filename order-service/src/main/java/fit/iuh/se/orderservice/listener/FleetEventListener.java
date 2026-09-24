@@ -361,11 +361,15 @@ public class FleetEventListener {
      */
     private void settleDeliveryPerDriver(Order order, List<ShipmentUnit> units) {
         BigDecimal shippingFee = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
+        // Cước gốc trước ưu đãi hạng doanh nghiệp — tài xế được trả trên số này
+        // (nền tảng chịu ưu đãi, xem payment-service CashflowAllocationService).
+        // Đơn tạo trước khi có hạng không có cước gốc: coi như không có ưu đãi.
+        BigDecimal baseShippingFee = order.getBaseShippingFee() != null ? order.getBaseShippingFee() : shippingFee;
 
         if (units == null || units.isEmpty()) {
             // Đơn legacy (không có shipmentUnits) — không có khái niệm chia
             // nhiều tài xế, giữ nguyên hành vi cũ.
-            publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee);
+            publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee);
             return;
         }
 
@@ -381,20 +385,29 @@ public class FleetEventListener {
                     .map(this::unitDeclaredValue)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-            BigDecimal driverShippingFee;
-            if (unitsByDriver.size() == 1) {
-                driverShippingFee = shippingFee;
-            } else if (totalDeclaredValue.compareTo(BigDecimal.ZERO) > 0) {
-                driverShippingFee = shippingFee.multiply(driverDeclaredValue)
-                        .divide(totalDeclaredValue, 2, RoundingMode.HALF_UP);
-            } else {
-                // Không kiện nào khai giá trị nên không có cơ sở chia theo
-                // declaredValue — chia đều cho các tài xế tham gia đơn.
-                driverShippingFee = shippingFee.divide(BigDecimal.valueOf(unitsByDriver.size()), 2, RoundingMode.HALF_UP);
-            }
+            BigDecimal driverShippingFee = driverShare(shippingFee, driverDeclaredValue, totalDeclaredValue, unitsByDriver.size());
+            BigDecimal driverBaseShippingFee = driverShare(baseShippingFee, driverDeclaredValue, totalDeclaredValue, unitsByDriver.size());
 
-            publishDeliveredEvent(order, driverId, driverDeclaredValue, driverShippingFee);
+            publishDeliveredEvent(order, driverId, driverDeclaredValue, driverShippingFee, driverBaseShippingFee);
         }
+    }
+
+    /**
+     * Phần của một tài xế trong một khoản cước của đơn: cả đơn nếu chỉ một tài
+     * xế, theo tỉ lệ declaredValue nếu có, không thì chia đều. Dùng chung cho
+     * cước thực trả và cước gốc để hai số luôn chia cùng một tỉ lệ.
+     */
+    private BigDecimal driverShare(BigDecimal amount, BigDecimal driverDeclaredValue,
+                                   BigDecimal totalDeclaredValue, int driverCount) {
+        if (driverCount == 1) {
+            return amount;
+        }
+        if (totalDeclaredValue.compareTo(BigDecimal.ZERO) > 0) {
+            return amount.multiply(driverDeclaredValue).divide(totalDeclaredValue, 2, RoundingMode.HALF_UP);
+        }
+        // Không kiện nào khai giá trị nên không có cơ sở chia theo
+        // declaredValue — chia đều cho các tài xế tham gia đơn.
+        return amount.divide(BigDecimal.valueOf(driverCount), 2, RoundingMode.HALF_UP);
     }
 
     private BigDecimal unitDeclaredValue(ShipmentUnit unit) {
@@ -403,7 +416,8 @@ public class FleetEventListener {
                 : BigDecimal.ZERO;
     }
 
-    private void publishDeliveredEvent(Order order, UUID driverId, BigDecimal declaredValue, BigDecimal shippingFee) {
+    private void publishDeliveredEvent(Order order, UUID driverId, BigDecimal declaredValue,
+                                       BigDecimal shippingFee, BigDecimal baseShippingFee) {
         if (driverId == null) {
             return;
         }
@@ -425,6 +439,7 @@ public class FleetEventListener {
                     .paymentMethod(order.getPaymentMethod())
                     .declaredValue(declaredValue)
                     .shippingFee(shippingFee)
+                    .baseShippingFee(baseShippingFee)
                     // Chốt phí nền tảng theo hạng tài xế ngay lúc giao — hạng
                     // đổi sau đó không làm lệch khoản đã tất toán.
                     .platformFeeRate(tierService.platformFeeRateFor(driverId))

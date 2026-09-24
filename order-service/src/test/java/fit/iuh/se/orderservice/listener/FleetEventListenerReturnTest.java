@@ -154,6 +154,8 @@ class FleetEventListenerReturnTest {
                 .status(OrderStatus.IN_TRANSIT)
                 .driverId(driverB) // tài xế "chính" hiện tại là người nhận sau cùng
                 .shippingFee(BigDecimal.valueOf(200_000))
+                // Doanh nghiệp được giảm theo hạng: cước gốc 210.000, trả 200.000.
+                .baseShippingFee(BigDecimal.valueOf(210_000))
                 .items(List.of(itemA, itemB))
                 .shipmentUnits(new java.util.ArrayList<>())
                 .build();
@@ -197,6 +199,9 @@ class FleetEventListenerReturnTest {
         assertEquals(0, BigDecimal.valueOf(300_000).compareTo(forDriverA.getDeclaredValue()));
         assertEquals(0, BigDecimal.valueOf(50_000).compareTo(forDriverB.getShippingFee()));
         assertEquals(0, BigDecimal.valueOf(100_000).compareTo(forDriverB.getDeclaredValue()));
+        // Cước gốc (cơ sở trả tài xế) chia cùng tỉ lệ 3:1 với cước thực trả.
+        assertEquals(0, BigDecimal.valueOf(157_500).compareTo(forDriverA.getBaseShippingFee()));
+        assertEquals(0, BigDecimal.valueOf(52_500).compareTo(forDriverB.getBaseShippingFee()));
         // Phí nền tảng được chốt theo hạng của từng tài xế ngay lúc giao.
         assertEquals(new BigDecimal("0.08"), forDriverA.getPlatformFeeRate());
         assertEquals(new BigDecimal("0.10"), forDriverB.getPlatformFeeRate());

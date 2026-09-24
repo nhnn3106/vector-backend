@@ -73,12 +73,30 @@ public class TierService {
      */
     @EventListener(ApplicationReadyEvent.class)
     public void recomputeOnFirstStart() {
+        warnIfPlatformCanLoseMoney();
         try {
             if (driverTierRepository.count() == 0 && enterpriseTierRepository.count() == 0) {
                 recomputeAll();
             }
         } catch (Exception e) {
             log.warn("Initial tier evaluation skipped: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Tài xế được trả trên cước gốc (nền tảng chịu ưu đãi doanh nghiệp). Nếu
+     * ưu đãi cao nhất vượt phí nền tảng thấp nhất, một đơn giữa hai hạng cao
+     * nhất sẽ lỗ — payment-service tự nâng phí để không lỗ, nhưng tài xế sẽ thấy
+     * phí khác bảng. Chỉ cảnh báo, không chặn khởi động.
+     */
+    void warnIfPlatformCanLoseMoney() {
+        BigDecimal maxDiscount = properties.getEnterprise().getLevels().stream()
+                .map(EnterpriseLevel::getDiscountRate).max(BigDecimal::compareTo).orElse(BigDecimal.ZERO);
+        BigDecimal minFee = properties.getDriver().getLevels().stream()
+                .map(DriverLevel::getPlatformFeeRate).min(BigDecimal::compareTo).orElse(BigDecimal.ZERO);
+        if (maxDiscount.compareTo(minFee) > 0) {
+            log.warn("Bảng hạng cho phép ưu đãi doanh nghiệp {} > phí nền tảng thấp nhất {}: đơn giữa hai hạng cao nhất "
+                    + "sẽ bị nâng phí để nền tảng không lỗ (xem CashflowAllocationService).", maxDiscount, minFee);
         }
     }
 
