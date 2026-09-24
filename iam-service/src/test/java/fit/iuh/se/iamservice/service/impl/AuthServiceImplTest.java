@@ -2,7 +2,12 @@ package fit.iuh.se.iamservice.service.impl;
 
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.UserResponse;
+import fit.iuh.se.iamservice.dto.request.ConfirmPhoneVerificationRequest;
+import fit.iuh.se.iamservice.dto.request.DriverRegisterRequest;
 import fit.iuh.se.iamservice.dto.request.ForgotPasswordRequest;
+import fit.iuh.se.iamservice.dto.request.RegisterPhoneOtpRequest;
+import fit.iuh.se.iamservice.dto.request.VerifyRegisterPhoneOtpRequest;
+import fit.iuh.se.iamservice.dto.response.PhoneVerificationTokenResponse;
 import fit.iuh.se.iamservice.dto.request.ResetPasswordRequest;
 import fit.iuh.se.iamservice.enums.DriverStatus;
 import fit.iuh.se.iamservice.enums.LoginType;
@@ -24,7 +29,7 @@ import fit.iuh.se.iamservice.security.JwtTokenProvider;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
 import fit.iuh.se.iamservice.service.OtpService;
 import fit.iuh.se.iamservice.service.ResendEmailService;
-import fit.iuh.se.iamservice.service.ZaloZnsService;
+import fit.iuh.se.iamservice.service.SmsOtpSender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -44,7 +49,9 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -76,7 +83,7 @@ class AuthServiceImplTest {
     @Mock
     private ResendEmailService resendEmailService;
     @Mock
-    private ZaloZnsService zaloZnsService;
+    private SmsOtpSender smsOtpSender;
     @Mock
     private StringRedisTemplate redisTemplate;
     @Mock
@@ -99,7 +106,7 @@ class AuthServiceImplTest {
                 userEventPublisherService,
                 otpService,
                 resendEmailService,
-                zaloZnsService,
+                smsOtpSender,
                 redisTemplate,
                 1_800_000L
         );
@@ -182,7 +189,7 @@ class AuthServiceImplTest {
         assertEquals(200, response.getStatus());
         verify(otpService, never()).generatePasswordResetOtp(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
         verify(resendEmailService, never()).sendOtpEmail(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
-        verify(zaloZnsService, never()).sendOtpSms(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test
@@ -268,6 +275,204 @@ class AuthServiceImplTest {
         verify(passwordEncoder, never()).encode(org.mockito.ArgumentMatchers.anyString());
         verify(userRepository, never()).save(user);
         verify(sessionRepository, never()).deleteByUser_Id(userId);
+    }
+
+    private User unverifiedPhoneUser(UUID userId) {
+        return User.builder()
+                .id(userId)
+                .phoneNumber("0898000000")
+                .loginType(LoginType.LOCAL)
+                .build();
+    }
+
+    private ConfirmPhoneVerificationRequest phoneOtp(String otp) {
+        ConfirmPhoneVerificationRequest request = new ConfirmPhoneVerificationRequest();
+        request.setOtp(otp);
+        return request;
+    }
+
+    @Test
+    void requestPhoneVerificationSendsACodeToTheCurrentPhone() {
+        UUID userId = UUID.randomUUID();
+        String target = "PHONE_VERIFY_" + userId + "_0898000000";
+        when(userRepository.findById(userId)).thenReturn(Optional.of(unverifiedPhoneUser(userId)));
+        when(otpService.tryStartResendCooldown(target, 60)).thenReturn(true);
+        when(otpService.generateOtp(target, 10)).thenReturn("654321");
+
+        AuthResponse response = authService.requestPhoneVerification(userId);
+
+        assertEquals(200, response.getStatus());
+        verify(smsOtpSender).sendOtp("0898000000", "654321");
+    }
+
+    @Test
+    void requestPhoneVerificationIsRejectedDuringTheResendCooldown() {
+        UUID userId = UUID.randomUUID();
+        when(userRepository.findById(userId)).thenReturn(Optional.of(unverifiedPhoneUser(userId)));
+        when(otpService.tryStartResendCooldown("PHONE_VERIFY_" + userId + "_0898000000", 60)).thenReturn(false);
+
+        AuthResponse response = authService.requestPhoneVerification(userId);
+
+        assertEquals(429, response.getStatus());
+        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void requestPhoneVerificationIsRejectedWhenAlreadyVerified() {
+        UUID userId = UUID.randomUUID();
+        User user = unverifiedPhoneUser(userId);
+        user.setPhoneVerified(true);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+
+        AuthResponse response = authService.requestPhoneVerification(userId);
+
+        assertEquals(400, response.getStatus());
+        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void requestPhoneVerificationCleansUpWhenDeliveryFails() {
+        UUID userId = UUID.randomUUID();
+        String target = "PHONE_VERIFY_" + userId + "_0898000000";
+        when(userRepository.findById(userId)).thenReturn(Optional.of(unverifiedPhoneUser(userId)));
+        when(otpService.tryStartResendCooldown(target, 60)).thenReturn(true);
+        when(otpService.generateOtp(target, 10)).thenReturn("654321");
+        doThrow(new IllegalStateException("provider down")).when(smsOtpSender).sendOtp("0898000000", "654321");
+
+        AuthResponse response = authService.requestPhoneVerification(userId);
+
+        assertEquals(502, response.getStatus());
+        verify(otpService).deleteOtp(target);
+        verify(otpService).clearResendCooldown(target);
+    }
+
+    @Test
+    void confirmPhoneVerificationMarksThePhoneVerified() {
+        UUID userId = UUID.randomUUID();
+        User user = unverifiedPhoneUser(userId);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(otpService.validateOtpWithAttemptLimit("PHONE_VERIFY_" + userId + "_0898000000", "654321", 5)).thenReturn(true);
+
+        AuthResponse response = authService.confirmPhoneVerification(userId, phoneOtp("654321"));
+
+        assertEquals(200, response.getStatus());
+        assertTrue(user.isPhoneVerified());
+        verify(userRepository).save(user);
+    }
+
+    @Test
+    void confirmPhoneVerificationRejectsAWrongCode() {
+        UUID userId = UUID.randomUUID();
+        User user = unverifiedPhoneUser(userId);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(otpService.validateOtpWithAttemptLimit("PHONE_VERIFY_" + userId + "_0898000000", "000000", 5)).thenReturn(false);
+
+        AuthResponse response = authService.confirmPhoneVerification(userId, phoneOtp("000000"));
+
+        assertEquals(400, response.getStatus());
+        assertFalse(user.isPhoneVerified());
+        verify(userRepository, never()).save(user);
+    }
+
+    private DriverRegisterRequest driverRegistration(String token) {
+        DriverRegisterRequest request = new DriverRegisterRequest();
+        request.setFullName("Nguyen Van A");
+        request.setPhoneNumber("0898000000");
+        request.setPassword("Password@123");
+        request.setNationalId("079123456789");
+        request.setLicenseNumber("790123456789");
+        request.setLicenseClass("C");
+        request.setPhoneVerificationToken(token);
+        return request;
+    }
+
+    @Test
+    void requestRegistrationPhoneOtpRejectsAnAlreadyRegisteredPhone() {
+        RegisterPhoneOtpRequest request = new RegisterPhoneOtpRequest();
+        request.setPhoneNumber("0898000000");
+        when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.of(unverifiedPhoneUser(UUID.randomUUID())));
+
+        AuthResponse response = authService.requestRegistrationPhoneOtp(request);
+
+        assertEquals(400, response.getStatus());
+        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void requestRegistrationPhoneOtpStopsAtTheDailyQuota() {
+        RegisterPhoneOtpRequest request = new RegisterPhoneOtpRequest();
+        request.setPhoneNumber("0898000000");
+        when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.empty());
+        when(otpService.tryStartResendCooldown("REGISTER_PHONE_0898000000", 60)).thenReturn(true);
+        when(otpService.tryConsumeDailySendQuota("REGISTER_PHONE_0898000000", 5)).thenReturn(false);
+
+        AuthResponse response = authService.requestRegistrationPhoneOtp(request);
+
+        assertEquals(429, response.getStatus());
+        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void requestRegistrationPhoneOtpSendsTheCode() {
+        RegisterPhoneOtpRequest request = new RegisterPhoneOtpRequest();
+        request.setPhoneNumber("0898000000");
+        when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.empty());
+        when(otpService.tryStartResendCooldown("REGISTER_PHONE_0898000000", 60)).thenReturn(true);
+        when(otpService.tryConsumeDailySendQuota("REGISTER_PHONE_0898000000", 5)).thenReturn(true);
+        when(otpService.generateOtp("REGISTER_PHONE_0898000000", 10)).thenReturn("112233");
+
+        AuthResponse response = authService.requestRegistrationPhoneOtp(request);
+
+        assertEquals(200, response.getStatus());
+        verify(smsOtpSender).sendOtp("0898000000", "112233");
+    }
+
+    @Test
+    void verifyRegistrationPhoneOtpIssuesAOneHourToken() {
+        VerifyRegisterPhoneOtpRequest request = new VerifyRegisterPhoneOtpRequest();
+        request.setPhoneNumber("0898000000");
+        request.setOtp("112233");
+        when(otpService.validateOtpWithAttemptLimit("REGISTER_PHONE_0898000000", "112233", 5)).thenReturn(true);
+
+        AuthResponse response = authService.verifyRegistrationPhoneOtp(request);
+
+        assertEquals(200, response.getStatus());
+        PhoneVerificationTokenResponse data = assertInstanceOf(PhoneVerificationTokenResponse.class, response.getData());
+        assertNotNull(data.getPhoneVerificationToken());
+        verify(otpService).savePhoneRegistrationToken(data.getPhoneVerificationToken(), "0898000000", 60);
+    }
+
+    @Test
+    void registerDriverRejectsATokenIssuedForAnotherPhone() {
+        when(otpService.getPhoneFromRegistrationToken("token-1")).thenReturn("0911111111");
+
+        AuthResponse response = authService.registerDriver(driverRegistration("token-1"));
+
+        assertEquals(400, response.getStatus());
+        verify(userRepository, never()).save(org.mockito.ArgumentMatchers.any(User.class));
+    }
+
+    @Test
+    void registerDriverMarksThePhoneVerifiedAndConsumesTheToken() {
+        when(otpService.getPhoneFromRegistrationToken("token-1")).thenReturn("0898000000");
+        when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.empty());
+        when(roleRepository.findByName(RoleType.DRIVER)).thenReturn(Optional.of(Role.builder().name(RoleType.DRIVER).build()));
+        when(passwordEncoder.encode("Password@123")).thenReturn("hashed");
+        org.mockito.ArgumentCaptor<User> savedUser = org.mockito.ArgumentCaptor.forClass(User.class);
+        when(userRepository.save(savedUser.capture())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(driverRepository.save(org.mockito.ArgumentMatchers.any(Driver.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(sessionRepository.save(org.mockito.ArgumentMatchers.any(Session.class))).thenAnswer(invocation -> {
+            Session session = invocation.getArgument(0);
+            session.setId(UUID.randomUUID());
+            return session;
+        });
+
+        AuthResponse response = authService.registerDriver(driverRegistration("token-1"));
+
+        assertEquals(200, response.getStatus());
+
+        assertTrue(savedUser.getValue().isPhoneVerified());
+        verify(otpService).deletePhoneRegistrationToken("token-1");
     }
 
 }

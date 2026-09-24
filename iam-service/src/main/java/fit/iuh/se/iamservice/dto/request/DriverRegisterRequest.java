@@ -35,4 +35,8 @@ public class DriverRegisterRequest {
 
     @Size(max = 20, message = "License class must not exceed 20 characters")
     private String licenseClass;
+
+    /** Lay tu POST /v1/auth/register/phone-otp/verify - chung minh SDT da xac minh OTP. */
+    @NotBlank(message = "Vui lòng xác minh số điện thoại trước khi đăng ký")
+    private String phoneVerificationToken;
 }

@@ -4,6 +4,7 @@ import fit.iuh.se.iamservice.dto.request.*;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.DriverProfileResponse;
 import fit.iuh.se.iamservice.dto.response.EnterpriseProfileResponse;
+import fit.iuh.se.iamservice.dto.response.PhoneVerificationTokenResponse;
 import fit.iuh.se.iamservice.dto.response.TokenResponse;
 import fit.iuh.se.iamservice.dto.response.UserResponse;
 import fit.iuh.se.iamservice.model.Session;
@@ -22,7 +23,7 @@ import fit.iuh.se.iamservice.security.JwtTokenProvider;
 import fit.iuh.se.iamservice.service.AuthService;
 import fit.iuh.se.iamservice.service.OtpService;
 import fit.iuh.se.iamservice.service.ResendEmailService;
-import fit.iuh.se.iamservice.service.ZaloZnsService;
+import fit.iuh.se.iamservice.service.SmsOtpSender;
 import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
@@ -68,12 +69,19 @@ public class AuthServiceImpl implements AuthService {
     private final UserEventPublisherService userEventPublisherService;
     private final OtpService otpService;
     private final ResendEmailService resendEmailService;
-    private final ZaloZnsService zaloZnsService;
+    private final SmsOtpSender smsOtpSender;
     private final StringRedisTemplate redisTemplate;
     private final long refreshExpirationMs;
 
     private static final int PASSWORD_RESET_OTP_EXPIRY_MINUTES = 10;
     private static final int ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES = 10;
+    private static final int PHONE_VERIFY_OTP_EXPIRY_MINUTES = 10;
+    private static final int PHONE_VERIFY_RESEND_COOLDOWN_SECONDS = 60;
+    private static final int PHONE_VERIFY_MAX_ATTEMPTS = 5;
+    /** Toi da so SMS OTP dang ky gui toi mot SDT trong 24h (endpoint public, moi tin ton tien). */
+    private static final int REGISTER_PHONE_OTP_MAX_PER_DAY = 5;
+    /** Thoi gian nguoi dung co de hoan tat cac buoc con lai sau khi da xac minh SDT. */
+    private static final int REGISTER_PHONE_TOKEN_EXPIRY_MINUTES = 60;
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
@@ -84,7 +92,7 @@ public class AuthServiceImpl implements AuthService {
                            UserEventPublisherService userEventPublisherService,
                            OtpService otpService,
                            ResendEmailService resendEmailService,
-                           ZaloZnsService zaloZnsService,
+                           SmsOtpSender smsOtpSender,
                            StringRedisTemplate redisTemplate,
                            @org.springframework.beans.factory.annotation.Value("${app.jwt.refresh-expiration-ms}") long refreshExpirationMs) {
         this.userRepository = userRepository;
@@ -99,7 +107,7 @@ public class AuthServiceImpl implements AuthService {
         this.userEventPublisherService = userEventPublisherService;
         this.otpService = otpService;
         this.resendEmailService = resendEmailService;
-        this.zaloZnsService = zaloZnsService;
+        this.smsOtpSender = smsOtpSender;
         this.redisTemplate = redisTemplate;
         this.refreshExpirationMs = refreshExpirationMs;
     }
@@ -233,13 +241,13 @@ public class AuthServiceImpl implements AuthService {
             return;
         }
         if (user.getPhoneNumber() != null && user.getPhoneNumber().equals(username)) {
-            zaloZnsService.sendOtpSms(user.getPhoneNumber(), otp);
+            smsOtpSender.sendOtp(user.getPhoneNumber(), otp);
             return;
         }
         if (user.getEmail() != null && !user.getEmail().isBlank()) {
             resendEmailService.sendOtpEmail(user.getEmail(), otp);
         } else if (user.getPhoneNumber() != null && !user.getPhoneNumber().isBlank()) {
-            zaloZnsService.sendOtpSms(user.getPhoneNumber(), otp);
+            smsOtpSender.sendOtp(user.getPhoneNumber(), otp);
         }
     }
 
@@ -277,6 +285,11 @@ public class AuthServiceImpl implements AuthService {
     @org.springframework.transaction.annotation.Transactional
     public AuthResponse registerDriver(DriverRegisterRequest request) {
         log.info("Processing driver registration for phone: {}", request.getPhoneNumber());
+        String verifiedPhone = otpService.getPhoneFromRegistrationToken(request.getPhoneVerificationToken());
+        if (verifiedPhone == null || !verifiedPhone.equals(request.getPhoneNumber().trim())) {
+            return AuthResponse.builder().status(400)
+                    .message("Số điện thoại chưa được xác minh hoặc phiên xác minh đã hết hạn, vui lòng xác minh lại").build();
+        }
         if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
         }
@@ -301,7 +314,8 @@ public class AuthServiceImpl implements AuthService {
                 .roles(new HashSet<>(Set.of(driverRole)))
                 .status(UserStatus.ACTIVE)
                 .isRoleSelected(true)
-                .isPhoneVerified(false)
+                // Da qua OTP o /register/phone-otp/verify (kiem tra token o tren).
+                .isPhoneVerified(true)
                 .isEmailVerified(false)
                 .loginType(LoginType.LOCAL)
                 .build());
@@ -330,6 +344,9 @@ public class AuthServiceImpl implements AuthService {
                 .licenseClass(driver.getLicenseClass())
                 .build());
 
+        // Token chi dung mot lan; xoa sau khi tao tai khoan thanh cong de loi
+        // (vd trung CCCD) khong bat nguoi dung xac minh lai SDT.
+        otpService.deletePhoneRegistrationToken(request.getPhoneVerificationToken());
         log.info("Driver registration completed for user: {}", user.getId());
         return createTokensForUser(user);
     }
@@ -741,7 +758,7 @@ public class AuthServiceImpl implements AuthService {
         }
 
         String otp = otpService.generateOtp(phoneChangeOtpTarget(userId, newPhone), ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES);
-        zaloZnsService.sendOtpSms(newPhone, otp);
+        smsOtpSender.sendOtp(newPhone, otp);
 
         log.info("Phone change verification code issued for user {}", userId);
         return AuthResponse.builder().status(200).message("Mã xác thực đã được gửi tới số điện thoại mới").build();
@@ -769,6 +786,126 @@ public class AuthServiceImpl implements AuthService {
         userRepository.save(user);
 
         log.info("Phone number changed for user {}", userId);
+        return getMe(userId);
+    }
+
+    @Override
+    public AuthResponse requestRegistrationPhoneOtp(RegisterPhoneOtpRequest request) {
+        String phone = request.getPhoneNumber().trim();
+        if (userRepository.findByPhoneNumber(phone).isPresent()) {
+            return AuthResponse.builder().status(400)
+                    .message("Số điện thoại này đã được đăng ký, vui lòng dùng số khác").build();
+        }
+
+        String target = registerPhoneOtpTarget(phone);
+        if (!otpService.tryStartResendCooldown(target, PHONE_VERIFY_RESEND_COOLDOWN_SECONDS)) {
+            return AuthResponse.builder().status(429)
+                    .message("Vui lòng đợi " + PHONE_VERIFY_RESEND_COOLDOWN_SECONDS + " giây trước khi gửi lại mã").build();
+        }
+        if (!otpService.tryConsumeDailySendQuota(target, REGISTER_PHONE_OTP_MAX_PER_DAY)) {
+            return AuthResponse.builder().status(429)
+                    .message("Số điện thoại này đã nhận quá nhiều mã hôm nay, vui lòng thử lại sau 24 giờ").build();
+        }
+
+        String otp = otpService.generateOtp(target, PHONE_VERIFY_OTP_EXPIRY_MINUTES);
+        try {
+            smsOtpSender.sendOtp(phone, otp);
+        } catch (RuntimeException exception) {
+            otpService.deleteOtp(target);
+            otpService.clearResendCooldown(target);
+            otpService.releaseDailySendQuota(target);
+            log.error("Unable to deliver registration phone code", exception);
+            return AuthResponse.builder().status(502)
+                    .message("Không gửi được mã xác thực, vui lòng thử lại sau").build();
+        }
+
+        log.info("Registration phone verification code issued");
+        return AuthResponse.builder().status(200).message("Mã xác thực đã được gửi tới số điện thoại của bạn").build();
+    }
+
+    @Override
+    public AuthResponse verifyRegistrationPhoneOtp(VerifyRegisterPhoneOtpRequest request) {
+        String phone = request.getPhoneNumber().trim();
+        if (!otpService.validateOtpWithAttemptLimit(registerPhoneOtpTarget(phone), request.getOtp(),
+                PHONE_VERIFY_MAX_ATTEMPTS)) {
+            return AuthResponse.builder().status(400).message("Mã xác thực không đúng hoặc đã hết hạn").build();
+        }
+
+        String token = UUID.randomUUID().toString();
+        otpService.savePhoneRegistrationToken(token, phone, REGISTER_PHONE_TOKEN_EXPIRY_MINUTES);
+        return AuthResponse.builder().status(200).message("Đã xác minh số điện thoại")
+                .data(PhoneVerificationTokenResponse.builder()
+                        .phoneVerificationToken(token)
+                        .expiresInSeconds(REGISTER_PHONE_TOKEN_EXPIRY_MINUTES * 60L)
+                        .build())
+                .build();
+    }
+
+    /**
+     * Xac minh SDT DANG gan voi tai khoan (khac luong phone/*-change: doi sang
+     * so moi). Target cua ma chua dung so hien tai, nen neu user doi SDT giua
+     * chung thi ma cu tu vo hieu.
+     */
+    @Override
+    public AuthResponse requestPhoneVerification(UUID userId) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+        User user = userOpt.get();
+        String phone = user.getPhoneNumber();
+        if (phone == null || phone.isBlank()) {
+            return AuthResponse.builder().status(400).message("Tài khoản chưa có số điện thoại").build();
+        }
+        if (user.isPhoneVerified()) {
+            return AuthResponse.builder().status(400).message("Số điện thoại đã được xác thực").build();
+        }
+
+        String target = phoneVerifyOtpTarget(userId, phone);
+        if (!otpService.tryStartResendCooldown(target, PHONE_VERIFY_RESEND_COOLDOWN_SECONDS)) {
+            return AuthResponse.builder().status(429)
+                    .message("Vui lòng đợi " + PHONE_VERIFY_RESEND_COOLDOWN_SECONDS + " giây trước khi gửi lại mã").build();
+        }
+
+        String otp = otpService.generateOtp(target, PHONE_VERIFY_OTP_EXPIRY_MINUTES);
+        try {
+            smsOtpSender.sendOtp(phone, otp);
+        } catch (RuntimeException exception) {
+            // Gui hong thi khong de lai ma "ma", cung khong khoa nut gui lai 60s.
+            otpService.deleteOtp(target);
+            otpService.clearResendCooldown(target);
+            log.error("Unable to deliver phone verification code for user {}", userId, exception);
+            return AuthResponse.builder().status(502)
+                    .message("Không gửi được mã xác thực, vui lòng thử lại sau").build();
+        }
+
+        log.info("Phone verification code issued for user {}", userId);
+        return AuthResponse.builder().status(200).message("Mã xác thực đã được gửi tới số điện thoại của bạn").build();
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse confirmPhoneVerification(UUID userId, ConfirmPhoneVerificationRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+        User user = userOpt.get();
+        String phone = user.getPhoneNumber();
+        if (phone == null || phone.isBlank()) {
+            return AuthResponse.builder().status(400).message("Tài khoản chưa có số điện thoại").build();
+        }
+        if (user.isPhoneVerified()) {
+            return getMe(userId);
+        }
+        if (!otpService.validateOtpWithAttemptLimit(phoneVerifyOtpTarget(userId, phone),
+                request.getOtp(), PHONE_VERIFY_MAX_ATTEMPTS)) {
+            return AuthResponse.builder().status(400).message("Mã xác thực không đúng hoặc đã hết hạn").build();
+        }
+
+        user.setPhoneVerified(true);
+        userRepository.save(user);
+        log.info("Phone number verified for user {}", userId);
         return getMe(userId);
     }
 
@@ -829,6 +966,14 @@ public class AuthServiceImpl implements AuthService {
 
     private String emailChangeOtpTarget(UUID userId, String newEmail) {
         return "EMAIL_CHANGE_" + userId + "_" + newEmail.toLowerCase();
+    }
+
+    private String registerPhoneOtpTarget(String phoneNumber) {
+        return "REGISTER_PHONE_" + phoneNumber;
+    }
+
+    private String phoneVerifyOtpTarget(UUID userId, String phoneNumber) {
+        return "PHONE_VERIFY_" + userId + "_" + phoneNumber;
     }
 
     private String phoneChangeOtpTarget(UUID userId, String newPhoneNumber) {

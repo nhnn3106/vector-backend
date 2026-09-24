@@ -175,9 +175,10 @@ description: Knowledge about database tables, entities, controllers, and service
   - `publishBusinessCreated`
   - `publishDriverVerified` (`user.exchange`, `user.driver.verified`; Fleet consumer is order-independent and idempotent)
 
-### Service: `ZaloZnsService`
+### Service: `SmsOtpSender` (interface)
+- Chọn bằng `app.sms.provider` / env `SMS_PROVIDER`: `log` (dev, in OTP ra log) | `esms` (eSMS.vn brandname)
 - **Operations**:
-  - `sendOtpSms`
+  - `sendOtp`
 
 ### Service: `AdminKycService`
 - **Operations**:
