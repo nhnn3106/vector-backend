@@ -74,6 +74,19 @@ class WalletServiceTierFeeTest {
     }
 
     @Test
+    void aDiscountedOrderPaysTheDriverOnTheBaseFare() {
+        OrderDeliveredEvent event = event(new BigDecimal("0.09"));
+        event.setShippingFee(new BigDecimal("13600"));
+        event.setBaseShippingFee(new BigDecimal("14000"));
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).processTripGrossEarnings(
+                eq("driver-1"), eq("order-1"), eq("ORD-1"),
+                eq(new BigDecimal("14000")), eq(new BigDecimal("0.09")), eq(new BigDecimal("13600")));
+    }
+
+    @Test
     void anImplausibleRateIsIgnored() {
         assertNull(WalletService.resolvePlatformFeeRate(BigDecimal.ZERO));
         assertNull(WalletService.resolvePlatformFeeRate(new BigDecimal("0.9")));

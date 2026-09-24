@@ -6,6 +6,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -16,7 +17,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface OrderRepository extends JpaRepository<Order, UUID> {
+public interface OrderRepository extends JpaRepository<Order, UUID>, JpaSpecificationExecutor<Order> {
     @EntityGraph(attributePaths = {"contact", "items"})
     Optional<Order> findById(UUID id);
 
@@ -28,6 +29,11 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     Page<Order> findByStatus(OrderStatus status, Pageable pageable);
 
     boolean existsByOrderCode(String orderCode);
+
+    /** Nguồn dữ liệu cho báo cáo doanh nghiệp: mọi đơn của một chủ doanh nghiệp tạo trong [from, to). */
+    @EntityGraph(attributePaths = {"contact", "items"})
+    List<Order> findByCustomerIdAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+            UUID customerId, LocalDateTime from, LocalDateTime to);
 
     /**
      * Mỗi doanh nghiệp từng đặt đơn cùng số đơn đã giao xong kể từ {@code since}

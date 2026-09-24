@@ -658,7 +658,14 @@ public class WalletService {
                 // không trừ ví doanh nghiệp nữa (trước đây trừ ở đây gây thu hai lần
                 // khi app tài xế đổi sang thu gộp declaredValue + shippingFee từ khách).
                 BigDecimal feeRate = resolvePlatformFeeRate(event.getPlatformFeeRate());
-                if (feeRate != null) {
+                // Doanh nghiệp được giảm cước theo hạng: tài xế vẫn được trả trên
+                // cước gốc (nền tảng chịu ưu đãi), không vượt số thực trả.
+                BigDecimal base = event.getBaseShippingFee();
+                boolean discounted = base != null && base.compareTo(shippingFee) > 0;
+                if (discounted) {
+                    cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(),
+                            base, feeRate != null ? feeRate : DEFAULT_PLATFORM_FEE_RATE, shippingFee);
+                } else if (feeRate != null) {
                     cashflowAllocationService.processTripGrossEarnings(
                             event.getDriverId(), orderId, event.getOrderCode(), shippingFee, feeRate);
                 } else {
@@ -667,6 +674,9 @@ public class WalletService {
             }
         }
     }
+
+    /** Khớp CashflowAllocationService.DEFAULT_PLATFORM_FEE_RATE — dùng khi event có cước gốc nhưng thiếu rate. */
+    private static final BigDecimal DEFAULT_PLATFORM_FEE_RATE = new BigDecimal("0.10");
 
     /** Trần phí nền tảng chấp nhận từ event — chặn một giá trị lỗi lấy mất gần hết tiền tài xế. */
     private static final BigDecimal MAX_PLATFORM_FEE_RATE = new BigDecimal("0.5");

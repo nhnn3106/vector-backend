@@ -70,6 +70,7 @@ public class OrderServiceImpl implements OrderService {
     private final DriverEscrowService driverEscrowService;
     private final EnterpriseOwnershipResolver enterpriseOwnershipResolver;
     private final TierService tierService;
+    private final fit.iuh.se.orderservice.geo.OrderAreaTagger orderAreaTagger;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -146,6 +147,8 @@ public class OrderServiceImpl implements OrderService {
         order.setFinalAmount(order.getShippingFee());
 
         createShipmentUnits(order);
+        // Quận/tỉnh tra từ toạ độ (xem DistrictLocator) — web không gửi trường quận.
+        orderAreaTagger.tag(order.getContact());
 
         if (request.getPaymentMethod() != null) {
             order.setPaymentMethod(request.getPaymentMethod().toUpperCase());

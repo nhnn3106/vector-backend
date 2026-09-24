@@ -225,11 +225,11 @@ export class ProxyMiddleware implements NestMiddleware {
       console.log(`[API Gateway] Routing to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
     }
-    // Đánh giá tài xế và hạng thành viên do order-service quản lý. Phải khớp
-    // trước nhánh fleet mặc định — /api/v1/ratings/drivers/me không được rơi
-    // vào fleet chỉ vì chứa "/drivers".
-    if (/^\/api\/v1\/(?:ratings|tiers)(?:\/|$)/.test(pathname)) {
-      console.log(`[API Gateway] Routing ratings/tiers to Order Service: ${this.orderServiceUrl}`);
+    // Đánh giá tài xế, hạng thành viên và ranh giới hành chính (geo) do
+    // order-service quản lý. Phải khớp trước nhánh fleet mặc định —
+    // /api/v1/ratings/drivers/me không được rơi vào fleet chỉ vì chứa "/drivers".
+    if (/^\/api\/v1\/(?:ratings|tiers|geo)(?:\/|$)/.test(pathname)) {
+      console.log(`[API Gateway] Routing ratings/tiers/geo to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
     }
     if (pathname.includes('/dispatch') || pathname.includes('/manifests') || pathname.includes('/addon-offers')) {
