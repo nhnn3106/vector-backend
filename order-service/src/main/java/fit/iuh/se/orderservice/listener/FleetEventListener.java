@@ -23,6 +23,7 @@ import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.client.RestTemplate;
 
@@ -33,6 +34,7 @@ import java.util.Optional;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.nio.charset.StandardCharsets;
 
 @Slf4j
 @Component
@@ -45,6 +47,7 @@ public class FleetEventListener {
     private final RestTemplate restTemplate;
     private final OrderEventPublisher orderEventPublisher;
     private final DriverEscrowService driverEscrowService;
+    private final JdbcTemplate jdbcTemplate;
     // Chỉ những mốc này mới đáng để báo khách hàng; các trạng thái nội bộ
     // (ASSIGNED, PICKING_UP, PARTIALLY_*...) sẽ làm spam thông báo vô ích.
     private static final java.util.Set<OrderStatus> CUSTOMER_NOTIFIABLE_STATUSES = java.util.Set.of(
@@ -73,6 +76,16 @@ public class FleetEventListener {
         Order order = orderOpt.get();
         OrderStatus taskStatus = mapTaskStatusToOrderStatus(event.getTaskType(), event.getNewStatus());
         if (taskStatus == null) {
+            return;
+        }
+
+        // The marker participates in the same PostgreSQL transaction as the
+        // order/unit projection. The unique key serializes concurrent redelivery.
+        // Older publishers without eventId retain the lifecycle guard below.
+        if (event.getEventId() != null && jdbcTemplate.update(
+                "INSERT INTO processed_task_status_events (event_id) VALUES (?) ON CONFLICT DO NOTHING",
+                event.getEventId()) == 0) {
+            log.info("Ignoring replayed task event {}", event.getEventId());
             return;
         }
 
@@ -124,6 +137,7 @@ public class FleetEventListener {
             }
             changed = true;
             orderHistoryRepository.save(OrderHistory.builder()
+                    .id(historyId(event, unit.getId()))
                     .orderId(order.getId())
                     .status(taskStatus)
                     .shipmentUnitId(unit.getId())
@@ -172,6 +186,7 @@ public class FleetEventListener {
         settlePrepaidIfApplicable(order, targetStatus, null);
         driverEscrowLifecycle(order, targetStatus, null);
         orderHistoryRepository.save(OrderHistory.builder()
+                .id(historyId(event, null))
                 .orderId(order.getId())
                 .status(targetStatus)
                 .driverId(event.getDriverId())
@@ -183,6 +198,12 @@ public class FleetEventListener {
                 .build());
         orderRepository.save(order);
         pushOrderStatus(order, targetStatus, event.getDriverId());
+    }
+
+    private UUID historyId(TaskStatusChangedEvent event, UUID unitId) {
+        if (event.getEventId() == null) return UUID.randomUUID();
+        String identity = event.getEventId() + ":" + (unitId == null ? "order" : unitId);
+        return UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
     }
 
     private OrderStatus deriveOrderStatus(List<ShipmentUnit> units) {
