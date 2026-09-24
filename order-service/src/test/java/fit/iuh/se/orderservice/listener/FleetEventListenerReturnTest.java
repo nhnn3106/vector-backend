@@ -22,6 +22,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
@@ -34,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.times;
 
 @ExtendWith(MockitoExtension.class)
 class FleetEventListenerReturnTest {
@@ -45,10 +47,30 @@ class FleetEventListenerReturnTest {
     @Mock private SimpMessagingTemplate messagingTemplate;
     @Mock private OrderEventPublisher orderEventPublisher;
     @Mock private DriverEscrowService driverEscrowService;
+    @Mock private JdbcTemplate jdbcTemplate;
     @Mock private DeliveryOutcomeService deliveryOutcomeService;
     @Mock private TierService tierService;
 
     @InjectMocks private FleetEventListener listener;
+
+    @Test
+    void duplicateEventIdDoesNotCreateAnotherHistoryOrTransition() {
+        UUID orderId = UUID.randomUUID();
+        UUID unitId = UUID.randomUUID();
+        Order order = order(orderId, OrderStatus.ASSIGNED, unitId, ShipmentUnitStatus.ASSIGNED);
+        TaskStatusChangedEvent event = event(orderId, unitId, "PICKUP", "IN_PROGRESS");
+        event.setEventId(UUID.randomUUID());
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(jdbcTemplate.update(any(String.class), any(UUID.class))).thenReturn(1, 0);
+        when(shipmentUnitRepository.findByIdIn(List.of(unitId))).thenReturn(order.getShipmentUnits());
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(order.getShipmentUnits());
+
+        listener.handleTaskStatusChanged(event);
+        listener.handleTaskStatusChanged(event);
+
+        verify(orderHistoryRepository, times(1)).save(any(OrderHistory.class));
+        verify(shipmentUnitRepository, times(1)).saveAll(any());
+    }
 
     @Test
     void ignoresADelayedDeliveryEventWhileAUnitIsReturning() {

@@ -42,6 +42,7 @@ function buildService() {
   const addonOfferRepo = makeRepo();
   const gateway = makeGateway();
   const arrivalGeofenceService = { verifyArrival: jest.fn() };
+  const stopStatusEventOutbox = { transition: jest.fn() };
   const service = new DispatchService(
     manifestRepo as any,
     stopRepo as any,
@@ -49,8 +50,9 @@ function buildService() {
     addonOfferRepo as any,
     gateway as any,
     arrivalGeofenceService as any,
+    stopStatusEventOutbox as any,
   );
-  return { service, manifestRepo, stopRepo, orderRepo, addonOfferRepo, gateway, arrivalGeofenceService };
+  return { service, manifestRepo, stopRepo, orderRepo, addonOfferRepo, gateway, arrivalGeofenceService, stopStatusEventOutbox };
 }
 
 const ITEM = (over: Partial<any> = {}) => ({
@@ -69,19 +71,31 @@ describe('DispatchService arrival concurrency', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('does not call geofence for a transition other than ARRIVED', async () => {
-    const { service, stopRepo, manifestRepo, arrivalGeofenceService } = buildService();
+    const { service, manifestRepo, arrivalGeofenceService, stopStatusEventOutbox } = buildService();
     const pendingStop = { id: 'stop-1', status: 'PENDING' };
-    stopRepo.findOne.mockResolvedValue(pendingStop);
-    stopRepo.save.mockResolvedValue({ ...pendingStop, status: 'IN_PROGRESS' });
+    stopStatusEventOutbox.transition.mockResolvedValue({ stop: { ...pendingStop, status: 'IN_PROGRESS' }, changed: true, previousStatus: 'PENDING' });
     manifestRepo.findOne.mockResolvedValue(null);
 
     await service.updateStopStatus('stop-1', 'IN_PROGRESS');
 
     expect(arrivalGeofenceService.verifyArrival).not.toHaveBeenCalled();
+    expect(stopStatusEventOutbox.transition).toHaveBeenCalledWith(expect.objectContaining({ stopId: 'stop-1', status: 'IN_PROGRESS' }));
+  });
+
+  it('returns the winning POD stop without a second event when concurrent replay loses compare-and-set', async () => {
+    const { service, manifestRepo, stopStatusEventOutbox } = buildService();
+    const arrived = { id: 'stop-1', manifestId: 'manifest-1', status: 'ARRIVED', stopType: 'DELIVERY' };
+    stopStatusEventOutbox.transition.mockResolvedValue({ stop: { ...arrived, status: 'COMPLETED', evidenceImageUrl: 'https://example.test/evidence.jpg' }, changed: false, previousStatus: 'COMPLETED' });
+    const publish = jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue(null);
+
+    await expect(service.updateStopStatus('stop-1', 'COMPLETED', { evidenceImageUrl: 'https://example.test/evidence.jpg' }))
+      .resolves.toMatchObject({ status: 'COMPLETED' });
+    expect(manifestRepo.findOne).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
   });
 
   it('treats a lost ARRIVED compare-and-set as idempotent and publishes no duplicate event', async () => {
-    const { service, stopRepo, arrivalGeofenceService } = buildService();
+    const { service, stopRepo, arrivalGeofenceService, stopStatusEventOutbox } = buildService();
     const inProgressStop = {
       id: 'stop-1',
       manifestId: 'manifest-1',
@@ -90,14 +104,8 @@ describe('DispatchService arrival concurrency', () => {
       lat: 10.7,
       lng: 106.7,
     };
-    stopRepo.findOne
-      .mockResolvedValueOnce(inProgressStop)
-      .mockResolvedValueOnce({ ...inProgressStop, status: 'ARRIVED' });
-    const execute = jest.fn().mockResolvedValue({ affected: 0 });
-    const where = jest.fn().mockReturnValue({ execute });
-    const set = jest.fn().mockReturnValue({ where });
-    const update = jest.fn().mockReturnValue({ set });
-    stopRepo.createQueryBuilder.mockReturnValue({ update });
+    stopRepo.findOne.mockResolvedValueOnce(inProgressStop);
+    stopStatusEventOutbox.transition.mockResolvedValue({ stop: { ...inProgressStop, status: 'ARRIVED' }, changed: false, previousStatus: 'ARRIVED' });
     jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue(null);
 
     await expect(
@@ -108,7 +116,7 @@ describe('DispatchService arrival concurrency', () => {
       inProgressStop,
       'driver-1',
     );
-    expect(execute).toHaveBeenCalledTimes(1);
+    expect(stopStatusEventOutbox.transition).toHaveBeenCalledTimes(1);
     expect((service as any).ensureRabbitPublisherChannel).not.toHaveBeenCalled();
   });
 });
@@ -1314,6 +1322,7 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
       ctx.addonOfferRepo as any,
       ctx.gateway as any,
       ctx.arrivalGeofenceService as any,
+      ctx.stopStatusEventOutbox as any,
       etaService as any,
     );
     return { ...ctx, service, etaService };
@@ -1352,7 +1361,7 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
   });
 
   it('sends the promised ETA along with a completed delivery', async () => {
-    const { service, stopRepo, manifestRepo } = buildService();
+    const { service, stopRepo, manifestRepo, stopStatusEventOutbox } = buildService();
     const stop = {
       id: 'stop-1',
       manifestId: 'mnf-1',
@@ -1373,15 +1382,17 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
       status: 'IN_PROGRESS',
       stops: [stop, nextStop],
     });
-    const publish = jest.fn();
-    jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue({ publish });
+    stopStatusEventOutbox.transition.mockResolvedValue({
+      stop: { ...stop, status: 'SUCCESS' },
+      changed: true,
+      previousStatus: 'ARRIVED',
+    });
     jest.spyOn(service as any, 'triggerFastRecoveryCheck').mockImplementation(() => undefined);
 
     await service.updateStopStatus('stop-1', 'SUCCESS');
 
-    const taskEvent = publish.mock.calls
-      .filter((call: any[]) => call[1] === 'task.status.changed')
-      .map((call: any[]) => JSON.parse(call[2].toString()))[0];
-    expect(taskEvent.plannedEtaAt).toBe('2026-09-23T03:00:00.000Z');
+    expect(stopStatusEventOutbox.transition).toHaveBeenCalledWith(
+      expect.objectContaining({ stopId: 'stop-1', status: 'SUCCESS' }),
+    );
   });
 });

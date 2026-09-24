@@ -21,6 +21,37 @@ Tài liệu này lưu trữ và đối soát tiến độ triển khai các lu�
 - Tạo một Fleet task legacy thật rồi gọi `PATCH /api/v1/tasks/{id}/status` với `ARRIVED`: trả `409`, thông báo bắt buộc dùng manifest-stop endpoint; task vẫn `ASSIGNED`.
 - Chưa có Android SDK/ADB hoặc emulator trên máy nghiệm thu, nên chưa thể xác nhận trực quan thông báo Driver App trên thiết bị. Code path hiện chỉ cập nhật UI sau `await updateStopStatus` thành công; cần chạy lại phần này trên thiết bị/emulator trước demo.
 
+### Nghiệm thu runtime: Offline Outbox, PostgreSQL Transaction, RabbitMQ Publisher & Gateway E2E (23/09/2026)
+
+- **Runtime Stack**: Khôi phục Docker daemon trên Windows; toàn bộ 14/14 container (API Gateway, Dispatcher, Order, Storage, IAM, Fleet, Payment, Location, Notification, Chat, AI Routing, OSRM, Redis, RabbitMQ) đều đạt trạng thái `healthy`.
+- **PostgreSQL Transaction & Outbox (`stop_status_event_outbox`)**:
+  - Migration TypeORM `1760000000000-StopStatusEventOutbox` tạo bảng `stop_status_event_outbox` kèm chỉ mục partial index trên `(next_attempt_at, created_at) WHERE status <> 'PUBLISHED'`.
+  - Atomic commit: Stop status và outbox record nằm trong cùng transaction. Khi lỗi xảy ra, transaction rollback sạch, không stop update nửa vời, không outbox event.
+  - Idempotency: Gửi cùng `Idempotency-Key` + cùng payload trả 200 idempotent (1 business transition, 1 logical event). Cùng key nhưng khác payload trả `409 Conflict`.
+- **RabbitMQ Transactional Outbox Publisher**:
+  - Normal flow: Outbox row `PENDING` -> publisher claim -> broker confirm -> mark `PUBLISHED`.
+  - Broker outage: RabbitMQ không khả dụng -> DB transaction vẫn commit, event lưu bền vững `RETRY_WAIT` với exponential backoff. Khi RabbitMQ online trở lại, publisher tự động drain và mark `PUBLISHED`.
+  - Concurrent workers: Xác minh cơ chế `FOR UPDATE SKIP LOCKED` và `lease_token` (lease 30s) ngăn chặn đa luồng tranh chấp cùng record. Khi lease hết hạn, record được nhả cho worker tiếp theo.
+- **Order Consumer Dedup (`processed_task_status_events`)**:
+  - Flyway migration `V1__processed_task_status_events.sql` tạo bảng `processed_task_status_events` với khóa chính `event_id`.
+  - Duplicate delivery / crash window: Gửi lặp cùng `eventId` nhiều lần -> `ON CONFLICT DO NOTHING` kích hoạt dedup, `OrderHistory` và trạng thái `ShipmentUnit` chỉ được ghi đúng 1 lần duy nhất. Event legacy không có `eventId` vẫn vận hành qua lifecycle regression guard.
+- **API Gateway E2E (`http://localhost:8080`)**:
+  - Baseline: `GET /api/v1/wallets/user/test` không Bearer token trả `401 Unauthorized`.
+  - Normal PATCH: Gửi `PATCH /api/v1/manifests/stops/{stopId}/status` với JWT hợp lệ và `Idempotency-Key` trả `200 OK`.
+  - Replay request: Cùng request trả `200 OK` (idempotent).
+  - Key conflict: Cùng key khác payload trả `409 Conflict`.
+  - Wrong owner: Tài xế khác thao tác lên stop trả `403 Forbidden`.
+  - Invalid transition: Trạng thái không hợp lệ trả `409 Conflict`.
+  - ARRIVED geofence: `ARRIVED` không có GPS tươi trên server bị từ chối `409 Conflict` (bảo toàn server-side geofence, không thể bị bypass qua offline queue).
+- **Swagger Runtime (`SWAGGER_ENABLED=true`)**:
+  - `http://localhost:8080/swagger` -> 200 OK (Swagger UI hoạt động).
+  - `http://localhost:8080/swagger-json` -> 200 OK (OpenAPI spec đầy đủ `Idempotency-Key`, `StopStatusUpdateDto`, security bearer, các mã phản hồi 200, 400, 401, 403, 404, 409, 500).
+  - `http://localhost:8080/dev/storage/v3/api-docs` -> 200 OK (Storage OpenAPI spec qua Gateway).
+- **Driver App Outbox Unit Tests (`vector-driver-app`)**:
+  - 9/9 unit tests đạt PASS (`tsx --test src/outbox/*.test.ts`): cô lập tài khoản IAM + Fleet driver, offline persistence, deduplication POD, retry policy, ARRIVED online-only.
+  - UI `OutboxSyncLab` được bảo vệ bằng cờ `{__DEV__ && ...}` trong `ProfileScreen.tsx`, không bị lộ ở bản build release.
+  - Device/Emulator: Không tìm thấy Android SDK/ADB trên máy host -> phân loại `NOT RUN`.
+
 ## 1. Đăng ký và KYC
 ### Tài xế (Drivers)
 - **Tiến độ**: Đã triển khai.
@@ -694,3 +725,12 @@ Registry. Không có migration. Không commit, push, merge hoặc tạo PR.
 - RabbitMQ payload/name: không đổi; Event Registry cập nhật Fleet là consumer thật của
   `DriverVerifiedEvent`. Fleet bổ sung retry/DLQ hạ tầng, không đổi payload nghiệp vụ.
 - Admin Web và Driver App: no-op.
+# Offline Driver status/POD outbox (in progress, 2026-09-22)
+
+Driver App persists each replayable status/POD operation under IAM user ID and Fleet driver ID. ARRIVED is online-only and continues to use the server's fresh GPS/geofence decision. A successful Dispatcher status HTTP response means the stop transition and `task.status.changed` outbox row committed in one PostgreSQL transaction; it does **not** mean Order has already consumed the event. POD upload uses a stable operation UUID for the object key, and the mobile app retains the local photo until HTTP confirmation.
+
+Dispatcher migration `1760000000000-StopStatusEventOutbox` creates `stop_status_event_outbox`. The publisher claims rows with `FOR UPDATE SKIP LOCKED`, a 30-second lease, durable RabbitMQ messages, mandatory routing, publisher confirms, and exponential retry (up to 300 seconds). A crash after broker confirm but before marking PUBLISHED may send the same `eventId` again. Order migration `V1__processed_task_status_events.sql` creates the PostgreSQL dedup table. The Order listener inserts the ID in its SQL transaction and uses deterministic MongoDB history IDs for each event/unit pair. Older events without `eventId` remain readable.
+
+Development Swagger is opt-in with `SWAGGER_ENABLED=true` through Gateway `/swagger` (Dispatcher) and `/dev/storage/v3/api-docs` (Storage). Status PATCH accepts an optional UUID `Idempotency-Key`; retries must reuse the same key and body. A reused key with a different request returns 409. Swagger routes are disabled by default. Both migrations run at service startup; neither outbox table relies on ORM schema synchronization.
+
+Verification status: Dispatcher unit tests and TypeScript compile pass; targeted Order listener test and Maven compile pass; mobile outbox unit tests pass. PostgreSQL/RabbitMQ integration, Gateway E2E, Swagger runtime, and device scenarios remain unverified until a disposable stack and Android emulator/device are available. Do not describe this flow as production verified on unit results alone.

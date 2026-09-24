@@ -1,5 +1,6 @@
-import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
+import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException, Headers } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth, ApiBody, ApiHeader } from '@nestjs/swagger';
+import { StopStatusUpdateDto } from './dto/stop-status.dto';
 import { DispatchService } from './dispatch.service';
 import {
   AddonOfferDecisionDto,
@@ -14,6 +15,16 @@ import {
   ManifestViewerAuthGuard,
   type ManifestViewerRequest,
 } from './manifest-viewer-auth.guard';
+
+const stopStatusErrorSchema = {
+  type: 'object',
+  properties: {
+    statusCode: { type: 'integer', example: 409 },
+    message: { type: 'string', example: 'Invalid stop status transition.' },
+    error: { type: 'string', example: 'Conflict' },
+  },
+  required: ['message'],
+};
 
 @ApiTags('Dispatch & Manifests')
 @Controller('api/v1')
@@ -256,23 +267,44 @@ export class DispatchController {
 
   @Patch('manifests/stops/:stopId/status')
   @UseGuards(DriverAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Update manifest stop status',
     description:
-      'Advances a stop through IN_PROGRESS, ARRIVED, SUCCESS, or FAILED.',
+        'Driver-owned stop only. ARRIVED requires fresh server-side GPS and must never be queued offline. A successful transition commits the stop and a durable task.status.changed event in one PostgreSQL transaction; RabbitMQ delivery follows asynchronously. Reuse Idempotency-Key on retry. Reload the manifest after 409. Upload POD evidence before this request.',
   })
-  @ApiParam({ name: 'stopId', description: 'Manifest Stop UUID' })
-  @ApiResponse({ status: 200, description: 'Stop status updated.' })
+    @ApiParam({ name: 'stopId', description: 'Manifest Stop UUID' })
+    @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Stable UUID for one driver operation. Reuse on retry; a changed body with the same key returns 409.' })
+  @ApiBody({ type: StopStatusUpdateDto, examples: {
+    pod: { summary: 'POD completion after evidence upload', value: { status: 'COMPLETED', notes: 'Recipient confirmed handover.', evidenceImageUrl: 'https://example-bucket.s3.ap-southeast-1.amazonaws.com/evidences/delivery/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002.jpg' } },
+    arrival: { summary: 'Online arrival; server obtains fresh GPS', value: { status: 'ARRIVED' } },
+  } })
+  @ApiResponse({ status: 200, description: 'Applied, or identical retry (no second history/event).', schema: { example: { success: true, data: { id: '00000000-0000-4000-8000-000000000003', status: 'COMPLETED', evidenceImageUrl: 'https://example-bucket.s3.ap-southeast-1.amazonaws.com/evidences/delivery/photo.jpg' } } } })
+  @ApiResponse({ status: 400, description: 'Malformed status, notes, evidence URL, or operation key.', schema: stopStatusErrorSchema })
+  @ApiResponse({ status: 401, description: 'Missing or invalid bearer token.', schema: stopStatusErrorSchema })
+  @ApiResponse({ status: 403, description: 'Stop belongs to another driver.', schema: stopStatusErrorSchema })
+  @ApiResponse({ status: 404, description: 'Stop or manifest does not exist.', schema: stopStatusErrorSchema })
+  @ApiResponse({ status: 409, description: 'State changed, invalid transition, geofence/GPS rejection, or operation-key conflict.', schema: stopStatusErrorSchema })
+  @ApiResponse({ status: 500, description: 'Transient server failure; client may retry after reconciliation.', schema: stopStatusErrorSchema })
   async updateStopStatus(
     @Param('stopId') stopId: string,
     @Body()
-    body: {
-      status: 'IN_PROGRESS' | 'ARRIVED' | 'SUCCESS' | 'COMPLETED' | 'FAILED';
-      notes?: string;
-      evidenceImageUrl?: string;
-    },
-    @Req() request: AuthenticatedDriverRequest,
-  ) {
+    body: StopStatusUpdateDto,
+      @Req() request: AuthenticatedDriverRequest,
+      @Headers('idempotency-key') operationKey?: string,
+    ) {
+      if (operationKey && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationKey)) {
+        throw new BadRequestException('Idempotency-Key must be a UUID.');
+      }
+    if (!body || !['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'].includes(body.status)) {
+      throw new BadRequestException('Invalid stop status.');
+    }
+    if (body.notes !== undefined && typeof body.notes !== 'string') {
+      throw new BadRequestException('Notes must be a string.');
+    }
+    if (body.evidenceImageUrl !== undefined && (typeof body.evidenceImageUrl !== 'string' || !/^https:\/\//.test(body.evidenceImageUrl))) {
+      throw new BadRequestException('Evidence URL must be HTTPS.');
+    }
     await this.dispatchService.assertStopOwner(stopId, request.driver.id);
     const manifest = await this.dispatchService.updateStopStatus(
       stopId,
@@ -281,7 +313,8 @@ export class DispatchController {
         notes: body.notes,
         evidenceImageUrl: body.evidenceImageUrl,
       },
-      request.driver.id,
+        request.driver.id,
+        operationKey,
     );
     return { success: true, data: manifest };
   }
