@@ -9,6 +9,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import org.springframework.security.core.Authentication;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -85,13 +91,25 @@ public class UploadController {
     }
 
     @GetMapping("/driver/evidence/pickup/presigned-url")
+    @Operation(summary = "Presign pickup evidence upload", description = "Driver bearer token required. Reuse operationId UUID after retry/restart to target one stable S3 object key. PUT the photo to uploadUrl, then send fileUrl to the manifest-stop status endpoint.", security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponse(responseCode = "200", description = "JSON with uploadUrl (10-minute PUT) and stable fileUrl")
+    @ApiResponse(responseCode = "400", description = "Invalid operation ID, driver ID or content type")
+    @ApiResponse(responseCode = "401", description = "Missing bearer token")
+    @ApiResponse(responseCode = "500", description = "S3 presign failure")
     public ResponseEntity<Map<String, String>> getPickupEvidencePresignedUrl(
             @RequestParam String fileName,
             @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
-            @RequestParam(required = false) String driverId) {
+            @RequestParam(required = false) String driverId,
+            @Parameter(description = "Stable outbox UUID; same value returns the same object key", example = "00000000-0000-4000-8000-000000000002") @RequestParam(required = false) UUID operationId,
+            Authentication authentication) {
         
         log.info("Request presigned URL for pickup evidence: {}, contentType: {}", fileName, contentType);
-        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "evidences/pickup", driverId);
+        if (operationId != null && (authentication == null || authentication.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_DRIVER")))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Driver account required for outbox evidence");
+        }
+        S3Service.PresignedUrlResponse response = operationId == null
+                ? s3Service.generatePresignedUrl(fileName, contentType, "evidences/pickup", driverId)
+                : s3Service.generateEvidencePresignedUrl(contentType, "pickup", authentication.getName(), operationId);
         
         return ResponseEntity.ok(Map.of(
                 "uploadUrl", response.uploadUrl(),
@@ -100,13 +118,25 @@ public class UploadController {
     }
 
     @GetMapping("/driver/evidence/delivery/presigned-url")
+    @Operation(summary = "Presign delivery or return POD upload", description = "Driver bearer token required. Reuse operationId UUID after retry/restart. No uploaded photo is attached to an order until the stop status endpoint accepts fileUrl.", security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponse(responseCode = "200", description = "JSON with uploadUrl (10-minute PUT) and stable fileUrl")
+    @ApiResponse(responseCode = "400", description = "Invalid operation ID, driver ID or content type")
+    @ApiResponse(responseCode = "401", description = "Missing bearer token")
+    @ApiResponse(responseCode = "500", description = "S3 presign failure")
     public ResponseEntity<Map<String, String>> getDeliveryEvidencePresignedUrl(
             @RequestParam String fileName,
             @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
-            @RequestParam(required = false) String driverId) {
+            @RequestParam(required = false) String driverId,
+            @Parameter(description = "Stable outbox UUID; same value returns the same object key", example = "00000000-0000-4000-8000-000000000002") @RequestParam(required = false) UUID operationId,
+            Authentication authentication) {
         
         log.info("Request presigned URL for delivery evidence: {}, contentType: {}", fileName, contentType);
-        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "evidences/delivery", driverId);
+        if (operationId != null && (authentication == null || authentication.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_DRIVER")))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Driver account required for outbox evidence");
+        }
+        S3Service.PresignedUrlResponse response = operationId == null
+                ? s3Service.generatePresignedUrl(fileName, contentType, "evidences/delivery", driverId)
+                : s3Service.generateEvidencePresignedUrl(contentType, "delivery", authentication.getName(), operationId);
         
         return ResponseEntity.ok(Map.of(
                 "uploadUrl", response.uploadUrl(),

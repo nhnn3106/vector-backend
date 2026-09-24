@@ -82,6 +82,34 @@ public class S3Service {
     }
 
     /**
+     * Stable object key for an outbox operation. Repeating a presign request
+     * after a process crash targets the same object instead of creating a
+     * second orphaned POD photo. The client generates a random UUID once.
+     */
+    public PresignedUrlResponse generateEvidencePresignedUrl(
+            String contentType, String evidenceType, String userId, UUID operationId) {
+        if (!"pickup".equals(evidenceType) && !"delivery".equals(evidenceType)) {
+            throw new IllegalArgumentException("Unsupported evidence type");
+        }
+        if (userId == null || !userId.matches("[0-9a-fA-F-]{36}")) {
+            throw new IllegalArgumentException("An IAM user UUID is required");
+        }
+        if (!"image/jpeg".equals(contentType) && !"image/png".equals(contentType)) {
+            throw new IllegalArgumentException("Only JPEG or PNG evidence is supported");
+        }
+        String extension = "image/png".equals(contentType) ? ".png" : ".jpg";
+        String key = EVIDENCE_KEY_PREFIX + evidenceType + "/" + userId + "/" + operationId + extension;
+        PutObjectRequest objectRequest = PutObjectRequest.builder()
+                .bucket(bucketName).key(key).contentType(contentType).build();
+        PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
+                .signatureDuration(Duration.ofMinutes(10))
+                .putObjectRequest(objectRequest).build();
+        String uploadUrl = s3Presigner.presignPutObject(presignRequest).url().toString();
+        String fileUrl = String.format("https://%s.s3.%s.amazonaws.com/%s", bucketName, region, key);
+        return new PresignedUrlResponse(uploadUrl, fileUrl);
+    }
+
+    /**
      * Đổi URL S3 gốc của ảnh bằng chứng thành URL đọc có hạn. Bucket là private
      * nên URL gốc không xem được trực tiếp từ trình duyệt.
      *
