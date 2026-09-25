@@ -237,6 +237,12 @@ export class ProxyMiddleware implements NestMiddleware {
       console.log(`[API Gateway] Routing to Storage Service: ${this.storageServiceUrl}`);
       return this.storageProxy(req, res, next);
     }
+    // REST của chat nằm dưới /api/v1/chat/orders/... nên phải khớp trước nhánh
+    // "/orders" bên dưới, không thì bị đẩy nhầm sang order-service.
+    if (/^\/api\/v1\/chat(?:\/|$)/.test(pathname)) {
+      console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
+      return this.chatProxy(req, res, next);
+    }
     if (pathname.includes('/orders')) {
       console.log(`[API Gateway] Routing to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
@@ -271,10 +277,6 @@ export class ProxyMiddleware implements NestMiddleware {
     if (pathname.includes('/notifications')) {
       console.log(`[API Gateway] Routing to Notification Service: ${this.notificationServiceUrl}`);
       return this.notificationProxy(req, res, next);
-    }
-    if (pathname.includes('/chat')) {
-      console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
-      return this.chatProxy(req, res, next);
     }
     if (pathname.startsWith('/api') || pathname.startsWith('/v1')) {
       console.log(`[API Gateway] Routing to Fleet Service: ${this.fleetServiceUrl}`);

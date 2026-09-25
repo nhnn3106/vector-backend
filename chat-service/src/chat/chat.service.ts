@@ -30,8 +30,8 @@ export class ChatService {
     });
 
     const participants = await this.orderParticipants.resolveParticipants(input.orderId);
-    const recipientId = await this.orderParticipants.otherParticipant(participants, input.senderId);
-    if (recipientId) {
+    const recipientIds = await this.orderParticipants.otherParticipants(participants, input.senderId);
+    for (const recipientId of recipientIds) {
       await this.rabbitmq.publish('chat.message.created', {
         messageId: message.id,
         orderId: input.orderId,

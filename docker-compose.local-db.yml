@@ -28,6 +28,7 @@ services:
       - SPRING_DATASOURCE_URL=jdbc:postgresql://vector_pg:5432/order-service
       - SPRING_DATASOURCE_USERNAME=postgres
       - SPRING_DATASOURCE_PASSWORD=postgres
+      - SPRING_DATA_MONGODB_URI=mongodb://vector_mongo:27017/vector-order
 
   payment-service:
     environment:
@@ -47,3 +48,27 @@ services:
       - DB_USER=postgres
       - DB_PASSWORD=postgres
       - DB_SSL=false
+
+  # Mongo local: container `vector_mongo` (mongo:7, không auth, volume vector_mongo_data)
+  # chạy ngoài compose giống vector_pg. MONGODB_USER rỗng => các service NestJS
+  # tự dựng chuỗi mongodb://host:port/db không xác thực (xem app.module.ts).
+  location-service:
+    environment:
+      - MONGODB_HOST=vector_mongo
+      - MONGODB_PORT=27017
+      - MONGODB_USER=
+      - MONGODB_PASSWORD=
+
+  notification-service:
+    environment:
+      - MONGODB_HOST=vector_mongo
+      - MONGODB_PORT=27017
+      - MONGODB_USER=
+      - MONGODB_PASSWORD=
+
+  chat-service:
+    environment:
+      - MONGODB_HOST=vector_mongo
+      - MONGODB_PORT=27017
+      - MONGODB_USER=
+      - MONGODB_PASSWORD=
