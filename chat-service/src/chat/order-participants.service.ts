@@ -3,7 +3,8 @@ import { Injectable, Logger, NotFoundException, ServiceUnavailableException } fr
 export type OrderParticipants = {
   orderId: string;
   customerId: string;
-  driverId?: string;
+  /** Fleet driverId của mọi tài xế đang giữ kiện của đơn (một đơn có thể tách kiện cho nhiều tài xế). */
+  driverIds: string[];
 };
 
 const SUPPORT_ROLES = new Set(['SUPER_ADMIN', 'DISPATCHER']);
@@ -34,15 +35,26 @@ export class OrderParticipantsService {
     }
 
     const payload = (await response.json()) as {
-      data?: { id?: string; customerId?: string; histories?: Array<{ driverId?: string; createdAt?: string }> };
+      data?: {
+        id?: string;
+        customerId?: string;
+        shipmentUnits?: Array<{ driverId?: string }>;
+        histories?: Array<{ driverId?: string; createdAt?: string }>;
+      };
     };
     const order = payload.data;
     if (!order?.customerId) {
       throw new NotFoundException(`Order ${orderId} was not found.`);
     }
 
-    const driverId = this.latestAssignedDriverId(order.histories ?? []);
-    return { orderId, customerId: order.customerId, driverId };
+    // Cùng cách xác định với web doanh nghiệp (getAssignedDriverIdsForOrder):
+    // tài xế theo từng kiện, đơn cũ chưa tách kiện thì lấy tài xế gán gần nhất.
+    const unitDriverIds = [
+      ...new Set((order.shipmentUnits ?? []).map((unit) => unit.driverId).filter((id): id is string => !!id)),
+    ];
+    const latestDriverId = this.latestAssignedDriverId(order.histories ?? []);
+    const driverIds = unitDriverIds.length ? unitDriverIds : latestDriverId ? [latestDriverId] : [];
+    return { orderId, customerId: order.customerId, driverIds };
   }
 
   /** Tai xe hien tai la nguoi co driverId khong rong gan nhat theo thoi gian tao history. */
@@ -86,23 +98,24 @@ export class OrderParticipantsService {
     if (user.id === participants.customerId) {
       return true;
     }
-    if (roles.includes('DRIVER') && participants.driverId) {
+    if (roles.includes('DRIVER') && participants.driverIds.length) {
       const driverId = await this.resolveDriverIdForUser(user.id);
-      return !!driverId && driverId === participants.driverId;
+      return !!driverId && participants.driverIds.includes(driverId);
     }
     return false;
   }
 
   /**
-   * Doi ben con lai trong hoi thoai de bao notification-service ai la nguoi nhan.
+   * Nhung nguoi con lai trong hoi thoai de bao notification-service ai la nguoi nhan.
    * Tra ve userId cua IAM (khong phai fleet driverId) vi notification-service
-   * tra device token theo userId.
+   * tra device token theo userId. Doanh nghiep nhan thi bao cho moi tai xe cua don.
    */
-  async otherParticipant(participants: OrderParticipants, senderId: string): Promise<string | undefined> {
+  async otherParticipants(participants: OrderParticipants, senderId: string): Promise<string[]> {
     if (senderId === participants.customerId) {
-      return participants.driverId ? this.resolveUserIdForDriver(participants.driverId) : undefined;
+      const userIds = await Promise.all(participants.driverIds.map((id) => this.resolveUserIdForDriver(id)));
+      return userIds.filter((id): id is string => !!id);
     }
-    return participants.customerId;
+    return [participants.customerId];
   }
 
   private async resolveUserIdForDriver(driverId: string): Promise<string | undefined> {
