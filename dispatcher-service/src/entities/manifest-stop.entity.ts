@@ -68,6 +68,14 @@ export class ManifestStop {
   @Column({ name: 'customer_phone', type: 'varchar', nullable: true })
   customerPhone: string | null;
 
+  /**
+   * Tên kiện hàng (mỗi phần tử ứng với một kiện trong shipmentUnitIds) để tài
+   * xế biết lấy/giao kiện nào ở điểm này. Tự điền lúc insert, xem
+   * ManifestStopPackageNamesSubscriber.
+   */
+  @Column({ name: 'package_names', type: 'jsonb', nullable: true })
+  packageNames: string[] | null;
+
   // PENDING -> IN_PROGRESS -> ARRIVED -> SUCCESS is the operational lifecycle.
   // COMPLETED remains readable for records created by older mobile clients.
   @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, ARRIVED, SUCCESS, FAILED, CANCELED

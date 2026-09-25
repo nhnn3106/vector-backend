@@ -628,6 +628,7 @@ private void cancelLegacyOrder(
                     .shipmentUnitId(unit.getId())
                     .orderItemId(item.getId())
                     .unitCode(unit.getUnitCode())
+                    .itemName(item.getItemName())
                     .weightKg(item.getWeight() != null ? item.getWeight() : 0D)
                     .lengthCm(lengthCm)
                     .widthCm(widthCm)

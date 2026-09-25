@@ -64,6 +64,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
           merchantId: data.enterpriseId,
           pickupLat: Number.isFinite(data.senderLat) ? data.senderLat : null,
           pickupLng: Number.isFinite(data.senderLng) ? data.senderLng : null,
+          unitItemNames: this.unitItemNamesOf(data),
         });
         await this.orderRepo.save(dispatcherOrder);
         console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
@@ -129,6 +130,16 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       console.error(`[Dispatcher] Error processing order:`, error);
     }
+  }
+
+  private unitItemNamesOf(data: any): Record<string, string> | null {
+    if (!Array.isArray(data.shipmentUnits)) return null;
+    const names: Record<string, string> = {};
+    for (const unit of data.shipmentUnits) {
+      const name = typeof unit?.itemName === 'string' ? unit.itemName.trim() : '';
+      if (unit?.shipmentUnitId && name) names[unit.shipmentUnitId] = name;
+    }
+    return Object.keys(names).length > 0 ? names : null;
   }
 
   async processOrderCancellation(data: any) {

@@ -77,6 +77,14 @@ export class DispatcherOrder {
   @Column({ name: 'handoff_contact_phone', type: 'varchar', nullable: true })
   handoffContactPhone: string | null;
 
+  /**
+   * shipmentUnitId -> tên kiện hàng doanh nghiệp đặt (OrderItem.itemName),
+   * chụp từ order.created. ManifestStopPackageNamesSubscriber dùng để gắn
+   * packageNames cho mọi stop, bất kể stop được tạo từ đường nào.
+   */
+  @Column({ name: 'unit_item_names', type: 'jsonb', nullable: true })
+  unitItemNames: Record<string, string> | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
