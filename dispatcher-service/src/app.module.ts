@@ -9,6 +9,7 @@ import { Zone } from './entities/zone.entity';
 import { Manifest } from './entities/manifest.entity';
 import { ManifestStop } from './entities/manifest-stop.entity';
 import { ManifestAddonOffer } from './entities/manifest-addon-offer.entity';
+import { ManifestStopPackageNamesSubscriber } from './entities/manifest-stop-package-names.subscriber';
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
@@ -55,6 +56,7 @@ import { ScheduleModule } from '@nestjs/schedule';
       database: dbName,
       ssl: isSsl ? { rejectUnauthorized: false } : false,
       entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer],
+      subscribers: [ManifestStopPackageNamesSubscriber],
       synchronize: synchronizeSchema,
       // Neon can briefly fail DNS/TLS or terminate an idle pooled socket. Bound
       // each attempt, reuse healthy connections and let Nest retry startup long
