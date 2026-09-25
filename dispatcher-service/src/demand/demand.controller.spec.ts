@@ -108,6 +108,7 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
     });
     expect(Object.keys(res.body.cells[0]).sort()).toEqual(['drivers', 'lat', 'level', 'lng', 'orders', 'score']);
     expect(res.body.generatedAt).toEqual(expect.any(String));
+    expect(res.body.cellSizeDeg).toBe(0.01);
     console.log('EVIDENCE response body:', JSON.stringify(res.body));
   });
 

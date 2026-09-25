@@ -7,12 +7,14 @@ import { DispatcherOrder } from '../entities/dispatcher-order.entity';
 import { haversineKm } from '../dispatch/geo.util';
 import {
   bucketDemand,
+  CELL_SIZE_DEG,
   DemandBucket,
   DemandCell,
   scoreCells,
 } from './demand-grid.util';
 
-export type DemandHeatmap = { generatedAt: string; cells: DemandCell[] };
+/** cellSizeDeg: cạnh ô lưới (độ) để client vẽ đúng ô vuông quanh tâm lat/lng. */
+export type DemandHeatmap = { generatedAt: string; cellSizeDeg: number; cells: DemandCell[] };
 
 const CACHE_KEY = 'demand:buckets';
 const CACHE_TTL_SECONDS = 120;
@@ -71,13 +73,13 @@ export class DemandService {
       await this.refreshDemand();
       cached = await this.readCache();
     }
-    if (!cached) return { generatedAt: new Date().toISOString(), cells: [] };
+    if (!cached) return { generatedAt: new Date().toISOString(), cellSizeDeg: CELL_SIZE_DEG, cells: [] };
 
     const drivers = await this.fetchFreshDrivers(lat, lng, radius);
     const cells = scoreCells(cached.buckets, drivers, this.minOrders)
       .filter((cell) => haversineKm(lat, lng, cell.lat, cell.lng) <= radius)
       .slice(0, MAX_CELLS);
-    return { generatedAt: cached.generatedAt, cells };
+    return { generatedAt: cached.generatedAt, cellSizeDeg: CELL_SIZE_DEG, cells };
   }
 
   private async readCache(): Promise<{ generatedAt: string; buckets: DemandBucket[] } | null> {
