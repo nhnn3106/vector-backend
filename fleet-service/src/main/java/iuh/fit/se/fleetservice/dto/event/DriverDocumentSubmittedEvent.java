@@ -15,6 +15,10 @@ import java.util.UUID;
 public class DriverDocumentSubmittedEvent {
     private UUID userId;
     private UUID driverId;
+    private String fullName;
+    private String licenseNumber;
+    private String licenseClass;
+    private String portraitImageUrl;
     private String licenseImageUrl;
     private String vehicleImageUrl;
     private String vehiclePlateNumber;

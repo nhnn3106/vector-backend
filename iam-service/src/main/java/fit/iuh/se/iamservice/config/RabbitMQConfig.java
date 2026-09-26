@@ -17,6 +17,8 @@ public class RabbitMQConfig {
     public static final String EXCHANGE_NAME = "vector.events";
     public static final String ENTERPRISE_CREATED_ROUTING_KEY = "enterprise.created";
     public static final String USER_BUSINESS_VERIFIED_ROUTING_KEY = "user.business.verified";
+    /** notification-service nghe để báo kết quả duyệt KYC cho tài xế/doanh nghiệp. */
+    public static final String KYC_REVIEWED_ROUTING_KEY = "user.kyc.reviewed";
     
     // --- Queues for Dispatcher ---
     public static final String DISPATCHER_ENTERPRISE_CREATED_QUEUE = "dispatcher.enterprise_created.queue";

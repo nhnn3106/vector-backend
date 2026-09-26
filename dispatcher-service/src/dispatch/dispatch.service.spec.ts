@@ -1190,8 +1190,8 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
         return {
           ok: true,
           json: async () => [
-            { id: 'drv-exp', status: 'BUSY', currentVehicleId: 'veh-exp' },
-            { id: 'drv-std', status: 'BUSY', currentVehicleId: 'veh-std' },
+            { id: 'drv-exp', status: 'BUSY', verifyStatus: 'APPROVED', currentVehicleId: 'veh-exp' },
+            { id: 'drv-std', status: 'BUSY', verifyStatus: 'APPROVED', currentVehicleId: 'veh-std' },
           ],
         } as any;
       }
@@ -1217,6 +1217,56 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
     const busy = await (service as any).gatherAvailableVehicles({}, 106.7, 10.8, 15, [], [], 'BUSY');
 
     expect(busy.map((v: any) => v.vehicleId)).toEqual(['veh-std']);
+  });
+
+  it('never offers work to a driver whose KYC is not approved', async () => {
+    const { service, manifestRepo } = buildService();
+    const vehicle = (id: string, driverId: string) => ({
+      id,
+      currentDriverId: driverId,
+      status: 'ACTIVE',
+      maxWeight: 100,
+      boxLength: 50,
+      boxWidth: 50,
+      boxHeight: 50,
+    });
+    global.fetch = jest.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/vehicles')) {
+        return { ok: true, json: async () => [vehicle('veh-ok', 'drv-ok'), vehicle('veh-rej', 'drv-rej')] } as any;
+      }
+      if (u.includes('/drivers')) {
+        return {
+          ok: true,
+          json: async () => [
+            { id: 'drv-ok', status: 'BUSY', verifyStatus: 'APPROVED', currentVehicleId: 'veh-ok' },
+            // Bị thu hồi KYC khi đang chạy chuyến: vẫn BUSY nhưng không được nhận thêm đơn ghép.
+            { id: 'drv-rej', status: 'BUSY', verifyStatus: 'REJECTED', currentVehicleId: 'veh-rej' },
+          ],
+        } as any;
+      }
+      if (u.includes('/locations/nearest')) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: [
+              { driverId: 'drv-ok', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+              { driverId: 'drv-rej', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+            ],
+          }),
+        } as any;
+      }
+      return { ok: false, status: 500, json: async () => ({}) } as any;
+    }) as any;
+    jest.spyOn(service as any, 'fetchDepositInsufficientDriverIds').mockResolvedValue(new Set());
+    manifestRepo.find.mockResolvedValue([
+      { id: 'm-ok', status: 'IN_PROGRESS', driverId: 'drv-ok', vehicleId: 'veh-ok', serviceType: 'STANDARD', stops: [] },
+      { id: 'm-rej', status: 'IN_PROGRESS', driverId: 'drv-rej', vehicleId: 'veh-rej', serviceType: 'STANDARD', stops: [] },
+    ]);
+
+    const busy = await (service as any).gatherAvailableVehicles({}, 106.7, 10.8, 15, [], [], 'BUSY');
+
+    expect(busy.map((v: any) => v.vehicleId)).toEqual(['veh-ok']);
   });
 
   it('refuses to manually append anything onto an EXPRESS route', async () => {

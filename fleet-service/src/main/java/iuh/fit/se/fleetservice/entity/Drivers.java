@@ -50,6 +50,10 @@ public class Drivers {
     @Column(name = "license_expiry_date")
     private LocalDate licenseExpiryDate;
 
+    /** Ảnh chân dung tài xế (đồng bộ từ iam-service, xem DriverDocumentSubmittedEvent). */
+    @Column(name = "avatar_url", length = 500)
+    private String avatarUrl;
+
     @Column(name = "license_front_image_url", length = 500)
     private String licenseFrontImageUrl;
 

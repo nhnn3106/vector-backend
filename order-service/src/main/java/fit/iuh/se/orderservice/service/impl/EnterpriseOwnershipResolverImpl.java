@@ -53,6 +53,12 @@ public class EnterpriseOwnershipResolverImpl implements EnterpriseOwnershipResol
                     || !enterpriseId.equals(owner.getEnterpriseId())) {
                 throw new PricingUnavailableException("Enterprise ownership lookup returned an invalid response.");
             }
+            // Chỉ doanh nghiệp đã được admin duyệt KYC mới được tạo đơn.
+            if (!"APPROVED".equals(owner.getVerifyStatus())) {
+                throw new ForbiddenException("REJECTED".equals(owner.getVerifyStatus())
+                        ? "Hồ sơ doanh nghiệp đã bị từ chối. Vui lòng nộp lại hồ sơ trong trang Tài khoản để được duyệt trước khi tạo đơn."
+                        : "Hồ sơ doanh nghiệp đang chờ duyệt. Bạn có thể tạo đơn sau khi hồ sơ được duyệt.");
+            }
             return owner.getUserId();
         } catch (HttpStatusCodeException exception) {
             int status = exception.getStatusCode().value();

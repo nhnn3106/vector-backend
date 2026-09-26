@@ -9,4 +9,6 @@ import java.util.UUID;
 public class EnterpriseOwnerResponse {
     private UUID enterpriseId;
     private UUID userId;
+    /** Trạng thái KYC của doanh nghiệp (PENDING/APPROVED/REJECTED). */
+    private String verifyStatus;
 }

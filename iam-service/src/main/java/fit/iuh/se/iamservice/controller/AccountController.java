@@ -73,21 +73,22 @@ public class AccountController {
 
     @PostMapping("/phone/confirm-change")
     public ResponseEntity<AuthResponse> confirmPhoneChange(Authentication authentication,
-                                                             @Valid @RequestBody ConfirmPhoneChangeRequest request) {
+                                                             @Valid @RequestBody FirebasePhoneTokenRequest request) {
         AuthResponse response = authService.confirmPhoneChange(currentUserId(authentication), request);
-        return ResponseEntity.status(response.getStatus()).body(response);
-    }
-
-    @PostMapping("/phone/request-verify")
-    public ResponseEntity<AuthResponse> requestPhoneVerification(Authentication authentication) {
-        AuthResponse response = authService.requestPhoneVerification(currentUserId(authentication));
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
     @PostMapping("/phone/confirm-verify")
     public ResponseEntity<AuthResponse> confirmPhoneVerification(Authentication authentication,
-                                                                   @Valid @RequestBody ConfirmPhoneVerificationRequest request) {
+                                                                   @Valid @RequestBody FirebasePhoneTokenRequest request) {
         AuthResponse response = authService.confirmPhoneVerification(currentUserId(authentication), request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
+    @PostMapping("/enterprise/resubmit")
+    public ResponseEntity<AuthResponse> resubmitEnterprise(Authentication authentication,
+                                                           @Valid @RequestBody EnterpriseResubmitRequest request) {
+        AuthResponse response = authService.resubmitEnterprise(currentUserId(authentication), request);
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 

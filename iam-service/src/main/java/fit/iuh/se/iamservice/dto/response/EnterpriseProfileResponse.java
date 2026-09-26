@@ -16,4 +16,6 @@ public class EnterpriseProfileResponse {
     Double latitude;
     String streetAddress;
     VerifyStatus verifyStatus;
+    /** Lý do admin từ chối KYC (chỉ có khi verifyStatus = REJECTED). */
+    String rejectReason;
 }

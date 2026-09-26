@@ -2,11 +2,10 @@ package fit.iuh.se.iamservice.service.impl;
 
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.UserResponse;
-import fit.iuh.se.iamservice.dto.request.ConfirmPhoneVerificationRequest;
 import fit.iuh.se.iamservice.dto.request.DriverRegisterRequest;
 import fit.iuh.se.iamservice.dto.request.ForgotPasswordRequest;
-import fit.iuh.se.iamservice.dto.request.RegisterPhoneOtpRequest;
-import fit.iuh.se.iamservice.dto.request.VerifyRegisterPhoneOtpRequest;
+import fit.iuh.se.iamservice.dto.request.FirebasePhoneTokenRequest;
+import fit.iuh.se.iamservice.dto.request.RegisterPhoneCheckRequest;
 import fit.iuh.se.iamservice.dto.response.PhoneVerificationTokenResponse;
 import fit.iuh.se.iamservice.dto.request.ResetPasswordRequest;
 import fit.iuh.se.iamservice.enums.DriverStatus;
@@ -29,7 +28,7 @@ import fit.iuh.se.iamservice.security.JwtTokenProvider;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
 import fit.iuh.se.iamservice.service.OtpService;
 import fit.iuh.se.iamservice.service.ResendEmailService;
-import fit.iuh.se.iamservice.service.SmsOtpSender;
+import fit.iuh.se.iamservice.service.FirebasePhoneTokenVerifier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -83,7 +82,7 @@ class AuthServiceImplTest {
     @Mock
     private ResendEmailService resendEmailService;
     @Mock
-    private SmsOtpSender smsOtpSender;
+    private FirebasePhoneTokenVerifier firebasePhoneTokenVerifier;
     @Mock
     private StringRedisTemplate redisTemplate;
     @Mock
@@ -106,7 +105,7 @@ class AuthServiceImplTest {
                 userEventPublisherService,
                 otpService,
                 resendEmailService,
-                smsOtpSender,
+                firebasePhoneTokenVerifier,
                 redisTemplate,
                 1_800_000L
         );
@@ -189,7 +188,6 @@ class AuthServiceImplTest {
         assertEquals(200, response.getStatus());
         verify(otpService, never()).generatePasswordResetOtp(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
         verify(resendEmailService, never()).sendOtpEmail(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
-        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test
@@ -285,65 +283,62 @@ class AuthServiceImplTest {
                 .build();
     }
 
-    private ConfirmPhoneVerificationRequest phoneOtp(String otp) {
-        ConfirmPhoneVerificationRequest request = new ConfirmPhoneVerificationRequest();
-        request.setOtp(otp);
+    private FirebasePhoneTokenRequest firebaseToken(String token) {
+        FirebasePhoneTokenRequest request = new FirebasePhoneTokenRequest();
+        request.setFirebaseIdToken(token);
         return request;
     }
 
     @Test
-    void requestPhoneVerificationSendsACodeToTheCurrentPhone() {
-        UUID userId = UUID.randomUUID();
-        String target = "PHONE_VERIFY_" + userId + "_0898000000";
-        when(userRepository.findById(userId)).thenReturn(Optional.of(unverifiedPhoneUser(userId)));
-        when(otpService.tryStartResendCooldown(target, 60)).thenReturn(true);
-        when(otpService.generateOtp(target, 10)).thenReturn("654321");
+    void forgotPasswordByPhoneDoesNotIssueAServerCode() {
+        User user = unverifiedPhoneUser(UUID.randomUUID());
+        user.setPasswordHash("encoded-password");
+        user.setEmail("driver@vector.local");
+        ForgotPasswordRequest request = new ForgotPasswordRequest();
+        request.setUsername("0898000000");
+        when(userRepository.findByUsername("0898000000")).thenReturn(Optional.of(user));
 
-        AuthResponse response = authService.requestPhoneVerification(userId);
+        AuthResponse response = authService.forgotPassword(request);
 
         assertEquals(200, response.getStatus());
-        verify(smsOtpSender).sendOtp("0898000000", "654321");
+        verify(otpService, never()).generatePasswordResetOtp(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
     }
 
     @Test
-    void requestPhoneVerificationIsRejectedDuringTheResendCooldown() {
-        UUID userId = UUID.randomUUID();
-        when(userRepository.findById(userId)).thenReturn(Optional.of(unverifiedPhoneUser(userId)));
-        when(otpService.tryStartResendCooldown("PHONE_VERIFY_" + userId + "_0898000000", 60)).thenReturn(false);
-
-        AuthResponse response = authService.requestPhoneVerification(userId);
-
-        assertEquals(429, response.getStatus());
-        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
-    }
-
-    @Test
-    void requestPhoneVerificationIsRejectedWhenAlreadyVerified() {
+    void resetPasswordAcceptsAFirebaseTokenForTheAccountPhone() {
         UUID userId = UUID.randomUUID();
         User user = unverifiedPhoneUser(userId);
-        user.setPhoneVerified(true);
-        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        user.setPasswordHash("old-password");
+        ResetPasswordRequest request = new ResetPasswordRequest();
+        request.setUsername("0898000000");
+        request.setFirebaseIdToken("fb-token");
+        request.setNewPassword("VectorDemo123!");
+        when(userRepository.findByUsername("0898000000")).thenReturn(Optional.of(user));
+        when(firebasePhoneTokenVerifier.verifyPhoneNumber("fb-token")).thenReturn("0898000000");
+        when(passwordEncoder.encode("VectorDemo123!")).thenReturn("new-password-hash");
+        when(sessionRepository.findByUser_Id(userId)).thenReturn(List.of());
 
-        AuthResponse response = authService.requestPhoneVerification(userId);
+        AuthResponse response = authService.resetPassword(request);
 
-        assertEquals(400, response.getStatus());
-        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+        assertEquals(200, response.getStatus());
+        assertEquals("new-password-hash", user.getPasswordHash());
     }
 
     @Test
-    void requestPhoneVerificationCleansUpWhenDeliveryFails() {
-        UUID userId = UUID.randomUUID();
-        String target = "PHONE_VERIFY_" + userId + "_0898000000";
-        when(userRepository.findById(userId)).thenReturn(Optional.of(unverifiedPhoneUser(userId)));
-        when(otpService.tryStartResendCooldown(target, 60)).thenReturn(true);
-        when(otpService.generateOtp(target, 10)).thenReturn("654321");
-        doThrow(new IllegalStateException("provider down")).when(smsOtpSender).sendOtp("0898000000", "654321");
+    void resetPasswordRejectsAFirebaseTokenForAnotherPhone() {
+        User user = unverifiedPhoneUser(UUID.randomUUID());
+        user.setPasswordHash("old-password");
+        ResetPasswordRequest request = new ResetPasswordRequest();
+        request.setUsername("0898000000");
+        request.setFirebaseIdToken("fb-token");
+        request.setNewPassword("VectorDemo123!");
+        when(userRepository.findByUsername("0898000000")).thenReturn(Optional.of(user));
+        when(firebasePhoneTokenVerifier.verifyPhoneNumber("fb-token")).thenReturn("0911111111");
 
-        AuthResponse response = authService.requestPhoneVerification(userId);
+        AuthResponse response = authService.resetPassword(request);
 
-        assertEquals(502, response.getStatus());
-        verify(otpService).deleteOtp(target);
-        verify(otpService).clearResendCooldown(target);
+        assertEquals(400, response.getStatus());
+        assertEquals("old-password", user.getPasswordHash());
     }
 
     @Test
@@ -351,9 +346,9 @@ class AuthServiceImplTest {
         UUID userId = UUID.randomUUID();
         User user = unverifiedPhoneUser(userId);
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
-        when(otpService.validateOtpWithAttemptLimit("PHONE_VERIFY_" + userId + "_0898000000", "654321", 5)).thenReturn(true);
+        when(firebasePhoneTokenVerifier.verifyPhoneNumber("fb-token")).thenReturn("0898000000");
 
-        AuthResponse response = authService.confirmPhoneVerification(userId, phoneOtp("654321"));
+        AuthResponse response = authService.confirmPhoneVerification(userId, firebaseToken("fb-token"));
 
         assertEquals(200, response.getStatus());
         assertTrue(user.isPhoneVerified());
@@ -361,17 +356,46 @@ class AuthServiceImplTest {
     }
 
     @Test
-    void confirmPhoneVerificationRejectsAWrongCode() {
+    void confirmPhoneVerificationRejectsATokenForAnotherPhone() {
         UUID userId = UUID.randomUUID();
         User user = unverifiedPhoneUser(userId);
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
-        when(otpService.validateOtpWithAttemptLimit("PHONE_VERIFY_" + userId + "_0898000000", "000000", 5)).thenReturn(false);
+        when(firebasePhoneTokenVerifier.verifyPhoneNumber("fb-token")).thenReturn("0911111111");
 
-        AuthResponse response = authService.confirmPhoneVerification(userId, phoneOtp("000000"));
+        AuthResponse response = authService.confirmPhoneVerification(userId, firebaseToken("fb-token"));
 
         assertEquals(400, response.getStatus());
         assertFalse(user.isPhoneVerified());
         verify(userRepository, never()).save(user);
+    }
+
+    @Test
+    void confirmPhoneVerificationRejectsAnInvalidToken() {
+        UUID userId = UUID.randomUUID();
+        User user = unverifiedPhoneUser(userId);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(firebasePhoneTokenVerifier.verifyPhoneNumber("bad"))
+                .thenThrow(new FirebasePhoneTokenVerifier.InvalidPhoneTokenException("expired"));
+
+        AuthResponse response = authService.confirmPhoneVerification(userId, firebaseToken("bad"));
+
+        assertEquals(400, response.getStatus());
+        assertFalse(user.isPhoneVerified());
+    }
+
+    @Test
+    void confirmPhoneChangeUsesThePhoneFromTheToken() {
+        UUID userId = UUID.randomUUID();
+        User user = unverifiedPhoneUser(userId);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(firebasePhoneTokenVerifier.verifyPhoneNumber("fb-token")).thenReturn("0911111111");
+        when(userRepository.findByPhoneNumber("0911111111")).thenReturn(Optional.empty());
+
+        AuthResponse response = authService.confirmPhoneChange(userId, firebaseToken("fb-token"));
+
+        assertEquals(200, response.getStatus());
+        assertEquals("0911111111", user.getPhoneNumber());
+        assertTrue(user.isPhoneVerified());
     }
 
     private DriverRegisterRequest driverRegistration(String token) {
@@ -387,59 +411,39 @@ class AuthServiceImplTest {
     }
 
     @Test
-    void requestRegistrationPhoneOtpRejectsAnAlreadyRegisteredPhone() {
-        RegisterPhoneOtpRequest request = new RegisterPhoneOtpRequest();
-        request.setPhoneNumber("0898000000");
+    void checkRegistrationPhoneRejectsAnAlreadyRegisteredPhone() {
+        RegisterPhoneCheckRequest request = new RegisterPhoneCheckRequest();
+        request.setPhoneNumber("+84898000000");
         when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.of(unverifiedPhoneUser(UUID.randomUUID())));
 
-        AuthResponse response = authService.requestRegistrationPhoneOtp(request);
+        AuthResponse response = authService.checkRegistrationPhone(request);
 
         assertEquals(400, response.getStatus());
-        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test
-    void requestRegistrationPhoneOtpStopsAtTheDailyQuota() {
-        RegisterPhoneOtpRequest request = new RegisterPhoneOtpRequest();
-        request.setPhoneNumber("0898000000");
+    void verifyRegistrationPhoneIssuesAOneHourToken() {
+        when(firebasePhoneTokenVerifier.verifyPhoneNumber("fb-token")).thenReturn("0898000000");
         when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.empty());
-        when(otpService.tryStartResendCooldown("REGISTER_PHONE_0898000000", 60)).thenReturn(true);
-        when(otpService.tryConsumeDailySendQuota("REGISTER_PHONE_0898000000", 5)).thenReturn(false);
 
-        AuthResponse response = authService.requestRegistrationPhoneOtp(request);
-
-        assertEquals(429, response.getStatus());
-        verify(smsOtpSender, never()).sendOtp(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
-    }
-
-    @Test
-    void requestRegistrationPhoneOtpSendsTheCode() {
-        RegisterPhoneOtpRequest request = new RegisterPhoneOtpRequest();
-        request.setPhoneNumber("0898000000");
-        when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.empty());
-        when(otpService.tryStartResendCooldown("REGISTER_PHONE_0898000000", 60)).thenReturn(true);
-        when(otpService.tryConsumeDailySendQuota("REGISTER_PHONE_0898000000", 5)).thenReturn(true);
-        when(otpService.generateOtp("REGISTER_PHONE_0898000000", 10)).thenReturn("112233");
-
-        AuthResponse response = authService.requestRegistrationPhoneOtp(request);
-
-        assertEquals(200, response.getStatus());
-        verify(smsOtpSender).sendOtp("0898000000", "112233");
-    }
-
-    @Test
-    void verifyRegistrationPhoneOtpIssuesAOneHourToken() {
-        VerifyRegisterPhoneOtpRequest request = new VerifyRegisterPhoneOtpRequest();
-        request.setPhoneNumber("0898000000");
-        request.setOtp("112233");
-        when(otpService.validateOtpWithAttemptLimit("REGISTER_PHONE_0898000000", "112233", 5)).thenReturn(true);
-
-        AuthResponse response = authService.verifyRegistrationPhoneOtp(request);
+        AuthResponse response = authService.verifyRegistrationPhone(firebaseToken("fb-token"));
 
         assertEquals(200, response.getStatus());
         PhoneVerificationTokenResponse data = assertInstanceOf(PhoneVerificationTokenResponse.class, response.getData());
         assertNotNull(data.getPhoneVerificationToken());
         verify(otpService).savePhoneRegistrationToken(data.getPhoneVerificationToken(), "0898000000", 60);
+    }
+
+    @Test
+    void verifyRegistrationPhoneRejectsAnInvalidToken() {
+        when(firebasePhoneTokenVerifier.verifyPhoneNumber("bad"))
+                .thenThrow(new FirebasePhoneTokenVerifier.InvalidPhoneTokenException("expired"));
+
+        AuthResponse response = authService.verifyRegistrationPhone(firebaseToken("bad"));
+
+        assertEquals(400, response.getStatus());
+        verify(otpService, never()).savePhoneRegistrationToken(
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyInt());
     }
 
     @Test

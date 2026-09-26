@@ -15,6 +15,8 @@ public class DriverResponse {
     UUID userId;
     String fullName;
     String phoneNumber;
+    /** URL S3 gốc (bucket private) - xem qua storage-service /v1/upload/driver-portrait/view-url. */
+    String avatarUrl;
     String licenseNumber;
     String licenseClass;
     LocalDate licenseIssueDate;

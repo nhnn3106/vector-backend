@@ -47,14 +47,39 @@ public class DriverProjectionService {
     @Transactional
     public ProjectionResult applyVerified(DriverVerifiedEvent event) {
         requireUserId(event != null ? event.getUserId() : null, "user.driver.verified");
+        if ("DRIVER".equals(event.getRole()) && "REJECTED".equals(event.getVerifyStatus())) {
+            return applyRejected(event);
+        }
         if (!"DRIVER".equals(event.getRole()) || !"APPROVED".equals(event.getVerifyStatus())) {
-            throw new IllegalArgumentException("user.driver.verified requires role=DRIVER and verifyStatus=APPROVED.");
+            throw new IllegalArgumentException("user.driver.verified requires role=DRIVER and verifyStatus=APPROVED or REJECTED.");
         }
         Optional<Drivers> before = driversRepository.findByUserId(event.getUserId());
         driversRepository.upsertApprovedProjection(UUID.randomUUID(), event.getUserId());
         if (before.isEmpty()) return ProjectionResult.CREATED;
         return before.get().getVerifyStatus() == DriverVerifyStatus.APPROVED
                 ? ProjectionResult.IGNORED_DUPLICATE : ProjectionResult.UPDATED;
+    }
+
+    /**
+     * Admin từ chối / thu hồi KYC: tài xế không còn được nhận chuyến. Đang rảnh
+     * (AVAILABLE) thì chuyển OFFLINE; đang chạy chuyến (BUSY) thì để hoàn tất chuyến
+     * dở - updateStatus sẽ chặn không cho bật nhận chuyến lại.
+     */
+    private ProjectionResult applyRejected(DriverVerifiedEvent event) {
+        Optional<Drivers> driver = driversRepository.findByUserId(event.getUserId());
+        if (driver.isEmpty()) {
+            return ProjectionResult.IGNORED_DUPLICATE;
+        }
+        Drivers projection = driver.get();
+        if (projection.getVerifyStatus() == DriverVerifyStatus.REJECTED) {
+            return ProjectionResult.IGNORED_DUPLICATE;
+        }
+        projection.setVerifyStatus(DriverVerifyStatus.REJECTED);
+        if (projection.getStatus() == iuh.fit.se.fleetservice.enums.DriverStatus.AVAILABLE) {
+            projection.setStatus(iuh.fit.se.fleetservice.enums.DriverStatus.OFFLINE);
+        }
+        driversRepository.save(projection);
+        return ProjectionResult.UPDATED;
     }
 
     @Transactional(readOnly = true)

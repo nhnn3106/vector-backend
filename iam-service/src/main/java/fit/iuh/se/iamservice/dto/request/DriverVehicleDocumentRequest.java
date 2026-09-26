@@ -13,6 +13,24 @@ import lombok.Setter;
 @Setter
 public class DriverVehicleDocumentRequest {
 
+    // Thông tin định danh - chỉ gửi khi NỘP LẠI hồ sơ bị từ chối (sửa sai sót).
+    // Bỏ qua nếu hồ sơ đã được duyệt: tài xế đã duyệt không được tự đổi danh tính.
+    @Size(max = 100, message = "Họ tên quá dài")
+    private String fullName;
+
+    @jakarta.validation.constraints.Pattern(regexp = "^[0-9]{9,12}$", message = "Số CCCD không hợp lệ")
+    private String nationalId;
+
+    @Size(max = 50, message = "Số GPLX quá dài")
+    private String licenseNumber;
+
+    @Size(max = 20, message = "Hạng GPLX quá dài")
+    private String licenseClass;
+
+    /** Ảnh chân dung (selfie) chụp khi đăng ký - dùng làm ảnh đại diện của tài xế. */
+    @Size(max = 500, message = "Portrait image URL must not exceed 500 characters")
+    private String portraitImageUrl;
+
     @Size(max = 500, message = "License image URL must not exceed 500 characters")
     private String licenseImageUrl;
 

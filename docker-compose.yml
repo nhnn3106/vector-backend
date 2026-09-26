@@ -91,12 +91,7 @@ services:
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - DRIVER_SIMULATOR_ENABLED=${DRIVER_SIMULATOR_ENABLED:-true}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
-      - SMS_PROVIDER=${SMS_PROVIDER:-log}
-      - ESMS_API_KEY=${ESMS_API_KEY:-}
-      - ESMS_SECRET_KEY=${ESMS_SECRET_KEY:-}
-      - ESMS_BRANDNAME=${ESMS_BRANDNAME:-}
-      - ESMS_OTP_TEMPLATE=${ESMS_OTP_TEMPLATE:-}
-      - ESMS_SANDBOX=${ESMS_SANDBOX:-false}
+      - FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID:-}
       - RESEND_API_KEY=${RESEND_API_KEY}
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-onboarding@resend.dev}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
@@ -437,6 +432,8 @@ services:
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
       - AWS_REGION=${AWS_REGION}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME}
+      - ORDER_SERVICE_URL=http://order-service:8083
+      - FLEET_SERVICE_URL=http://fleet-service:8082
     healthcheck:
       <<: *service-healthcheck
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8088"]

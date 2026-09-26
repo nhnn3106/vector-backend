@@ -17,6 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Testcontainers(disabledWithoutDocker = true)
 class PaymentFlywayMigrationTest {
+    /** Số script trong db/migration (V1 cod_settlements, V2 CHECK loại giao dịch hoàn ký quỹ). */
+    private static final int MIGRATION_COUNT = 2;
+
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
 
@@ -26,7 +29,7 @@ class PaymentFlywayMigrationTest {
         createSchema(schema);
         Flyway flyway = flyway(schema);
 
-        assertEquals(1, flyway.migrate().migrationsExecuted);
+        assertEquals(MIGRATION_COUNT, flyway.migrate().migrationsExecuted);
         assertTrue(tableExists(schema, "cod_settlements"));
         assertEquals(0, flyway.migrate().migrationsExecuted);
         assertEquals(1, successfulVersionOneRows(schema));
@@ -41,7 +44,7 @@ class PaymentFlywayMigrationTest {
         }
 
         Flyway flyway = flyway(schema);
-        assertEquals(1, flyway.migrate().migrationsExecuted);
+        assertEquals(MIGRATION_COUNT, flyway.migrate().migrationsExecuted);
         assertTrue(tableExists(schema, "cod_settlements"));
         assertEquals(0, flyway.migrate().migrationsExecuted);
         assertEquals(1, successfulVersionOneRows(schema));
@@ -59,7 +62,7 @@ class PaymentFlywayMigrationTest {
         }
 
         Flyway flyway = flyway(schema);
-        assertEquals(1, flyway.migrate().migrationsExecuted);
+        assertEquals(MIGRATION_COUNT, flyway.migrate().migrationsExecuted);
         assertEquals(0, flyway.migrate().migrationsExecuted);
         assertEquals(1, successfulVersionOneRows(schema));
     }

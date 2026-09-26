@@ -56,7 +56,8 @@ public class EnterpriseOwnershipServiceImpl implements EnterpriseOwnershipServic
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Enterprise owner cannot be resolved");
         }
-        return new EnterpriseOwnerResponse(enterprise.getId(), enterprise.getUser().getId());
+        return new EnterpriseOwnerResponse(enterprise.getId(), enterprise.getUser().getId(),
+                enterprise.getVerifyStatus() != null ? enterprise.getVerifyStatus().name() : null);
     }
 
     private boolean hasAuthority(Authentication authentication, String authority) {

@@ -70,16 +70,20 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
-    /** Buoc 1 dang ky tai xe: gui OTP toi SDT (chua dang nhap nen nam o AuthController, public). */
-    @PostMapping("/register/phone-otp")
-    public ResponseEntity<AuthResponse> requestRegistrationPhoneOtp(@Valid @RequestBody RegisterPhoneOtpRequest request) {
-        AuthResponse response = authService.requestRegistrationPhoneOtp(request);
+    /**
+     * Buoc 1 dang ky tai xe: kiem SDT chua duoc dung TRUOC khi app goi Firebase gui SMS
+     * (khong ton tin nhan cho so da dang ky). Public vi chua dang nhap.
+     */
+    @PostMapping("/register/phone-check")
+    public ResponseEntity<AuthResponse> checkRegistrationPhone(@Valid @RequestBody RegisterPhoneCheckRequest request) {
+        AuthResponse response = authService.checkRegistrationPhone(request);
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
-    @PostMapping("/register/phone-otp/verify")
-    public ResponseEntity<AuthResponse> verifyRegistrationPhoneOtp(@Valid @RequestBody VerifyRegisterPhoneOtpRequest request) {
-        AuthResponse response = authService.verifyRegistrationPhoneOtp(request);
+    /** Buoc 2: doi Firebase ID token (da nhap dung ma SMS) lay phoneVerificationToken cho register-driver. */
+    @PostMapping("/register/phone-verify")
+    public ResponseEntity<AuthResponse> verifyRegistrationPhone(@Valid @RequestBody FirebasePhoneTokenRequest request) {
+        AuthResponse response = authService.verifyRegistrationPhone(request);
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 

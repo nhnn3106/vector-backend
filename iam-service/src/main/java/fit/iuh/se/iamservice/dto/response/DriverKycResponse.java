@@ -19,6 +19,8 @@ public class DriverKycResponse {
     private String phoneNumber;
     private String email;
     private String fullName;
+    /** Ảnh chân dung (selfie khi đăng ký), lưu ở users.avatar_url. */
+    private String avatarUrl;
     private String nationalId;
     private String nationalIdFrontUrl;
     private String nationalIdBackUrl;
@@ -37,6 +39,7 @@ public class DriverKycResponse {
     private String vehicleInspectionExpiryDate;
     private VerifyStatus verifyStatus;
     private String rejectReason;
+    private Instant verifiedAt;
     private Instant createdAt;
     private Instant updatedAt;
 }

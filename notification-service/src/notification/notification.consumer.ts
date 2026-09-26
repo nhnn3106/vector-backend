@@ -14,6 +14,7 @@ const ROUTING_KEYS = [
   'chat.message.created',
   'order.status.changed',
   'wallet.transaction.recorded',
+  'user.kyc.reviewed',
 ];
 
 /**
@@ -142,6 +143,9 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
           },
         }).then((notification) => this.notificationGateway.notifyUser(payload.userId, notification));
         return;
+      case 'user.kyc.reviewed':
+        await this.notifyKycReviewed(payload);
+        return;
       default:
         this.logger.warn(`No handler for routing key "${routingKey}".`);
     }
@@ -191,6 +195,32 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
         channelId: 'dispatch-offers',
       },
     });
+  }
+
+  /**
+   * iam-service vừa duyệt/từ chối hồ sơ KYC. userId là UUID người dùng IAM (chủ hồ
+   * sơ), nên gửi thẳng — tài xế nhận push trên app, doanh nghiệp thấy ở chuông web.
+   */
+  private async notifyKycReviewed(payload: any): Promise<void> {
+    if (!payload?.userId) {
+      return;
+    }
+    const isDriver = payload.subject === 'DRIVER';
+    const approved = payload.verifyStatus === 'APPROVED';
+    const title = approved
+      ? isDriver ? 'Hồ sơ tài xế đã được duyệt' : 'Hồ sơ doanh nghiệp đã được duyệt'
+      : isDriver ? 'Hồ sơ tài xế bị từ chối' : 'Hồ sơ doanh nghiệp bị từ chối';
+    const body = approved
+      ? isDriver ? 'Bạn đã có thể bật nhận chuyến.' : 'Bạn đã có thể tạo đơn hàng.'
+      : `Lý do: ${payload.rejectReason || 'không rõ'}. Vui lòng cập nhật và nộp lại hồ sơ.`;
+    const notification = await this.notificationService.createAndNotify({
+      userId: payload.userId,
+      title,
+      body,
+      type: 'KYC_REVIEWED',
+      data: { subject: payload.subject, verifyStatus: payload.verifyStatus },
+    });
+    this.notificationGateway.notifyUser(payload.userId, notification);
   }
 
   private async notifyDriver(

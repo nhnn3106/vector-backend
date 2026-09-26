@@ -33,10 +33,31 @@ public class UploadController {
 
     private final S3Service s3Service;
     private final EvidenceAuthorizationService evidenceAuthorizationService;
+    private final fit.iuh.se.storageservice.service.DriverPortraitAccessService driverPortraitAccessService;
 
-    public UploadController(S3Service s3Service, EvidenceAuthorizationService evidenceAuthorizationService) {
+    public UploadController(S3Service s3Service,
+                            EvidenceAuthorizationService evidenceAuthorizationService,
+                            fit.iuh.se.storageservice.service.DriverPortraitAccessService driverPortraitAccessService) {
         this.s3Service = s3Service;
         this.evidenceAuthorizationService = evidenceAuthorizationService;
+        this.driverPortraitAccessService = driverPortraitAccessService;
+    }
+
+    /**
+     * Link xem ảnh chân dung tài xế. Admin/điều phối xem mọi tài xế; doanh nghiệp phải
+     * kèm orderId và tài xế phải đang được gán cho đơn đó (xem DriverPortraitAccessService).
+     */
+    @GetMapping("/driver-portrait/view-url")
+    public ResponseEntity<Map<String, String>> getDriverPortraitViewUrl(
+            @RequestParam String driverId,
+            @RequestParam(required = false) String orderId,
+            @RequestHeader(org.springframework.http.HttpHeaders.AUTHORIZATION) String authorizationHeader) {
+        java.util.List<String> roles = org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .getAuthentication().getAuthorities().stream()
+                .map(org.springframework.security.core.GrantedAuthority::getAuthority)
+                .toList();
+        String url = driverPortraitAccessService.viewUrl(driverId, orderId, authorizationHeader, roles);
+        return ResponseEntity.ok(Map.of("url", url));
     }
 
     /** URL đọc tạm thời cho ảnh bằng chứng lấy/giao hàng (bucket private). */
@@ -45,6 +66,26 @@ public class UploadController {
         try {
             evidenceAuthorizationService.requireViewAccess(authentication, fileUrl);
             return ResponseEntity.ok(Map.of("url", s3Service.generateEvidenceViewUrl(fileUrl)));
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    /**
+     * URL đọc tạm thời cho ảnh giấy tờ KYC (GPLX, đăng kiểm, giấy phép kinh doanh).
+     * Chỉ SUPER_ADMIN - giấy tờ cá nhân không được lộ cho tài khoản khác.
+     */
+    @GetMapping("/kyc/view-url")
+    public ResponseEntity<Map<String, String>> getKycDocumentViewUrl(@RequestParam String fileUrl) {
+        boolean isAdmin = org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .getAuthentication() != null
+                && org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()
+                .getAuthorities().stream().anyMatch(a -> "ROLE_SUPER_ADMIN".equals(a.getAuthority()));
+        if (!isAdmin) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ quản trị viên được xem giấy tờ KYC");
+        }
+        try {
+            return ResponseEntity.ok(Map.of("url", s3Service.generateKycDocumentViewUrl(fileUrl)));
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
@@ -61,6 +102,21 @@ public class UploadController {
         log.info("Request presigned URL for business license: {}, contentType: {}", fileName, contentType);
         S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "business-licenses", authentication.getName());
         
+        return ResponseEntity.ok(Map.of(
+                "uploadUrl", response.uploadUrl(),
+                "fileUrl", response.fileUrl()
+        ));
+    }
+
+    @GetMapping("/driver/portrait/presigned-url")
+    public ResponseEntity<Map<String, String>> getDriverPortraitPresignedUrl(
+            @RequestParam String fileName,
+            @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
+            @RequestParam(required = false) String driverId) {
+
+        log.info("Request presigned URL for driver portrait: {}, contentType: {}", fileName, contentType);
+        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "driver-portraits", driverId);
+
         return ResponseEntity.ok(Map.of(
                 "uploadUrl", response.uploadUrl(),
                 "fileUrl", response.fileUrl()
