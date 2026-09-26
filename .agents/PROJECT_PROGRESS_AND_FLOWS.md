@@ -2,6 +2,197 @@
 
 Tài liệu này lưu trữ và đối soát tiến độ triển khai các luồng nghiệp vụ cốt lõi trong hệ thống `vector-backend`.
 
+## LAST VERIFIED: 2026-09-26
+
+**Source of truth cho snapshot này:** source hiện tại -> Git hiện tại -> build/test chạy ngày
+26/09 -> runtime hiện tại -> tài liệu lịch sử. Các mục cũ bên dưới được giữ để bảo toàn lịch sử,
+nhưng không được dùng thay cho snapshot này khi có mâu thuẫn.
+
+| Repository | Branch | HEAD | `origin/develop` | Ahead/behind | Working tree trước audit |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Backend | `develop` | `062931645c6424eba37149abd567764f0afd409e` | cùng HEAD | `0/0` | clean |
+| Admin Web | `develop` | `cb7ccec552d8e5c094c1ec31ba744be5bfe63114` | cùng HEAD | `0/0` | clean |
+| Driver App | `develop` | `1be5892785f28345d25639e09297038b60f13c3a` | cùng HEAD | `0/0` | clean |
+
+`git fetch origin`, `git diff --check` và so sánh `HEAD...origin/develop` đều đã chạy cho cả
+ba repo. Không có tracked modified/untracked file trước audit. Audit không sửa source, không
+commit/push/merge/rebase/stash/reset/clean.
+
+### Current verification và giới hạn runtime
+
+- Đã đọc source của 11 backend service (`api-gateway`, IAM, Fleet, Order, Payment, Location,
+  Dispatcher, AI Routing, Storage, Notification, Chat), Admin Web và Driver App; đối chiếu các
+  flow dispatch, packing, add-on, ETA, geofence, incident, cancellation/return, session, COD,
+  POD/history và offline outbox.
+- Docker Desktop đã được khôi phục; **14/14 Compose service healthy** với PostgreSQL, MongoDB và
+  RabbitMQ local. Migration Order, Payment và Dispatcher đã được xác nhận trên database runtime.
+- Đã seed chín scenario và chạy pickup/delivery qua Gateway. Order đại diện đạt `DELIVERED`, có sáu
+  history entry và các outbox row đạt `PUBLISHED`.
+- Authorization runtime qua Gateway từ chối Business quản trị incident, Driver đọc evidence tùy ý
+  và request giả `driverId`, đồng thời giữ đúng đường operator/owner.
+- Chưa kiểm chứng Android device/emulator, Expo provider thật, ngân hàng/VietQR/Sepay thật, eSMS hay
+  S3 thật. Máy hiện không có Android SDK, ADB hoặc emulator.
+
+### Build/test evidence tại current HEAD
+
+| Scope | Kết quả 26/09/2026 | Evidence |
+| :--- | :--- | :--- |
+| Admin/Business production build | **PASS** cả hai surface; redirect chéo surface và trang Payment Review runtime pass | L2/L5 |
+| Driver App `npx tsc --noEmit` + Expo web export | **PASS** | L2 |
+| Driver App `npm run test:outbox` | **9/9 PASS** | L3 |
+| Dispatcher TypeScript + Jest | compile pass; **114 pass, 5 skip**; Jest còn force-exit/open-handle warning | L2/L3 |
+| API Gateway TypeScript + Jest | compile pass; **38/38 PASS**; Jest còn force-exit/open-handle warning | L2/L3 |
+| Location TypeScript + Jest | compile pass; **3/3 PASS**; Jest còn force-exit/open-handle warning | L2/L3 |
+| AI Routing full discovery trên host Python 3.8 | 38 test chạy pass, nhưng suite **FAIL** vì 2 module dùng annotation chỉ tương thích Python mới hơn | L3 partial |
+| IAM Maven | main/test compile pass; **47 pass, 1 error** do PostgreSQL managed quota | L2/L3 partial |
+| Fleet/Order/Storage changed packages | compile/package pass; Fleet full context vẫn thiếu `app.jwt.secret` trong test profile | L2; L3 partial |
+| Dispatcher PostgreSQL/RabbitMQ outbox integration | **5/5 PASS** gồm broker recovery, confirm và concurrent worker lock | L4/L5 |
+| Payment PostgreSQL COD concurrency | **7/7 PASS**; focused Payment regression tổng **9/9 PASS** | L4 |
+| Storage Maven | **1/1 PASS** | L2/L3 |
+
+Test pass chỉ chứng minh phạm vi assertion của suite, không đồng nghĩa toàn bộ flow runtime ổn định.
+
+### Kiến trúc hiện hành
+
+- Backend vẫn là microservice polyglot: Spring Boot cho IAM/Fleet/Order/Payment/Storage; NestJS
+  cho Gateway/Dispatcher/Location; Notification và Chat là Node/Nest; AI Routing là Python.
+  PostgreSQL chứa transactional state chính, MongoDB chứa một số document/history/chat/notification,
+  Redis phục vụ GEO/cache/session revoke, RabbitMQ cung cấp at-least-once event delivery.
+- Public ingress chính là Gateway `:8080`; Compose không công khai các port service nghiệp vụ.
+  Swagger Dispatcher/Storage chỉ bật theo cấu hình development.
+- `vector-admin-web` vẫn dùng chung một Next.js source package, không phải monorepo `apps/admin` và
+  `apps/business`. Tuy nhiên Admin và Business đã có build/runtime surface riêng, output `.next-admin`
+  và `.next-business`, port/origin riêng và middleware redirect route chéo surface.
+- Các khóa `localStorage` hiện được cô lập nhờ origin triển khai riêng. Deployment phải giữ ranh giới
+  origin này; chạy cả hai persona trên cùng origin sẽ tái tạo session-collision risk.
+- Storage gọi internal Order evidence contract để kiểm owner/role trước khi cấp signed read URL;
+  Fleet Incident kiểm role và ánh xạ JWT subject sang driver owner.
+- Driver App là Expo/React Native. Offline queue dùng **AsyncStorage**, không phải SQLite.
+
+### Core flow matrix tại current HEAD
+
+| Flow | Status | Current evidence | Ghi chú chính |
+| :--- | :--- | :--- | :--- |
+| Auto Dispatch + OR-Tools | **IMPLEMENTED** | L1/L2/L3 | API auto-dispatch, candidate order/unit, Fleet vehicle/driver + Redis GEO, OSRM/AI Routing, pickup-delivery precedence, kg/m3 và manifest/offer đều có source/test. Runtime current HEAD chưa chạy. |
+| Capacity + 3D Packing | **IMPLEMENTED** | L1/L3 partial | 6 rotations, extreme-point placement, box boundary, collision, >=50% support, fallback cube từ volume và `unassignedOrders`. Đây là heuristic hợp lệ theo mô hình, **không phải global optimum**. Full suite host bị lệch Python. |
+| Route insertion / Add-on | **IMPLEMENTED** | L1/L2/L3 | Proposal `PENDING`, accept/reject/expire/supersede, `baseManifestVersion`, transaction/version increment, unique pending offer, `ARRIVED` pinned, race tests. Runtime current HEAD chưa chạy. |
+| ETA | **IMPLEMENTED** | L1/L2/L3 | Current GPS, internal OSRM duration, Haversine fallback, cache theo manifest version + stop fingerprint, `actualArrivalAt`, viewer filtering BUSINESS/Dispatcher/Admin. |
+| Server-side ARRIVED geofence | **IMPLEMENTED** | L1/L2/L3 | Pickup 150m; delivery/return 100m; GPS max age mặc định 60s; missing/stale/outside/location failure fail-closed; ownership trước geofence; CAS/idempotency. Các số lấy trực tiếp từ source/env fallback hiện tại. |
+| Accident recovery | **PARTIAL** | L1/L2/L3 | Driver self-report hoặc silence confirmation -> `ABORTED_INCIDENT`; unpicked redispatch; picked/RETURN cần GPS handoff, thiếu GPS chuyển manual attention; driver `INCIDENT`, vehicle `BROKEN`, resolve đưa driver `OFFLINE`. **Không có endpoint Admin riêng để confirm accident**; Admin chỉ cập nhật processing/resolved. |
+| Cancellation / Return | **IMPLEMENTED** | L1/L2/L3 | Before pickup -> `CANCELED`; after pickup -> `RETURNING` + RETURN stop; delivered giữ terminal; prepaid refund chỉ khi huỷ toàn bộ trước pickup; late/terminal guards có source/test. |
+| Single session | **IMPLEMENTED** | L1/L2/L3 | JWT `sid`, Redis `revoked:sid:*`, Gateway REST reject, Dispatch/Location WS subscribe và disconnect, refresh-session revoke. Gateway vẫn **fail-open khi Redis unavailable**. |
+| COD cash / QR / Sepay | **IMPLEMENTED** | L1-L5 | Lock/dedup/escrow và PostgreSQL concurrency pass; `NEEDS_REVIEW` có API/UI list/dismiss audit-safe. Provider thật chưa verify. |
+| POD + Order History | **IMPLEMENTED** | L1-L5 | Stable operation ID, outbox/dedup/history, private signed URL và Order-backed ownership authorization. |
+| Offline First / Outbox | **PARTIAL** | L1-L5 | TypeScript, outbox unit và PostgreSQL/RabbitMQ integration pass; còn thiếu Android device/emulator acceptance. |
+
+Thuật ngữ chính xác của đường status event là **at-least-once delivery + idempotent processing +
+transactional outbox**. Không gọi hệ thống là exactly-once hoặc zero-data-loss.
+
+### UI status
+
+**Business (`/dashboard`)**
+
+| Capability | Status | Evidence |
+| :--- | :--- | :--- |
+| Login, Create Order, Pricing, Tracking, History, Wallet, Cancellation, POD Viewer, ETA | **IMPLEMENTED** | Route/component/API integration có trong source; Admin Web production build pass. |
+| Browser runtime với backend current HEAD | **VERIFIED** | Gateway core flow và Admin/Business surface redirect đã chạy. |
+
+**Dispatcher/Admin (`/admin`)**
+
+| Capability | Status | Evidence |
+| :--- | :--- | :--- |
+| Dispatch Board, Map, Auto Dispatch, Manual Assign, Add-on, Unassigned Orders, Capacity, ETA | **IMPLEMENTED** | `/admin/dispatch`, DnD order/unit -> vehicle/manifest, capacity preview, ETA timeline. |
+| Incidents/Accident Recovery operations | **PARTIAL** | List/detail/process/resolve có; không có Admin-confirm-accident contract riêng. |
+| Finance/withdrawals | **IMPLEMENTED** | Wallet/ledger/advance/withdrawal UI + APIs. |
+| Payment review (`NEEDS_REVIEW`) | **IMPLEMENTED** | List/dismiss API + Admin UI; dismiss lưu reviewer/reason và không credit wallet. |
+
+**Driver App**
+
+| Capability | Status | Evidence |
+| :--- | :--- | :--- |
+| Login, manifest offer, route, stop detail, ARRIVED, pickup/POD/delivery/RETURN, add-on, incident, COD cash/QR, offline sync | **IMPLEMENTED** | Screen/API/store/outbox source + 9 outbox tests. |
+| Device acceptance | **NOT VERIFIED** | TypeScript/outbox pass nhưng host không có Android SDK/ADB/emulator. |
+
+### Security, reliability và distributed-system risks
+
+| Severity | Risk | Architectural impact / defense rationale |
+| :--- | :--- | :--- |
+| **HIGH** | Các endpoint Fleet/Storage ngoài phạm vi incident/evidence vẫn có thể nhận resource ID từ client | Incident và evidence/document path đã khóa; cần audit có hệ thống các endpoint còn lại bằng subject-to-resource policy. |
+| **MEDIUM** | Chưa có Android device acceptance | Compile/unit không chứng minh đầy đủ airplane mode, local POD, reconnect/restart và account switching trên runtime native. |
+| **MEDIUM** | Admin/Business split ở mức deployment, vẫn chung source/route tree | Phải giữ origin riêng ở production; cấu hình deploy sai về cùng origin sẽ tái tạo session collision. |
+| **MEDIUM** | Gateway single-session fail-open khi Redis lỗi | Giữ availability nhưng token đã revoke có thể tiếp tục dùng tới expiry; cần quyết định SLA/risk và cân nhắc local deny cache/fail-closed cho route nhạy cảm. |
+| **MEDIUM** | Sepay/VietQR, S3 và eSMS thật/sandbox chưa verify | Fixture local không chứng minh callback signature, timeout/retry, provider compatibility hay SLA. |
+| **MEDIUM** | `NEEDS_REVIEW` mới có safe-dismiss | Cần business matrix cho refund/reassignment/escalation và SLA; không được tự động credit tiền chưa đối soát. |
+| **LOW** | Fleet full context test thiếu `app.jwt.secret` | Source/package và runtime path pass nhưng test harness chưa cho regression signal đầy đủ. |
+| **LOW** | Seed helper hard-code mật khẩu demo `VectorDemo123!` và Node publisher có RabbitMQ fallback credential | Chỉ phù hợp local/dev; nếu account/default lọt vào shared environment sẽ mở rộng blast radius. Dùng env-only và vô hiệu hóa demo account ngoài dev. |
+| **LOW** | Jest Dispatcher/Gateway/Location phải `--forceExit` | Timer/socket handle chưa đóng sạch có thể che leak và làm CI không ổn định, nhưng assertion hiện pass. |
+
+### WHAT CHANGED AFTER LATEST PULL
+
+Mốc so sánh chính là snapshot 20/09 trong tài liệu (`0cca761` / `a2179f3` / `da0d318`) và
+phần offline-outbox ngày 23/09.
+
+| Classification | Feature | Old state | Current state/evidence |
+| :--- | :--- | :--- | :--- |
+| **NEW/FIXED** | Offline status/POD outbox | In progress, integration/device chưa verify | Dispatcher transaction/outbox/publisher, Order dedup và Driver queue đã qua unit cùng PostgreSQL/RabbitMQ integration; còn device acceptance. |
+| **FIXED** | POD viewer private bucket | S3 URL có thể 403/public-read ambiguity | Storage cấp signed read URL sau khi Order xác nhận role/ownership của evidence. |
+| **FIXED** | Order IDOR | Chưa có defense đầy đủ ở tài liệu cũ | `OrderController` scope list/detail/history/cancel theo JWT owner/driver và privileged roles; access tests pass. |
+| **NEW** | Membership tier + driver rating + business report | Chưa có | Order entities/services/controllers/tests; Admin/Driver cards, rating, report routes. |
+| **NEW** | Phone OTP/eSMS | Chưa có | IAM registration/current-phone verification + Admin/Driver UI. External eSMS chưa verify. |
+| **NEW** | Demand heatmap | Chưa có | Dispatcher grid endpoint/cache + Driver Demand screen; current unit tests pass. |
+| **NEW** | Chat đa tài xế / business-order chat | Chưa có hoặc single-driver assumption | Chat participant resolution được mở rộng; Admin/Driver widgets/screens có. Runtime current chưa verify. |
+| **CHANGED** | Add-on delay | Mặc định cũ 2 phút trong snapshot 20/09 | Env/source hiện đặt `ADDON_MAX_DELAY_MINUTES=3`. |
+| **CHANGED** | Manifest stop display | Chưa có package names | Dispatcher snapshot/subscriber và Web/Driver UI hiển thị tên kiện. |
+| **FIXED** | Current runtime evidence | 14/14 healthy ở historical snapshot | Docker đã khôi phục; 14/14 healthy, migrations và seeded Gateway core flow đã reverify. |
+| **FIXED** | Driver compile | Snapshot cũ ghi 5 lỗi | `tsc --noEmit`, Expo web export và outbox 9/9 đều pass; còn Android acceptance. |
+| **CHANGED** | Frontend split | Admin/Business chung app và origin | Vẫn chung source package nhưng có build/runtime surface, output và origin riêng. |
+| **UNCHANGED** | Redis revoke policy | REST fail-open | Source current vẫn fail-open khi Redis lỗi. |
+
+### Demo readiness tại thời điểm audit
+
+Runtime current đã chạy lại. `YES` chỉ áp dụng cho đường đã có runtime evidence; các capability
+không được scenario hiện tại chạm tới vẫn giữ `NO/PARTIAL` và không được suy diễn từ build xanh.
+
+| Scenario | Backend | Web UI | Driver UI | Runtime current | Demo Ready |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Create Order | Implemented | Implemented | N/A | Seed/Gateway verified | **YES** |
+| Auto Dispatch | Implemented | Implemented | Offer UI | Manifest/core flow verified | **YES** |
+| 3D Packing | Implemented | Capacity feedback | N/A | Not verified | **NO** |
+| Driver Offer | Implemented | Dispatch visibility | Implemented | Not verified | **NO** |
+| Pickup | Implemented | Tracking | Implemented | Nine pickups verified | **YES** |
+| Geofence | Implemented | Indirect | Implemented | Not verified | **NO** |
+| ETA | Implemented | Implemented | Route UI, no equivalent stop ETA contract | Not verified | **NO** |
+| POD | Implemented | Implemented | Implemented | Not verified | **NO** |
+| Delivery | Implemented | Implemented | Implemented | Representative delivery reached `DELIVERED` | **YES** |
+| Add-on | Implemented | Implemented | Implemented | Not verified | **NO** |
+| Cancellation | Implemented | Implemented | Return route | Not verified | **NO** |
+| Return | Implemented | Tracking | Implemented | Not verified | **NO** |
+| Accident | Partial | Incident operations | Implemented | Not verified | **NO** |
+| Single Session | Implemented | Uses shared session | Uses session | Not verified | **NO** |
+| COD Cash | Implemented | Finance visibility | Implemented | COD concurrency verified; external cash handling not observed | **PARTIAL** |
+| COD QR | Implemented | Finance visibility | Implemented | External blocked | **NO** |
+| Offline First | Partial | N/A | Implemented | Device not verified | **NO** |
+
+### Core business closure và ưu tiên tiếp theo
+
+- Seeded `Business Create Order -> Dispatch -> Driver -> Pickup -> Delivery -> Delivered` đã chạy qua
+  Gateway tại current changes. POD upload/provider thật vẫn cần device/S3 acceptance riêng.
+- Exception flow Add-on/Cancellation/Return/COD: implemented; Accident và Offline còn partial.
+- Mobile acceptance: **chưa hoàn thành** vì chưa device/emulator test; TypeScript và outbox unit đã pass.
+- Không được mô tả dự án là “100% hoàn thành”.
+
+Top 5 task theo thứ tự:
+
+1. Cài Android SDK/ADB và nghiệm thu Offline First trên emulator/device: offer, geofence, POD local,
+   airplane mode, reconnect/restart và account switching.
+2. Viết regression test tập trung cho Fleet Incident, Order evidence và Storage signed URL; mở rộng
+   authorization audit sang mọi endpoint còn nhận resource ID từ client.
+3. Nghiệm thu Sepay/VietQR, S3 và eSMS trong sandbox có kiểm callback/signature, timeout, retry và
+   reconciliation.
+4. Chốt business matrix/SLA cho `NEEDS_REVIEW`: dismiss, refund, reassignment, escalation và immutable audit.
+5. Hardening production: giữ origin Admin/Business riêng, quyết định Redis revoke failure policy, sửa
+   Fleet test profile và đóng sạch Node/Jest open handles.
+
 ## Bổ sung — xác nhận đến điểm dừng bằng server-side geofence (13/09/2026)
 
 - Nguồn quyết định vận hành là `ManifestStop` của Dispatcher. Driver App chỉ gọi `PATCH /api/v1/manifests/stops/{stopId}/status` với trạng thái và metadata; không gửi tọa độ hay khoảng cách để quyết định `ARRIVED`.
@@ -734,3 +925,20 @@ Dispatcher migration `1760000000000-StopStatusEventOutbox` creates `stop_status_
 Development Swagger is opt-in with `SWAGGER_ENABLED=true` through Gateway `/swagger` (Dispatcher) and `/dev/storage/v3/api-docs` (Storage). Status PATCH accepts an optional UUID `Idempotency-Key`; retries must reuse the same key and body. A reused key with a different request returns 409. Swagger routes are disabled by default. Both migrations run at service startup; neither outbox table relies on ORM schema synchronization.
 
 Verification status: Dispatcher unit tests and TypeScript compile pass; targeted Order listener test and Maven compile pass; mobile outbox unit tests pass. PostgreSQL/RabbitMQ integration, Gateway E2E, Swagger runtime, and device scenarios remain unverified until a disposable stack and Android emulator/device are available. Do not describe this flow as production verified on unit results alone.
+
+# Runtime implementation verification (2026-09-26)
+
+- Local Docker runtime restored: 14/14 Compose services healthy with PostgreSQL, MongoDB and RabbitMQ.
+- Order, Payment and Dispatcher migrations verified in their live databases.
+- Seeded nine test scenarios and completed pickup/delivery through Gateway; the representative order
+  reached `DELIVERED`, retained six history entries and its outbox rows reached `PUBLISHED`.
+- Fleet incident and Storage upload/view authorization were hardened and verified through Gateway against
+  cross-role and spoofed-identity requests.
+- Disposable PostgreSQL plus live RabbitMQ Dispatcher outbox suite: **5/5 pass**. Payment PostgreSQL COD
+  concurrency suite: **7/7 pass**.
+- Payment `NEEDS_REVIEW` list/dismiss workflow was exercised through Gateway with an unmatched Sepay
+  transfer; dismissal records the reviewer and does not mutate wallet balances.
+- Driver TypeScript compile, web export and outbox tests (**9/9**) pass. Physical/emulated Android Offline
+  First acceptance remains blocked by the missing Android SDK, ADB and emulator on this workstation.
+- Admin and Business now have separate build/runtime surfaces and origins from one shared source package;
+  both production builds pass and middleware prevents cross-surface page access.

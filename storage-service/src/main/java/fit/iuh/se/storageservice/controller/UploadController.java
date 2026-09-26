@@ -1,6 +1,7 @@
 package fit.iuh.se.storageservice.controller;
 
 import fit.iuh.se.storageservice.service.S3Service;
+import fit.iuh.se.storageservice.service.EvidenceAuthorizationService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +16,7 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.access.AccessDeniedException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,15 +32,18 @@ public class UploadController {
             "application/pdf");
 
     private final S3Service s3Service;
+    private final EvidenceAuthorizationService evidenceAuthorizationService;
 
-    public UploadController(S3Service s3Service) {
+    public UploadController(S3Service s3Service, EvidenceAuthorizationService evidenceAuthorizationService) {
         this.s3Service = s3Service;
+        this.evidenceAuthorizationService = evidenceAuthorizationService;
     }
 
     /** URL đọc tạm thời cho ảnh bằng chứng lấy/giao hàng (bucket private). */
     @GetMapping("/evidence/view-url")
-    public ResponseEntity<Map<String, String>> getEvidenceViewUrl(@RequestParam String fileUrl) {
+    public ResponseEntity<Map<String, String>> getEvidenceViewUrl(@RequestParam String fileUrl, Authentication authentication) {
         try {
+            evidenceAuthorizationService.requireViewAccess(authentication, fileUrl);
             return ResponseEntity.ok(Map.of("url", s3Service.generateEvidenceViewUrl(fileUrl)));
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
@@ -49,10 +54,12 @@ public class UploadController {
     public ResponseEntity<Map<String, String>> getBusinessLicensePresignedUrl(
             @RequestParam String fileName,
             @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
-            @RequestParam(required = false) String userId) {
+            @RequestParam(required = false) String userId,
+            Authentication authentication) {
+        requireRole(authentication, "ROLE_BUSINESS");
         
         log.info("Request presigned URL for business license: {}, contentType: {}", fileName, contentType);
-        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "business-licenses", userId);
+        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "business-licenses", authentication.getName());
         
         return ResponseEntity.ok(Map.of(
                 "uploadUrl", response.uploadUrl(),
@@ -64,10 +71,12 @@ public class UploadController {
     public ResponseEntity<Map<String, String>> getDriverLicensePresignedUrl(
             @RequestParam String fileName,
             @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
-            @RequestParam(required = false) String driverId) {
+            @RequestParam(required = false) String driverId,
+            Authentication authentication) {
+        requireRole(authentication, "ROLE_DRIVER");
         
         log.info("Request presigned URL for driver license: {}, contentType: {}", fileName, contentType);
-        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "driver-licenses", driverId);
+        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "driver-licenses", authentication.getName());
         
         return ResponseEntity.ok(Map.of(
                 "uploadUrl", response.uploadUrl(),
@@ -79,10 +88,12 @@ public class UploadController {
     public ResponseEntity<Map<String, String>> getVehicleRegistrationPresignedUrl(
             @RequestParam String fileName,
             @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
-            @RequestParam(required = false) String driverId) {
+            @RequestParam(required = false) String driverId,
+            Authentication authentication) {
+        requireRole(authentication, "ROLE_DRIVER");
         
         log.info("Request presigned URL for vehicle registration: {}, contentType: {}", fileName, contentType);
-        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "vehicle-registrations", driverId);
+        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "vehicle-registrations", authentication.getName());
         
         return ResponseEntity.ok(Map.of(
                 "uploadUrl", response.uploadUrl(),
@@ -104,11 +115,9 @@ public class UploadController {
             Authentication authentication) {
         
         log.info("Request presigned URL for pickup evidence: {}, contentType: {}", fileName, contentType);
-        if (operationId != null && (authentication == null || authentication.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_DRIVER")))) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Driver account required for outbox evidence");
-        }
+        requireRole(authentication, "ROLE_DRIVER");
         S3Service.PresignedUrlResponse response = operationId == null
-                ? s3Service.generatePresignedUrl(fileName, contentType, "evidences/pickup", driverId)
+                ? s3Service.generatePresignedUrl(fileName, contentType, "evidences/pickup", authentication.getName())
                 : s3Service.generateEvidencePresignedUrl(contentType, "pickup", authentication.getName(), operationId);
         
         return ResponseEntity.ok(Map.of(
@@ -131,11 +140,9 @@ public class UploadController {
             Authentication authentication) {
         
         log.info("Request presigned URL for delivery evidence: {}, contentType: {}", fileName, contentType);
-        if (operationId != null && (authentication == null || authentication.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_DRIVER")))) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Driver account required for outbox evidence");
-        }
+        requireRole(authentication, "ROLE_DRIVER");
         S3Service.PresignedUrlResponse response = operationId == null
-                ? s3Service.generatePresignedUrl(fileName, contentType, "evidences/delivery", driverId)
+                ? s3Service.generatePresignedUrl(fileName, contentType, "evidences/delivery", authentication.getName())
                 : s3Service.generateEvidencePresignedUrl(contentType, "delivery", authentication.getName(), operationId);
         
         return ResponseEntity.ok(Map.of(
@@ -182,10 +189,11 @@ public class UploadController {
     public ResponseEntity<Map<String, String>> getAvatarPresignedUrl(
             @RequestParam String fileName,
             @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
-            @RequestParam(required = false) String userId) {
+            @RequestParam(required = false) String userId,
+            Authentication authentication) {
 
         log.info("Request presigned URL for avatar: {}, contentType: {}", fileName, contentType);
-        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "avatars", userId);
+        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "avatars", authentication.getName());
 
         return ResponseEntity.ok(Map.of(
                 "uploadUrl", response.uploadUrl(),
@@ -197,14 +205,24 @@ public class UploadController {
     public ResponseEntity<Map<String, String>> getIncidentPresignedUrl(
             @RequestParam String fileName,
             @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
-            @RequestParam(required = false) String driverId) {
+            @RequestParam(required = false) String driverId,
+            Authentication authentication) {
+        requireRole(authentication, "ROLE_DRIVER");
         
         log.info("Request presigned URL for incident: {}, contentType: {}", fileName, contentType);
-        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "incidents", driverId);
+        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "incidents", authentication.getName());
         
         return ResponseEntity.ok(Map.of(
                 "uploadUrl", response.uploadUrl(),
                 "fileUrl", response.fileUrl()
         ));
+    }
+
+    private void requireRole(Authentication authentication, String role) {
+        boolean allowed = authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(authority -> role.equals(authority.getAuthority()));
+        if (!allowed) {
+            throw new AccessDeniedException("Required role: " + role.substring("ROLE_".length()));
+        }
     }
 }
