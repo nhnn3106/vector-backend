@@ -16,4 +16,7 @@ public class EnterpriseOwnerResponse {
 
     @NonNull
     UUID userId;
+
+    /** Trạng thái KYC - order-service chỉ cho tạo đơn khi APPROVED. */
+    String verifyStatus;
 }

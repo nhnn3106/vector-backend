@@ -5,8 +5,10 @@ import fit.iuh.se.iamservice.dto.request.DriverVehicleDocumentRequest;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.model.Driver;
 import fit.iuh.se.iamservice.model.DriverVehicleDocument;
+import fit.iuh.se.iamservice.model.VerifyStatus;
 import fit.iuh.se.iamservice.repository.DriverRepository;
 import fit.iuh.se.iamservice.repository.DriverVehicleDocumentRepository;
+import fit.iuh.se.iamservice.repository.UserRepository;
 import fit.iuh.se.iamservice.service.DriverDocumentService;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
 import lombok.RequiredArgsConstructor;
@@ -22,6 +24,7 @@ import java.util.UUID;
 public class DriverDocumentServiceImpl implements DriverDocumentService {
 
     private final DriverRepository driverRepository;
+    private final UserRepository userRepository;
     private final DriverVehicleDocumentRepository driverVehicleDocumentRepository;
     private final UserEventPublisherService userEventPublisherService;
 
@@ -33,11 +36,54 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
             return AuthResponse.builder().status(404).message("Không tìm thấy hồ sơ tài xế.").build();
         }
 
+        // Sửa thông tin định danh chỉ khi hồ sơ chưa được duyệt (nộp lại sau khi bị từ chối).
+        if (driver.getVerifyStatus() != VerifyStatus.APPROVED) {
+            String nationalId = trimToNull(request.getNationalId());
+            if (nationalId != null && !nationalId.equals(driver.getNationalId())) {
+                if (driverRepository.findByNationalId(nationalId).isPresent()) {
+                    return AuthResponse.builder().status(400).message("Số CCCD đã được đăng ký").build();
+                }
+                driver.setNationalId(nationalId);
+            }
+            String licenseNumber = trimToNull(request.getLicenseNumber());
+            if (licenseNumber != null && !licenseNumber.equals(driver.getLicenseNumber())) {
+                if (driverRepository.findByLicenseNumber(licenseNumber).isPresent()) {
+                    return AuthResponse.builder().status(400).message("Số GPLX đã được đăng ký").build();
+                }
+                driver.setLicenseNumber(licenseNumber);
+            }
+            String licenseClass = trimToNull(request.getLicenseClass());
+            if (licenseClass != null) {
+                driver.setLicenseClass(licenseClass);
+            }
+            String fullName = trimToNull(request.getFullName());
+            if (fullName != null) {
+                driver.setFullName(fullName);
+                driver.getUser().setDisplayName(fullName);
+            }
+        }
+
+        // Nộp lại sau khi bị từ chối: hồ sơ quay về chờ duyệt, xoá lý do cũ.
+        boolean resubmitted = driver.getVerifyStatus() == VerifyStatus.REJECTED;
+        if (resubmitted) {
+            driver.setVerifyStatus(VerifyStatus.PENDING);
+            driver.setRejectReason(null);
+            driver.setVerifiedAt(null);
+            driver.setVerifiedBy(null);
+        }
+        driverRepository.save(driver);
+
         // The license photo already has a home on Driver itself; write
         // through instead of duplicating it in the vehicle-document table.
         if (request.getLicenseImageUrl() != null && !request.getLicenseImageUrl().isBlank()) {
             driver.setLicenseFrontUrl(request.getLicenseImageUrl());
             driverRepository.save(driver);
+        }
+        // Selfie chụp khi đăng ký là ảnh đại diện của tài xế (admin đối chiếu với
+        // GPLX khi duyệt KYC; doanh nghiệp thấy khi tài xế nhận đơn của họ).
+        if (request.getPortraitImageUrl() != null && !request.getPortraitImageUrl().isBlank()) {
+            driver.getUser().setAvatarUrl(request.getPortraitImageUrl());
+            userRepository.save(driver.getUser());
         }
 
         DriverVehicleDocument document = driverVehicleDocumentRepository.findByDriverId(driver.getId())
@@ -57,6 +103,10 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
             userEventPublisherService.publishDriverDocumentSubmitted(DriverDocumentSubmittedEvent.builder()
                     .userId(userId)
                     .driverId(driver.getId())
+                    .fullName(driver.getFullName())
+                    .licenseNumber(driver.getLicenseNumber())
+                    .licenseClass(driver.getLicenseClass())
+                    .portraitImageUrl(request.getPortraitImageUrl())
                     .licenseImageUrl(request.getLicenseImageUrl())
                     .vehicleImageUrl(request.getVehicleImageUrl())
                     .vehiclePlateNumber(request.getVehiclePlateNumber())
@@ -76,5 +126,9 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
 
         log.info("Saved registration documents for driver: {}", driver.getId());
         return AuthResponse.builder().status(200).message("Đã lưu giấy tờ thành công").build();
+    }
+
+    private static String trimToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 }

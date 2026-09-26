@@ -104,6 +104,14 @@ public class DriversServiceImpl implements DriversService {
         if (driver.getCurrentVehicleId() == null && request.getStatus() == DriverStatus.BUSY) {
             throw new BusinessRuleViolationException("Driver cannot be BUSY without an assigned vehicle");
         }
+        // Bị thu hồi KYC khi đang chạy chuyến: lúc xong chuyến dispatcher trả về
+        // AVAILABLE — không được mở lại nhận chuyến, cũng không để kẹt BUSY mãi.
+        if (request.getStatus() == DriverStatus.AVAILABLE
+                && driver.getStatus() == DriverStatus.BUSY
+                && driver.getVerifyStatus() != DriverVerifyStatus.APPROVED) {
+            driver.setStatus(DriverStatus.OFFLINE);
+            return toResponse(driversRepository.save(driver));
+        }
         if (request.getStatus() != DriverStatus.OFFLINE
                 && driver.getVerifyStatus() != DriverVerifyStatus.APPROVED) {
             throw new BusinessRuleViolationException(
@@ -146,6 +154,7 @@ public class DriversServiceImpl implements DriversService {
                 .licenseClass(driver.getLicenseClass())
                 .licenseIssueDate(driver.getLicenseIssueDate())
                 .licenseExpiryDate(driver.getLicenseExpiryDate())
+                .avatarUrl(driver.getAvatarUrl())
                 .licenseFrontImageUrl(driver.getLicenseFrontImageUrl())
                 .licenseBackImageUrl(driver.getLicenseBackImageUrl())
                 .currentVehicleId(driver.getCurrentVehicleId())

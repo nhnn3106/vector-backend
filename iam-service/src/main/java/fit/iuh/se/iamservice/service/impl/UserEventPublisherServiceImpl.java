@@ -60,6 +60,16 @@ public class UserEventPublisherServiceImpl implements UserEventPublisherService 
     }
 
     @Override
+    public void publishKycReviewed(fit.iuh.se.iamservice.dto.event.KycReviewedEvent event) {
+        log.info("Publishing KycReviewedEvent ({} {}) for userId: {}", event.getSubject(), event.getVerifyStatus(), event.getUserId());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.KYC_REVIEWED_ROUTING_KEY,
+                event
+        );
+    }
+
+    @Override
     public void publishDriverDocumentSubmitted(DriverDocumentSubmittedEvent event) {
         log.info("Publishing DriverDocumentSubmittedEvent for userId: {}", event.getUserId());
         rabbitTemplate.convertAndSend(

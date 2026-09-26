@@ -19,6 +19,11 @@ import java.util.UUID;
 public class DriverDocumentSubmittedEvent {
     private UUID userId;
     private UUID driverId;
+    /** Thông tin định danh hiện tại (có thể vừa sửa khi nộp lại) để fleet đồng bộ. */
+    private String fullName;
+    private String licenseNumber;
+    private String licenseClass;
+    private String portraitImageUrl;
     private String licenseImageUrl;
     private String vehicleImageUrl;
     private String vehiclePlateNumber;

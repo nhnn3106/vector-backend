@@ -75,6 +75,19 @@ public class UserEventListener {
                 if (event.getLicenseImageUrl() != null && !event.getLicenseImageUrl().isBlank()) {
                     driver.setLicenseFrontImageUrl(event.getLicenseImageUrl());
                 }
+                if (event.getPortraitImageUrl() != null && !event.getPortraitImageUrl().isBlank()) {
+                    driver.setAvatarUrl(event.getPortraitImageUrl());
+                }
+                // Tài xế nộp lại hồ sơ có thể đã sửa họ tên / GPLX.
+                if (event.getFullName() != null && !event.getFullName().isBlank()) {
+                    driver.setFullName(event.getFullName());
+                }
+                if (event.getLicenseNumber() != null && !event.getLicenseNumber().isBlank()) {
+                    driver.setLicenseNumber(event.getLicenseNumber());
+                }
+                if (event.getLicenseClass() != null && !event.getLicenseClass().isBlank()) {
+                    driver.setLicenseClass(event.getLicenseClass());
+                }
                 if (event.getVehiclePlateNumber() != null && !event.getVehiclePlateNumber().isBlank()) {
                     upsertVehicleAlias(event, driver);
                 } else {
