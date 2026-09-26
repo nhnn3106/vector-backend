@@ -20,11 +20,21 @@ async function bootstrap() {
     .setDescription('Dispatcher Orchestrator & Auto-Dispatch VRP Optimization API')
     .setVersion('1.0.0')
     .addTag('Dispatch & Manifests')
+    .addBearerAuth()
     .build();
 
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('swagger', app, document);
-  SwaggerModule.setup('api-docs', app, document);
+  if (process.env.SWAGGER_ENABLED === 'true') {
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('swagger', app, document, {
+      swaggerOptions: {
+        urls: [
+          { name: 'Dispatcher status', url: '/swagger-json' },
+          { name: 'Storage evidence', url: '/dev/storage/v3/api-docs' },
+        ],
+      },
+    });
+    SwaggerModule.setup('api-docs', app, document);
+  }
 
   // Connect RabbitMQ Microservice
   const host = process.env.RABBITMQ_HOST || 'localhost';
@@ -73,7 +83,7 @@ async function bootstrap() {
   const serverPort = process.env.PORT ?? 8086;
   await app.listen(serverPort);
   console.log(`[Dispatcher] HTTP Service started on port ${serverPort}`);
-  console.log(`[Dispatcher] Swagger UI available at http://localhost:${serverPort}/swagger`);
+  if (process.env.SWAGGER_ENABLED === 'true') console.log('[Dispatcher] Development Swagger UI available at /swagger');
 
   try {
     await app.startAllMicroservices();

@@ -5,6 +5,10 @@ import fit.iuh.se.paymentservice.entity.TransactionType;
 import fit.iuh.se.paymentservice.entity.Wallet;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
 
 import java.util.Collection;
 import java.util.List;
@@ -15,6 +19,11 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
     List<PaymentTransaction> findByWalletId(Long walletId);
     List<PaymentTransaction> findByWalletIdOrderByCreatedAtDesc(Long walletId);
     Optional<PaymentTransaction> findByReferenceCode(String referenceCode);
+    List<PaymentTransaction> findByStatusOrderByCreatedAtAsc(fit.iuh.se.paymentservice.entity.TransactionStatus status);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select transaction from PaymentTransaction transaction where transaction.id = :id")
+    Optional<PaymentTransaction> findByIdForUpdate(@Param("id") Long id);
     List<PaymentTransaction> findByOrderId(String orderId);
 
     boolean existsByOrderIdAndTransactionTypeIn(String orderId, Collection<TransactionType> transactionTypes);

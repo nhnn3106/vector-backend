@@ -74,7 +74,7 @@ async function setStopStatus(manifestId, stopId, driverId, status) {
 /** Đưa một điểm dừng tới SUCCESS theo đúng thứ tự trạng thái dispatcher cho phép. */
 async function completeStop(manifest, stop, driverId) {
   await teleport(driverId, stop.lat, stop.lng);
-  const path = ['IN_PROGRESS', 'ARRIVED', 'SUCCESS'];
+  const path = ['IN_PROGRESS', 'ARRIVED', 'COMPLETED'];
   const startIndex = Math.max(0, path.indexOf(stop.status) + 1);
   for (const status of path.slice(startIndex)) {
     await setStopStatus(manifest.id, stop.id, driverId, status);

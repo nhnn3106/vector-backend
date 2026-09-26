@@ -6,6 +6,7 @@ import fit.iuh.se.paymentservice.service.CashflowAllocationService;
 import fit.iuh.se.paymentservice.service.CodSettlementService;
 import fit.iuh.se.paymentservice.service.MarginLoanService;
 import fit.iuh.se.paymentservice.service.OrderCodContractClient;
+import fit.iuh.se.paymentservice.service.PaymentReviewService;
 import fit.iuh.se.paymentservice.service.WalletService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,7 @@ class WalletControllerDeliveryQrTest {
     @Mock private WalletAccessGuard walletAccessGuard;
     @Mock private MarginLoanService marginLoanService;
     @Mock private CashflowAllocationService cashflowAllocationService;
+    @Mock private PaymentReviewService paymentReviewService;
 
     private MockMvc mvc;
     private CodCollectionContractDto contract;
@@ -51,7 +53,7 @@ class WalletControllerDeliveryQrTest {
         ReflectionTestUtils.setField(walletService, "companyAccountNo", "123");
         ReflectionTestUtils.setField(walletService, "companyAccountName", "VECTOR");
         WalletController controller = new WalletController(walletService, marginLoanService,
-                cashflowAllocationService, walletAccessGuard, orderCodContractClient);
+                cashflowAllocationService, walletAccessGuard, orderCodContractClient, paymentReviewService);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
         contract = new CodCollectionContractDto();

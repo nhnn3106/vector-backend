@@ -34,6 +34,7 @@ import { ArrivalGeofenceService } from './arrival-geofence.service';
 import { ManifestEtaService } from './manifest-eta.service';
 import { haversineKm } from './geo.util';
 import { readServiceDurationSeconds } from './service-time';
+import { StopStatusEventOutboxService } from './stop-status-event-outbox.service';
 
 type DispatchRetryContext = {
   attempt: number;
@@ -115,6 +116,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly addonOfferRepo: Repository<ManifestAddonOffer>,
     private readonly dispatchGateway: DispatchGateway,
     private readonly arrivalGeofenceService: ArrivalGeofenceService,
+    private readonly stopStatusEventOutbox: StopStatusEventOutboxService,
     @Optional()
     private readonly manifestEtaService?: ManifestEtaService,
   ) {}
@@ -4726,77 +4728,26 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     status: string,
     details?: { notes?: string; evidenceImageUrl?: string } | string,
     driverId?: string,
+    operationKey?: string,
   ): Promise<ManifestStop> {
-    let stop = await this.stopRepo.findOne({ where: { id: stopId } });
-    if (!stop) {
-      throw new Error(`Stop with id ${stopId} not found`);
-    }
-
-    const previousStatus = stop.status.toUpperCase();
     const nextStatus = status.toUpperCase();
-    this.assertStopStatusTransition(previousStatus, nextStatus);
-
-    // A retried request must not publish a duplicate operational event.
-    if (previousStatus === nextStatus) {
-      return stop;
-    }
-
     const notes = typeof details === 'string' ? details : details?.notes;
     const evidenceImageUrl =
       typeof details === 'string' ? undefined : details?.evidenceImageUrl;
-
     if (nextStatus === 'ARRIVED') {
-      if (!driverId) {
-        throw new ForbiddenException('Only an authenticated driver can confirm arrival.');
-      }
-
-      // Do not hold a database lock across a network call. Ownership and the
-      // initial transition have already been checked by the controller; after
-      // the server-side GPS decision, this conditional update is the atomic
-      // compare-and-set that prevents two concurrent ARRIVED requests from
-      // both publishing the operational event.
-      await this.arrivalGeofenceService.verifyArrival(stop, driverId);
-      const update: Partial<ManifestStop> = {
-        status: nextStatus,
-        actualArrivalAt: new Date(),
-      };
-      if (notes !== undefined) update.completionNotes = notes.trim() || null;
-      if (evidenceImageUrl !== undefined)
-        update.evidenceImageUrl = evidenceImageUrl.trim() || null;
-
-      const result = await this.stopRepo
-        .createQueryBuilder()
-        .update(ManifestStop)
-        .set(update)
-        .where('id = :stopId AND status = :previousStatus', {
-          stopId,
-          previousStatus,
-        })
-        .execute();
-
-      if (result.affected !== 1) {
-        const currentStop = await this.stopRepo.findOne({
-          where: { id: stopId },
-        });
-        if (currentStop?.status.toUpperCase() === 'ARRIVED') {
-          return currentStop;
-        }
-        throw new ConflictException(
-          'Stop status changed while arrival was being verified. Please retry.',
-        );
-      }
-
-      stop = await this.stopRepo.findOne({ where: { id: stopId } });
-      if (!stop) {
-        throw new NotFoundException('Manifest stop not found after arrival update.');
-      }
-    } else {
-      stop.status = nextStatus;
-      if (notes !== undefined) stop.completionNotes = notes.trim() || null;
-      if (evidenceImageUrl !== undefined)
-        stop.evidenceImageUrl = evidenceImageUrl.trim() || null;
-      await this.stopRepo.save(stop);
+      if (!driverId) throw new ForbiddenException('Only an authenticated driver can confirm arrival.');
+      const candidate = await this.stopRepo.findOne({ where: { id: stopId } });
+      if (!candidate) throw new NotFoundException('Manifest stop not found.');
+      this.assertStopStatusTransition(candidate.status.toUpperCase(), nextStatus);
+      // GPS is checked before acquiring the row lock; the transaction checks
+      // the transition again after acquiring it.
+      await this.arrivalGeofenceService.verifyArrival(candidate, driverId);
     }
+    const transition = await this.stopStatusEventOutbox.transition({
+      stopId, status: nextStatus, notes, evidenceImageUrl, operationKey,
+    });
+    if (!transition.changed) return transition.stop;
+    const stop = transition.stop;
 
     // Also update the manifest status if all stops are completed
     const manifest = await this.manifestRepo.findOne({
@@ -4866,40 +4817,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // Publish task.status.changed event for order-service to update order status
-    const channel = manifest ? await this.ensureRabbitPublisherChannel() : null;
-    if (channel && manifest) {
-      try {
-        const taskEvent = {
-          taskId: stop.id,
-          orderId: stop.orderId,
-          shipmentUnitIds: stop.shipmentUnitIds || [],
-          manifestId: manifest.id,
-          driverId: manifest.driverId,
-          taskType: stop.stopType, // "PICKUP" or "DELIVERY"
-          previousStatus,
-          newStatus: nextStatus,
-          evidenceImageUrl: stop.evidenceImageUrl,
-          notes: stop.completionNotes,
-          timestamp: new Date().toISOString(),
-          plannedEtaAt: stop.plannedEtaAt
-            ? new Date(stop.plannedEtaAt).toISOString()
-            : null,
-        };
-        channel.publish(
-          'vector.events',
-          'task.status.changed',
-          Buffer.from(JSON.stringify(taskEvent)),
-        );
-        this.logger.log(
-          `Published task.status.changed for order ${stop.orderId} (Status: ${nextStatus})`,
-        );
-      } catch (e: any) {
-        this.logger.error(
-          `Failed to publish task.status.changed event: ${e.message}`,
-        );
-      }
-    }
+    // task.status.changed is persisted with the stop in PostgreSQL.
+    // The dedicated publisher sends it with broker confirms after commit.
 
     // The driver app proceeds directly from a completed pickup to the next
     // actionable stop. Start that stop only once every earlier stop is

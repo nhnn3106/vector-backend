@@ -83,6 +83,12 @@ export class ProxyMiddleware implements NestMiddleware {
     changeOrigin: true,
   });
 
+  private readonly storageDocsProxy = createProxyMiddleware({
+    target: this.storageServiceUrl,
+    changeOrigin: true,
+    pathRewrite: { '^/dev/storage': '' },
+  });
+
   private readonly dispatcherSocketProxy = createProxyMiddleware({
     target: this.dispatcherServiceUrl,
     changeOrigin: true,
@@ -174,6 +180,16 @@ export class ProxyMiddleware implements NestMiddleware {
     // Nest's route matcher can strip a prefix. Preserve the complete path for
     // every downstream service and for pathRewrite rules below.
     req.url = req.originalUrl;
+
+    // The QA Swagger UI and Storage spec are available only when explicitly
+    // enabled in the local stack. Production returns 404 before generic routes.
+    if (pathname === '/swagger' || pathname.startsWith('/swagger/') || pathname === '/swagger-json' ||
+        pathname.startsWith('/dev/storage/v3/api-docs')) {
+      if (process.env.SWAGGER_ENABLED !== 'true') return res.status(404).json({ message: 'Not found' });
+      return pathname.startsWith('/dev/storage/')
+        ? this.storageDocsProxy(req, res, next)
+        : this.dispatcherProxy(req, res, next);
+    }
 
     // Internal service contracts are reachable only on the private Docker
     // network. Never proxy them from the public gateway, even for a valid
