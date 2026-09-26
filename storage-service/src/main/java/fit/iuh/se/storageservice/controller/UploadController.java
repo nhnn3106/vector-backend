@@ -32,11 +32,14 @@ public class UploadController {
             "application/pdf");
 
     private final S3Service s3Service;
+    private final EvidenceAuthorizationService evidenceAuthorizationService;
     private final fit.iuh.se.storageservice.service.DriverPortraitAccessService driverPortraitAccessService;
 
     public UploadController(S3Service s3Service,
+                            EvidenceAuthorizationService evidenceAuthorizationService,
                             fit.iuh.se.storageservice.service.DriverPortraitAccessService driverPortraitAccessService) {
         this.s3Service = s3Service;
+        this.evidenceAuthorizationService = evidenceAuthorizationService;
         this.driverPortraitAccessService = driverPortraitAccessService;
     }
 
