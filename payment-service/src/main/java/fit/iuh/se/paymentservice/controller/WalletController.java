@@ -5,6 +5,7 @@ import fit.iuh.se.paymentservice.dto.DeliveryCollectionStatusDto;
 import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
+import fit.iuh.se.paymentservice.dto.PaymentReviewRequest;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.Wallet;
@@ -13,10 +14,13 @@ import fit.iuh.se.paymentservice.service.CashflowAllocationService;
 import fit.iuh.se.paymentservice.service.MarginLoanService;
 import fit.iuh.se.paymentservice.service.OrderCodContractClient;
 import fit.iuh.se.paymentservice.service.WalletService;
+import fit.iuh.se.paymentservice.service.PaymentReviewService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
@@ -37,6 +41,7 @@ public class WalletController {
     private final CashflowAllocationService cashflowAllocationService;
     private final WalletAccessGuard walletAccessGuard;
     private final OrderCodContractClient orderCodContractClient;
+    private final PaymentReviewService paymentReviewService;
 
     @GetMapping("/user/{userId}")
     public ResponseEntity<Wallet> getWalletByUserId(@PathVariable String userId) {
@@ -111,6 +116,26 @@ public class WalletController {
     public ResponseEntity<List<PaymentTransaction>> getTransactionsByUserId(@PathVariable String userId) {
         walletAccessGuard.assertCanAccessWallet(userId);
         return ResponseEntity.ok(walletService.getTransactionsByUserId(userId));
+    }
+
+    @GetMapping("/reviews")
+    public ResponseEntity<List<PaymentTransaction>> getPendingPaymentReviews() {
+        assertBackOffice();
+        return ResponseEntity.ok(paymentReviewService.findPendingReviews());
+    }
+
+    /**
+     * Closes an unmatched bank transfer without moving wallet money. Crediting a wallet requires
+     * a separately verified reconciliation contract and is intentionally not inferred here.
+     */
+    @PostMapping("/reviews/{transactionId}/dismiss")
+    public ResponseEntity<PaymentTransaction> dismissPaymentReview(
+            @PathVariable Long transactionId,
+            @Valid @RequestBody PaymentReviewRequest request,
+            Authentication authentication) {
+        assertBackOffice();
+        return ResponseEntity.ok(paymentReviewService.dismiss(
+                transactionId, request.getReason(), authentication.getName()));
     }
 
     /**

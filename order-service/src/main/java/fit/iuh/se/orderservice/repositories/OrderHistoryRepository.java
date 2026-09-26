@@ -7,10 +7,13 @@ import org.springframework.stereotype.Repository;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.Optional;
 
 @Repository
 public interface OrderHistoryRepository extends MongoRepository<OrderHistory, UUID> {
     List<OrderHistory> findByOrderIdOrderByCreatedAtDesc(UUID orderId);
 
     List<OrderHistory> findByOrderIdInOrderByCreatedAtDesc(Collection<UUID> orderIds);
+
+    Optional<OrderHistory> findFirstByEvidenceImageUrl(String evidenceImageUrl);
 }
