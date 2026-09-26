@@ -3,6 +3,8 @@ package fit.iuh.se.paymentservice.entity;
 public enum TransactionType {
     DEPOSIT,
     COLLATERAL_DEPOSIT,
+    /** Hoàn tiền ký quỹ về tài khoản ngân hàng của tài xế (lệnh rút nguồn COLLATERAL). */
+    COLLATERAL_REFUND,
     WITHDRAWAL,
     PAYMENT,
     REFUND,

@@ -134,6 +134,7 @@ public class PaymentTransactionNotifyListener {
         return switch (type) {
             case DEPOSIT -> "Nạp tiền thành công";
             case COLLATERAL_DEPOSIT -> "Nạp ký quỹ thành công";
+            case COLLATERAL_REFUND -> status == TransactionStatus.SUCCESS ? "Đã hoàn ký quỹ" : "Yêu cầu hoàn ký quỹ";
             case WITHDRAWAL -> status == TransactionStatus.SUCCESS ? "Rút tiền thành công" : "Yêu cầu rút tiền";
             case PAYMENT -> "Đã giữ tiền phí ship";
             case REFUND -> "Đã hoàn tiền phí ship";

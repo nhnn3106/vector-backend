@@ -62,6 +62,19 @@ public class WithdrawalRequest {
     @Column(name = "account_holder", nullable = false, length = 150)
     private String accountHolder;
 
+    /** Rút từ số dư thường hay hoàn ký quỹ. Dòng cũ (trước khi có cột) coi là BALANCE. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source", length = 20, columnDefinition = "varchar(20) default 'BALANCE'")
+    @Builder.Default
+    private WithdrawalSource source = WithdrawalSource.BALANCE;
+
+    /**
+     * Ảnh VietQR để kế toán quét chuyển khoản tới tài khoản người rút (không lưu DB,
+     * tính khi trả về danh sách chờ duyệt).
+     */
+    @Transient
+    private String transferQrUrl;
+
     @Column(name = "reject_reason", length = 255)
     private String rejectReason;
 
