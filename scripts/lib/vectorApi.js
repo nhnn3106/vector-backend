@@ -97,14 +97,6 @@ async function topUpBalance(token, userId, amount, label) {
   console.log(`  [+] balance +${vnd(amount)} cho ${label}`);
 }
 
-/** Nạp ký quỹ (depositBalance) — điều kiện để tài xế không bị loại khỏi điều phối. */
-async function topUpDeposit(token, userId, amount, label) {
-  const qr = await http('GET', `/api/v1/wallets/collateral/qr/${userId}?amount=${amount}`, { token });
-  const content = (qr.data || qr).transferContent;
-  await sepayWebhook(content, amount);
-  console.log(`  [+] depositBalance +${vnd(amount)} cho ${label}`);
-}
-
 async function getWallet(token, userId) {
   const res = await http('GET', `/api/v1/wallets/user/${userId}`, { token });
   return res.data || res;
@@ -113,5 +105,5 @@ async function getWallet(token, userId) {
 module.exports = {
   GATEWAY, DEMO_PASSWORD, vnd, http, login, sepayWebhook,
   buildSepayWebhookPayload, validateSepayWebhookPayload, assertSepayWebhookProcessed,
-  topUpBalance, topUpDeposit, getWallet,
+  topUpBalance, getWallet,
 };

@@ -58,7 +58,6 @@ class WithdrawalServiceTest {
     @Mock private StringRedisTemplate stringRedisTemplate;
     @Mock private WalletKeyResolver walletKeyResolver;
     @Mock private ValueOperations<String, String> valueOperations;
-    @Mock private DriverActivityGuard driverActivityGuard;
 
     @InjectMocks private WithdrawalService withdrawalService;
 
@@ -81,7 +80,6 @@ class WithdrawalServiceTest {
                 .userId(USER_ID)
                 .balance(BigDecimal.valueOf(1_000_000))
                 .holdBalance(BigDecimal.ZERO)
-                .depositBalance(BigDecimal.ZERO)
                 .marginLoanBalance(BigDecimal.ZERO)
                 .creditLimit(BigDecimal.ZERO)
                 .autoDeductRate(0.5)
@@ -134,31 +132,14 @@ class WithdrawalServiceTest {
     }
 
     @Test
-    @DisplayName("Ký quỹ đang là tiền vay chưa trả thì không rút ra được phần đó")
-    void collateralWithdrawal_cannotCashOutTheOutstandingMarginLoan() {
-        wallet.setDepositBalance(BigDecimal.valueOf(500_000));
-        wallet.setMarginLoanBalance(BigDecimal.valueOf(400_000));
+    @DisplayName("Ký quỹ đã bỏ: lệnh rút nguồn COLLATERAL bị từ chối, không đổi thành rút số dư")
+    void collateralWithdrawal_isRejected() {
+        assertThatThrownBy(() -> withdrawalService.requestWithdrawal(USER_ID, collateralRequest(100_000)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Ký quỹ đã ngừng");
 
-        assertThatThrownBy(() -> withdrawalService.requestWithdrawal(USER_ID, collateralRequest(200_000)))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Chỉ rút được 100000 đ ký quỹ");
-
-        assertThat(wallet.getDepositBalance()).isEqualByComparingTo(BigDecimal.valueOf(500_000));
+        assertThat(wallet.getBalance()).isEqualByComparingTo(BigDecimal.valueOf(1_000_000));
         assertThat(wallet.getHoldBalance()).isEqualByComparingTo(BigDecimal.ZERO);
-    }
-
-    @Test
-    @DisplayName("Phần ký quỹ vượt quá nợ vay vẫn rút được, không mất phí")
-    void collateralWithdrawal_allowsTheFreePart() {
-        wallet.setDepositBalance(BigDecimal.valueOf(500_000));
-        wallet.setMarginLoanBalance(BigDecimal.valueOf(400_000));
-
-        WithdrawalRequest result = withdrawalService.requestWithdrawal(USER_ID, collateralRequest(100_000));
-
-        assertThat(result.getSource()).isEqualTo(WithdrawalSource.COLLATERAL);
-        assertThat(result.getFeeAmount()).isEqualByComparingTo(BigDecimal.ZERO);
-        assertThat(wallet.getDepositBalance()).isEqualByComparingTo(BigDecimal.valueOf(400_000));
-        verify(driverActivityGuard).assertNoActiveTrip(USER_ID);
     }
 
     @Test

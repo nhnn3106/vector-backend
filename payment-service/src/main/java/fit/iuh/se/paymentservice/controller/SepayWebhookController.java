@@ -88,27 +88,16 @@ public class SepayWebhookController {
                 return ResponseEntity.ok("Delivery Collection Processed");
             }
 
-            // 2. Check for Collateral Deposit format: "VEC KYQUY [CODE]"
-            // Must run before the NAP check below: "VEC KYQUY x" would also
-            // satisfy NAP_PATTERN's loose "(?:VEC )?NAP ..." only if it literally
-            // contained "NAP", which it doesn't — kept ordered defensively anyway.
+            // 2. "VEC KYQUY [CODE]": ký quỹ đã bỏ hẳn (ví không còn ô ký quỹ),
+            // nhưng người chuyển nhầm theo mã cũ vẫn phải để lại dấu vết cho ops
+            // tra soát/hoàn tiền thay vì rơi vào nhánh NAP hay bị bỏ qua.
             Matcher kyQuyMatcher = KYQUY_PATTERN.matcher(content);
             if (kyQuyMatcher.find()) {
                 String code = kyQuyMatcher.group(1);
-                Optional<String> userId = walletService.consumeDepositCode("KYQUY", code);
-                if (userId.isEmpty()) {
-                    log.warn("Collateral deposit code {} not found/expired for content: {}", code, content);
-                    walletService.recordUnmatchedTransfer(
-                            payload.getId(), amount, "Mã ký quỹ " + code + " hết hạn/đã dùng", content);
-                    return ResponseEntity.ok("Collateral Deposit Code Not Found");
-                }
-                walletService.processCollateralDeposit(
-                        userId.get(),
-                        amount,
-                        payload.getId(),
-                        "Nạp tiền ký quỹ qua Sepay - " + payload.getGateway()
-                );
-                return ResponseEntity.ok("Collateral Deposit Processed");
+                log.warn("Collateral deposit {} received after collateral was retired: {}", code, content);
+                walletService.recordUnmatchedTransfer(
+                        payload.getId(), amount, "Chuyển khoản ký quỹ " + code + " sau khi ký quỹ đã ngừng", content);
+                return ResponseEntity.ok("Collateral Deposit Retired");
             }
 
             // 3. Check for Wallet Deposit format: "VEC NAP [CODE]" or "NAP [CODE]"
