@@ -10,6 +10,7 @@ import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.service.DriverEscrowService;
 import fit.iuh.se.orderservice.service.OrderService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +29,7 @@ import java.util.Optional;
 public class DispatcherEventListener {
 
     private final OrderService orderService;
+    private final DriverEscrowService driverEscrowService;
     private final OrderRepository orderRepository;
     private final OrderHistoryRepository orderHistoryRepository;
     private final SimpMessagingTemplate messagingTemplate;
@@ -47,6 +49,17 @@ public class DispatcherEventListener {
             log.info("Successfully updated order {} to ASSIGNED with driver {}", event.getOrderId(), event.getDriverId());
         } catch (Exception e) {
             log.error("Failed to update order status for order {}: {}", event.getOrderId(), e.getMessage());
+        }
+
+        // Giữ ký quỹ cho CHÍNH tài xế này, kể cả khi đơn đã ASSIGNED từ tài xế
+        // trước (đơn chia nhiều tài xế) — updateOrderStatus bỏ qua trường hợp đó.
+        try {
+            orderRepository.findById(event.getOrderId()).ifPresent(order ->
+                    driverEscrowService.holdForAssignment(
+                            order, event.getDriverId(), event.getManifestId(), event.getShipmentUnitIds()));
+        } catch (Exception e) {
+            log.error("Failed to hold driver escrow for order {} driver {}: {}",
+                    event.getOrderId(), event.getDriverId(), e.getMessage(), e);
         }
 
         applyPickupHandoffIfProvided(event);

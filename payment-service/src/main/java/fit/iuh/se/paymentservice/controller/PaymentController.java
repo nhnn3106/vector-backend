@@ -75,10 +75,11 @@ public class PaymentController {
             @RequestParam String orderId,
             @RequestParam(required = false) String orderCode,
             @RequestParam BigDecimal amount,
+            @RequestParam(required = false) String holdKey,
             Authentication authentication) {
         assertInternal(authentication);
         try {
-            walletService.holdDriverEscrow(driverId, orderId, orderCode, amount);
+            walletService.holdDriverEscrow(driverId, orderId, orderCode, amount, holdKey);
             return ResponseEntity.ok("Driver escrow held successfully");
         } catch (IllegalStateException e) {
             return ResponseEntity.badRequest().body(e.getMessage());

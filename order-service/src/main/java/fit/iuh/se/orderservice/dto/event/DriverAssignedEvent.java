@@ -7,6 +7,7 @@ import lombok.NoArgsConstructor;
 
 import java.io.Serializable;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -20,8 +21,14 @@ public class DriverAssignedEvent implements Serializable {
     private UUID orderId;
     private String orderCode;
     private UUID driverId;
+    private UUID manifestId;
     private String manifestCode;
     private String assignedAt; // received as ISO string
+
+    // Các kiện của đơn nằm trên chuyến vừa nhận. Đơn chia nhiều tài xế thì mỗi
+    // tài xế chỉ bị giữ ký quỹ tiền hàng phần kiện của mình. Rỗng/null = đơn
+    // legacy không có kiện (hoặc event cũ): giữ theo cả đơn.
+    private List<UUID> shipmentUnitIds;
 
     // Điểm lấy hàng THẬT của manifest vừa gán (thường trùng merchant gốc,
     // nhưng sau tai nạn/điều phối lại là điểm + người liên hệ bàn giao tại
