@@ -2742,11 +2742,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (!channel) return;
 
     try {
-      for (const orderId of plan.orderIds) {
+      // Một đơn có thể có nhiều stop PICKUP trên cùng chuyến; phát trùng
+      // driver.assigned thì order-service sẽ giữ ký quỹ tiền hàng hai lần.
+      for (const orderId of [...new Set<string>(plan.orderIds)]) {
         const orderStops = plan.stops?.filter(
           (s: any) => s.orderId === orderId,
         );
         const orderCode = orderStops?.[0]?.orderCode || 'ORD';
+        // Đúng các kiện của đơn nằm trên chuyến này — đơn bị chia cho nhiều
+        // tài xế thì mỗi tài xế chỉ bị giữ ký quỹ phần kiện của mình.
+        const shipmentUnitIds = [
+          ...new Set<string>(
+            (orderStops || [])
+              .filter((s: any) => s.stopType === 'PICKUP')
+              .flatMap((s: any) => s.shipmentUnitIds || []),
+          ),
+        ];
         // Đơn bị chia nhiều kiện thì mỗi kiện có thể có stop PICKUP riêng
         // (vd. một phần đã bàn giao tại hiện trường sau tai nạn, phần khác
         // vẫn lấy ở merchant gốc) — lấy stop theo sequenceOrder nhỏ nhất làm
@@ -2760,6 +2771,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           driverId: manifest.driverId,
           manifestId: manifest.id,
           manifestCode: manifest.manifestCode,
+          // Rỗng = đơn legacy không có kiện: order-service giữ theo cả đơn.
+          shipmentUnitIds,
           assignedAt: new Date().toISOString(),
           // Cho phép order-service đồng bộ lại "điểm lấy hàng" hiển thị cho
           // doanh nghiệp theo đúng nơi tài xế THẬT SỰ sẽ tới — bình thường

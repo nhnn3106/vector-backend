@@ -413,8 +413,16 @@ public class WalletService {
     // kiện hàng — với đơn COD, declaredValue cũng CHÍNH LÀ số tiền thu hộ
     // (hai khái niệm đã gộp làm một, không còn codAmount riêng).
 
+    /**
+     * {@code holdKey} (chuyến + đơn, do order-service tạo) chặn giữ hai lần khi
+     * event nhận chuyến bị gửi lại; null = không kiểm trùng (lời gọi cũ).
+     */
     @Transactional
-    public boolean holdDriverEscrow(String driverId, String orderId, String orderCode, BigDecimal amount) {
+    public boolean holdDriverEscrow(String driverId, String orderId, String orderCode, BigDecimal amount, String holdKey) {
+        if (holdKey != null && transactionRepository.findByReferenceCode(holdKey).isPresent()) {
+            log.info("Escrow {} đã giữ trước đó, bỏ qua giữ lại cho đơn {}.", holdKey, orderId);
+            return true;
+        }
         Wallet wallet = getOrCreateWallet(driverId);
 
         if (wallet.getBalance().compareTo(amount) < 0) {
@@ -430,6 +438,7 @@ public class WalletService {
                 .amount(amount)
                 .orderId(orderId)
                 .transactionType(TransactionType.DRIVER_ESCROW_HOLD)
+                .referenceCode(holdKey)
                 .status(TransactionStatus.PENDING)
                 .description("Giữ escrow lấy hàng đơn " + (orderCode != null ? orderCode : orderId))
                 .build());
