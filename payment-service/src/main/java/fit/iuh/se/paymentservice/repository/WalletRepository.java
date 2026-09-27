@@ -29,12 +29,4 @@ public interface WalletRepository extends JpaRepository<Wallet, Long> {
             ON CONFLICT (user_id) DO NOTHING
             """, nativeQuery = true)
     int insertIfAbsent(@Param("userId") String userId);
-
-    /**
-     * Các ví đã ký quỹ đủ (depositBalance > 0) trong danh sách đưa vào. Tài xế
-     * chưa từng tạo ví (chưa từng đụng tới ví) sẽ không xuất hiện ở đây — đúng
-     * ý nghĩa "chưa ký quỹ".
-     */
-    @Query("select w.userId from Wallet w where w.userId in :userIds and w.depositBalance > 0")
-    List<String> findDepositSufficientUserIds(@Param("userIds") List<String> userIds);
 }

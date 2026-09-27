@@ -87,6 +87,49 @@ class WalletServiceTierFeeTest {
     }
 
     @Test
+    void aCodOrderChargesThePlatformFeeInsteadOfPayingTheFareAgain() {
+        OrderDeliveredEvent event = event(new BigDecimal("0.08"));
+        event.setPaymentMethod("COD");
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).settleCodCashFare(
+                "driver-1", "order-1", "ORD-1",
+                new BigDecimal("50000"), new BigDecimal("0.08"), new BigDecimal("50000"));
+        verify(cashflowAllocationService, never()).processTripGrossEarnings(
+                anyString(), anyString(), anyString(), any(BigDecimal.class), any(BigDecimal.class));
+        verify(cashflowAllocationService, never()).processTripGrossEarnings(
+                anyString(), anyString(), anyString(), any(BigDecimal.class));
+    }
+
+    @Test
+    void aDiscountedCodOrderSplitsTheCashOnTheBaseFare() {
+        OrderDeliveredEvent event = event(null);
+        event.setPaymentMethod("COD");
+        event.setShippingFee(new BigDecimal("13600"));
+        event.setBaseShippingFee(new BigDecimal("14000"));
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).settleCodCashFare(
+                "driver-1", "order-1", "ORD-1",
+                new BigDecimal("14000"), new BigDecimal("0.10"), new BigDecimal("13600"));
+    }
+
+    @Test
+    void aRedeliveredCodEventIsNotChargedTwice() {
+        when(transactionRepository.existsByOrderIdAndWalletAndTransactionTypeIn(anyString(), any(), any()))
+                .thenReturn(true);
+        OrderDeliveredEvent event = event(new BigDecimal("0.08"));
+        event.setPaymentMethod("COD");
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService, never()).settleCodCashFare(
+                anyString(), anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
     void anImplausibleRateIsIgnored() {
         assertNull(WalletService.resolvePlatformFeeRate(BigDecimal.ZERO));
         assertNull(WalletService.resolvePlatformFeeRate(new BigDecimal("0.9")));

@@ -180,6 +180,15 @@ public class WithdrawalService {
                 if (wallet.getDepositBalance().compareTo(amount) < 0) {
                     throw new IllegalStateException("Tiền ký quỹ không đủ. Hiện có: " + wallet.getDepositBalance().longValue() + " đ.");
                 }
+                // Phần ký quỹ đến từ khoản vay ký quỹ chưa trả không được rút ra
+                // tiền mặt — nếu không, vay xong rút ngay là lấy được tiền vay.
+                BigDecimal withdrawableCollateral = wallet.getDepositBalance()
+                        .subtract(wallet.getMarginLoanBalance()).max(BigDecimal.ZERO);
+                if (withdrawableCollateral.compareTo(amount) < 0) {
+                    throw new IllegalStateException("Chỉ rút được " + withdrawableCollateral.longValue()
+                            + " đ ký quỹ: còn nợ vay ký quỹ " + wallet.getMarginLoanBalance().longValue()
+                            + " đ, sẽ được trừ dần từ cước các đơn tiếp theo.");
+                }
                 requestFee = BigDecimal.ZERO;
                 balanceBefore = wallet.getDepositBalance();
                 wallet.setDepositBalance(balanceBefore.subtract(amount));
