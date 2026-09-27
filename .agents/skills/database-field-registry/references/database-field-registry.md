@@ -366,7 +366,6 @@ Source: `Wallet.java`.
 | `userId` | `user_id` | string, required, unique, max 100 | Canonical IAM wallet owner ID. |
 | `balance` | `balance` | `BigDecimal(19,2)`, required | Spendable wallet balance. |
 | `holdBalance` | `hold_balance` | `BigDecimal(19,2)`, required, default `0` | Reserved/held balance, distinct from spendable balance. |
-| `depositBalance` | `deposit_balance` | `BigDecimal(19,2)`, required, default `0` | Driver collateral balance. |
 | `marginLoanBalance` | `margin_loan_balance` | `BigDecimal(19,2)`, required, default `0` | Outstanding margin-loan principal. |
 | `creditLimit` | `credit_limit` | `BigDecimal(19,2)`, required, default `0` | Maximum configured margin credit. |
 | `autoDeductRate` | `auto_deduct_rate` | double, required, default `0.5` | Fraction of eligible earnings automatically applied to debt. |

@@ -23,9 +23,9 @@ public interface WalletRepository extends JpaRepository<Wallet, Long> {
     @Modifying
     @Query(value = """
             INSERT INTO wallets
-                (user_id, balance, hold_balance, deposit_balance, margin_loan_balance,
+                (user_id, balance, hold_balance, margin_loan_balance,
                  credit_limit, auto_deduct_rate, currency, created_at, updated_at)
-            VALUES (:userId, 0, 0, 0, 0, 0, 0.5, 'VND', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            VALUES (:userId, 0, 0, 0, 0, 0.5, 'VND', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             ON CONFLICT (user_id) DO NOTHING
             """, nativeQuery = true)
     int insertIfAbsent(@Param("userId") String userId);

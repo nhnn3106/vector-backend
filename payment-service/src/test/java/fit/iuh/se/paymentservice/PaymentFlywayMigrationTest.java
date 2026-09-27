@@ -17,8 +17,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Testcontainers(disabledWithoutDocker = true)
 class PaymentFlywayMigrationTest {
-    /** Số script trong db/migration (V1 cod_settlements, V2 CHECK loại giao dịch hoàn ký quỹ). */
-    private static final int MIGRATION_COUNT = 2;
+    /**
+     * Số script trong db/migration (V1 cod_settlements, V2 CHECK loại giao dịch hoàn ký quỹ,
+     * V3 drop wallets.deposit_balance).
+     */
+    private static final int MIGRATION_COUNT = 3;
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");

@@ -46,7 +46,6 @@ public class WithdrawalService {
     private final PaymentTransactionRepository transactionRepository;
     private final StringRedisTemplate stringRedisTemplate;
     private final WalletKeyResolver walletKeyResolver;
-    private final DriverActivityGuard driverActivityGuard;
 
     @Value("${app.withdrawal.min-amount:50000}")
     private BigDecimal minAmount;
@@ -156,6 +155,10 @@ public class WithdrawalService {
         }
 
         try {
+            // Ký quỹ đã bỏ hẳn: không âm thầm đổi thành rút số dư (có phí) thay cho app cũ.
+            if (dto.getSource() == WithdrawalSource.COLLATERAL) {
+                throw new IllegalArgumentException("Ký quỹ đã ngừng, không còn tiền ký quỹ để rút.");
+            }
             BigDecimal amount = dto.getAmount();
             if (amount == null || amount.compareTo(minAmount) < 0) {
                 throw new IllegalArgumentException("Số tiền rút tối thiểu là " + minAmount.longValue() + " đ.");
@@ -171,40 +174,15 @@ public class WithdrawalService {
             Wallet wallet = walletRepository.findByUserIdWithLock(userId)
                     .orElseThrow(() -> new IllegalStateException("Không tìm thấy ví của người dùng " + userId));
 
-            boolean collateral = dto.getSource() == WithdrawalSource.COLLATERAL;
-            BigDecimal requestFee;
-            BigDecimal balanceBefore;
-            if (collateral) {
-                // Hoàn ký quỹ: không được đang chạy chuyến (ký quỹ là bảo đảm cho chuyến đó).
-                driverActivityGuard.assertNoActiveTrip(userId);
-                if (wallet.getDepositBalance().compareTo(amount) < 0) {
-                    throw new IllegalStateException("Tiền ký quỹ không đủ. Hiện có: " + wallet.getDepositBalance().longValue() + " đ.");
-                }
-                // Phần ký quỹ đến từ khoản vay ký quỹ chưa trả không được rút ra
-                // tiền mặt — nếu không, vay xong rút ngay là lấy được tiền vay.
-                BigDecimal withdrawableCollateral = wallet.getDepositBalance()
-                        .subtract(wallet.getMarginLoanBalance()).max(BigDecimal.ZERO);
-                if (withdrawableCollateral.compareTo(amount) < 0) {
-                    throw new IllegalStateException("Chỉ rút được " + withdrawableCollateral.longValue()
-                            + " đ ký quỹ: còn nợ vay ký quỹ " + wallet.getMarginLoanBalance().longValue()
-                            + " đ, sẽ được trừ dần từ cước các đơn tiếp theo.");
-                }
-                requestFee = BigDecimal.ZERO;
-                balanceBefore = wallet.getDepositBalance();
-                wallet.setDepositBalance(balanceBefore.subtract(amount));
-            } else {
-                if (wallet.getBalance().compareTo(amount) < 0) {
-                    throw new IllegalStateException("Số dư khả dụng không đủ. Hiện có: " + wallet.getBalance().longValue() + " đ.");
-                }
-                requestFee = fee;
-                balanceBefore = wallet.getBalance();
-                wallet.setBalance(balanceBefore.subtract(amount));
+            if (wallet.getBalance().compareTo(amount) < 0) {
+                throw new IllegalStateException("Số dư khả dụng không đủ. Hiện có: " + wallet.getBalance().longValue() + " đ.");
             }
-
-            BigDecimal netAmount = amount.subtract(requestFee);
+            BigDecimal netAmount = amount.subtract(fee);
             if (netAmount.compareTo(BigDecimal.ZERO) <= 0) {
-                throw new IllegalArgumentException("Số tiền rút phải lớn hơn phí giao dịch " + requestFee.longValue() + " đ.");
+                throw new IllegalArgumentException("Số tiền rút phải lớn hơn phí giao dịch " + fee.longValue() + " đ.");
             }
+            BigDecimal balanceBefore = wallet.getBalance();
+            wallet.setBalance(balanceBefore.subtract(amount));
 
             wallet.setHoldBalance(wallet.getHoldBalance().add(amount));
             walletRepository.save(wallet);
@@ -214,9 +192,9 @@ public class WithdrawalService {
                     .requestCode(requestCode)
                     .userId(userId)
                     .amount(amount)
-                    .feeAmount(requestFee)
+                    .feeAmount(fee)
                     .netAmount(netAmount)
-                    .source(collateral ? WithdrawalSource.COLLATERAL : WithdrawalSource.BALANCE)
+                    .source(WithdrawalSource.BALANCE)
                     .status(WithdrawalStatus.PENDING)
                     .bankCode(account.getBankCode())
                     .bankName(account.getBankName())
@@ -229,14 +207,13 @@ public class WithdrawalService {
                     .wallet(wallet)
                     .amount(amount)
                     .balanceBefore(balanceBefore)
-                    .balanceAfter(collateral ? wallet.getDepositBalance() : wallet.getBalance())
+                    .balanceAfter(wallet.getBalance())
                     .referenceId(requestCode)
                     .referenceType("WITHDRAWAL")
                     .referenceCode(requestCode)
-                    .transactionType(collateral ? TransactionType.COLLATERAL_REFUND : TransactionType.WITHDRAWAL)
+                    .transactionType(TransactionType.WITHDRAWAL)
                     .status(TransactionStatus.PENDING)
-                    .description((collateral ? "Yêu cầu hoàn ký quỹ " : "Yêu cầu rút ")
-                            + amount.longValue() + " đ về " + account.getBankName())
+                    .description("Yêu cầu rút " + amount.longValue() + " đ về " + account.getBankName())
                     .build());
 
             log.info("User {} tạo lệnh rút {} ({} đ, phí {} đ).", userId, requestCode, amount, fee);
@@ -276,13 +253,10 @@ public class WithdrawalService {
         WithdrawalRequest request = loadPending(id);
         Wallet wallet = lockWallet(request.getUserId());
 
-        // Trả tiền đang giữ về đúng chỗ đã lấy: số dư khả dụng, hoặc ký quỹ.
+        // Trả tiền đang giữ về số dư khả dụng. Lệnh hoàn ký quỹ (COLLATERAL) cũ
+        // còn treo cũng trả về đây vì ví không còn ô ký quỹ.
         wallet.setHoldBalance(wallet.getHoldBalance().subtract(request.getAmount()).max(BigDecimal.ZERO));
-        if (request.getSource() == WithdrawalSource.COLLATERAL) {
-            wallet.setDepositBalance(wallet.getDepositBalance().add(request.getAmount()));
-        } else {
-            wallet.setBalance(wallet.getBalance().add(request.getAmount()));
-        }
+        wallet.setBalance(wallet.getBalance().add(request.getAmount()));
         walletRepository.save(wallet);
 
         request.setStatus(WithdrawalStatus.REJECTED);

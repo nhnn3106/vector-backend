@@ -257,38 +257,6 @@ public class WalletService {
                 referenceCode, amount, reason, rawContent);
     }
 
-    /**
-     * Ghi nhận tiền ký quỹ chuyển vào qua VietQR & Sepay Webhook, cộng vào
-     * depositBalance. Ký quỹ đã ngừng (không còn là điều kiện nhận đơn, không
-     * phát mã KYQUY mới); hàm này chỉ còn để mã đã phát trước đó (sống 24h) vẫn
-     * được ghi nhận — tài xế rút lại qua lệnh rút ký quỹ.
-     */
-    @Transactional
-    public void processCollateralDeposit(String userId, BigDecimal amount, String referenceCode, String description) {
-        log.info("Processing collateral deposit for user {} amount {}", userId, amount);
-
-        if (transactionRepository.findByReferenceCode(referenceCode).isPresent()) {
-            log.warn("Transaction with reference code {} already processed", referenceCode);
-            return;
-        }
-
-        Wallet wallet = getOrCreateWallet(userId);
-        wallet.setDepositBalance(wallet.getDepositBalance().add(amount));
-        walletRepository.save(wallet);
-
-        PaymentTransaction transaction = PaymentTransaction.builder()
-                .wallet(wallet)
-                .amount(amount)
-                .transactionType(TransactionType.COLLATERAL_DEPOSIT)
-                .status(TransactionStatus.SUCCESS)
-                .referenceCode(referenceCode)
-                .description(description)
-                .build();
-
-        transactionRepository.save(transaction);
-        log.info("Successfully deposited {} collateral for user {}. New depositBalance: {}", amount, userId, wallet.getDepositBalance());
-    }
-
     private String buildVietQrUrl(BigDecimal amount, String content) {
         String encodedContent = URLEncoder.encode(content, StandardCharsets.UTF_8);
         String encodedAccountName = URLEncoder.encode(companyAccountName, StandardCharsets.UTF_8);
