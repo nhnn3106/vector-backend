@@ -32,7 +32,8 @@ public class DriverProjectionService {
         Optional<Drivers> before = driversRepository.findByUserId(event.getUserId());
         driversRepository.upsertCreatedProjection(UUID.randomUUID(), event.getUserId(),
                 normalized(event.getDisplayName()), normalized(event.getPhoneNumber()),
-                normalized(event.getLicenseNumber()), normalized(event.getLicenseClass()));
+                normalized(event.getLicenseNumber()), normalized(event.getLicenseClass()),
+                normalized(event.getNationalId()));
         Drivers after = driversRepository.findByUserId(event.getUserId())
                 .orElseThrow(() -> new IllegalStateException("Driver projection upsert did not persist."));
 
@@ -102,6 +103,7 @@ public class DriverProjectionService {
         return !java.util.Objects.equals(before.getFullName(), after.getFullName())
                 || !java.util.Objects.equals(before.getPhoneNumber(), after.getPhoneNumber())
                 || !java.util.Objects.equals(before.getLicenseNumber(), after.getLicenseNumber())
-                || !java.util.Objects.equals(before.getLicenseClass(), after.getLicenseClass());
+                || !java.util.Objects.equals(before.getLicenseClass(), after.getLicenseClass())
+                || !java.util.Objects.equals(before.getNationalId(), after.getNationalId());
     }
 }

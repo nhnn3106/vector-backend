@@ -88,6 +88,9 @@ public class UserEventListener {
                 if (event.getLicenseClass() != null && !event.getLicenseClass().isBlank()) {
                     driver.setLicenseClass(event.getLicenseClass());
                 }
+                if (event.getNationalId() != null && !event.getNationalId().isBlank()) {
+                    driver.setNationalId(event.getNationalId().trim());
+                }
                 if (event.getVehiclePlateNumber() != null && !event.getVehiclePlateNumber().isBlank()) {
                     upsertVehicleAlias(event, driver);
                 } else {

@@ -204,6 +204,7 @@ public class DataSeeder implements CommandLineRunner {
                 .displayName(driver.getFullName())
                 .licenseNumber(driver.getLicenseNumber())
                 .licenseClass(driver.getLicenseClass())
+                .nationalId(driver.getNationalId())
                 .build());
 
         // Driver seed rows above go straight to APPROVED (skip a fake KYC

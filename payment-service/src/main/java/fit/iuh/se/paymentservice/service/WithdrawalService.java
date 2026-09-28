@@ -120,7 +120,10 @@ public class WithdrawalService {
 
     public List<WithdrawalRequest> getPendingWithdrawals() {
         List<WithdrawalRequest> pending = withdrawalRequestRepository.findByStatusOrderByRequestedAtAsc(WithdrawalStatus.PENDING);
-        pending.forEach(request -> request.setTransferQrUrl(buildTransferQrUrl(request)));
+        pending.forEach(request -> {
+            request.setTransferContent(buildTransferContent(request));
+            request.setTransferQrUrl(buildTransferQrUrl(request));
+        });
         return pending;
     }
 
@@ -138,10 +141,14 @@ public class WithdrawalService {
      */
     String buildTransferQrUrl(WithdrawalRequest request) {
         String bank = BANK_BINS.getOrDefault(request.getBankCode(), request.getBankCode());
-        String info = java.net.URLEncoder.encode("VECTOR " + request.getRequestCode(), java.nio.charset.StandardCharsets.UTF_8);
+        String info = java.net.URLEncoder.encode(buildTransferContent(request), java.nio.charset.StandardCharsets.UTF_8);
         String holder = java.net.URLEncoder.encode(request.getAccountHolder(), java.nio.charset.StandardCharsets.UTF_8);
         return String.format("https://img.vietqr.io/image/%s-%s-compact2.png?amount=%s&addInfo=%s&accountName=%s",
                 bank, request.getAccountNumber(), request.getNetAmount().longValue(), info, holder);
+    }
+
+    String buildTransferContent(WithdrawalRequest request) {
+        return "VECTOR " + request.getRequestCode();
     }
 
     @Transactional

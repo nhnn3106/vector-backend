@@ -23,6 +23,7 @@ public class DriverDocumentSubmittedEvent {
     private String fullName;
     private String licenseNumber;
     private String licenseClass;
+    private String nationalId;
     private String portraitImageUrl;
     private String licenseImageUrl;
     private String vehicleImageUrl;

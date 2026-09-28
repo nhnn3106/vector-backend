@@ -81,6 +81,13 @@ public class IncidentsServiceImpl implements IncidentsService {
             throw new BusinessRuleViolationException("Incident vehicle must match the driver's current vehicle");
         }
 
+        // Driver app / driver-simulator never send vehicleId — record the
+        // driver's current vehicle so the incident shows which plate was hit
+        // (declareAccident() already locks that same vehicle as BROKEN).
+        if (vehicle == null) {
+            vehicle = getVehicle(driver.getCurrentVehicleId());
+        }
+
         Incidents incident = incidentMapper.toEntity(request, driver, task, vehicle);
         incident.setStatus(IncidentStatus.REPORTED);
 
