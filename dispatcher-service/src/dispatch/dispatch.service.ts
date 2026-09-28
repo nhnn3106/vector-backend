@@ -240,43 +240,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Tai xe chua ky quy (deposit) thi khong duoc nhan chuyen moi.
-   *
-   * Neu payment-service khong tra loi duoc thi tra ve tap rong: chan nham ca
-   * doi xe vi mot service phu khong phan hoi con te hon la bo sot mot tai xe.
-   */
-  private async fetchDepositInsufficientDriverIds(
-    driverIds: string[],
-  ): Promise<Set<string>> {
-    if (!driverIds.length) {
-      return new Set();
-    }
-    try {
-      const response = await fetch(
-        `${this.paymentServiceUrl}/api/v1/wallets/deposit-insufficient`,
-        {
-          method: 'POST',
-          headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ driverIds }),
-        },
-      );
-      if (!response.ok) {
-        this.logger.warn(
-          `Khong kiem tra duoc trang thai ky quy (HTTP ${response.status}).`,
-        );
-        return new Set();
-      }
-      const payload = await response.json();
-      return new Set<string>(payload?.insufficientDriverIds ?? []);
-    } catch (error: any) {
-      this.logger.warn(
-        `Khong goi duoc payment-service de kiem tra ky quy: ${error.message}`,
-      );
-      return new Set();
-    }
-  }
-
-  /**
    * Khoa cho cac loi goi service-to-service. Cac service Spring coi header nay
    * la bang chung goi noi bo; api-gateway xoa no khoi moi request tu ben ngoai
    * nen client khong tu gan vao duoc.
@@ -883,13 +846,45 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const totalDeclaredValue = manifest.stops
       .filter((stop) => stop.stopType === 'PICKUP')
       .reduce((sum, stop) => sum + (Number(stop.declaredValue) || 0), 0);
+    await this.assertDriverBalanceCovers(
+      manifest.driverId,
+      totalDeclaredValue,
+      `manifest ${manifest.manifestCode}`,
+    );
+  }
+
+  /**
+   * Don ghep cung phai qua dung buoc kiem nay: chi cong declaredValue cua cac
+   * diem lay hang thuoc don MOI (newOrderIds). Cac don san co tren chuyen da
+   * bi giu escrow luc nhan chuyen (da nam trong holdBalance, khong con trong
+   * balance), cong lai se tinh trung.
+   */
+  private async assertAddonEscrowAffordable(
+    offer: ManifestAddonOffer,
+  ): Promise<void> {
+    const newOrderIds = new Set(offer.newOrderIds || []);
+    const totalDeclaredValue = (offer.proposedStops || [])
+      .filter((stop) => stop.type === 'PICKUP' && newOrderIds.has(stop.orderId))
+      .reduce((sum, stop) => sum + (Number(stop.declaredValue) || 0), 0);
+    await this.assertDriverBalanceCovers(
+      offer.driverId,
+      totalDeclaredValue,
+      `add-on offer ${offer.id}`,
+    );
+  }
+
+  private async assertDriverBalanceCovers(
+    driverId: string | null,
+    totalDeclaredValue: number,
+    context: string,
+  ): Promise<void> {
     if (totalDeclaredValue <= 0) {
       return;
     }
 
     try {
       const response = await fetch(
-        `${this.paymentServiceUrl}/api/v1/wallets/user/${manifest.driverId}`,
+        `${this.paymentServiceUrl}/api/v1/wallets/user/${driverId}`,
         {
           headers: this.internalHeaders(),
         },
@@ -907,7 +902,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     } catch (error: any) {
       if (error instanceof ConflictException) throw error;
       this.logger.warn(
-        `Cannot validate driver wallet balance for manifest ${manifest.manifestCode}: ${error.message}`,
+        `Cannot validate driver wallet balance for ${context}: ${error.message}`,
       );
       throw new ConflictException(
         'Không xác định được số dư ví, vui lòng thử lại.',
@@ -2372,21 +2367,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             ])
           : [],
       );
-      const activeDriverIds = drivers
-        .map((driver: any) => driver.id)
-        .filter(Boolean);
-      const depositInsufficientDriverIds =
-        await this.fetchDepositInsufficientDriverIds(activeDriverIds);
-      if (depositInsufficientDriverIds.size) {
-        this.logger.log(
-          `Bo qua ${depositInsufficientDriverIds.size} tai xe chua ky quy.`,
-        );
-      }
-
+      // Khong loc theo tien ky quy (depositBalance) nua: dieu kien tien duy
+      // nhat la so du kha dung du ky quy tien hang, kiem luc tai xe bam nhan
+      // chuyen/don ghep (assertDriverEscrowAffordable/assertAddonEscrowAffordable).
       const driverById = new Map<string, any>(
-        drivers
-          .filter((driver: any) => !depositInsufficientDriverIds.has(driver.id))
-          .map((driver: any) => [driver.id, driver]),
+        drivers.map((driver: any) => [driver.id, driver]),
       );
 
       const eligibleDrivers = [...driverById.values()];
@@ -2757,11 +2742,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (!channel) return;
 
     try {
-      for (const orderId of plan.orderIds) {
+      // Một đơn có thể có nhiều stop PICKUP trên cùng chuyến; phát trùng
+      // driver.assigned thì order-service sẽ giữ ký quỹ tiền hàng hai lần.
+      for (const orderId of [...new Set<string>(plan.orderIds)]) {
         const orderStops = plan.stops?.filter(
           (s: any) => s.orderId === orderId,
         );
         const orderCode = orderStops?.[0]?.orderCode || 'ORD';
+        // Đúng các kiện của đơn nằm trên chuyến này — đơn bị chia cho nhiều
+        // tài xế thì mỗi tài xế chỉ bị giữ ký quỹ phần kiện của mình.
+        const shipmentUnitIds = [
+          ...new Set<string>(
+            (orderStops || [])
+              .filter((s: any) => s.stopType === 'PICKUP')
+              .flatMap((s: any) => s.shipmentUnitIds || []),
+          ),
+        ];
         // Đơn bị chia nhiều kiện thì mỗi kiện có thể có stop PICKUP riêng
         // (vd. một phần đã bàn giao tại hiện trường sau tai nạn, phần khác
         // vẫn lấy ở merchant gốc) — lấy stop theo sequenceOrder nhỏ nhất làm
@@ -2775,6 +2771,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           driverId: manifest.driverId,
           manifestId: manifest.id,
           manifestCode: manifest.manifestCode,
+          // Rỗng = đơn legacy không có kiện: order-service giữ theo cả đơn.
+          shipmentUnitIds,
           assignedAt: new Date().toISOString(),
           // Cho phép order-service đồng bộ lại "điểm lấy hàng" hiển thị cho
           // doanh nghiệp theo đúng nơi tài xế THẬT SỰ sẽ tới — bình thường
@@ -3486,6 +3484,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   async acceptAddonOffer(id: string, driverId: string): Promise<Manifest> {
+    // Kiem so du TRUOC transaction: goi HTTP sang payment-service trong luc
+    // dang khoa pessimistic_write offer/manifest se giu khoa qua lau. Offer
+    // khong hop le (sai tai xe, het han, da xu ly...) de transaction ben duoi
+    // bao loi nhu cu, o day chi kiem khi offer con cho nhan.
+    const pendingOffer = await this.addonOfferRepo.findOne({ where: { id } });
+    if (
+      pendingOffer &&
+      pendingOffer.driverId === driverId &&
+      pendingOffer.status === 'PENDING' &&
+      pendingOffer.expiresAt.getTime() > Date.now()
+    ) {
+      await this.assertAddonEscrowAffordable(pendingOffer);
+    }
+
     const result = await this.manifestRepo.manager.transaction(
       async (manager) => {
         const offerRepository = manager.getRepository(ManifestAddonOffer);

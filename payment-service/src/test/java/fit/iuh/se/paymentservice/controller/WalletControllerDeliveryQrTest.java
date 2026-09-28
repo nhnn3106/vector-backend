@@ -4,7 +4,6 @@ import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
 import fit.iuh.se.paymentservice.security.WalletAccessGuard;
 import fit.iuh.se.paymentservice.service.CashflowAllocationService;
 import fit.iuh.se.paymentservice.service.CodSettlementService;
-import fit.iuh.se.paymentservice.service.MarginLoanService;
 import fit.iuh.se.paymentservice.service.OrderCodContractClient;
 import fit.iuh.se.paymentservice.service.PaymentReviewService;
 import fit.iuh.se.paymentservice.service.WalletService;
@@ -37,7 +36,6 @@ class WalletControllerDeliveryQrTest {
     @Mock private OrderCodContractClient orderCodContractClient;
     @Mock private CodSettlementService codSettlementService;
     @Mock private WalletAccessGuard walletAccessGuard;
-    @Mock private MarginLoanService marginLoanService;
     @Mock private CashflowAllocationService cashflowAllocationService;
     @Mock private PaymentReviewService paymentReviewService;
 
@@ -52,7 +50,7 @@ class WalletControllerDeliveryQrTest {
         ReflectionTestUtils.setField(walletService, "companyBankName", "MB");
         ReflectionTestUtils.setField(walletService, "companyAccountNo", "123");
         ReflectionTestUtils.setField(walletService, "companyAccountName", "VECTOR");
-        WalletController controller = new WalletController(walletService, marginLoanService,
+        WalletController controller = new WalletController(walletService,
                 cashflowAllocationService, walletAccessGuard, orderCodContractClient, paymentReviewService);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
 

@@ -1208,7 +1208,6 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
       }
       return { ok: false, status: 500, json: async () => ({}) } as any;
     }) as any;
-    jest.spyOn(service as any, 'fetchDepositInsufficientDriverIds').mockResolvedValue(new Set());
     manifestRepo.find.mockResolvedValue([
       { id: 'm-exp', status: 'IN_PROGRESS', driverId: 'drv-exp', vehicleId: 'veh-exp', serviceType: 'EXPRESS', stops: [] },
       { id: 'm-std', status: 'IN_PROGRESS', driverId: 'drv-std', vehicleId: 'veh-std', serviceType: 'STANDARD', stops: [] },
@@ -1258,7 +1257,6 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
       }
       return { ok: false, status: 500, json: async () => ({}) } as any;
     }) as any;
-    jest.spyOn(service as any, 'fetchDepositInsufficientDriverIds').mockResolvedValue(new Set());
     manifestRepo.find.mockResolvedValue([
       { id: 'm-ok', status: 'IN_PROGRESS', driverId: 'drv-ok', vehicleId: 'veh-ok', serviceType: 'STANDARD', stops: [] },
       { id: 'm-rej', status: 'IN_PROGRESS', driverId: 'drv-rej', vehicleId: 'veh-rej', serviceType: 'STANDARD', stops: [] },
@@ -1444,5 +1442,91 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
     expect(stopStatusEventOutbox.transition).toHaveBeenCalledWith(
       expect.objectContaining({ stopId: 'stop-1', status: 'SUCCESS' }),
     );
+  });
+});
+
+describe('acceptAddonOffer escrow check', () => {
+  const TRANSACTION_REACHED = new Error('transaction reached');
+
+  const addonOffer = (over: Partial<any> = {}) => ({
+    id: 'offer-1',
+    driverId: 'drv-1',
+    manifestId: 'mnf-1',
+    status: 'PENDING',
+    expiresAt: new Date(Date.now() + 60_000),
+    newOrderIds: ['order-new'],
+    proposedStops: [
+      // Đơn sẵn có trên chuyến: escrow đã giữ lúc nhận chuyến, không được cộng lại.
+      { stopId: 'stop-old', orderId: 'order-old', type: 'PICKUP', declaredValue: 900_000, sequence: 1, lat: 0, lng: 0 },
+      { orderId: 'order-new', type: 'PICKUP', declaredValue: 200_000, sequence: 2, lat: 0, lng: 0 },
+      { orderId: 'order-new', type: 'DELIVERY', declaredValue: 200_000, sequence: 3, lat: 0, lng: 0 },
+    ],
+    ...over,
+  });
+
+  const setup = (offer: any) => {
+    const built = buildService();
+    built.addonOfferRepo.findOne.mockResolvedValue(offer);
+    const transaction = jest.fn(async () => {
+      throw TRANSACTION_REACHED;
+    });
+    (built.manifestRepo as any).manager = { transaction };
+    return { ...built, transaction };
+  };
+
+  const walletWithBalance = (balance: number) =>
+    jest.fn(async () => ({ ok: true, json: async () => ({ balance }) })) as any;
+
+  it('refuses the add-on when the available balance cannot cover the new pickups', async () => {
+    const { service, transaction } = setup(addonOffer());
+    global.fetch = walletWithBalance(150_000);
+
+    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toThrow(
+      /Số dư không đủ để ký quỹ tiền hàng \(cần 200\.000đ, hiện có 150\.000đ\)/,
+    );
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/wallets/user/drv-1'),
+      expect.anything(),
+    );
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('counts only the pickups of the newly added orders', async () => {
+    const { service, transaction } = setup(addonOffer());
+    // Đủ cho đơn mới (200k) dù không đủ nếu cộng nhầm cả đơn cũ (1,1 triệu).
+    global.fetch = walletWithBalance(300_000);
+
+    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toBe(TRANSACTION_REACHED);
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when the wallet balance cannot be read', async () => {
+    const { service, transaction } = setup(addonOffer());
+    global.fetch = jest.fn(async () => ({ ok: false, status: 503 })) as any;
+
+    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toThrow(
+      'Không xác định được số dư ví, vui lòng thử lại.',
+    );
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('skips the wallet call when the new orders carry no declared value', async () => {
+    const offer = addonOffer({
+      proposedStops: [{ orderId: 'order-new', type: 'PICKUP', declaredValue: 0, sequence: 1, lat: 0, lng: 0 }],
+    });
+    const { service } = setup(offer);
+    global.fetch = jest.fn() as any;
+
+    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toBe(TRANSACTION_REACHED);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('leaves invalid offers to the existing transaction checks', async () => {
+    const { service, transaction } = setup(addonOffer({ driverId: 'someone-else' }));
+    global.fetch = jest.fn() as any;
+
+    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toBe(TRANSACTION_REACHED);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
 });

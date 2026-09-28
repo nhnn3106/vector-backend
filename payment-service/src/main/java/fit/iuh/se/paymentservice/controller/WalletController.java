@@ -11,7 +11,6 @@ import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.Wallet;
 import fit.iuh.se.paymentservice.security.WalletAccessGuard;
 import fit.iuh.se.paymentservice.service.CashflowAllocationService;
-import fit.iuh.se.paymentservice.service.MarginLoanService;
 import fit.iuh.se.paymentservice.service.OrderCodContractClient;
 import fit.iuh.se.paymentservice.service.WalletService;
 import fit.iuh.se.paymentservice.service.PaymentReviewService;
@@ -37,7 +36,6 @@ import java.util.Map;
 public class WalletController {
 
     private final WalletService walletService;
-    private final MarginLoanService marginLoanService;
     private final CashflowAllocationService cashflowAllocationService;
     private final WalletAccessGuard walletAccessGuard;
     private final OrderCodContractClient orderCodContractClient;
@@ -56,15 +54,6 @@ public class WalletController {
             @RequestParam(required = false) BigDecimal amount) {
         walletAccessGuard.assertCanAccessWallet(userId);
         return ResponseEntity.ok(walletService.generateDepositQr(userId, amount));
-    }
-
-    /** Mã VietQR để nạp tiền ký quỹ — điều kiện để dispatcher giao đơn cho tài xế. */
-    @GetMapping("/collateral/qr/{userId}")
-    public ResponseEntity<WalletDepositQrDto> getCollateralDepositQr(
-            @PathVariable String userId,
-            @RequestParam(required = false) BigDecimal amount) {
-        walletAccessGuard.assertCanAccessWallet(userId);
-        return ResponseEntity.ok(walletService.generateCollateralDepositQr(userId, amount));
     }
 
     /**
@@ -136,40 +125,6 @@ public class WalletController {
         assertBackOffice();
         return ResponseEntity.ok(paymentReviewService.dismiss(
                 transactionId, request.getReason(), authentication.getName()));
-    }
-
-    /**
-     * Dispatcher hỏi trước mỗi lượt điều phối để không giao đơn cho tài xế chưa
-     * ký quỹ. Chỉ dành cho lời gọi nội bộ.
-     */
-    @PostMapping("/deposit-insufficient")
-    public ResponseEntity<Map<String, Object>> findDepositInsufficientDrivers(@RequestBody Map<String, List<String>> payload) {
-        assertBackOffice();
-        List<String> insufficientDriverIds = walletService.findDepositInsufficientDrivers(payload.get("driverIds"));
-        return ResponseEntity.ok(Map.of("insufficientDriverIds", insufficientDriverIds));
-    }
-
-    // ── Vay ký quỹ ─────────────────────────────────────────────────────────
-
-    @PostMapping("/margin-loan/request")
-    public ResponseEntity<Map<String, Object>> requestMarginLoan(@RequestBody Map<String, Object> payload) {
-        String driverId = String.valueOf(payload.get("driverId"));
-        walletAccessGuard.assertCanAccessWallet(driverId);
-        BigDecimal amount = new BigDecimal(String.valueOf(payload.get("amount")));
-
-        // Ngoại lệ do GlobalExceptionHandler xử lý; không nuốt lỗi thành 400 chung chung.
-        marginLoanService.requestMarginLoan(driverId, amount);
-        return ResponseEntity.ok(Map.of(
-                "message", "Giải ngân vay ký quỹ thành công.",
-                "amount", amount));
-    }
-
-    /** Điều kiện vay hiện tại của tài xế, để app hiện rõ còn thiếu gì. */
-    @GetMapping("/margin-loan/eligibility/{driverId}")
-    public ResponseEntity<MarginLoanService.MarginLoanEligibility> getMarginLoanEligibility(
-            @PathVariable String driverId) {
-        walletAccessGuard.assertCanAccessWallet(driverId);
-        return ResponseEntity.ok(marginLoanService.checkEligibility(driverId));
     }
 
     // ── Công cụ nội bộ ─────────────────────────────────────────────────────

@@ -86,19 +86,12 @@ public class CashflowAllocationService {
         //      PaymentTransactionNotifyListener bắn 1 push notification cho MỖI
         //      bút toán, nên tài xế nhận 3 thông báo/đơn dù ví chỉ thực sự đổi số
         //      dư đúng 1 lần (ở bước 4). Gộp lại còn 1 bút toán, 1 thông báo.
-        BigDecimal platformFee = grossEarnings.multiply(platformFeeRate).setScale(2, RoundingMode.HALF_UP);
-        String feePercent = platformFeeRate.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString();
-        BigDecimal remainingNet = grossEarnings.subtract(platformFee);
-
-        // Ưu đãi hạng doanh nghiệp do nền tảng chịu: phần chênh cước gốc - thực trả.
-        BigDecimal promotionSubsidy = paidFare != null && paidFare.compareTo(grossEarnings) < 0
-                ? grossEarnings.subtract(paidFare)
-                : BigDecimal.ZERO;
-        boolean cappedAtPaidFare = paidFare != null && remainingNet.compareTo(paidFare) > 0;
-        if (cappedAtPaidFare) {
-            remainingNet = paidFare;
-            platformFee = grossEarnings.subtract(paidFare);
-        }
+        FareSplit split = splitFare(grossEarnings, platformFeeRate, paidFare);
+        BigDecimal platformFee = split.platformFee();
+        String feePercent = split.feePercent();
+        BigDecimal remainingNet = split.driverShare();
+        BigDecimal promotionSubsidy = split.promotionSubsidy();
+        boolean cappedAtPaidFare = split.cappedAtPaidFare();
 
         // 3. Trừ nợ vay ký quỹ, tối đa theo tỉ lệ cấn trừ đã thoả thuận. Vẫn ghi
         //    bút toán riêng vì đây là biến động thật trên một khoản khác
@@ -147,6 +140,73 @@ public class CashflowAllocationService {
 
         walletRepository.save(wallet);
         log.info("Cấn trừ xong cho tài xế {}. Thực nhận: {}", driverId, remainingNet);
+    }
+
+    /**
+     * Đơn COD: tài xế đã cầm TOÀN BỘ phí ship bằng tiền mặt từ khách
+     * ({@code cashCollected}), doanh nghiệp không bị trừ ví (xem
+     * WalletService#settleOrderDelivery). Không có tiền nào để "trả" cho tài xế
+     * nữa — ngược lại, phần của nền tảng đang nằm trong tay tài xế, nên trừ
+     * phần đó khỏi số dư khả dụng. Phần tài xế được hưởng tính y hệt
+     * {@link #processTripGrossEarnings} (phí theo hạng, nền tảng bù ưu đãi hạng
+     * doanh nghiệp, trần = số khách thực trả) để hai loại đơn luôn khớp nhau.
+     *
+     * Số dư được phép âm: đó là khoản tài xế đang nợ nền tảng, tự bù bằng lần
+     * nạp tiền/đơn PREPAID kế tiếp, và số dư âm tự chặn nhận chuyến có ký quỹ.
+     * Không trừ nợ vay ký quỹ ở đây vì đơn này không cộng đồng nào vào ví.
+     */
+    @Transactional
+    public void settleCodCashFare(String driverId, String tripId, String orderCode, BigDecimal grossEarnings,
+                                  BigDecimal platformFeeRate, BigDecimal cashCollected) {
+        BigDecimal collected = cashCollected != null ? cashCollected : grossEarnings;
+        FareSplit split = splitFare(grossEarnings, platformFeeRate, collected);
+        BigDecimal platformShare = collected.subtract(split.driverShare());
+        String orderRef = orderCode != null ? orderCode : tripId;
+        if (platformShare.compareTo(BigDecimal.ZERO) <= 0) {
+            log.info("Đơn COD {}: tài xế {} giữ trọn {} tiền mặt, không có phí nền tảng cần trừ.",
+                    orderRef, driverId, collected);
+            return;
+        }
+
+        String canonicalDriverId = walletKeyResolver.canonical(driverId);
+        Wallet wallet = walletRepository.findByUserIdWithLock(canonicalDriverId)
+                .orElseGet(() -> createWallet(canonicalDriverId));
+        BigDecimal balanceBefore = wallet.getBalance();
+        wallet.setBalance(balanceBefore.subtract(platformShare));
+        StringBuilder desc = new StringBuilder("Phí nền tảng đơn COD ").append(orderRef)
+                .append(" (đã thu tiền mặt phí ship ").append(formatVnd(collected)).append(" đ")
+                .append(", phí ").append(split.feePercent()).append("%")
+                .append(", thực nhận ").append(formatVnd(split.driverShare())).append(" đ");
+        if (split.promotionSubsidy().compareTo(BigDecimal.ZERO) > 0) {
+            desc.append(", gồm ").append(formatVnd(split.promotionSubsidy()))
+                    .append(" đ nền tảng bù ưu đãi hạng doanh nghiệp");
+        }
+        desc.append(")");
+        recordTransaction(wallet, platformShare, balanceBefore, wallet.getBalance(), tripId, "TRIP",
+                TransactionType.PLATFORM_FEE_DEDUCTION, desc.toString());
+        walletRepository.save(wallet);
+        log.info("Đơn COD {}: trừ {} phí nền tảng khỏi ví tài xế {}.", orderRef, platformShare, driverId);
+    }
+
+    /** Phần tài xế được hưởng trên một chuyến — dùng chung cho đơn trả trước và COD. */
+    private record FareSplit(BigDecimal platformFee, BigDecimal driverShare, BigDecimal promotionSubsidy,
+                             boolean cappedAtPaidFare, String feePercent) {
+    }
+
+    private FareSplit splitFare(BigDecimal grossEarnings, BigDecimal platformFeeRate, BigDecimal paidFare) {
+        BigDecimal platformFee = grossEarnings.multiply(platformFeeRate).setScale(2, RoundingMode.HALF_UP);
+        String feePercent = platformFeeRate.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString();
+        BigDecimal driverShare = grossEarnings.subtract(platformFee);
+        // Ưu đãi hạng doanh nghiệp do nền tảng chịu: phần chênh cước gốc - thực trả.
+        BigDecimal promotionSubsidy = paidFare != null && paidFare.compareTo(grossEarnings) < 0
+                ? grossEarnings.subtract(paidFare)
+                : BigDecimal.ZERO;
+        boolean cappedAtPaidFare = paidFare != null && driverShare.compareTo(paidFare) > 0;
+        if (cappedAtPaidFare) {
+            driverShare = paidFare;
+            platformFee = grossEarnings.subtract(paidFare);
+        }
+        return new FareSplit(platformFee, driverShare, promotionSubsidy, cappedAtPaidFare, feePercent);
     }
 
     private String formatVnd(BigDecimal amount) {

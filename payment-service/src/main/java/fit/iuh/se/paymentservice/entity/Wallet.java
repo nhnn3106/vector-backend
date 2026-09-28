@@ -31,10 +31,7 @@ public class Wallet {
     private BigDecimal holdBalance = BigDecimal.ZERO;
 
     // --- NEW FIELDS FOR DRIVER FINANCIAL ECOSYSTEM ---
-    
-    @Column(name = "deposit_balance", nullable = false, precision = 19, scale = 2, columnDefinition = "numeric(19,2) default 0.00")
-    @Builder.Default
-    private BigDecimal depositBalance = BigDecimal.ZERO;
+    // deposit_balance (tiền ký quỹ) đã bỏ hẳn — xem V3__drop_wallet_deposit_balance.sql.
 
     @Column(name = "margin_loan_balance", nullable = false, precision = 19, scale = 2, columnDefinition = "numeric(19,2) default 0.00")
     @Builder.Default

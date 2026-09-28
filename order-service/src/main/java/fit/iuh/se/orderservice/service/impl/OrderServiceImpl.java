@@ -283,11 +283,9 @@ public class OrderServiceImpl implements OrderService {
 
         Order updatedOrder = orderRepository.save(order);
 
-        // Ký quỹ tài xế giữ ngay lúc nhận đơn (ASSIGNED), không đợi tới lúc lấy
-        // hàng — xem DriverEscrowService để biết vì sao tách khỏi holdFunds.
-        if (newStatus == OrderStatus.ASSIGNED && updatedOrder.getDriverId() != null) {
-            driverEscrowService.holdForAssignment(updatedOrder);
-        }
+        // Ký quỹ tài xế KHÔNG giữ ở đây nữa: giữ theo từng lần tài xế nhận chuyến
+        // (DispatcherEventListener#handleDriverAssigned), vì đơn chia nhiều tài xế
+        // chỉ chuyển sang ASSIGNED một lần — xem DriverEscrowService#holdForAssignment.
 
         OrderHistory history = OrderHistory.builder()
                 .orderId(id)
