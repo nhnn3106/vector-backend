@@ -106,6 +106,7 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
                     .fullName(driver.getFullName())
                     .licenseNumber(driver.getLicenseNumber())
                     .licenseClass(driver.getLicenseClass())
+                    .nationalId(driver.getNationalId())
                     .portraitImageUrl(request.getPortraitImageUrl())
                     .licenseImageUrl(request.getLicenseImageUrl())
                     .vehicleImageUrl(request.getVehicleImageUrl())

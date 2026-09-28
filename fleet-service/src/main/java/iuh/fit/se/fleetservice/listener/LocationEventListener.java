@@ -12,6 +12,10 @@ import iuh.fit.se.fleetservice.enums.IncidentType;
 import iuh.fit.se.fleetservice.enums.Severity;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.IncidentsRepository;
+import iuh.fit.se.fleetservice.repository.TasksRepository;
+import iuh.fit.se.fleetservice.repository.VehiclesRepository;
+import iuh.fit.se.fleetservice.entity.Tasks;
+import iuh.fit.se.fleetservice.enums.TaskStatus;
 import iuh.fit.se.fleetservice.publisher.FleetEventPublisher;
 import iuh.fit.se.fleetservice.service.IncidentsService;
 import org.slf4j.Logger;
@@ -20,6 +24,8 @@ import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -31,10 +37,15 @@ public class LocationEventListener {
     private final IncidentsRepository incidentsRepository;
     private final FleetEventPublisher eventPublisher;
     private final IncidentsService incidentsService;
+    private final VehiclesRepository vehiclesRepository;
+    private final TasksRepository tasksRepository;
 
-    public LocationEventListener(DriversRepository driversRepository, IncidentsRepository incidentsRepository, FleetEventPublisher eventPublisher, IncidentsService incidentsService) {
+    public LocationEventListener(DriversRepository driversRepository, IncidentsRepository incidentsRepository, FleetEventPublisher eventPublisher, IncidentsService incidentsService,
+                                 VehiclesRepository vehiclesRepository, TasksRepository tasksRepository) {
         this.driversRepository = driversRepository;
         this.incidentsRepository = incidentsRepository;
+        this.vehiclesRepository = vehiclesRepository;
+        this.tasksRepository = tasksRepository;
         this.eventPublisher = eventPublisher;
         this.incidentsService = incidentsService;
     }
@@ -59,7 +70,15 @@ public class LocationEventListener {
                 
                 Incidents incident = new Incidents();
                 incident.setDriver(driver);
-                // incident.setVehicle(vehicle); // Omit for now or fetch vehicle if needed
+                if (driver.getCurrentVehicleId() != null) {
+                    vehiclesRepository.findById(driver.getCurrentVehicleId()).ifPresent(incident::setVehicle);
+                }
+                Tasks activeTask = tasksRepository
+                        .findByDriverIdAndStatusNotIn(driver.getId(), List.of(TaskStatus.SUCCESS, TaskStatus.FAILED, TaskStatus.CANCELLED))
+                        .stream()
+                        .min(Comparator.comparing(Tasks::getSequenceOrder, Comparator.nullsLast(Comparator.naturalOrder())))
+                        .orElse(null);
+                incident.setTask(activeTask);
                 incident.setIncidentType(IncidentType.NETWORK_ISSUE);
                 incident.setSeverity(Severity.HIGH);
                 incident.setStatus(IncidentStatus.REPORTED);
@@ -71,6 +90,8 @@ public class LocationEventListener {
                 IncidentReportedEvent incidentEvent = new IncidentReportedEvent();
                 incidentEvent.setIncidentId(savedIncident.getId());
                 incidentEvent.setDriverId(savedIncident.getDriver().getId());
+                // Deliberately no task/order here: order-service flips any order named
+                // in incident.reported to DELAYED, too heavy for a routine connection blip.
                 incidentEvent.setTaskId(null);
                 incidentEvent.setOrderId(null);
                 incidentEvent.setIncidentType(savedIncident.getIncidentType().name());

@@ -44,6 +44,10 @@ public class Drivers {
     @Column(name = "license_class", length = 20)
     private String licenseClass;
 
+    /** Số CCCD, bản sao từ iam-service (nguồn gốc) qua user.driver.created / document.submitted. */
+    @Column(name = "national_id", length = 20)
+    private String nationalId;
+
     @Column(name = "license_issue_date")
     private LocalDate licenseIssueDate;
 

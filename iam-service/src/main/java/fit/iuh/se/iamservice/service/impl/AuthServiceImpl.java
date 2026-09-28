@@ -343,6 +343,7 @@ public class AuthServiceImpl implements AuthService {
                 .displayName(driver.getFullName())
                 .licenseNumber(driver.getLicenseNumber())
                 .licenseClass(driver.getLicenseClass())
+                .nationalId(driver.getNationalId())
                 .build());
 
         // Token chi dung mot lan; xoa sau khi tao tai khoan thanh cong de loi

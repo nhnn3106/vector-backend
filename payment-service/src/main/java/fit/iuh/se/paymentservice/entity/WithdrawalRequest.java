@@ -75,6 +75,10 @@ public class WithdrawalRequest {
     @Transient
     private String transferQrUrl;
 
+    /** Nội dung chuyển khoản gắn trong transferQrUrl, để kế toán đối chiếu sau khi quét. */
+    @Transient
+    private String transferContent;
+
     @Column(name = "reject_reason", length = 255)
     private String rejectReason;
 
