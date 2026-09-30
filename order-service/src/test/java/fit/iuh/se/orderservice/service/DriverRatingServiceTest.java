@@ -124,13 +124,40 @@ class DriverRatingServiceTest {
     }
 
     @Test
-    void aPartialDeliveryWithUnitsStillOnTheRoadCannotBeRatedYet() {
+    void aDriverWhoFinishedTheirPartCanBeRatedWhileAnotherDriverIsStillOnTheRoad() {
+        // Đơn chia 2 xe: A giao xong phần mình, B còn đang chở -> chấm A được
+        // ngay, chưa chấm B.
         order.setStatus(OrderStatus.PARTIALLY_DELIVERED);
+        order.setDeliveredAt(null);
         ShipmentUnit delivered = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.DELIVERED).driverId(driverA).build();
         ShipmentUnit inTransit = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.IN_TRANSIT).driverId(driverB).build();
         when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(List.of(delivered, inTransit));
 
+        assertEquals(5, service.rate(orderId, driverA, businessId, request(5, null)).getStars());
+        assertThrows(BadRequestException.class, () -> service.rate(orderId, driverB, businessId, request(5, null)));
+    }
+
+    @Test
+    void aDriverWithAnotherUnitStillOnTheRoadCannotBeRatedYet() {
+        // A đã giao một kiện nhưng còn kiện khác đang chở -> chưa xong phần mình.
+        order.setStatus(OrderStatus.PARTIALLY_DELIVERED);
+        ShipmentUnit delivered = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.DELIVERED).driverId(driverA).build();
+        ShipmentUnit inTransit = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.IN_TRANSIT).driverId(driverA).build();
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(List.of(delivered, inTransit));
+
         assertThrows(BadRequestException.class, () -> service.rate(orderId, driverA, businessId, request(5, null)));
+    }
+
+    @Test
+    void aPartialDeliveryWithAnUnassignedUnitStillLetsTheDeliveringDriverBeRated() {
+        // Trường hợp thật 30/09: kiện 1 đã giao, kiện 2 còn CREATED chưa có xe.
+        order.setStatus(OrderStatus.PARTIALLY_DELIVERED);
+        order.setDriverId(driverA); // đơn giữ tài xế nhận sau cùng
+        ShipmentUnit delivered = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.DELIVERED).driverId(driverA).build();
+        ShipmentUnit waiting = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.CREATED).build();
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(List.of(delivered, waiting));
+
+        assertEquals(4, service.rate(orderId, driverA, businessId, request(4, null)).getStars());
     }
 
     @Test

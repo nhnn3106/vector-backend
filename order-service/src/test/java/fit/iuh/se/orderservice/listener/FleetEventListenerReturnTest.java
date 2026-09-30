@@ -232,6 +232,103 @@ class FleetEventListenerReturnTest {
     }
 
     @Test
+    void settlesTheDeliveredPartWhenTheBusinessCancelsTheRest() {
+        // PREPAID 20.000đ: A giao kiện 600.000đ; kiện 200.000đ doanh nghiệp huỷ
+        // khi chưa lên xe (không có tài xế) -> A nhận phần 3/4, doanh nghiệp
+        // được hoàn phần 1/4 của kiện huỷ.
+        UUID orderId = UUID.randomUUID();
+        UUID driverA = UUID.randomUUID();
+        UUID customerId = UUID.randomUUID();
+        OrderItem itemA = OrderItem.builder().declaredValue(BigDecimal.valueOf(600_000)).quantity(1).build();
+        OrderItem itemB = OrderItem.builder().declaredValue(BigDecimal.valueOf(200_000)).quantity(1).build();
+        Order order = Order.builder()
+                .id(orderId)
+                .orderCode("ORD-X")
+                .status(OrderStatus.PARTIALLY_DELIVERED)
+                .customerId(customerId)
+                .driverId(driverA)
+                .paymentMethod("PREPAID")
+                .paymentStatus("HELD")
+                .shippingFee(BigDecimal.valueOf(20_000))
+                .finalAmount(BigDecimal.valueOf(20_000))
+                .items(List.of(itemA, itemB))
+                .shipmentUnits(new java.util.ArrayList<>())
+                .build();
+        ShipmentUnit delivered = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.DELIVERED).orderItem(itemA).driverId(driverA).build();
+        ShipmentUnit cancelled = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.CANCELED).orderItem(itemB).build();
+        order.getShipmentUnits().add(delivered);
+        order.getShipmentUnits().add(cancelled);
+        when(tierService.platformFeeRateFor(driverA)).thenReturn(new BigDecimal("0.10"));
+
+        listener.onRemainderCancelled(new fit.iuh.se.orderservice.service.OrderRemainderCancelledEvent(order, order.getShipmentUnits()));
+
+        ArgumentCaptor<String> urls = ArgumentCaptor.forClass(String.class);
+        verify(restTemplate, times(2)).postForEntity(urls.capture(), any(), any(Class.class));
+        assertEquals(true, urls.getAllValues().get(0).contains("amount=15000.00&action=SETTLE"));
+        assertEquals(true, urls.getAllValues().get(1).contains("amount=5000.00&action=REFUND"));
+        assertEquals("PAID", order.getPaymentStatus());
+        org.junit.jupiter.api.Assertions.assertNotNull(order.getDeliveredAt());
+
+        // Kiện huỷ không thuộc ai: A chỉ nhận phần của kiện mình chở, không bị
+        // tính tiền hàng kiện kia.
+        ArgumentCaptor<OrderDeliveredEvent> eventCaptor = ArgumentCaptor.forClass(OrderDeliveredEvent.class);
+        verify(orderEventPublisher).publishOrderDelivered(eventCaptor.capture());
+        assertEquals(driverA, eventCaptor.getValue().getDriverId());
+        assertEquals(0, BigDecimal.valueOf(15_000).compareTo(eventCaptor.getValue().getShippingFee()));
+        assertEquals(0, BigDecimal.valueOf(600_000).compareTo(eventCaptor.getValue().getDeclaredValue()));
+    }
+
+    @Test
+    void splitsShippingFeeByUnitCountWhenNoUnitHasADeclaredValue() {
+        UUID orderId = UUID.randomUUID();
+        UUID driverA = UUID.randomUUID();
+        UUID driverB = UUID.randomUUID();
+
+        // 3 kiện không khai giá trị: tài xế A chở 2, tài xế B chở 1 -> chia
+        // 2:1 theo số kiện (khớp dispatcher shippingFeeShare), không chia đều
+        // theo đầu tài xế.
+        OrderItem item = OrderItem.builder().declaredValue(BigDecimal.ZERO).quantity(3).build();
+        Order order = Order.builder()
+                .id(orderId)
+                .status(OrderStatus.IN_TRANSIT)
+                .driverId(driverB)
+                .shippingFee(BigDecimal.valueOf(30_000))
+                .items(List.of(item))
+                .shipmentUnits(new java.util.ArrayList<>())
+                .build();
+        ShipmentUnit a1 = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.DELIVERED).orderItem(item).driverId(driverA).build();
+        ShipmentUnit a2 = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.IN_TRANSIT).orderItem(item).driverId(driverA).build();
+        ShipmentUnit b1 = ShipmentUnit.builder().id(UUID.randomUUID()).status(ShipmentUnitStatus.DELIVERED).orderItem(item).driverId(driverB).build();
+        for (ShipmentUnit unit : List.of(a1, a2, b1)) {
+            unit.setOrder(order);
+            order.getShipmentUnits().add(unit);
+        }
+
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(shipmentUnitRepository.findByIdIn(List.of(a2.getId()))).thenReturn(List.of(a2));
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(order.getShipmentUnits());
+        when(orderHistoryRepository.save(any(OrderHistory.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        listener.handleTaskStatusChanged(TaskStatusChangedEvent.builder()
+                .taskId(UUID.randomUUID())
+                .orderId(orderId)
+                .shipmentUnitIds(List.of(a2.getId()))
+                .driverId(driverA)
+                .taskType("DELIVERY")
+                .newStatus("SUCCESS")
+                .build());
+
+        ArgumentCaptor<OrderDeliveredEvent> eventCaptor = ArgumentCaptor.forClass(OrderDeliveredEvent.class);
+        verify(orderEventPublisher, org.mockito.Mockito.times(2)).publishOrderDelivered(eventCaptor.capture());
+        List<OrderDeliveredEvent> events = eventCaptor.getAllValues();
+        OrderDeliveredEvent forDriverA = events.stream().filter(e -> e.getDriverId().equals(driverA)).findFirst().orElseThrow();
+        OrderDeliveredEvent forDriverB = events.stream().filter(e -> e.getDriverId().equals(driverB)).findFirst().orElseThrow();
+        assertEquals(0, BigDecimal.valueOf(20_000).compareTo(forDriverA.getShippingFee()));
+        assertEquals(0, BigDecimal.valueOf(10_000).compareTo(forDriverB.getShippingFee()));
+    }
+
+    @Test
     void aDeliveredCodOrderIsMarkedCollected() {
         UUID orderId = UUID.randomUUID();
         UUID unitId = UUID.randomUUID();

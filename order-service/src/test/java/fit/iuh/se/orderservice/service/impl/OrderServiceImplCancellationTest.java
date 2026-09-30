@@ -51,6 +51,7 @@ class OrderServiceImplCancellationTest {
     @Mock private SimpMessagingTemplate messagingTemplate;
     @Mock private RestTemplate restTemplate;
     @Mock private DriverEscrowService driverEscrowService;
+    @Mock private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
 
     @InjectMocks private OrderServiceImpl orderService;
 
@@ -142,6 +143,41 @@ class OrderServiceImplCancellationTest {
         verify(orderEventPublisher).publishOrderCancellationRequested(eventCaptor.capture());
         assertFalse(eventCaptor.getValue().isCancelWholeOrder());
         assertEquals(java.util.List.of(pendingUnitId), eventCaptor.getValue().getCancelShipmentUnitIds());
+    }
+
+    @Test
+    void cancellingTheRestOfAPartiallyDeliveredOrderReleasesTheOtherDriverAndSettlesTheDeliveredPart() {
+        // Đơn chia 2 xe: A đã giao kiện 600.000đ; B mới nhận kiện 200.000đ
+        // (đã giữ ký quỹ) thì doanh nghiệp huỷ phần còn lại.
+        UUID orderId = UUID.randomUUID();
+        UUID driverA = UUID.randomUUID();
+        UUID driverB = UUID.randomUUID();
+        fit.iuh.se.orderservice.entities.OrderItem itemA = fit.iuh.se.orderservice.entities.OrderItem.builder()
+                .declaredValue(new BigDecimal("600000")).quantity(1).build();
+        fit.iuh.se.orderservice.entities.OrderItem itemB = fit.iuh.se.orderservice.entities.OrderItem.builder()
+                .declaredValue(new BigDecimal("200000")).quantity(1).build();
+        UUID assignedUnitId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.PARTIALLY_DELIVERED, assignedUnitId, ShipmentUnitStatus.ASSIGNED);
+        ShipmentUnit assigned = order.getShipmentUnits().getFirst();
+        assigned.setDriverId(driverB);
+        assigned.setOrderItem(itemB);
+        ShipmentUnit delivered = ShipmentUnit.builder().id(UUID.randomUUID()).unitCode("UNIT-002")
+                .status(ShipmentUnitStatus.DELIVERED).driverId(driverA).orderItem(itemA).build();
+        delivered.setOrder(order);
+        order.getShipmentUnits().add(delivered);
+        order.setDriverId(driverB);
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Không cần giao phần còn lại", UUID.randomUUID());
+
+        assertEquals(OrderStatus.PARTIALLY_DELIVERED, order.getStatus());
+        assertEquals(ShipmentUnitStatus.CANCELED, assigned.getStatus());
+        // B chưa từng chở kiện: hoàn đúng ký quỹ kiện đó và gỡ B khỏi kiện.
+        verify(driverEscrowService).refundForDriver(order, driverB, new BigDecimal("200000"));
+        verify(driverEscrowService, never()).refundForCancellation(any(Order.class));
+        assertEquals(null, assigned.getDriverId());
+        // Mọi kiện đã chốt -> tất toán phần đã giao ngay.
+        verify(applicationEventPublisher).publishEvent(any(fit.iuh.se.orderservice.service.OrderRemainderCancelledEvent.class));
     }
 
     @Test

@@ -7,6 +7,7 @@ import { Merchant } from './entities/merchant.entity';
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { DispatchService } from './dispatch/dispatch.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
+import { shippingFeeShare } from './dispatch/shipping-fee-share';
 
 @Injectable()
 export class AppService implements OnModuleInit, OnModuleDestroy {
@@ -88,7 +89,14 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         contactPhone: data.receiverPhone,
       };
       const serviceType = data.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD';
-      const orderInputs = Array.isArray(data.shipmentUnits) && data.shipmentUnits.length > 0
+      const unitCount = Array.isArray(data.shipmentUnits) ? data.shipmentUnits.length : 0;
+      const orderDeclaredValue = Number(data.totalDeclaredValue) || 0;
+      // Tiền của riêng từng kiện: đơn có thể bị chia cho nhiều xe, mỗi điểm dừng
+      // chỉ mang tiền hàng + phần phí ship của các kiện trên xe đó. Event cũ
+      // (order-service chưa gửi declaredValue từng kiện) thì chia đều theo kiện.
+      const unitDeclaredValueOf = (unit: any) =>
+        unit.declaredValue != null ? Number(unit.declaredValue) || 0 : orderDeclaredValue / unitCount;
+      const orderInputs = unitCount > 0
         ? data.shipmentUnits.map((unit: any) => ({
             // The routing engine needs one node per physical unit. The parent
             // Order UUID remains in parentOrderId and is persisted on stops.
@@ -104,9 +112,9 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
             allowSplit: false,
             pickup,
             delivery,
-            shippingFee: data.shippingFee || 0,
+            shippingFee: shippingFeeShare(data.shippingFee, orderDeclaredValue, unitCount, unitDeclaredValueOf(unit), 1),
             paymentMethod: data.paymentMethod,
-            declaredValue: data.totalDeclaredValue || 0,
+            declaredValue: unitDeclaredValueOf(unit),
             businessUserId: data.customerId,
             serviceType,
           }))
