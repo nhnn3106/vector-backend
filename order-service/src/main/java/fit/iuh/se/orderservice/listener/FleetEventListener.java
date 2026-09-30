@@ -81,7 +81,10 @@ public class FleetEventListener {
         // Kết quả từng điểm giao theo tài xế — nguồn xét hạng. Ghi trước khi
         // xử lý trạng thái vì một stop giao thất bại chỉ còn là DELAYED ở đơn.
         try {
-            deliveryOutcomeService.record(event);
+            // Toạ độ điểm giao để tra mưa lúc giao (nới dung sai đúng hạn).
+            deliveryOutcomeService.record(event,
+                    order.getContact() != null ? order.getContact().getReceiverLat() : null,
+                    order.getContact() != null ? order.getContact().getReceiverLng() : null);
         } catch (Exception e) {
             log.error("Could not record delivery outcome for task {}: {}", event.getTaskId(), e.getMessage());
         }
@@ -123,6 +126,7 @@ public class FleetEventListener {
         }
 
         boolean changed = false;
+        boolean arrivalRecorded = false;
         for (ShipmentUnit unit : units) {
             // A return command has already taken ownership of this physical
             // unit. Delayed pickup/delivery events must not put it back on the
@@ -147,7 +151,12 @@ public class FleetEventListener {
             // sự cố dù đã có người khác cầm/giao thật sự.
             boolean driverChanges = event.getDriverId() != null
                     && !event.getDriverId().equals(unit.getDriverId());
-            if (!statusAdvances && !driverChanges) {
+            // "Đã đến" không đổi trạng thái kiện khi kiện đã ở đúng chặng (đến điểm
+            // giao lúc kiện đã IN_TRANSIT) — trước đây vì thế bị bỏ qua như event
+            // trùng và timeline không bao giờ có mốc "tài xế đã đến điểm giao".
+            // Vẫn ghi một dòng DRIVER_ARRIVED; id theo eventId nên gửi lại không nhân đôi.
+            boolean arrivalOnly = !statusAdvances && !driverChanges && "ARRIVED".equals(event.getNewStatus());
+            if (!statusAdvances && !driverChanges && !arrivalOnly) {
                 continue;
             }
 
@@ -161,7 +170,11 @@ public class FleetEventListener {
             if (driverChanges) {
                 unit.setDriverId(event.getDriverId());
             }
-            changed = true;
+            if (arrivalOnly) {
+                arrivalRecorded = true;
+            } else {
+                changed = true;
+            }
             // Không "advance" thì đừng ghi taskStatus vào history (vd. PICKING_UP
             // của tài xế thay thế trong khi kiện đã IN_TRANSIT) — ghi đúng trạng
             // thái hiện tại của kiện để timeline không hiện một bước lùi giả.
@@ -174,6 +187,7 @@ public class FleetEventListener {
                     .status(historyStatus)
                     .shipmentUnitId(unit.getId())
                     .driverId(event.getDriverId())
+                    .eventType(arrivalEventType(event))
                     .description(event.getNotes() != null && !event.getNotes().isBlank()
                             ? event.getNotes()
                             : statusAdvances
@@ -185,6 +199,12 @@ public class FleetEventListener {
         }
 
         if (!changed) {
+            if (arrivalRecorded) {
+                // Chỉ báo web tải lại timeline: trạng thái đơn không đổi nên không
+                // chạy tất toán và không gửi lại thông báo trạng thái cho khách.
+                pushTimelineRefresh(order, event.getDriverId());
+                return;
+            }
             log.info("Ignoring duplicate or stale shipment-unit transition for order {}", order.getId());
             return;
         }
@@ -197,6 +217,7 @@ public class FleetEventListener {
             markDeliveredAt(order, derivedStatus, allOrderUnits);
         }
         settlePrepaidIfApplicable(order, derivedStatus, allOrderUnits);
+        markCodCollectedIfApplicable(order, derivedStatus, allOrderUnits);
         driverEscrowLifecycle(order, derivedStatus, allOrderUnits);
         orderRepository.save(order);
         pushOrderStatus(order, derivedStatus, event.getDriverId());
@@ -220,12 +241,14 @@ public class FleetEventListener {
         order.setStatus(targetStatus);
         markDeliveredAt(order, targetStatus, null);
         settlePrepaidIfApplicable(order, targetStatus, null);
+        markCodCollectedIfApplicable(order, targetStatus, null);
         driverEscrowLifecycle(order, targetStatus, null);
         orderHistoryRepository.save(OrderHistory.builder()
                 .id(historyId(event, null))
                 .orderId(order.getId())
                 .status(targetStatus)
                 .driverId(event.getDriverId())
+                .eventType(arrivalEventType(event))
                 .description(event.getNotes() != null && !event.getNotes().isBlank()
                         ? event.getNotes()
                         : "Task " + event.getTaskId() + " status changed to " + event.getNewStatus())
@@ -247,6 +270,11 @@ public class FleetEventListener {
      * còn lại huỷ/hoàn): các tài xế đã giao kiện của mình vẫn được đánh giá, và
      * hạn 7 ngày sửa đánh giá tính từ mốc này.
      */
+    /** Tài xế bấm "đã đến": trạng thái đơn không đổi, đánh dấu để web không hiểu nhầm là cảnh báo. */
+    private static String arrivalEventType(TaskStatusChangedEvent event) {
+        return "ARRIVED".equals(event.getNewStatus()) ? OrderHistory.DRIVER_ARRIVED : null;
+    }
+
     private void markDeliveredAt(Order order, OrderStatus status, List<ShipmentUnit> units) {
         boolean settled = status == OrderStatus.DELIVERED
                 || (status == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
@@ -305,6 +333,23 @@ public class FleetEventListener {
      */
     private boolean allUnitsSettled(List<ShipmentUnit> units) {
         return units != null && !units.isEmpty() && units.stream().allMatch(unit -> unit.getStatus().isTerminal());
+    }
+
+    /**
+     * Đơn COD không đi qua ví doanh nghiệp nên trước đây giữ nguyên UNPAID mãi
+     * dù đã giao và thu tiền xong. Tài xế chỉ hoàn tất được điểm giao COD khi đã
+     * thu (tiền mặt, hoặc chuyển khoản đã được webhook Sepay khớp), nên giao
+     * xong = đã thu hộ: COLLECTED.
+     */
+    private void markCodCollectedIfApplicable(Order order, OrderStatus targetStatus, List<ShipmentUnit> units) {
+        if (!"COD".equalsIgnoreCase(order.getPaymentMethod()) || !"UNPAID".equals(order.getPaymentStatus())) {
+            return;
+        }
+        boolean deliveredOrSettled = targetStatus == OrderStatus.DELIVERED
+                || (targetStatus == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
+        if (deliveredOrSettled) {
+            order.setPaymentStatus("COLLECTED");
+        }
     }
 
     private void settlePrepaidIfApplicable(Order order, OrderStatus targetStatus, List<ShipmentUnit> units) {
@@ -469,6 +514,21 @@ public class FleetEventListener {
             orderEventPublisher.publishOrderDelivered(event);
         } catch (Exception e) {
             log.error("Failed to publish OrderDeliveredEvent for order {} driver {}: {}", order.getId(), driverId, e.getMessage());
+        }
+    }
+
+    private void pushTimelineRefresh(Order order, UUID driverId) {
+        try {
+            Map<String, String> payload = Map.of(
+                    "orderId", order.getId().toString(),
+                    "status", order.getStatus().name(),
+                    "driverId", driverId != null ? driverId.toString() : "");
+            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), payload);
+            if (order.getCustomerId() != null) {
+                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", payload);
+            }
+        } catch (Exception e) {
+            log.error("Failed to push timeline refresh for order {}: {}", order.getId(), e.getMessage());
         }
     }
 

@@ -71,6 +71,7 @@ public class OrderServiceImpl implements OrderService {
     private final EnterpriseOwnershipResolver enterpriseOwnershipResolver;
     private final TierService tierService;
     private final fit.iuh.se.orderservice.geo.OrderAreaTagger orderAreaTagger;
+    private final fit.iuh.se.orderservice.service.QuotedPriceService quotedPriceService;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -82,7 +83,8 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request, UUID callerUserId) {
-        PricingQuoteResponse quote = pricingQuoteService.getQuote(request);
+        // Lưu lại để tạo đơn trong vài phút tới giữ đúng giá này (xem QuotedPriceService).
+        PricingQuoteResponse quote = quotedPriceService.quote(request, callerUserId);
         tierService.enterpriseTierForOwner(callerUserId).ifPresentOrElse(
                 tier -> applyTierDiscount(quote, tier.getDiscountRate(), tier.getTier()),
                 () -> applyTierDiscount(quote, BigDecimal.ZERO, null));
@@ -129,7 +131,11 @@ public class OrderServiceImpl implements OrderService {
         if (order.getPriorityType() == null) {
             order.setPriorityType(PriorityType.NORMAL);
         }
-        PricingQuoteResponse quote = getPricingQuote(buildPricingQuoteRequest(request, order.getServiceType()));
+        // Có quoteId còn hạn thì giữ đúng giá doanh nghiệp đã thấy; không thì tính mới.
+        PricingQuoteResponse quote = quotedPriceService.forOrder(
+                request.getQuoteId(), request.getCustomerId(),
+                buildPricingQuoteRequest(request, order.getServiceType()));
+        order.setPricingQuoteId(quote.getQuoteId());
         // Ưu đãi hạng tính theo đúng doanh nghiệp của đơn (đã xác minh chủ ở trên).
         BigDecimal discountRate = tierService.discountRateForEnterprise(request.getEnterpriseId());
         applyTierDiscount(quote, discountRate, null);

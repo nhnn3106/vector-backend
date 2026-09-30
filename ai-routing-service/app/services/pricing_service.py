@@ -15,6 +15,16 @@ class PricingEstimate:
     surge_multiplier: float
     surge_fee: int
     is_peak_time: bool
+    #: Phần của surge_fee do giờ cao điểm / mưa / cung – cầu (cộng lại = surge_fee).
+    peak_fee: int = 0
+    rain_fee: int = 0
+    demand_fee: int = 0
+    #: Tỉ lệ cầu/cung đã dùng; None = không có dữ liệu, không thu phụ phí.
+    demand_ratio: Optional[float] = None
+    demand_surcharge_rate: float = 0.0
+    #: Cường độ mưa đã dùng (mm/h); None = không lấy được dữ liệu thời tiết.
+    rain_mm_per_hour: Optional[float] = None
+    rain_surcharge_rate: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -46,7 +56,18 @@ class PricingService:
         duration_minutes: float,
         base_price: Optional[float] = None,
         service_type: str = "STANDARD",
+        demand_ratio: Optional[float] = None,
+        now: Optional[datetime] = None,
+        rain_mm_per_hour: Optional[float] = None,
     ) -> PricingEstimate:
+        """Giá = làm_tròn_1000((mở cửa + đơn giá km × km) × hệ số dịch vụ × hệ số phụ phí).
+
+        Hệ số phụ phí = min(trần, 1 + phụ_cao_điểm + phụ_mưa + phụ_cung_cầu).
+        Các phụ phí được **cộng** chứ không nhân với nhau: giờ cao điểm trùng
+        lúc mưa và thiếu xe không được thành 1,5 × 1,1 × 1,3; và luôn có trần
+        để giá không vọt lên. Từng khoản phí tách theo thứ tự cao điểm → mưa →
+        cung – cầu, nên khi chạm trần thì khoản xếp sau bị cắt trước.
+        """
         del duration_minutes  # Reserved for future duration-based pricing.
 
         distance = max(Decimal("0"), Decimal(str(distance_km)))
@@ -62,14 +83,22 @@ class PricingService:
             else Decimal("1")
         )
 
-        current_time = datetime.now(self.LOCAL_TIMEZONE)
+        current_time = (now or datetime.now(self.LOCAL_TIMEZONE)).astimezone(self.LOCAL_TIMEZONE)
         is_peak_time = self.config.is_peak_hour(current_time.hour)
-        surge_multiplier = (
-            self.config.peak_hour_multiplier if is_peak_time else Decimal("1")
+        peak_add = (
+            self.config.peak_hour_multiplier - Decimal("1") if is_peak_time else Decimal("0")
         )
+        rain_add = self.config.rain_surcharge(rain_mm_per_hour)
+        demand_add = self.config.demand_surcharge(demand_ratio)
+        cap = self.config.max_surge_multiplier
+        peak_multiplier = min(cap, Decimal("1") + peak_add)
+        rain_multiplier = min(cap, Decimal("1") + peak_add + rain_add)
+        surge_multiplier = min(cap, Decimal("1") + peak_add + rain_add + demand_add)
 
         amount_before_surge = (base_fare + distance_fee) * service_multiplier
         price_before_surge = self._round_to_thousand(amount_before_surge)
+        price_with_peak = self._round_to_thousand(amount_before_surge * peak_multiplier)
+        price_with_rain = self._round_to_thousand(amount_before_surge * rain_multiplier)
         estimated_price = self._round_to_thousand(amount_before_surge * surge_multiplier)
 
         return PricingEstimate(
@@ -80,4 +109,12 @@ class PricingService:
             surge_multiplier=float(surge_multiplier),
             surge_fee=estimated_price - price_before_surge,
             is_peak_time=is_peak_time,
+            peak_fee=price_with_peak - price_before_surge,
+            rain_fee=price_with_rain - price_with_peak,
+            demand_fee=estimated_price - price_with_rain,
+            demand_ratio=demand_ratio,
+            # Phần thực sự áp dụng sau khi chạm trần, không phải bậc danh nghĩa.
+            demand_surcharge_rate=float(surge_multiplier - rain_multiplier),
+            rain_mm_per_hour=rain_mm_per_hour,
+            rain_surcharge_rate=float(rain_multiplier - peak_multiplier),
         )

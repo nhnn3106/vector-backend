@@ -27,3 +27,6 @@ class PricingRequest(BaseModel):
 class PricingQuoteRequest(BaseModel):
     locations: List[Location]
     service_type: Literal["STANDARD", "EXPRESS"] = "STANDARD"
+    # Tỉ lệ cầu/cung quanh điểm lấy do order-service lấy từ dispatcher-service.
+    # Bỏ trống = không có dữ liệu, không thu phụ phí cung – cầu.
+    demand_ratio: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)

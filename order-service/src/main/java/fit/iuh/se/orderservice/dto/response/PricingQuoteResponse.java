@@ -14,6 +14,10 @@ import java.math.BigDecimal;
 @AllArgsConstructor
 @Builder
 public class PricingQuoteResponse {
+    /** Mã báo giá — gửi kèm khi tạo đơn để giữ đúng giá này tới {@link #quoteExpiresAt}. */
+    private java.util.UUID quoteId;
+    /** Hạn giữ giá (UTC, ISO-8601). */
+    private java.time.Instant quoteExpiresAt;
     /** Cước phải trả — đã trừ ưu đãi hạng doanh nghiệp nếu có. */
     private BigDecimal shippingFee;
     /** Cước theo bảng giá, trước ưu đãi hạng. */
@@ -31,6 +35,20 @@ public class PricingQuoteResponse {
     private BigDecimal surgeMultiplier;
     private BigDecimal surgeFee;
     private boolean peakTime;
+    /** Phần surgeFee do giờ cao điểm. */
+    private BigDecimal peakFee;
+    /** Phần surgeFee do trời mưa ở điểm lấy/giao. */
+    private BigDecimal rainFee;
+    /** Cường độ mưa đã dùng (mm/h); null = không có dữ liệu thời tiết, không thu phụ phí mưa. */
+    private Double rainMmPerHour;
+    /** Phụ phí mưa thực áp dụng (vd 0.1 = +10%), sau khi chạm trần. */
+    private BigDecimal rainSurchargeRate;
+    /** Phần surgeFee do thiếu tài xế quanh điểm lấy (cung – cầu). */
+    private BigDecimal demandFee;
+    /** Tỉ lệ cầu/cung đã dùng; null = không có dữ liệu, không thu phụ phí. */
+    private Double demandRatio;
+    /** Phụ phí cung – cầu thực áp dụng (vd 0.1 = +10%), sau khi chạm trần. */
+    private BigDecimal demandSurchargeRate;
     private Integer packageCount;
     private Double totalWeightKg;
     private Double totalVolumeCbm;

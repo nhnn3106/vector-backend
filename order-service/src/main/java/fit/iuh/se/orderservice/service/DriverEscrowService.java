@@ -201,6 +201,7 @@ public class DriverEscrowService {
                     .status(order.getStatus())
                     .driverId(driverId)
                     .description(description)
+                    .eventType(OrderHistory.PAYMENT_ATTENTION)
                     .build());
         } catch (Exception e) {
             log.error("Could not record escrow failure history for order {}: {}", order.getId(), e.getMessage());

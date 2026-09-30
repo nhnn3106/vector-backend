@@ -55,6 +55,10 @@ public class Order {
     @Column(name = "tier_discount_amount")
     private BigDecimal tierDiscountAmount;
 
+    /** Báo giá đã dùng để tính cước (xem {@link PricingQuote}) — tra lại phụ phí cao điểm / cung – cầu khi đối soát. */
+    @Column(name = "pricing_quote_id")
+    private java.util.UUID pricingQuoteId;
+
     /** Lúc mọi kiện đã giao xong — mốc tính hạn 7 ngày được sửa đánh giá và số đơn xét hạng. */
     @Column(name = "delivered_at")
     private LocalDateTime deliveredAt;

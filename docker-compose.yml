@@ -182,6 +182,7 @@ services:
       - FLEET_SERVICE_URL=http://fleet-service:8082
       - IAM_SERVICE_URL=http://iam-service:8081
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
+      - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
       rabbitmq:
@@ -405,6 +406,11 @@ services:
       - PRICING_EXPRESS_MULTIPLIER=${PRICING_EXPRESS_MULTIPLIER:-1.5}
       - PRICING_PEAK_HOUR_MULTIPLIER=${PRICING_PEAK_HOUR_MULTIPLIER:-1.5}
       - PRICING_PEAK_WINDOWS=${PRICING_PEAK_WINDOWS:-7-9,17-19}
+      - PRICING_DEMAND_TIERS=${PRICING_DEMAND_TIERS:-1:0.1,2:0.2,3:0.3}
+      - PRICING_MAX_SURGE_MULTIPLIER=${PRICING_MAX_SURGE_MULTIPLIER:-2}
+      # Phu phi mua theo cuong do mua (mm/h) tu Open-Meteo; de rong = tat.
+      - PRICING_RAIN_TIERS=${PRICING_RAIN_TIERS:-0.5:0.05,2.5:0.1,7.6:0.2}
+      - OPEN_METEO_URL=${OPEN_METEO_URL:-https://api.open-meteo.com/v1/forecast}
     depends_on:
       osrm:
         condition: service_healthy

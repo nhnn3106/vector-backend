@@ -228,7 +228,65 @@ class FleetEventListenerReturnTest {
         assertEquals(new BigDecimal("0.08"), forDriverA.getPlatformFeeRate());
         assertEquals(new BigDecimal("0.10"), forDriverB.getPlatformFeeRate());
         org.junit.jupiter.api.Assertions.assertNotNull(order.getDeliveredAt());
-        verify(deliveryOutcomeService).record(event);
+        verify(deliveryOutcomeService).record(event, null, null);
+    }
+
+    @Test
+    void aDeliveredCodOrderIsMarkedCollected() {
+        UUID orderId = UUID.randomUUID();
+        UUID unitId = UUID.randomUUID();
+        UUID driverId = UUID.randomUUID();
+        OrderItem item = OrderItem.builder().declaredValue(BigDecimal.valueOf(300_000)).quantity(1).build();
+        Order order = Order.builder()
+                .id(orderId)
+                .status(OrderStatus.IN_TRANSIT)
+                .paymentMethod("COD")
+                .paymentStatus("UNPAID")
+                .customerId(UUID.randomUUID())
+                .driverId(driverId)
+                .shippingFee(BigDecimal.valueOf(12_000))
+                .items(List.of(item))
+                .shipmentUnits(new java.util.ArrayList<>())
+                .build();
+        ShipmentUnit unit = ShipmentUnit.builder().id(unitId).unitCode("UNIT-001")
+                .status(ShipmentUnitStatus.IN_TRANSIT).orderItem(item).driverId(driverId).build();
+        unit.setOrder(order);
+        order.getShipmentUnits().add(unit);
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(shipmentUnitRepository.findByIdIn(List.of(unitId))).thenReturn(order.getShipmentUnits());
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(order.getShipmentUnits());
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        TaskStatusChangedEvent event = event(orderId, unitId, "DELIVERY", "SUCCESS");
+        event.setDriverId(driverId);
+        listener.handleTaskStatusChanged(event);
+
+        assertEquals(OrderStatus.DELIVERED, order.getStatus());
+        assertEquals("COLLECTED", order.getPaymentStatus());
+        // COD không đụng tới ví doanh nghiệp.
+        verify(restTemplate, never()).postForEntity(any(String.class), any(), any(Class.class));
+    }
+
+    @Test
+    void arrivalAtTheDeliveryStopIsRecordedEvenThoughTheUnitIsAlreadyInTransit() {
+        UUID orderId = UUID.randomUUID();
+        UUID unitId = UUID.randomUUID();
+        Order order = order(orderId, OrderStatus.IN_TRANSIT, unitId, ShipmentUnitStatus.IN_TRANSIT);
+        TaskStatusChangedEvent event = event(orderId, unitId, "DELIVERY", "ARRIVED");
+        event.setNotes("Driver confirmed arrival at the stop.");
+        order.getShipmentUnits().getFirst().setDriverId(event.getDriverId());
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(shipmentUnitRepository.findByIdIn(List.of(unitId))).thenReturn(order.getShipmentUnits());
+
+        listener.handleTaskStatusChanged(event);
+
+        ArgumentCaptor<OrderHistory> history = ArgumentCaptor.forClass(OrderHistory.class);
+        verify(orderHistoryRepository).save(history.capture());
+        assertEquals(OrderHistory.DRIVER_ARRIVED, history.getValue().getEventType());
+        assertEquals(OrderStatus.IN_TRANSIT, history.getValue().getStatus());
+        // Trạng thái không đổi: không lưu kiện, không chạy tất toán.
+        verify(shipmentUnitRepository, never()).saveAll(any());
+        verify(orderRepository, never()).save(any(Order.class));
     }
 
     private Order order(UUID orderId, OrderStatus orderStatus, UUID unitId, ShipmentUnitStatus unitStatus) {

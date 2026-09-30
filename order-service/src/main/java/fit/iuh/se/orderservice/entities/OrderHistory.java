@@ -15,6 +15,13 @@ import java.util.UUID;
 @Builder
 @Document(collection = "order_histories")
 public class OrderHistory {
+    /** Dispatcher cần điều phối viên can thiệp (không tìm được xe, quá số lần điều phối lại...). */
+    public static final String DISPATCH_ATTENTION = "DISPATCH_ATTENTION";
+    /** Tài xế xác nhận đã đến điểm dừng (lấy / giao / hoàn) — trạng thái đơn không đổi. */
+    public static final String DRIVER_ARRIVED = "DRIVER_ARRIVED";
+    /** Không giữ được escrow tiền hàng của tài xế — vận hành cần kiểm tra. */
+    public static final String PAYMENT_ATTENTION = "PAYMENT_ATTENTION";
+
     @Id
     @Builder.Default
     private UUID id = UUID.randomUUID();
@@ -34,6 +41,15 @@ public class OrderHistory {
     private UUID updatedByUserId;
 
     private String evidenceImageUrl;
+
+    /**
+     * Loại dòng lịch sử khi nó KHÔNG phải một lần đổi trạng thái (các hằng số ở
+     * trên); null với dòng đổi trạng thái bình thường. Trước đây web tự đoán
+     * "dòng trùng trạng thái với dòng trước = cần điều phối thủ công", nên mỗi
+     * lần tài xế bấm "đã đến" (trạng thái đơn giữ nguyên) đều hiện nhầm thành
+     * cảnh báo điều phối.
+     */
+    private String eventType;
 
     /**
      * KHÔNG dùng @CreatedDate/Mongo auditing ở đây: entity này tự gán sẵn

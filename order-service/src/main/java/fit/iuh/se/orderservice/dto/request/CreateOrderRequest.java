@@ -26,6 +26,13 @@ public class CreateOrderRequest {
 
     private BigDecimal shippingFee;
 
+    /**
+     * Mã báo giá lấy từ {@code POST /orders/quote}. Có thì giữ đúng giá đã báo
+     * (báo giá phải còn hạn, khớp địa chỉ và loại dịch vụ); bỏ trống thì tính
+     * giá mới ngay lúc tạo đơn.
+     */
+    private UUID quoteId;
+
     @NotBlank(message = "Payment method is required")
     private String paymentMethod;
 
