@@ -16,6 +16,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
         registry.addMapping("/**")
                 .allowedOrigins(
                         "http://localhost:3000", // Next.js UI chạy lẻ
+                        "http://localhost:9090", // Driver app chạy bản web (expo start --web)
                         "http://localhost:9091"  // Driver simulator UI
                 )
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")

@@ -159,6 +159,7 @@ public class DispatcherEventListener {
                         .orderId(orderId)
                         .status(order.getStatus())
                         .description(reason)
+                        .eventType(OrderHistory.DISPATCH_ATTENTION)
                         .build());
 
                 messagingTemplate.convertAndSend("/topic/orders/" + orderId, (Object) Map.of(

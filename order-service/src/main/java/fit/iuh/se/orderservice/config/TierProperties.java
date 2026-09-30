@@ -41,6 +41,30 @@ public class TierProperties {
         private int minOutcomesForRates = 10;
         /** Giao muộn hơn ETA đã hứa trong khoảng này vẫn tính là đúng hạn. */
         private int onTimeToleranceMinutes = 15;
+        /** Xét mưa trong ngần này phút trước lúc giao (tại điểm giao) để nới dung sai. */
+        private int rainWindowMinutes = 60;
+        /**
+         * Nới thêm dung sai đúng hạn khi trời mưa, theo cường độ mưa lớn nhất
+         * (mm/h) trong {@link #rainWindowMinutes}: mưa nhỏ / vừa / to. Khách đã
+         * trả phụ phí mưa vì đường chậm hơn — tài xế không được bị ghi trễ vì
+         * chính lý do đó.
+         */
+        private List<RainTolerance> rainTolerance = new ArrayList<>(List.of(
+                new RainTolerance(0.5, 5),
+                new RainTolerance(2.5, 15),
+                new RainTolerance(7.6, 30)));
+
+        /** Số phút nới thêm cho cường độ mưa này; 0 khi không mưa hoặc không có dữ liệu. */
+        public int extraMinutesForRain(Double rainMmPerHour) {
+            if (rainMmPerHour == null) {
+                return 0;
+            }
+            return rainTolerance.stream()
+                    .filter(level -> rainMmPerHour >= level.getMinMmPerHour())
+                    .mapToInt(RainTolerance::getExtraMinutes)
+                    .max()
+                    .orElse(0);
+        }
         /** Phí nền tảng khi tài xế chưa có hạng (chưa chạy lần xét nào). */
         private BigDecimal defaultPlatformFeeRate = new BigDecimal("0.10");
         private List<DriverLevel> levels = new ArrayList<>(List.of(
@@ -48,6 +72,15 @@ public class TierProperties {
                 new DriverLevel(MembershipTier.BAC, 4.3, 0.90, 0.80, 20, new BigDecimal("0.09")),
                 new DriverLevel(MembershipTier.VANG, 4.6, 0.95, 0.90, 50, new BigDecimal("0.08")),
                 new DriverLevel(MembershipTier.KIM_CUONG, 4.8, 0.98, 0.95, 100, new BigDecimal("0.07"))));
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class RainTolerance {
+        private double minMmPerHour;
+        private int extraMinutes;
     }
 
     @Getter

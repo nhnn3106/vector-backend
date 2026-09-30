@@ -7,6 +7,7 @@ import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.exception.PricingUnavailableException;
+import fit.iuh.se.orderservice.service.DemandPressureClient;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -21,9 +22,12 @@ import java.util.List;
 public class AiRoutingPricingQuoteService implements PricingQuoteService {
 
     private final RestClient restClient;
+    private final DemandPressureClient demandPressureClient;
 
     public AiRoutingPricingQuoteService(
-            @Value("${ai-routing-service.url:http://localhost:8087}") String aiRoutingServiceUrl) {
+            @Value("${ai-routing-service.url:http://localhost:8087}") String aiRoutingServiceUrl,
+            DemandPressureClient demandPressureClient) {
+        this.demandPressureClient = demandPressureClient;
         this.restClient = RestClient.builder()
                 .requestFactory(new org.springframework.http.client.SimpleClientHttpRequestFactory())
                 .baseUrl(aiRoutingServiceUrl)
@@ -33,9 +37,14 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
     @Override
     public PricingQuoteResponse getQuote(PricingQuoteRequest request) {
         try {
+            // Tỉ lệ cầu/cung quanh điểm lấy; rỗng = không thu phụ phí cung – cầu.
+            Double demandRatio = demandPressureClient
+                    .demandRatio(request.getPickup().getLatitude(), request.getPickup().getLongitude())
+                    .orElse(null);
             AiPricingQuoteRequest payload = new AiPricingQuoteRequest(
                     List.of(toAiLocation(request.getPickup()), toAiLocation(request.getDropoff())),
-                    request.getServiceType().name());
+                    request.getServiceType().name(),
+                    demandRatio);
 
             AiPricingQuoteResponse response = restClient.post()
                     .uri("/api/v1/pricing/quote")
@@ -67,6 +76,13 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
                     .surgeMultiplier(quote.surgeMultiplier())
                     .surgeFee(quote.surgeFee())
                     .peakTime(quote.isPeakTime())
+                    .peakFee(quote.peakFee())
+                    .demandFee(quote.demandFee())
+                    .demandRatio(quote.demandRatio())
+                    .demandSurchargeRate(quote.demandSurchargeRate())
+                    .rainFee(quote.rainFee())
+                    .rainMmPerHour(quote.rainMmPerHour())
+                    .rainSurchargeRate(quote.rainSurchargeRate())
                     .packageCount(packageCount)
                     .totalWeightKg(totalWeightKg)
                     .totalVolumeCbm(totalVolumeCbm)
@@ -85,11 +101,18 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
 
     private record AiPricingQuoteRequest(
             List<AiLocation> locations,
-            @JsonProperty("service_type") String serviceType) {
+            @JsonProperty("service_type") String serviceType,
+            @JsonProperty("demand_ratio") Double demandRatio) {
         @JsonProperty("service_type")
         @Override
         public String serviceType() {
             return serviceType;
+        }
+
+        @JsonProperty("demand_ratio")
+        @Override
+        public Double demandRatio() {
+            return demandRatio;
         }
     }
 
@@ -108,6 +131,13 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
             BigDecimal serviceMultiplier,
             BigDecimal surgeMultiplier,
             BigDecimal surgeFee,
-            boolean isPeakTime) {
+            boolean isPeakTime,
+            BigDecimal peakFee,
+            BigDecimal demandFee,
+            Double demandRatio,
+            BigDecimal demandSurchargeRate,
+            BigDecimal rainFee,
+            Double rainMmPerHour,
+            BigDecimal rainSurchargeRate) {
     }
 }

@@ -16,6 +16,11 @@ import java.util.Set;
  * Ghi kết quả từng điểm giao của tài xế từ event {@code task.status.changed}.
  * Mọi mốc thời gian ở đây là giờ UTC — dispatcher gửi ISO có "Z" và Jackson đổi
  * về UTC, nên ETA đã hứa và giờ giao so được trực tiếp với nhau.
+ *
+ * <p>Đúng hạn = giao trước ETA đã hứa + dung sai. Dung sai mặc định 15 phút;
+ * nếu giao quá mức đó thì tra lượng mưa tại điểm giao trong khung trước lúc
+ * giao và nới thêm theo mức mưa (xem {@link TierProperties.Driver#getRainTolerance()}).
+ * Giao kịp hạn thường thì không tra thời tiết.
  */
 @Slf4j
 @Service
@@ -25,8 +30,12 @@ public class DeliveryOutcomeService {
 
     private final DriverDeliveryOutcomeRepository outcomeRepository;
     private final TierProperties tierProperties;
+    private final RainHistoryClient rainHistoryClient;
 
-    public void record(TaskStatusChangedEvent event) {
+    /**
+     * @param deliveryLat toạ độ điểm giao của đơn (để tra mưa); null thì không nới dung sai theo mưa.
+     */
+    public void record(TaskStatusChangedEvent event, Double deliveryLat, Double deliveryLng) {
         if (!"DELIVERY".equals(event.getTaskType())
                 || event.getTaskId() == null
                 || event.getDriverId() == null
@@ -47,10 +56,20 @@ public class DeliveryOutcomeService {
                 ? event.getTimestamp()
                 : LocalDateTime.now(ZoneOffset.UTC);
         Boolean onTime = null;
+        Integer toleranceMinutes = null;
+        Double rainMmPerHour = null;
         if (success && event.getPlannedEtaAt() != null) {
-            LocalDateTime deadline = event.getPlannedEtaAt()
-                    .plusMinutes(tierProperties.getDriver().getOnTimeToleranceMinutes());
-            onTime = !completedAt.isAfter(deadline);
+            TierProperties.Driver config = tierProperties.getDriver();
+            toleranceMinutes = config.getOnTimeToleranceMinutes();
+            onTime = !completedAt.isAfter(event.getPlannedEtaAt().plusMinutes(toleranceMinutes));
+            if (!onTime && deliveryLat != null && deliveryLng != null) {
+                rainMmPerHour = rainHistoryClient.maxRainMmPerHour(
+                                deliveryLat, deliveryLng,
+                                completedAt.minusMinutes(config.getRainWindowMinutes()), completedAt)
+                        .orElse(null);
+                toleranceMinutes += config.extraMinutesForRain(rainMmPerHour);
+                onTime = !completedAt.isAfter(event.getPlannedEtaAt().plusMinutes(toleranceMinutes));
+            }
         }
 
         outcomeRepository.save(DriverDeliveryOutcome.builder()
@@ -61,6 +80,8 @@ public class DeliveryOutcomeService {
                 .completedAt(completedAt)
                 .plannedEtaAt(event.getPlannedEtaAt())
                 .onTime(onTime)
+                .toleranceMinutes(toleranceMinutes)
+                .rainMmPerHour(rainMmPerHour)
                 .build());
     }
 }

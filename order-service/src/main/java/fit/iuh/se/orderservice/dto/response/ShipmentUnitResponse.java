@@ -1,5 +1,7 @@
 package fit.iuh.se.orderservice.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
+import fit.iuh.se.orderservice.config.UtcTimestamps;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import lombok.*;
 
@@ -22,6 +24,8 @@ public class ShipmentUnitResponse {
     // xế từ order.driverId (chỉ giữ được MỘT tài xế), không bao giờ biết đơn
     // đang có nhiều tài xế cùng lúc. Xem ShipmentUnit#driverId.
     private UUID driverId;
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime createdAt;
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime updatedAt;
 }

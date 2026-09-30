@@ -52,7 +52,14 @@ public class TierService {
     private final EnterpriseTierRepository enterpriseTierRepository;
     private final OrderRepository orderRepository;
 
-    public record RecomputeSummary(int drivers, int enterprises, LocalDateTime evaluatedAt) {
+    public record RecomputeSummary(
+            int drivers,
+            int enterprises,
+            // Trả kèm Z như các DTO khác (xem UtcTimestamps) — thiếu thì client hiểu nhầm là giờ địa phương.
+            @com.fasterxml.jackson.annotation.JsonFormat(
+                    shape = com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING,
+                    pattern = fit.iuh.se.orderservice.config.UtcTimestamps.PATTERN)
+            LocalDateTime evaluatedAt) {
     }
 
     /** 02:00 sáng thứ Hai giờ Việt Nam. */
