@@ -17,12 +17,14 @@ import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
+import fit.iuh.se.orderservice.service.OrderRemainderCancelledEvent;
 import fit.iuh.se.orderservice.service.TierService;
 import static fit.iuh.se.orderservice.service.impl.OrderServiceImpl.computeTotalDeclaredValue;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -372,8 +374,18 @@ public class FleetEventListener {
         try {
             String orderRefParams = "&orderId=" + order.getId() + "&orderCode=" + order.getOrderCode();
             if (deliveredOrSettled && "HELD".equals(order.getPaymentStatus())) {
-                String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=SETTLE" + orderRefParams;
-                restTemplate.postForEntity(url, null, String.class);
+                // Kiện doanh nghiệp huỷ trước khi lên xe thì không tính cước:
+                // giải ngân phần còn lại, hoàn phần của các kiện đó.
+                BigDecimal refund = cancelledBeforePickupShare(order, units, order.getFinalAmount());
+                BigDecimal settle = order.getFinalAmount().subtract(refund);
+                if (settle.compareTo(BigDecimal.ZERO) > 0) {
+                    String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + settle + "&action=SETTLE" + orderRefParams;
+                    restTemplate.postForEntity(url, null, String.class);
+                }
+                if (refund.compareTo(BigDecimal.ZERO) > 0) {
+                    String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + refund + "&action=REFUND" + orderRefParams;
+                    restTemplate.postForEntity(url, null, String.class);
+                }
                 order.setPaymentStatus("PAID");
             } else if (targetStatus == OrderStatus.CANCELED && "HELD".equals(order.getPaymentStatus())) {
                 String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=REFUND" + orderRefParams;
@@ -439,9 +451,10 @@ public class FleetEventListener {
             return;
         }
 
+        boolean perUnitDrivers = hasPerUnitDrivers(units);
         Map<UUID, List<ShipmentUnit>> unitsByDriver = units.stream()
-                .filter(unit -> (unit.getDriverId() != null ? unit.getDriverId() : order.getDriverId()) != null)
-                .collect(Collectors.groupingBy(unit -> unit.getDriverId() != null ? unit.getDriverId() : order.getDriverId()));
+                .filter(unit -> carrierOf(order, unit, perUnitDrivers) != null)
+                .collect(Collectors.groupingBy(unit -> carrierOf(order, unit, perUnitDrivers)));
 
         BigDecimal totalDeclaredValue = computeTotalDeclaredValue(order);
 
@@ -451,29 +464,115 @@ public class FleetEventListener {
                     .map(this::unitDeclaredValue)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-            BigDecimal driverShippingFee = driverShare(shippingFee, driverDeclaredValue, totalDeclaredValue, unitsByDriver.size());
-            BigDecimal driverBaseShippingFee = driverShare(baseShippingFee, driverDeclaredValue, totalDeclaredValue, unitsByDriver.size());
+            int driverCount = unitsByDriver.size();
+            int driverUnitCount = entry.getValue().size();
+            BigDecimal driverShippingFee = driverShare(shippingFee, driverDeclaredValue, totalDeclaredValue,
+                    driverUnitCount, units.size(), driverCount);
+            BigDecimal driverBaseShippingFee = driverShare(baseShippingFee, driverDeclaredValue, totalDeclaredValue,
+                    driverUnitCount, units.size(), driverCount);
 
             publishDeliveredEvent(order, driverId, driverDeclaredValue, driverShippingFee, driverBaseShippingFee);
         }
     }
 
+    /** Đơn ghi tài xế theo từng kiện (mọi đơn hiện nay); đơn cũ thì chỉ có order.driverId. */
+    private static boolean hasPerUnitDrivers(List<ShipmentUnit> units) {
+        return units.stream().anyMatch(unit -> unit.getDriverId() != null);
+    }
+
+    /**
+     * Tài xế đã chở kiện. Đơn ghi tài xế theo kiện thì kiện không có tài xế là
+     * kiện chưa từng lên xe (huỷ khi chưa có xe, hoặc huỷ trước khi lấy — xem
+     * OrderServiceImpl#cancelOrder) và không thuộc ai: không được rơi về
+     * order.driverId (tài xế nhận sau cùng), nếu không người đó bị tính cả
+     * tiền hàng lẫn phần cước của kiện mình không chở. Đơn cũ thì mọi kiện là
+     * của order.driverId.
+     */
+    private static UUID carrierOf(Order order, ShipmentUnit unit, boolean perUnitDrivers) {
+        if (unit.getDriverId() != null) {
+            return unit.getDriverId();
+        }
+        return perUnitDrivers && neverCarried(unit) ? null : order.getDriverId();
+    }
+
+    /** Kiện chưa từng lên xe: còn chờ xe, hoặc bị huỷ khi chưa có / đã gỡ tài xế. */
+    private static boolean neverCarried(ShipmentUnit unit) {
+        return unit.getStatus() == ShipmentUnitStatus.CREATED || unit.getStatus() == ShipmentUnitStatus.CANCELED;
+    }
+
+    /**
+     * Phần cước của các kiện doanh nghiệp huỷ trước khi lên xe — hoàn lại cho
+     * doanh nghiệp vì không ai chở. Chia cùng tỉ lệ với {@link #driverShare}:
+     * theo giá trị khai báo, không khai giá trị thì theo số kiện.
+     */
+    private static BigDecimal cancelledBeforePickupShare(Order order, List<ShipmentUnit> units, BigDecimal amount) {
+        if (units == null || units.isEmpty() || amount == null || !hasPerUnitDrivers(units)) {
+            return BigDecimal.ZERO;
+        }
+        List<ShipmentUnit> unowned = units.stream()
+                .filter(unit -> unit.getDriverId() == null && unit.getStatus() == ShipmentUnitStatus.CANCELED)
+                .toList();
+        if (unowned.isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal totalDeclaredValue = units.stream().map(FleetEventListener::declaredValueOf)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (totalDeclaredValue.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal unownedValue = unowned.stream().map(FleetEventListener::declaredValueOf)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            return amount.multiply(unownedValue).divide(totalDeclaredValue, 2, RoundingMode.HALF_UP);
+        }
+        return amount.multiply(BigDecimal.valueOf(unowned.size()))
+                .divide(BigDecimal.valueOf(units.size()), 2, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal declaredValueOf(ShipmentUnit unit) {
+        return unit.getOrderItem() != null && unit.getOrderItem().getDeclaredValue() != null
+                ? unit.getOrderItem().getDeclaredValue()
+                : BigDecimal.ZERO;
+    }
+
+    /**
+     * Doanh nghiệp huỷ phần kiện còn lại của đơn đã giao một phần: không còn sự
+     * kiện tài xế nào tới nữa, nên chốt đơn và tất toán phần đã giao ngay (trả
+     * tài xế, nộp tiền thu hộ, giải ngân / hoàn tiền giữ PREPAID). Chạy đồng bộ
+     * trong transaction huỷ đơn; bên gọi lưu đơn sau đó.
+     */
+    @EventListener
+    public void onRemainderCancelled(OrderRemainderCancelledEvent event) {
+        Order order = event.order();
+        List<ShipmentUnit> units = event.units();
+        if (order.getStatus() != OrderStatus.PARTIALLY_DELIVERED || !allUnitsSettled(units)) {
+            return;
+        }
+        markDeliveredAt(order, OrderStatus.PARTIALLY_DELIVERED, units);
+        settlePrepaidIfApplicable(order, OrderStatus.PARTIALLY_DELIVERED, units);
+        markCodCollectedIfApplicable(order, OrderStatus.PARTIALLY_DELIVERED, units);
+        driverEscrowLifecycle(order, OrderStatus.PARTIALLY_DELIVERED, units);
+    }
+
     /**
      * Phần của một tài xế trong một khoản cước của đơn: cả đơn nếu chỉ một tài
-     * xế, theo tỉ lệ declaredValue nếu có, không thì chia đều. Dùng chung cho
-     * cước thực trả và cước gốc để hai số luôn chia cùng một tỉ lệ.
+     * xế, theo tỉ lệ declaredValue nếu có, không thì theo số kiện mỗi người
+     * chở. Dùng chung cho cước thực trả và cước gốc để hai số luôn chia cùng
+     * một tỉ lệ. Phải khớp dispatcher-service `shippingFeeShare` — đó là số
+     * phí ship app tài xế bảo thu ở điểm giao COD.
      */
-    private BigDecimal driverShare(BigDecimal amount, BigDecimal driverDeclaredValue,
-                                   BigDecimal totalDeclaredValue, int driverCount) {
-        if (driverCount == 1) {
+    private BigDecimal driverShare(BigDecimal amount, BigDecimal driverDeclaredValue, BigDecimal totalDeclaredValue,
+                                   int driverUnitCount, int totalUnitCount, int driverCount) {
+        // Chở mọi kiện của đơn (kể cả kiện sau đó hoàn) thì nhận đủ. Chỉ còn
+        // một tài xế nhưng có kiện huỷ trước khi lên xe thì vẫn chia theo tỉ
+        // lệ — phần của kiện huỷ đã hoàn cho doanh nghiệp / không ai thu.
+        if (driverCount == 1 && driverUnitCount >= totalUnitCount) {
             return amount;
         }
         if (totalDeclaredValue.compareTo(BigDecimal.ZERO) > 0) {
             return amount.multiply(driverDeclaredValue).divide(totalDeclaredValue, 2, RoundingMode.HALF_UP);
         }
         // Không kiện nào khai giá trị nên không có cơ sở chia theo
-        // declaredValue — chia đều cho các tài xế tham gia đơn.
-        return amount.divide(BigDecimal.valueOf(driverCount), 2, RoundingMode.HALF_UP);
+        // declaredValue — chia theo số kiện mỗi tài xế chở.
+        return amount.multiply(BigDecimal.valueOf(driverUnitCount))
+                .divide(BigDecimal.valueOf(totalUnitCount), 2, RoundingMode.HALF_UP);
     }
 
     private BigDecimal unitDeclaredValue(ShipmentUnit unit) {

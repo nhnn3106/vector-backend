@@ -23,10 +23,10 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -55,10 +55,11 @@ public class DriverRatingService {
         }
         List<ShipmentUnit> units = shipmentUnitRepository.findByOrderId(order.getId());
         if (!isRatable(order, units)) {
-            throw new BadRequestException("Chỉ đánh giá được khi đơn đã giao xong (mọi kiện đã giao, huỷ hoặc hoàn).");
+            throw new BadRequestException("Chỉ đánh giá được khi đơn đã giao xong ít nhất một kiện.");
         }
         if (!ratableDriverIds(order, units).contains(driverId)) {
-            throw new BadRequestException("Tài xế này không giao kiện nào của đơn " + order.getOrderCode() + ".");
+            throw new BadRequestException("Tài xế này chưa giao xong phần kiện của mình trong đơn "
+                    + order.getOrderCode() + ".");
         }
         LocalDateTime editableUntil = editableUntil(order);
         if (LocalDateTime.now().isAfter(editableUntil)) {
@@ -111,23 +112,22 @@ public class DriverRatingService {
     }
 
     /**
-     * Đơn đã chốt kết quả: giao hết (DELIVERED), hoặc trộn lẫn — một phần giao,
-     * phần còn lại đã huỷ/hoàn, không còn kiện nào đang chạy. Còn kiện dở dang
-     * thì chưa cho chấm vì kết quả cuối cùng chưa rõ.
+     * Đơn đã có ít nhất một kiện giao thành công: giao hết (DELIVERED) hoặc giao
+     * một phần (PARTIALLY_DELIVERED) — kể cả khi kiện khác vẫn đang chạy hoặc
+     * chưa có xe. Đơn nhiều kiện chia nhiều xe: tài xế giao xong phần mình thì
+     * doanh nghiệp chấm được ngay, không phải chờ các xe khác (xem
+     * {@link #ratableDriverIds}).
      */
     static boolean isRatable(Order order, List<ShipmentUnit> units) {
-        if (order.getStatus() == OrderStatus.DELIVERED) {
-            return true;
-        }
-        return order.getStatus() == OrderStatus.PARTIALLY_DELIVERED
-                && !units.isEmpty()
-                && units.stream().allMatch(unit -> unit.getStatus().isTerminal());
+        return order.getStatus() == OrderStatus.DELIVERED
+                || order.getStatus() == OrderStatus.PARTIALLY_DELIVERED;
     }
 
     /**
-     * Tài xế đã thực sự giao thành công kiện của đơn — kiện bị huỷ/hoàn không
-     * tính. Giống cách tất toán chia tiền theo từng tài xế
-     * (FleetEventListener#settleDeliveryPerDriver). Đơn legacy không có kiện
+     * Tài xế đã giao xong phần của mình: có ít nhất một kiện DELIVERED và mọi
+     * kiện tài xế đó nhận đều đã chốt (giao / huỷ / hoàn). Tài xế chỉ có kiện
+     * huỷ/hoàn thì không được chấm. Giống cách tất toán chia tiền theo từng tài
+     * xế (FleetEventListener#settleDeliveryPerDriver). Đơn legacy không có kiện
      * thì là tài xế của đơn.
      */
     Set<UUID> ratableDriverIds(Order order, List<ShipmentUnit> units) {
@@ -138,12 +138,35 @@ public class DriverRatingService {
             }
             return driverIds;
         }
-        units.stream()
-                .filter(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)
-                .map(unit -> unit.getDriverId() != null ? unit.getDriverId() : order.getDriverId())
-                .filter(Objects::nonNull)
-                .forEach(driverIds::add);
+        boolean perUnitDrivers = units.stream().anyMatch(unit -> unit.getDriverId() != null);
+        Map<UUID, List<ShipmentUnit>> unitsByDriver = units.stream()
+                .filter(unit -> driverOf(order, unit, perUnitDrivers) != null)
+                .collect(Collectors.groupingBy(unit -> driverOf(order, unit, perUnitDrivers),
+                        LinkedHashMap::new, Collectors.toList()));
+        unitsByDriver.forEach((driverId, driverUnits) -> {
+            boolean deliveredSome = driverUnits.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED);
+            boolean finished = driverUnits.stream().allMatch(unit -> unit.getStatus().isTerminal());
+            if (deliveredSome && finished) {
+                driverIds.add(driverId);
+            }
+        });
         return driverIds;
+    }
+
+    /**
+     * Tài xế chở kiện — cùng luật với tất toán (FleetEventListener#carrierOf).
+     * Đơn ghi tài xế theo kiện thì kiện không có tài xế (đang chờ xe, hoặc huỷ
+     * trước khi lên xe) không thuộc ai; nếu rơi về order.driverId (tài xế nhận
+     * sau cùng) thì một kiện đang chờ xe sẽ chặn việc chấm tài xế đã giao xong
+     * phần mình. Đơn cũ thì mọi kiện là của order.driverId.
+     */
+    private static UUID driverOf(Order order, ShipmentUnit unit, boolean perUnitDrivers) {
+        if (unit.getDriverId() != null) {
+            return unit.getDriverId();
+        }
+        boolean neverCarried = unit.getStatus() == ShipmentUnitStatus.CREATED
+                || unit.getStatus() == ShipmentUnitStatus.CANCELED;
+        return perUnitDrivers && neverCarried ? null : order.getDriverId();
     }
 
     private LocalDateTime editableUntil(Order order) {

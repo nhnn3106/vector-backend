@@ -110,8 +110,6 @@ DEFAULT_RAIN_TIERS = "0.5:0.05,2.5:0.1,7.6:0.2"
 
 def load_pricing_config(env: Optional[dict] = None) -> PricingConfig:
     """Dựng bảng giá từ biến môi trường.
-
-    Nhận ``env`` để test khỏi phải đụng vào ``os.environ`` thật.
     """
     source = os.environ if env is None else env
 

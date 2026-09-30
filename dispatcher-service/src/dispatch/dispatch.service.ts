@@ -35,6 +35,20 @@ import { ManifestEtaService } from './manifest-eta.service';
 import { haversineKm } from './geo.util';
 import { readServiceDurationSeconds } from './service-time';
 import { StopStatusEventOutboxService } from './stop-status-event-outbox.service';
+import { shippingFeeShare } from './shipping-fee-share';
+
+/**
+ * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
+ * order-service FleetEventListener#deriveOrderStatus: một kiện PICKING_UP là
+ * cả đơn PICKING_UP, không có biến thể PARTIALLY_).
+ */
+const PARTIALLY_DISPATCHED_ORDER_STATUSES = [
+  'PARTIALLY_ASSIGNED',
+  'PICKING_UP',
+  'PARTIALLY_PICKED_UP',
+  'PARTIALLY_IN_TRANSIT',
+  'PARTIALLY_DELIVERED',
+] as const;
 
 type DispatchRetryContext = {
   attempt: number;
@@ -1249,10 +1263,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // as long as no existing delivery arrives more than the tolerance later.
     // Only what it cannot place continues to the VRP with idle vehicles.
     // EXPRESS never rides along on someone else's route: idle vehicles only.
-    const addon = isExpressBatch
+    // Kiện còn sót của một đơn đã có kiện khác trên chuyến đang chạy (đơn quá
+    // tải một xe, bị chia): không ghép vào xe đang chạy — ghép vào đúng xe đó
+    // nghĩa là bắt tài xế giao xong rồi quay lại lấy lượt hai trong khi có thể
+    // đang có xe rảnh. Để VRP chia cho xe rảnh; không có xe rảnh thì chờ vòng
+    // sau (tài xế kia xong chuyến sẽ thành xe rảnh).
+    const splitParentIds = await this.parentOrdersOnLiveManifests(candidateOrders);
+    const insertableOrders = candidateOrders.filter(
+      (order) => !order.parentOrderId || !splitParentIds.has(order.parentOrderId),
+    );
+    const addon = isExpressBatch || insertableOrders.length === 0
       ? { offers: [] as ManifestAddonOffer[], acceptedOrderIds: new Set<string>() }
       : await this.offerAddonInsertions(
-          candidateOrders,
+          insertableOrders,
           centerLng,
           centerLat,
           resolvedRetryContext,
@@ -1284,6 +1307,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const step = 2;
     let vrpResult = null;
     let vehicles: VehicleInputDto[] = [];
+    // Kết quả tốt nhất (xếp được nhiều kiện nhất) qua các bán kính. Xếp được
+    // một phần thì vẫn mở rộng tiếp: đơn quá tải một xe cần thêm xe ở xa hơn,
+    // dừng ở xe gần nhất là bỏ sót tài xế rảnh cách vài km.
+    let bestResult: any = null;
+    let bestAssigned = 0;
+    let lastVehicleCount = -1;
 
     // 2 & 3. Auto-expanding radius loop
     while (currentRadius <= maxRadius) {
@@ -1299,7 +1328,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         resolvedRetryContext.excludedDriverIds,
       );
 
-      if (vehicles && vehicles.length > 0) {
+      if (vehicles && vehicles.length > 0 && vehicles.length === lastVehicleCount) {
+        // Bán kính rộng hơn nhưng không thêm xe nào: VRP sẽ trả đúng kết quả cũ.
+      } else if (vehicles && vehicles.length > 0) {
+        lastVehicleCount = vehicles.length;
         try {
           // Preprocess and automatically split oversized orders if needed
           const effectiveOrders = this.preprocessOrdersForSplitting(
@@ -1312,10 +1344,28 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             vrpResult.manifests &&
             vrpResult.manifests.length > 0
           ) {
+            const assigned = this.countPlannedOrders(vrpResult, effectiveOrders);
+            if (assigned > bestAssigned) {
+              bestResult = vrpResult;
+              bestAssigned = assigned;
+            }
+            if (assigned >= effectiveOrders.length) {
+              this.logger.log(
+                `AI Routing successfully assigned orders within ${currentRadius}km (Orders evaluated: ${effectiveOrders.length}).`,
+              );
+              break; // Found valid assignment
+            }
+            const availableInFleet = this.lastVehicleSearchDiagnostics?.availableDrivers;
+            if (availableInFleet != null && vehicles.length >= availableInFleet) {
+              // Mọi tài xế rảnh của cả đội đã nằm trong lần xét này.
+              this.logger.log(
+                `AI Routing assigned ${assigned}/${effectiveOrders.length} order unit(s); every available driver was already considered.`,
+              );
+              break;
+            }
             this.logger.log(
-              `AI Routing successfully assigned orders within ${currentRadius}km (Orders evaluated: ${effectiveOrders.length}).`,
+              `AI Routing assigned ${assigned}/${effectiveOrders.length} order unit(s) within ${currentRadius}km. Expanding radius for the rest...`,
             );
-            break; // Found valid assignment
           } else {
             this.logger.log(
               `Vehicles found in ${currentRadius}km, but AI Routing could not assign (capacity/route issues). Expanding radius...`,
@@ -1345,6 +1395,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
       currentRadius += step;
     }
+    vrpResult = bestResult;
 
     if (
       !vrpResult ||
@@ -1810,6 +1861,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       if (last && lastKey === key && !last.stopId && !snapshot.stopId) {
         last.weightKg = (last.weightKg || 0) + (snapshot.weightKg || 0);
         last.volumeCbm = (last.volumeCbm || 0) + (snapshot.volumeCbm || 0);
+        // Mỗi kiện mang tiền của riêng nó, nên gộp kiện là cộng tiền.
+        last.declaredValue = (Number(last.declaredValue) || 0) + (Number(snapshot.declaredValue) || 0);
+        last.shippingFee =
+          Math.round(((Number(last.shippingFee) || 0) + (Number(snapshot.shippingFee) || 0)) * 100) / 100;
         last.shipmentUnitIds = Array.from(
           new Set([
             ...(last.shipmentUnitIds || []),
@@ -2064,6 +2119,29 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   /**
    * Fetch orders from order-service or fallback
    */
+  /** Đơn ở các trạng thái cho trước; lỗi mạng/HTTP thì trả rỗng (vòng sau thử lại). */
+  private async fetchOrdersWithStatuses(statuses: readonly string[]): Promise<any[]> {
+    const pages = await Promise.all(
+      statuses.map(async (status) => {
+        try {
+          const res = await fetch(`${this.orderServiceUrl}/api/v1/orders?status=${status}&size=100`, {
+            headers: this.internalHeaders(),
+          });
+          if (!res.ok) {
+            this.logger.warn(`Could not fetch ${status} orders from order-service: HTTP ${res.status}`);
+            return [];
+          }
+          const data: any = await res.json();
+          return data?.data?.content ?? data?.content ?? (Array.isArray(data?.data) ? data.data : []);
+        } catch (error: any) {
+          this.logger.warn(`Could not fetch ${status} orders from order-service: ${error.message}`);
+          return [];
+        }
+      }),
+    );
+    return pages.flat();
+  }
+
   private async gatherCandidateOrders(
     request: AutoDispatchPlanRequest,
   ): Promise<OrderInputDto[]> {
@@ -2089,6 +2167,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           headers: this.internalHeaders(),
         }),
       ]);
+      // Đơn nhiều kiện mà lúc tạo chỉ đủ xe cho một phần: phần đã có xe kéo
+      // trạng thái đơn sang PARTIALLY_* / PICKING_UP, nên nếu chỉ tra đơn
+      // CREATED thì các kiện còn CREATED bị bỏ quên mãi dù sau đó có tài xế
+      // khác vào ca. Chỉ lấy đúng các kiện CREATED của những đơn này.
+      const partialOrders = await this.fetchOrdersWithStatuses(PARTIALLY_DISPATCHED_ORDER_STATUSES);
+      const partialOrderIds = new Set(partialOrders.map((o: any) => o.id));
       const extractOrders = (data: any): any[] => {
         if (Array.isArray(data)) return data;
         if (data?.data && Array.isArray(data.data.content)) return data.data.content;
@@ -2108,7 +2192,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         if (!delayedRes.ok) {
           this.logger.warn(`Could not fetch DELAYED orders from order-service: HTTP ${delayedRes.status}`);
         }
-        const rawOrders = [...createdOrders, ...delayedOrders];
+        const rawOrders = [...createdOrders, ...delayedOrders, ...partialOrders];
 
         // DELAYED orders may carry a crash-site handoff recorded by
         // abortManifestForAccident (see DispatcherOrder.handoffLat/handoffLng
@@ -2158,6 +2242,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             (o.items || []).map((item: any) => [item.id, item]),
           );
           if (Array.isArray(o.shipmentUnits) && o.shipmentUnits.length > 0) {
+            const orderUnitCount = o.shipmentUnits.length;
             return o.shipmentUnits
               // A never-touched unit is CREATED. A unit stuck after a failed
               // accident redispatch is whatever order-service's own lifecycle
@@ -2170,7 +2255,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               // offered twice.
               .filter(
                 (unit: any) =>
-                  !['DELIVERED', 'CANCELED', 'RETURNED', 'RETURNING'].includes(unit.status),
+                  !['DELIVERED', 'CANCELED', 'RETURNED', 'RETURNING'].includes(unit.status)
+                  && (!partialOrderIds.has(o.id) || unit.status === 'CREATED'),
               )
               .map((unit: any) => {
                 const item: any = itemById.get(unit.orderItemId) || {};
@@ -2203,6 +2289,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                   lengthCm,
                   widthCm,
                   heightCm,
+                  // Tiền của riêng kiện này, không phải cả đơn (xem shippingFeeShare).
+                  declaredValue: item.declaredValue || 0,
+                  shippingFee: shippingFeeShare(
+                    o.shippingFee,
+                    totalDeclaredValue,
+                    orderUnitCount,
+                    item.declaredValue || 0,
+                    1,
+                  ),
                 };
               });
           }
@@ -4191,6 +4286,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const totalWeightKg = payload.weightKg;
     const totalVolumeCbm = payload.volumeCbm;
     const totalDeclaredValue = payload.declaredValue;
+    // Gán thủ công một phần kiện: điểm dừng chỉ mang phần phí ship của các kiện đó.
+    const stopShippingFee = payload.unitIds
+      ? shippingFeeShare(
+          order.shippingFee,
+          this.orderDeclaredValue(order.items || []),
+          (order.shipmentUnits || []).length,
+          totalDeclaredValue,
+          payload.unitIds.length,
+        )
+      : order.shippingFee ?? null;
     const maxWeightKg = vehicle.maxWeight || 0;
     const maxVolumeCbm =
       ((vehicle.boxLength || 0) *
@@ -4285,7 +4390,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: order.contact.senderLng ?? null,
         weightKg: totalWeightKg,
         volumeCbm: totalVolumeCbm,
-        shippingFee: order.shippingFee ?? null,
+        shippingFee: stopShippingFee,
         paymentMethod: order.paymentMethod ?? null,
         declaredValue: totalDeclaredValue,
         businessUserId: order.customerId ?? null,
@@ -4305,7 +4410,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: order.contact.receiverLng ?? null,
         weightKg: totalWeightKg,
         volumeCbm: totalVolumeCbm,
-        shippingFee: order.shippingFee ?? null,
+        shippingFee: stopShippingFee,
         paymentMethod: order.paymentMethod ?? null,
         declaredValue: totalDeclaredValue,
         businessUserId: order.customerId ?? null,
@@ -4356,6 +4461,34 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * is treated as covering the whole order too, so it conflicts with any
    * requested subset.
    */
+  /** Số kiện đầu vào được VRP xếp vào ít nhất một chuyến. */
+  private countPlannedOrders(vrpResult: any, orders: OrderInputDto[]): number {
+    const planned = new Set<string>(
+      (vrpResult?.manifests || []).flatMap((plan: any) => plan.orderIds || []),
+    );
+    return orders.filter((order) => planned.has(order.orderId)).length;
+  }
+
+  /** Đơn cha (của các kiện đang chờ) đã có kiện khác trên một chuyến chưa kết thúc. */
+  private async parentOrdersOnLiveManifests(orders: OrderInputDto[]): Promise<Set<string>> {
+    const parentIds = this.uniqueIds(
+      orders.map((order) => order.parentOrderId).filter((id): id is string => !!id),
+    );
+    if (parentIds.length === 0) return new Set();
+    const stops = (await this.stopRepo.find({
+      where: {
+        orderId: In(parentIds),
+        manifest: { status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
+      },
+      relations: { manifest: true },
+    })) ?? [];
+    return new Set(
+      stops
+        .filter((stop) => stop.status !== 'FAILED' && stop.status !== 'CANCELED')
+        .map((stop) => stop.orderId),
+    );
+  }
+
   private async findActiveManifestForOrderUnits(
     orderId: string,
     unitIds: string[] | null,
@@ -4506,8 +4639,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         widthCm,
         heightCm,
         declaredValue: item.declaredValue || 0,
+        shippingFee: shippingFeeShare(
+          order.shippingFee,
+          this.orderDeclaredValue(items),
+          allUnits.length,
+          item.declaredValue || 0,
+          1,
+        ),
       } as OrderInputDto;
     });
+  }
+
+  /** Tổng giá trị khai báo của cả đơn (mỗi món × số lượng). */
+  private orderDeclaredValue(items: any[]): number {
+    return items.reduce((sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0);
   }
 
   /** Vị trí GPS hiện tại của một tài xế, dùng làm điểm xuất phát khi tính lại

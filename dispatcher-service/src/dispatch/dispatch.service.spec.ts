@@ -591,6 +591,33 @@ describe('DispatchService — add-on insertion (route re-sequencing)', () => {
       expect(snapshots[0]).toMatchObject({ stopId: 'p1', status: 'IN_PROGRESS', etaMin: 4, shipmentUnitIds: ['u1'] });
       expect(snapshots[1]).toMatchObject({ stopId: 'd1', delayMin: 1.5 });
     });
+
+    it('sums each unit\'s money when merging adjacent units of the same order', () => {
+      const { service } = buildService();
+      const unit = (id: string, declaredValue: number, shippingFee: number) => ({
+        orderId: id, parentOrderId: 'o1', shipmentUnitId: id, orderCode: `ORD-1-${id}`,
+        pickup: { lat: 1, lng: 1 }, delivery: { lat: 2, lng: 2 },
+        weightKg: 10, volumeCbm: 0.1, paymentMethod: 'COD', declaredValue, shippingFee,
+      });
+      // Đơn 3 kiện, xe này chở u1 + u2; u3 đi xe khác.
+      const orders = [unit('u1', 300_000, 7_500), unit('u2', 300_000, 7_500)];
+      const plan = {
+        vehicleId: 'veh-1',
+        stops: [
+          { sequence: 1, orderId: 'u1', type: 'PICKUP', lat: 1, lng: 1 },
+          { sequence: 2, orderId: 'u2', type: 'PICKUP', lat: 1, lng: 1 },
+          { sequence: 3, orderId: 'u1', type: 'DELIVERY', lat: 2, lng: 2 },
+          { sequence: 4, orderId: 'u2', type: 'DELIVERY', lat: 2, lng: 2 },
+        ],
+      };
+
+      const snapshots = (service as any).buildStopSnapshots(plan, orders, [{ vehicleId: 'veh-1', pendingStops: [] }]);
+
+      expect(snapshots).toHaveLength(2);
+      for (const stop of snapshots) {
+        expect(stop).toMatchObject({ orderId: 'o1', shipmentUnitIds: ['u1', 'u2'], declaredValue: 600_000, shippingFee: 15_000 });
+      }
+    });
   });
 
   describe('offerAddonInsertions', () => {

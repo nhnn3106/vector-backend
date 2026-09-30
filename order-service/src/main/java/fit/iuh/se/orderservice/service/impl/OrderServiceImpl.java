@@ -72,6 +72,7 @@ public class OrderServiceImpl implements OrderService {
     private final TierService tierService;
     private final fit.iuh.se.orderservice.geo.OrderAreaTagger orderAreaTagger;
     private final fit.iuh.se.orderservice.service.QuotedPriceService quotedPriceService;
+    private final org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -341,6 +342,7 @@ public class OrderServiceImpl implements OrderService {
         boolean returnWholeOrder = false;
         List<UUID> cancelUnitIds = new ArrayList<>();
         List<UUID> returnUnitIds = new ArrayList<>();
+        List<ShipmentUnit> cancelledUnits = new ArrayList<>();
 
         if (units.isEmpty()) {
             cancelLegacyOrder(order, cancelUnitIds, returnUnitIds);
@@ -352,6 +354,7 @@ public class OrderServiceImpl implements OrderService {
                     case CREATED, ASSIGNED, PICKING_UP -> {
                         unit.setStatus(ShipmentUnitStatus.CANCELED);
                         cancelUnitIds.add(unit.getId());
+                        cancelledUnits.add(unit);
                         saveCancellationHistory(order, unit, OrderStatus.CANCELED, reason, cancelledByUserId);
                     }
                     case PICKED_UP, IN_TRANSIT, RETURNING -> {
@@ -376,6 +379,16 @@ public class OrderServiceImpl implements OrderService {
             cancelWholeOrder = units.stream()
                     .allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED);
             refundPrepaidHoldIfApplicable(order);
+            if (!cancelWholeOrder) {
+                releaseUnitsCancelledBeforePickup(order, cancelledUnits);
+            }
+            if (order.getStatus() == OrderStatus.PARTIALLY_DELIVERED
+                    && units.stream().allMatch(unit -> unit.getStatus().isTerminal())) {
+                // Huỷ phần còn lại của đơn đã giao một phần: không còn sự kiện
+                // tài xế nào tới để chốt đơn, nên tất toán phần đã giao ngay.
+                applicationEventPublisher.publishEvent(
+                        new fit.iuh.se.orderservice.service.OrderRemainderCancelledEvent(order, units));
+            }
         }
 
         OrderHistory orderHistory = OrderHistory.builder()
@@ -482,6 +495,33 @@ private void cancelLegacyOrder(
                 );
     }
 }
+
+    /**
+     * Huỷ một phần kiện (các kiện khác đã giao / đang chở): kiện chưa lên xe mà
+     * đã có tài xế nhận thì hoàn ngay ký quỹ của đúng các kiện đó cho tài xế,
+     * rồi gỡ tài xế khỏi kiện — tài xế chưa từng chở kiện này, nên tất toán sau
+     * đó không được tính tiền hàng hay phần cước của kiện cho họ (xem
+     * FleetEventListener#carrierOf). Huỷ cả đơn vẫn đi đường cũ
+     * ({@link DriverEscrowService#refundForCancellation}).
+     */
+    private void releaseUnitsCancelledBeforePickup(Order order, List<ShipmentUnit> cancelledUnits) {
+        Map<UUID, BigDecimal> escrowByDriver = new java.util.LinkedHashMap<>();
+        for (ShipmentUnit unit : cancelledUnits) {
+            if (unit.getDriverId() == null) {
+                continue;
+            }
+            BigDecimal value = unit.getOrderItem() != null && unit.getOrderItem().getDeclaredValue() != null
+                    ? unit.getOrderItem().getDeclaredValue()
+                    : BigDecimal.ZERO;
+            escrowByDriver.merge(unit.getDriverId(), value, BigDecimal::add);
+            unit.setDriverId(null);
+        }
+        escrowByDriver.forEach((driverId, amount) -> {
+            if (amount.compareTo(BigDecimal.ZERO) > 0) {
+                driverEscrowService.refundForDriver(order, driverId, amount);
+            }
+        });
+    }
 
     private OrderStatus deriveCancellationStatus(List<ShipmentUnit> units) {
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNING)) {
@@ -639,6 +679,7 @@ private void cancelLegacyOrder(
                     .heightCm(heightCm)
                     .volumeCbm((lengthCm * widthCm * heightCm) / 1_000_000D)
                     .fragile(Boolean.TRUE.equals(item.getIsFragile()))
+                    .declaredValue(item.getDeclaredValue() != null ? item.getDeclaredValue() : BigDecimal.ZERO)
                     .build();
         }).toList();
     }
