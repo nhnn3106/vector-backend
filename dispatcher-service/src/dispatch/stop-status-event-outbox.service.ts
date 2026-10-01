@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 
@@ -13,6 +13,7 @@ export type StopTransitionInput = {
   status: string;
   notes?: string;
   evidenceImageUrl?: string;
+  failureReason?: string;
   operationKey?: string;
 };
 
@@ -22,7 +23,12 @@ export class StopStatusEventOutboxService {
 
   async transition(
     input: StopTransitionInput,
-  ): Promise<{ stop: ManifestStop; changed: boolean; previousStatus: string }> {
+  ): Promise<{
+    stop: ManifestStop;
+    changed: boolean;
+    previousStatus: string;
+    returnStop?: ManifestStop;
+  }> {
     const fingerprint = createHash('sha256')
       .update(
         JSON.stringify({
@@ -30,6 +36,7 @@ export class StopStatusEventOutboxService {
           status: input.status,
           notes: input.notes ?? null,
           evidenceImageUrl: input.evidenceImageUrl ?? null,
+          failureReason: input.failureReason ?? null,
         }),
       )
       .digest('hex');
@@ -102,17 +109,33 @@ export class StopStatusEventOutboxService {
             `Invalid stop status transition: ${previousStatus} -> ${input.status}.`,
           );
         }
+        const deliveryFailure =
+          input.status === 'FAILED' && stop.stopType === 'DELIVERY';
+        if (deliveryFailure && previousStatus !== 'ARRIVED') {
+          throw new ConflictException(
+            'Chỉ báo giao không thành công sau khi đã xác nhận tới điểm giao.',
+          );
+        }
         const manifest = await manager.findOne(Manifest, {
           where: { id: stop.manifestId },
         });
         if (!manifest) throw new NotFoundException('Manifest not found.');
         stop.status = input.status;
+        if (input.failureReason !== undefined)
+          stop.failureReason = input.failureReason || null;
         if (input.status === 'ARRIVED') stop.actualArrivalAt = new Date();
         if (input.notes !== undefined)
           stop.completionNotes = input.notes.trim() || null;
         if (input.evidenceImageUrl !== undefined)
           stop.evidenceImageUrl = input.evidenceImageUrl.trim() || null;
         await manager.save(ManifestStop, stop);
+
+        // Giao không thành công: hàng vẫn trên xe, phải quay về điểm lấy.
+        // Chèn điểm RETURN trong CÙNG transaction để chuyến không bao giờ bị
+        // coi là xong (mọi stop terminal) khi hàng còn trên xe.
+        const returnStop = deliveryFailure
+          ? await this.appendReturnStop(manager, stop)
+          : undefined;
 
         const eventId = randomUUID();
         const payload = {
@@ -127,6 +150,7 @@ export class StopStatusEventOutboxService {
           newStatus: input.status,
           evidenceImageUrl: stop.evidenceImageUrl,
           notes: stop.completionNotes,
+          failureReason: stop.failureReason ?? null,
           timestamp: new Date().toISOString(),
           plannedEtaAt: stop.plannedEtaAt
             ? new Date(stop.plannedEtaAt).toISOString()
@@ -144,7 +168,7 @@ export class StopStatusEventOutboxService {
             fingerprint,
           ],
         );
-        return { stop, changed: true, previousStatus };
+        return { stop, changed: true, previousStatus, returnStop };
       });
     } catch (error) {
       if ((error as { code?: string }).code === '23505' && input.operationKey) {
@@ -154,5 +178,76 @@ export class StopStatusEventOutboxService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Điểm RETURN về đúng địa chỉ lấy của các kiện vừa giao thất bại, đặt CUỐI
+   * tuyến: tài xế giao nốt các điểm khác rồi mới quay về (chuyến HỎA TỐC chỉ
+   * có một đơn nên cuối tuyến cũng là điểm kế tiếp). Điểm lấy thường nằm trên
+   * chính chuyến này; kiện được bàn giao sau tai nạn thì điểm lấy nằm ở chuyến
+   * cũ — địa chỉ của đơn vẫn vậy nên lấy từ đó.
+   */
+  private async appendReturnStop(
+    manager: EntityManager,
+    failedStop: ManifestStop,
+  ): Promise<ManifestStop | undefined> {
+    const manifestStops = await manager.find(ManifestStop, {
+      where: { manifestId: failedStop.manifestId },
+    });
+    const unitIds = failedStop.shipmentUnitIds || [];
+    const coversUnits = (stop: ManifestStop) =>
+      unitIds.length === 0 ||
+      unitIds.every((unitId) => (stop.shipmentUnitIds || []).includes(unitId));
+    const existingReturn = manifestStops.find(
+      (stop) =>
+        stop.stopType === 'RETURN' &&
+        stop.orderId === failedStop.orderId &&
+        !['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(stop.status) &&
+        coversUnits(stop),
+    );
+    if (existingReturn) return undefined;
+
+    const pickupStop =
+      manifestStops.find(
+        (stop) =>
+          stop.stopType === 'PICKUP' &&
+          stop.orderId === failedStop.orderId &&
+          (unitIds.length === 0 ||
+            (stop.shipmentUnitIds || []).some((unitId) => unitIds.includes(unitId))),
+      ) ||
+      (await manager.findOne(ManifestStop, {
+        where: { orderId: failedStop.orderId, stopType: 'PICKUP' },
+        order: { createdAt: 'DESC' },
+      }));
+    if (!pickupStop) {
+      throw new ConflictException(
+        'Không tìm thấy điểm lấy hàng của đơn để hoàn hàng — vui lòng liên hệ điều phối.',
+      );
+    }
+
+    const lastSequence = Math.max(
+      0,
+      ...manifestStops.map((stop) => stop.sequenceOrder),
+    );
+    const returnStop = manager.create(ManifestStop, {
+      manifestId: failedStop.manifestId,
+      orderId: failedStop.orderId,
+      shipmentUnitIds: failedStop.shipmentUnitIds,
+      orderCode: failedStop.orderCode ?? pickupStop.orderCode,
+      sequenceOrder: lastSequence + 1,
+      stopType: 'RETURN',
+      address: pickupStop.address,
+      lat: pickupStop.lat,
+      lng: pickupStop.lng,
+      customerName: pickupStop.customerName,
+      customerPhone: pickupStop.customerPhone,
+      packageNames: failedStop.packageNames,
+      weightKg: failedStop.weightKg,
+      volumeCbm: failedStop.volumeCbm,
+      businessUserId: failedStop.businessUserId,
+      status: 'PENDING',
+      completionNotes: 'Hoàn hàng: giao không thành công.',
+    });
+    return manager.save(ManifestStop, returnStop);
   }
 }

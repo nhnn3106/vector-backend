@@ -5,6 +5,7 @@ import fit.iuh.se.paymentservice.dto.DeliveryCollectionSessionDto;
 import fit.iuh.se.paymentservice.dto.event.OrderDeliveredEvent;
 import fit.iuh.se.paymentservice.entity.*;
 import fit.iuh.se.paymentservice.repository.CodSettlementRepository;
+import fit.iuh.se.paymentservice.repository.DriverEscrowRepository;
 import fit.iuh.se.paymentservice.repository.PaymentTransactionRepository;
 import fit.iuh.se.paymentservice.repository.WalletRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,6 +62,7 @@ class CodSettlementConcurrencyTest {
     @Autowired private CodSettlementRepository settlementRepository;
     @Autowired private PaymentTransactionRepository transactionRepository;
     @Autowired private WalletRepository walletRepository;
+    @Autowired private DriverEscrowRepository escrowRepository;
     @Autowired private ObjectMapper objectMapper;
 
     @MockitoBean private StringRedisTemplate redisTemplate;
@@ -74,6 +76,7 @@ class CodSettlementConcurrencyTest {
     void resetDatabaseAndMocks() {
         transactionRepository.deleteAll();
         settlementRepository.deleteAll();
+        escrowRepository.deleteAll();
         walletRepository.deleteAll();
         reset(redisTemplate, walletKeyResolver, rabbitTemplate, valueOperations);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
@@ -86,6 +89,7 @@ class CodSettlementConcurrencyTest {
         String driverUserId = "iam-driver-race";
         String businessUserId = "business-race";
         saveWallet(driverUserId, BigDecimal.ZERO, AMOUNT);
+        saveEscrow(orderId, driverUserId, AMOUNT);
         saveWallet(businessUserId, BigDecimal.ZERO, BigDecimal.ZERO);
         when(walletKeyResolver.resolveDriverOwner(fleetDriverId)).thenReturn(Optional.of(driverUserId));
         stubSession("RACECODE", session(orderId, "ORD-RACE", fleetDriverId, driverUserId, businessUserId, AMOUNT));
@@ -125,7 +129,9 @@ class CodSettlementConcurrencyTest {
     void createsIndependentSettlementsForTwoDriversOnOneOrderCode() {
         String businessUserId = "business-shared";
         saveWallet("driver-one", BigDecimal.ZERO, new BigDecimal("150000"));
+        saveEscrow("order-shared", "driver-one", new BigDecimal("150000"));
         saveWallet("driver-two", BigDecimal.ZERO, new BigDecimal("250000"));
+        saveEscrow("order-shared", "driver-two", new BigDecimal("250000"));
         saveWallet(businessUserId, BigDecimal.ZERO, BigDecimal.ZERO);
         when(walletKeyResolver.resolveDriverOwner("fleet-one")).thenReturn(Optional.of("driver-one"));
         when(walletKeyResolver.resolveDriverOwner("fleet-two")).thenReturn(Optional.of("driver-two"));
@@ -147,6 +153,7 @@ class CodSettlementConcurrencyTest {
     @Test
     void recordsEachLateBankTransferOnceWithoutChangingCashWinner() {
         saveWallet("driver-late", BigDecimal.ZERO, AMOUNT);
+        saveEscrow("order-late", "driver-late", AMOUNT);
         saveWallet("business-late", BigDecimal.ZERO, BigDecimal.ZERO);
         when(walletKeyResolver.resolveDriverOwner("fleet-late")).thenReturn(Optional.of("driver-late"));
         CodCollectionContractDto contract = contract("order-late", "ORD-LATE", "fleet-late",
@@ -173,6 +180,7 @@ class CodSettlementConcurrencyTest {
     @Test
     void settlesQrFromValidSessionEvenWhenSettlementRowDoesNotExist() {
         saveWallet("driver-session", BigDecimal.ZERO, AMOUNT);
+        saveEscrow("order-session", "driver-session", AMOUNT);
         saveWallet("business-session", BigDecimal.ZERO, BigDecimal.ZERO);
         stubSession("SESSIONCODE", session("order-session", "ORD-SESSION", "fleet-session",
                 "driver-session", "business-session", AMOUNT));
@@ -194,6 +202,7 @@ class CodSettlementConcurrencyTest {
     @Test
     void wrongQrAmountStaysOpenAndCreatesReviewWithoutMovingMoney() {
         saveWallet("driver-wrong", BigDecimal.ZERO, AMOUNT);
+        saveEscrow("order-wrong", "driver-wrong", AMOUNT);
         saveWallet("business-wrong", BigDecimal.ZERO, BigDecimal.ZERO);
         stubSession("WRONGCODE", session("order-wrong", "ORD-WRONG", "fleet-wrong",
                 "driver-wrong", "business-wrong", AMOUNT));
@@ -211,6 +220,7 @@ class CodSettlementConcurrencyTest {
     @Test
     void lostRedisSessionCannotDuplicateAnOpenSettlement() {
         saveWallet("driver-lost", BigDecimal.ZERO, AMOUNT);
+        saveEscrow("order-lost", "driver-lost", AMOUNT);
         saveWallet("business-lost", BigDecimal.ZERO, BigDecimal.ZERO);
         CodCollectionContractDto contract = contract("order-lost", "ORD-LOST", "fleet-lost",
                 "driver-lost", "business-lost", AMOUNT);
@@ -230,6 +240,7 @@ class CodSettlementConcurrencyTest {
     @Test
     void cancellationIsIdempotentAndRefundsEscrowOnce() {
         saveWallet("driver-cancel", BigDecimal.ZERO, AMOUNT);
+        saveEscrow("order-cancel", "driver-cancel", AMOUNT);
         CodCollectionContractDto contract = contract("order-cancel", "ORD-CANCEL", "fleet-cancel",
                 "driver-cancel", "business-cancel", AMOUNT);
 
@@ -245,6 +256,35 @@ class CodSettlementConcurrencyTest {
 
     private void stubSession(String code, DeliveryCollectionSessionDto session) {
         when(valueOperations.get("delivery-collection:" + code)).thenReturn(objectMapper.writeValueAsString(session));
+    }
+
+    @Test
+    void cashDeliveryWithoutItsOwnEscrowNeverTakesAnotherOrdersHold() {
+        // Ví tài xế đang giữ 400.000 cho đơn KHÁC; đơn này chưa từng được giữ
+        // ký quỹ. Trước đây settleCash đọc hold_balance gộp và chuyển luôn tiền
+        // của đơn kia cho doanh nghiệp.
+        saveWallet("driver-short", BigDecimal.ZERO, AMOUNT);
+        saveEscrow("order-other", "driver-short", AMOUNT);
+        saveWallet("business-short", BigDecimal.ZERO, BigDecimal.ZERO);
+        when(walletKeyResolver.resolveDriverOwner("fleet-short")).thenReturn(Optional.of("driver-short"));
+
+        assertDoesNotThrow(() -> service.settleCash(
+                event("order-short", "ORD-SHORT", "fleet-short", "business-short", AMOUNT)));
+
+        Wallet driver = walletRepository.findByUserId("driver-short").orElseThrow();
+        assertMoney(AMOUNT, driver.getHoldBalance());
+        assertMoney(BigDecimal.ZERO, walletRepository.findByUserId("business-short").orElseThrow().getBalance());
+        assertMoney(AMOUNT, escrowRepository.findByOrderIdAndDriverUserId("order-other", "driver-short")
+                .orElseThrow().available());
+        assertEquals(CodSettlementState.CASH_SETTLED, settlementRepository
+                .findByOrderIdAndDriverUserId("order-short", "driver-short").orElseThrow().getState());
+        assertTrue(transactionRepository.findByOrderId("order-short").stream()
+                .anyMatch(tx -> tx.getStatus() == TransactionStatus.NEEDS_REVIEW));
+    }
+
+    private void saveEscrow(String orderId, String driverUserId, BigDecimal amount) {
+        escrowRepository.save(DriverEscrow.builder()
+                .orderId(orderId).driverUserId(driverUserId).heldAmount(amount).build());
     }
 
     private void saveWallet(String userId, BigDecimal balance, BigDecimal hold) {
