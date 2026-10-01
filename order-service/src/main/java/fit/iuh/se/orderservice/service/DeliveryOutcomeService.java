@@ -43,7 +43,11 @@ public class DeliveryOutcomeService {
             return;
         }
         boolean success = SUCCESS_STATUSES.contains(event.getNewStatus());
-        boolean failed = "FAILED".equals(event.getNewStatus());
+        // Giao không thành công có lý do (không có người nhận, sai địa chỉ,
+        // khách từ chối...) là lỗi phía người nhận/doanh nghiệp, không phải
+        // tài xế — không tính vào kết quả xét hạng.
+        boolean failed = "FAILED".equals(event.getNewStatus())
+                && (event.getFailureReason() == null || event.getFailureReason().isBlank());
         if (!success && !failed) {
             return;
         }

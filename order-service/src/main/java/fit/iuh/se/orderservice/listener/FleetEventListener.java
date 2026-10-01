@@ -4,12 +4,14 @@ import fit.iuh.se.orderservice.config.RabbitMQConfig;
 import fit.iuh.se.orderservice.dto.event.AccidentConfirmedEvent;
 import fit.iuh.se.orderservice.dto.event.IncidentReportedEvent;
 import fit.iuh.se.orderservice.dto.event.OrderDeliveredEvent;
+import fit.iuh.se.orderservice.dto.event.OrderReturnedEvent;
 import fit.iuh.se.orderservice.dto.event.OrderStatusChangedEvent;
 import fit.iuh.se.orderservice.dto.event.TaskStatusChangedEvent;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.ReturnCause;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
@@ -59,7 +61,10 @@ public class FleetEventListener {
     private static final java.util.Set<OrderStatus> CUSTOMER_NOTIFIABLE_STATUSES = java.util.Set.of(
             OrderStatus.PICKED_UP, OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED,
             OrderStatus.PARTIALLY_DELIVERED, OrderStatus.DELAYED, OrderStatus.RETURNING,
-            OrderStatus.CANCELED);
+            OrderStatus.RETURNED, OrderStatus.CANCELED);
+    /** Phí hoàn = tỉ lệ × cước phần kiện hoàn — thu thêm của doanh nghiệp, trả cho tài xế. */
+    @Value("${app.return-fee-rate:0.5}")
+    private BigDecimal returnFeeRate;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -129,20 +134,26 @@ public class FleetEventListener {
 
         boolean changed = false;
         boolean arrivalRecorded = false;
+        boolean deliveryFailure = isDeliveryFailure(event);
         for (ShipmentUnit unit : units) {
+            ShipmentUnitStatus unitTarget = unitTargetFor(unit.getReturnCause(), event, targetUnitStatus);
+            if (unitTarget == null) {
+                continue;
+            }
             // A return command has already taken ownership of this physical
             // unit. Delayed pickup/delivery events must not put it back on the
             // normal delivery lifecycle; only completion of RETURN can close
-            // it as CANCELED.
+            // it (CANCELED, or RETURNED after a failed delivery).
             if (unit.getStatus() == ShipmentUnitStatus.RETURNING
-                    && targetUnitStatus != ShipmentUnitStatus.RETURNING
-                    && targetUnitStatus != ShipmentUnitStatus.CANCELED) {
+                    && unitTarget != ShipmentUnitStatus.RETURNING
+                    && unitTarget != ShipmentUnitStatus.CANCELED
+                    && unitTarget != ShipmentUnitStatus.RETURNED) {
                 continue;
             }
 
-            boolean statusAdvances = unit.getStatus() != targetUnitStatus
+            boolean statusAdvances = unit.getStatus() != unitTarget
                     && !unit.getStatus().isTerminal()
-                    && !targetUnitStatus.isLifecycleRegressionFrom(unit.getStatus());
+                    && !unitTarget.isLifecycleRegressionFrom(unit.getStatus());
             // Điều phối lại (vd. tài xế cũ gặp tai nạn) giao kiện cho một tài
             // xế khác nhưng thường KHÔNG đổi trạng thái kiện (kiện đã
             // IN_TRANSIT trước tai nạn thì bàn giao xong vẫn cứ là IN_TRANSIT,
@@ -163,7 +174,10 @@ public class FleetEventListener {
             }
 
             if (statusAdvances) {
-                unit.setStatus(targetUnitStatus);
+                unit.setStatus(unitTarget);
+                if (deliveryFailure && unitTarget == ShipmentUnitStatus.RETURNING) {
+                    unit.setReturnCause(ReturnCause.DELIVERY_FAILED.name());
+                }
             }
             // Đơn có thể bị chia cho nhiều tài xế khác nhau — ghi lại đúng
             // tài xế vừa chạm tới kiện này để tất toán đúng người sau này
@@ -180,17 +194,17 @@ public class FleetEventListener {
             // Không "advance" thì đừng ghi taskStatus vào history (vd. PICKING_UP
             // của tài xế thay thế trong khi kiện đã IN_TRANSIT) — ghi đúng trạng
             // thái hiện tại của kiện để timeline không hiện một bước lùi giả.
-            OrderStatus historyStatus = statusAdvances
-                    ? taskStatus
-                    : OrderStatus.valueOf(unit.getStatus().name());
+            OrderStatus historyStatus = OrderStatus.valueOf(unit.getStatus().name());
             orderHistoryRepository.save(OrderHistory.builder()
                     .id(historyId(event, unit.getId()))
                     .orderId(order.getId())
                     .status(historyStatus)
                     .shipmentUnitId(unit.getId())
                     .driverId(event.getDriverId())
-                    .eventType(arrivalEventType(event))
-                    .description(event.getNotes() != null && !event.getNotes().isBlank()
+                    .eventType(historyEventType(event))
+                    .description(deliveryFailure
+                            ? describeDeliveryFailure(event)
+                            : event.getNotes() != null && !event.getNotes().isBlank()
                             ? event.getNotes()
                             : statusAdvances
                                     ? "Shipment unit " + unit.getUnitCode() + " status changed to " + event.getNewStatus()
@@ -222,13 +236,21 @@ public class FleetEventListener {
         markCodCollectedIfApplicable(order, derivedStatus, allOrderUnits);
         driverEscrowLifecycle(order, derivedStatus, allOrderUnits);
         orderRepository.save(order);
-        pushOrderStatus(order, derivedStatus, event.getDriverId());
+        pushOrderStatus(order, derivedStatus, event.getDriverId(), customerDescription(event, derivedStatus));
     }
 
-    private void handleLegacyOrderTransition(Order order, TaskStatusChangedEvent event, OrderStatus targetStatus) {
+    private void handleLegacyOrderTransition(Order order, TaskStatusChangedEvent event, OrderStatus taskStatus) {
+        ShipmentUnitStatus legacyTarget = unitTargetFor(order.getReturnCause(), event,
+                ShipmentUnitStatus.valueOf(taskStatus.name()));
+        if (legacyTarget == null) {
+            log.info("Ignoring cancelled RETURN task for failed-delivery order {}", order.getId());
+            return;
+        }
+        OrderStatus targetStatus = OrderStatus.valueOf(legacyTarget.name());
         if (order.getStatus() == OrderStatus.RETURNING
                 && targetStatus != OrderStatus.RETURNING
-                && targetStatus != OrderStatus.CANCELED) {
+                && targetStatus != OrderStatus.CANCELED
+                && targetStatus != OrderStatus.RETURNED) {
             log.info("Ignoring stale task transition for returning order {}", order.getId());
             return;
         }
@@ -240,7 +262,11 @@ public class FleetEventListener {
             return;
         }
 
+        boolean deliveryFailure = isDeliveryFailure(event);
         order.setStatus(targetStatus);
+        if (deliveryFailure && targetStatus == OrderStatus.RETURNING) {
+            order.setReturnCause(ReturnCause.DELIVERY_FAILED.name());
+        }
         markDeliveredAt(order, targetStatus, null);
         settlePrepaidIfApplicable(order, targetStatus, null);
         markCodCollectedIfApplicable(order, targetStatus, null);
@@ -250,15 +276,75 @@ public class FleetEventListener {
                 .orderId(order.getId())
                 .status(targetStatus)
                 .driverId(event.getDriverId())
-                .eventType(arrivalEventType(event))
-                .description(event.getNotes() != null && !event.getNotes().isBlank()
+                .eventType(historyEventType(event))
+                .description(deliveryFailure
+                        ? describeDeliveryFailure(event)
+                        : event.getNotes() != null && !event.getNotes().isBlank()
                         ? event.getNotes()
                         : "Task " + event.getTaskId() + " status changed to " + event.getNewStatus())
                 .evidenceImageUrl(event.getEvidenceImageUrl())
                 .updatedByUserId(event.getDriverId())
                 .build());
         orderRepository.save(order);
-        pushOrderStatus(order, targetStatus, event.getDriverId());
+        pushOrderStatus(order, targetStatus, event.getDriverId(), customerDescription(event, targetStatus));
+    }
+
+    /** Điểm GIAO báo thất bại — dispatcher đã tự chèn điểm RETURN về chỗ lấy hàng. */
+    private static boolean isDeliveryFailure(TaskStatusChangedEvent event) {
+        return "FAILED".equalsIgnoreCase(event.getNewStatus())
+                && !"PICKUP".equalsIgnoreCase(event.getTaskType())
+                && !"RETURN".equalsIgnoreCase(event.getTaskType());
+    }
+
+    /**
+     * Trạng thái đích của một kiện (hoặc đơn legacy) theo lý do đang hoàn.
+     * Kiện hoàn vì giao không thành công thì RETURN xong là RETURNED (không
+     * phải CANCELED — doanh nghiệp vẫn trả đủ cước + phí hoàn), còn RETURN bị
+     * huỷ (vd. điều phối lại sau tai nạn) thì kiện vẫn đang hoàn: trả null để
+     * bỏ qua. Kiện hoàn vì doanh nghiệp huỷ giữ nguyên hành vi cũ.
+     */
+    static ShipmentUnitStatus unitTargetFor(String returnCause, TaskStatusChangedEvent event, ShipmentUnitStatus target) {
+        boolean failedDeliveryReturn = ReturnCause.DELIVERY_FAILED.name().equals(returnCause);
+        if (!failedDeliveryReturn || !"RETURN".equalsIgnoreCase(event.getTaskType())
+                || target != ShipmentUnitStatus.CANCELED) {
+            return target;
+        }
+        String status = event.getNewStatus() == null ? "" : event.getNewStatus().toUpperCase();
+        return "SUCCESS".equals(status) || "COMPLETED".equals(status) ? ShipmentUnitStatus.RETURNED : null;
+    }
+
+    private static String historyEventType(TaskStatusChangedEvent event) {
+        return isDeliveryFailure(event) ? OrderHistory.DELIVERY_FAILED : arrivalEventType(event);
+    }
+
+    private static String describeDeliveryFailure(TaskStatusChangedEvent event) {
+        StringBuilder text = new StringBuilder("Giao không thành công: ")
+                .append(failureReasonLabel(event.getFailureReason()))
+                .append(". Hàng đang được hoàn về điểm lấy.");
+        if (event.getNotes() != null && !event.getNotes().isBlank()) {
+            text.append(" Ghi chú tài xế: ").append(event.getNotes().trim());
+        }
+        return text.toString();
+    }
+
+    static String failureReasonLabel(String reason) {
+        if (reason == null) return "không rõ lý do";
+        return switch (reason) {
+            case "RECIPIENT_UNREACHABLE" -> "không liên lạc được người nhận";
+            case "RECIPIENT_RESCHEDULED" -> "người nhận hẹn giao lại";
+            case "WRONG_ADDRESS" -> "sai hoặc không tìm thấy địa chỉ";
+            case "RECIPIENT_REFUSED" -> "người nhận từ chối nhận hàng";
+            default -> "lý do khác";
+        };
+    }
+
+    /** Thông báo cho doanh nghiệp: lúc giao thất bại nêu rõ lý do thay cho câu "đang hoàn trả" chung chung. */
+    private String customerDescription(TaskStatusChangedEvent event, OrderStatus status) {
+        if (isDeliveryFailure(event) && status == OrderStatus.RETURNING) {
+            return "Giao không thành công (" + failureReasonLabel(event.getFailureReason())
+                    + "). Hàng đang được hoàn về điểm lấy.";
+        }
+        return describeStatusForCustomer(status);
     }
 
     private UUID historyId(TaskStatusChangedEvent event, UUID unitId) {
@@ -288,6 +374,11 @@ public class FleetEventListener {
     private OrderStatus deriveOrderStatus(List<ShipmentUnit> units) {
         if (units.isEmpty()) return OrderStatus.CREATED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNING)) return OrderStatus.RETURNING;
+        // Giao không thành công và đã hoàn hết về điểm lấy (kiện còn lại, nếu
+        // có, đã huỷ) — RETURNED là trạng thái cuối riêng, khác CANCELED.
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED)
+                && units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED
+                        || unit.getStatus() == ShipmentUnitStatus.CANCELED)) return OrderStatus.RETURNED;
         if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED)) return OrderStatus.CANCELED;
         if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.DELIVERED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.PARTIALLY_DELIVERED;
@@ -367,8 +458,11 @@ public class FleetEventListener {
         }
         // Đơn trộn lẫn (một phần giao, một phần trả) vẫn coi là "đã giao xong"
         // với doanh nghiệp — họ đã trả phí cho cả tuyến đường, tài xế đã chạy
-        // đủ tuyến bất kể khách nhận hay từ chối từng kiện.
+        // đủ tuyến bất kể khách nhận hay từ chối từng kiện. Giao không thành
+        // công rồi hoàn (RETURNED) cũng vậy: tài xế đã chạy tới điểm giao, phí
+        // hoàn thu riêng qua order.returned.
         boolean deliveredOrSettled = targetStatus == OrderStatus.DELIVERED
+                || targetStatus == OrderStatus.RETURNED
                 || (targetStatus == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
         String walletUserId = order.getCustomerId().toString();
         try {
@@ -410,7 +504,7 @@ public class FleetEventListener {
      * không còn escrow để hoàn.
      */
     private void driverEscrowLifecycle(Order order, OrderStatus targetStatus, List<ShipmentUnit> units) {
-        boolean fullyDelivered = targetStatus == OrderStatus.DELIVERED;
+        boolean fullyDelivered = targetStatus == OrderStatus.DELIVERED || targetStatus == OrderStatus.RETURNED;
         boolean mixedButSettled = targetStatus == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units);
 
         if (fullyDelivered || mixedButSettled) {
@@ -447,7 +541,11 @@ public class FleetEventListener {
         if (units == null || units.isEmpty()) {
             // Đơn legacy (không có shipmentUnits) — không có khái niệm chia
             // nhiều tài xế, giữ nguyên hành vi cũ.
-            publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee);
+            if (order.getStatus() == OrderStatus.RETURNED) {
+                publishReturnedEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee);
+            } else {
+                publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee);
+            }
             return;
         }
 
@@ -458,20 +556,69 @@ public class FleetEventListener {
 
         BigDecimal totalDeclaredValue = computeTotalDeclaredValue(order);
 
+        int driverCount = unitsByDriver.size();
         for (Map.Entry<UUID, List<ShipmentUnit>> entry : unitsByDriver.entrySet()) {
             UUID driverId = entry.getKey();
-            BigDecimal driverDeclaredValue = entry.getValue().stream()
-                    .map(this::unitDeclaredValue)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            // Kiện giao không thành công rồi hoàn (RETURNED) tất toán riêng qua
+            // order.returned: tài xế không thu được tiền mặt nào ở điểm giao.
+            Map<Boolean, List<ShipmentUnit>> byReturned = entry.getValue().stream()
+                    .collect(Collectors.partitioningBy(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED));
+            List<ShipmentUnit> returnedUnits = byReturned.get(true);
+            List<ShipmentUnit> otherUnits = byReturned.get(false);
 
-            int driverCount = unitsByDriver.size();
-            int driverUnitCount = entry.getValue().size();
-            BigDecimal driverShippingFee = driverShare(shippingFee, driverDeclaredValue, totalDeclaredValue,
-                    driverUnitCount, units.size(), driverCount);
-            BigDecimal driverBaseShippingFee = driverShare(baseShippingFee, driverDeclaredValue, totalDeclaredValue,
-                    driverUnitCount, units.size(), driverCount);
+            if (!otherUnits.isEmpty()) {
+                BigDecimal declared = sumDeclaredValue(otherUnits);
+                publishDeliveredEvent(order, driverId, declared,
+                        driverShare(shippingFee, declared, totalDeclaredValue, otherUnits.size(), units.size(), driverCount),
+                        driverShare(baseShippingFee, declared, totalDeclaredValue, otherUnits.size(), units.size(), driverCount));
+            }
+            if (!returnedUnits.isEmpty()) {
+                BigDecimal declared = sumDeclaredValue(returnedUnits);
+                publishReturnedEvent(order, driverId, declared,
+                        driverShare(shippingFee, declared, totalDeclaredValue, returnedUnits.size(), units.size(), driverCount),
+                        driverShare(baseShippingFee, declared, totalDeclaredValue, returnedUnits.size(), units.size(), driverCount));
+            }
+        }
+    }
 
-            publishDeliveredEvent(order, driverId, driverDeclaredValue, driverShippingFee, driverBaseShippingFee);
+    private BigDecimal sumDeclaredValue(List<ShipmentUnit> units) {
+        return units.stream().map(this::unitDeclaredValue).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /** Phí hoàn trên phần cước doanh nghiệp thực trả của các kiện hoàn, làm tròn tới đồng. */
+    BigDecimal returnFeeFor(BigDecimal shippingFee) {
+        if (shippingFee == null || shippingFee.signum() <= 0 || returnFeeRate == null || returnFeeRate.signum() <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return shippingFee.multiply(returnFeeRate).setScale(0, RoundingMode.HALF_UP);
+    }
+
+    private void publishReturnedEvent(Order order, UUID driverId, BigDecimal declaredValue,
+                                      BigDecimal shippingFee, BigDecimal baseShippingFee) {
+        if (driverId == null) {
+            return;
+        }
+        if (order.getCustomerId() == null) {
+            log.error("Returned order {} has no business wallet owner; return settlement was not published and requires manual reconciliation.",
+                    order.getId());
+            return;
+        }
+        try {
+            orderEventPublisher.publishOrderReturned(OrderReturnedEvent.builder()
+                    .orderId(order.getId())
+                    .orderCode(order.getOrderCode())
+                    .driverId(driverId)
+                    .businessUserId(order.getCustomerId())
+                    .paymentMethod(order.getPaymentMethod())
+                    .declaredValue(declaredValue)
+                    .shippingFee(shippingFee)
+                    .baseShippingFee(baseShippingFee)
+                    .returnFee(returnFeeFor(shippingFee))
+                    .platformFeeRate(tierService.platformFeeRateFor(driverId))
+                    .returnedAt(java.time.LocalDateTime.now())
+                    .build());
+        } catch (Exception e) {
+            log.error("Failed to publish OrderReturnedEvent for order {} driver {}: {}", order.getId(), driverId, e.getMessage());
         }
     }
 
@@ -632,6 +779,10 @@ public class FleetEventListener {
     }
 
     private void pushOrderStatus(Order order, OrderStatus status, UUID driverId) {
+        pushOrderStatus(order, status, driverId, describeStatusForCustomer(status));
+    }
+
+    private void pushOrderStatus(Order order, OrderStatus status, UUID driverId, String description) {
         try {
             Map<String, String> payload = Map.of(
                     "orderId", order.getId().toString(),
@@ -644,7 +795,7 @@ public class FleetEventListener {
         } catch (Exception e) {
             log.error("Failed to push WebSocket event for order {}: {}", order.getId(), e.getMessage());
         }
-        notifyCustomerOfStatus(order, status);
+        notifyCustomerOfStatus(order, status, description);
     }
 
     /**
@@ -683,6 +834,7 @@ public class FleetEventListener {
             case PARTIALLY_DELIVERED -> "Một phần đơn hàng đã được giao thành công.";
             case DELAYED -> "Đơn hàng đang bị trễ.";
             case RETURNING -> "Đơn hàng đang được hoàn trả.";
+            case RETURNED -> "Hàng đã được hoàn về điểm lấy.";
             case CANCELED -> "Đơn hàng đã bị huỷ.";
             default -> "Đơn hàng có cập nhật mới.";
         };
@@ -850,7 +1002,9 @@ public class FleetEventListener {
             case "EN_ROUTE", "IN_PROGRESS" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
             case "ARRIVED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
             case "SUCCESS", "COMPLETED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKED_UP : OrderStatus.DELIVERED;
-            case "FAILED" -> OrderStatus.DELAYED;
+            // Lấy hàng thất bại chưa có luồng riêng — điều phối viên xử lý tay.
+            // Giao thất bại: dispatcher đã chèn điểm RETURN, hàng đang quay về.
+            case "FAILED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.DELAYED : OrderStatus.RETURNING;
             case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
             default -> null;
         };

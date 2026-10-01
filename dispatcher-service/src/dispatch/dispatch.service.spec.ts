@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { DispatchService } from './dispatch.service';
 
 /**
@@ -1472,7 +1472,7 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
   });
 });
 
-describe('acceptAddonOffer escrow check', () => {
+describe('acceptAddonOffer escrow hold', () => {
   const TRANSACTION_REACHED = new Error('transaction reached');
 
   const addonOffer = (over: Partial<any> = {}) => ({
@@ -1501,38 +1501,45 @@ describe('acceptAddonOffer escrow check', () => {
     return { ...built, transaction };
   };
 
-  const walletWithBalance = (balance: number) =>
-    jest.fn(async () => ({ ok: true, json: async () => ({ balance }) })) as any;
+  const paymentReplying = (status: number) => jest.fn(async () => ({ ok: status < 400, status })) as any;
+  const callsTo = (path: string) =>
+    (global.fetch as jest.Mock).mock.calls.filter(([url]) => String(url).includes(path));
 
-  it('refuses the add-on when the available balance cannot cover the new pickups', async () => {
+  it('refuses the add-on when payment-service cannot hold the new pickups', async () => {
     const { service, transaction } = setup(addonOffer());
-    global.fetch = walletWithBalance(150_000);
+    global.fetch = paymentReplying(409);
 
     await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toThrow(
-      /Số dư không đủ để ký quỹ tiền hàng \(cần 200\.000đ, hiện có 150\.000đ\)/,
-    );
-    expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/v1/wallets/user/drv-1'),
-      expect.anything(),
+      /Số dư không đủ để ký quỹ tiền hàng \(cần 200\.000đ\)/,
     );
     expect(transaction).not.toHaveBeenCalled();
   });
 
-  it('counts only the pickups of the newly added orders', async () => {
+  it('holds only the newly added orders, keyed by manifest + order, and releases them when acceptance fails', async () => {
     const { service, transaction } = setup(addonOffer());
-    // Đủ cho đơn mới (200k) dù không đủ nếu cộng nhầm cả đơn cũ (1,1 triệu).
-    global.fetch = walletWithBalance(300_000);
+    global.fetch = paymentReplying(200);
 
     await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toBe(TRANSACTION_REACHED);
     expect(transaction).toHaveBeenCalledTimes(1);
+
+    const [holdCall] = callsTo('/driver-escrow/hold-batch');
+    expect(JSON.parse(holdCall[1].body)).toEqual({
+      driverId: 'drv-1',
+      holds: [{ orderId: 'order-new', orderCode: null, amount: 200_000, holdKey: 'ESCROW-HOLD:mnf-1:order-new' }],
+    });
+    const [releaseCall] = callsTo('/driver-escrow/release-holds');
+    expect(JSON.parse(releaseCall[1].body)).toEqual({
+      driverId: 'drv-1',
+      holds: [{ holdKey: 'ESCROW-HOLD:mnf-1:order-new' }],
+    });
   });
 
-  it('fails closed when the wallet balance cannot be read', async () => {
+  it('fails closed when payment-service is unreachable', async () => {
     const { service, transaction } = setup(addonOffer());
-    global.fetch = jest.fn(async () => ({ ok: false, status: 503 })) as any;
+    global.fetch = jest.fn(async () => { throw new Error('ECONNREFUSED'); }) as any;
 
     await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toThrow(
-      'Không xác định được số dư ví, vui lòng thử lại.',
+      'Không giữ được ký quỹ tiền hàng lúc này, vui lòng thử lại.',
     );
     expect(transaction).not.toHaveBeenCalled();
   });
@@ -1555,5 +1562,168 @@ describe('acceptAddonOffer escrow check', () => {
     await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toBe(TRANSACTION_REACHED);
     expect(global.fetch).not.toHaveBeenCalled();
     expect(transaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('DispatchService — failed delivery (no recipient) keeps the route moving', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const manifestWith = (stops: any[]) => ({
+    id: 'manifest-1',
+    manifestCode: 'MF-1',
+    driverId: 'driver-1',
+    status: 'IN_PROGRESS',
+    stops,
+  });
+
+  it('passes the failure reason through and starts the next stop after a FAILED delivery', async () => {
+    const { service, manifestRepo, gateway, stopStatusEventOutbox } = buildService();
+    const failed = { id: 'stop-2', manifestId: 'manifest-1', stopType: 'DELIVERY', sequenceOrder: 2, status: 'FAILED', failureReason: 'RECIPIENT_UNREACHABLE' };
+    const manifest = manifestWith([
+      { id: 'stop-1', stopType: 'PICKUP', sequenceOrder: 1, status: 'SUCCESS' },
+      failed,
+      { id: 'stop-3', stopType: 'DELIVERY', sequenceOrder: 3, status: 'PENDING' },
+      { id: 'ret-1', stopType: 'RETURN', sequenceOrder: 4, status: 'PENDING' },
+    ]);
+    stopStatusEventOutbox.transition
+      .mockResolvedValueOnce({ stop: failed, changed: true, previousStatus: 'ARRIVED', returnStop: { id: 'ret-1' } })
+      .mockResolvedValueOnce({ stop: { id: 'stop-3', status: 'IN_PROGRESS' }, changed: false, previousStatus: 'IN_PROGRESS' });
+    manifestRepo.findOne.mockResolvedValue(manifest);
+    jest.spyOn(service as any, 'getManifestById').mockResolvedValue(manifest);
+
+    await service.updateStopStatus('stop-2', 'FAILED', {
+      evidenceImageUrl: 'https://example.test/door.jpg',
+      failureReason: 'RECIPIENT_UNREACHABLE',
+    }, 'driver-1');
+
+    expect(stopStatusEventOutbox.transition).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      stopId: 'stop-2', status: 'FAILED', failureReason: 'RECIPIENT_UNREACHABLE',
+    }));
+    expect(stopStatusEventOutbox.transition).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      stopId: 'stop-3', status: 'IN_PROGRESS',
+    }));
+    expect(manifest.status).toBe('IN_PROGRESS');
+    expect(gateway.emitManifestUpdated).toHaveBeenCalledWith('driver-1', manifest);
+  });
+
+  it('does not complete the manifest when the failed delivery was the last stop — the RETURN stop starts instead', async () => {
+    const { service, manifestRepo, stopStatusEventOutbox } = buildService();
+    const failed = { id: 'stop-2', manifestId: 'manifest-1', stopType: 'DELIVERY', sequenceOrder: 2, status: 'FAILED' };
+    const manifest = manifestWith([
+      { id: 'stop-1', stopType: 'PICKUP', sequenceOrder: 1, status: 'SUCCESS' },
+      failed,
+      { id: 'ret-1', stopType: 'RETURN', sequenceOrder: 3, status: 'PENDING' },
+    ]);
+    stopStatusEventOutbox.transition
+      .mockResolvedValueOnce({ stop: failed, changed: true, previousStatus: 'ARRIVED', returnStop: { id: 'ret-1' } })
+      .mockResolvedValueOnce({ stop: { id: 'ret-1', status: 'IN_PROGRESS' }, changed: false, previousStatus: 'IN_PROGRESS' });
+    manifestRepo.findOne.mockResolvedValue(manifest);
+    jest.spyOn(service as any, 'getManifestById').mockResolvedValue(manifest);
+    const fleetSync = jest.spyOn(service as any, 'synchronizeFleetDriverStatus').mockResolvedValue(undefined);
+
+    await service.updateStopStatus('stop-2', 'FAILED', { failureReason: 'WRONG_ADDRESS' }, 'driver-1');
+
+    expect(manifest.status).toBe('IN_PROGRESS');
+    expect(fleetSync).not.toHaveBeenCalled();
+    expect(stopStatusEventOutbox.transition).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      stopId: 'ret-1', status: 'IN_PROGRESS',
+    }));
+  });
+});
+
+describe('acceptManifest holds escrow synchronously', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const offered = () => ({
+    id: 'mnf-1',
+    manifestCode: 'MF-1',
+    driverId: 'drv-1',
+    status: 'OFFERED',
+    offerExpiresAt: new Date(Date.now() + 60_000),
+    stops: [
+      { id: 'p1', orderId: 'order-a', orderCode: 'ORD-A', stopType: 'PICKUP', declaredValue: 300_000 },
+      { id: 'p2', orderId: 'order-a', orderCode: 'ORD-A', stopType: 'PICKUP', declaredValue: 100_000 },
+      { id: 'p3', orderId: 'order-b', orderCode: 'ORD-B', stopType: 'PICKUP', declaredValue: 0 },
+      { id: 'd1', orderId: 'order-a', stopType: 'DELIVERY', declaredValue: 400_000 },
+    ],
+  });
+
+  const setup = (affected: number) => {
+    const built = buildService();
+    built.manifestRepo.findOne.mockResolvedValue(offered());
+    const execute = jest.fn(async () => ({ affected }));
+    built.manifestRepo.createQueryBuilder.mockReturnValue({
+      update: () => ({ set: () => ({ where: () => ({ execute }) }) }),
+    });
+    jest.spyOn(built.service as any, 'assertFleetDriverCanAccept').mockResolvedValue(undefined);
+    return { ...built, execute };
+  };
+
+  it('holds every order with a declared value before the offer is taken, and refuses when it cannot', async () => {
+    const { service, execute } = setup(1);
+    global.fetch = jest.fn(async () => ({ ok: false, status: 409 })) as any;
+
+    await expect(service.acceptManifest('mnf-1')).rejects.toThrow(/Số dư không đủ/);
+
+    expect(execute).not.toHaveBeenCalled();
+    const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+    expect(body).toEqual({
+      driverId: 'drv-1',
+      holds: [{ orderId: 'order-a', orderCode: 'ORD-A', amount: 400_000, holdKey: 'ESCROW-HOLD:mnf-1:order-a' }],
+    });
+  });
+
+  it('releases the holds when another acceptance won the race', async () => {
+    const { service } = setup(0);
+    global.fetch = jest.fn(async () => ({ ok: true, status: 200 })) as any;
+
+    await expect(service.acceptManifest('mnf-1')).rejects.toThrow('Manifest offer is no longer available');
+
+    const urls = (global.fetch as jest.Mock).mock.calls.map(([url]) => String(url));
+    expect(urls[0]).toContain('/driver-escrow/hold-batch');
+    expect(urls[1]).toContain('/driver-escrow/release-holds');
+  });
+});
+
+describe('pickup confirmation requires the order escrow', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const pickup = { id: 'p1', manifestId: 'mnf-1', orderId: 'order-a', orderCode: 'ORD-A', stopType: 'PICKUP', status: 'ARRIVED', declaredValue: 300_000 };
+
+  const setup = () => {
+    const built = buildService();
+    built.stopRepo.findOne.mockResolvedValue(pickup);
+    built.manifestRepo.findOne.mockResolvedValue({ id: 'mnf-1', driverId: 'drv-1', stops: [pickup] });
+    return built;
+  };
+
+  it('blocks the pickup when the escrow cannot be held', async () => {
+    const { service, stopStatusEventOutbox } = setup();
+    global.fetch = jest.fn(async () => ({ ok: false, status: 409 })) as any;
+
+    await expect(service.updateStopStatus('p1', 'COMPLETED', { evidenceImageUrl: 'https://e.test/a.jpg' }, 'drv-1'))
+      .rejects.toThrow(/rồi xác nhận lấy hàng lại/);
+    expect(stopStatusEventOutbox.transition).not.toHaveBeenCalled();
+  });
+
+  it('re-sends the same idempotent hold and proceeds when it is already in place', async () => {
+    const { service, stopStatusEventOutbox } = setup();
+    global.fetch = jest.fn(async () => ({ ok: true, status: 200 })) as any;
+    stopStatusEventOutbox.transition.mockResolvedValue({ stop: { ...pickup, status: 'COMPLETED' }, changed: false, previousStatus: 'COMPLETED' });
+
+    await service.updateStopStatus('p1', 'COMPLETED', { evidenceImageUrl: 'https://e.test/a.jpg' }, 'drv-1');
+
+    const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+    expect(body.holds[0].holdKey).toBe('ESCROW-HOLD:mnf-1:order-a');
+    expect(stopStatusEventOutbox.transition).toHaveBeenCalled();
+  });
+
+  it('asks the app to retry later when payment-service is down', async () => {
+    const { service, stopStatusEventOutbox } = setup();
+    global.fetch = jest.fn(async () => { throw new Error('ECONNREFUSED'); }) as any;
+
+    await expect(service.updateStopStatus('p1', 'COMPLETED', {}, 'drv-1'))
+      .rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(stopStatusEventOutbox.transition).not.toHaveBeenCalled();
   });
 });

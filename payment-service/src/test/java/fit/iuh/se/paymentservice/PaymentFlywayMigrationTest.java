@@ -19,9 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PaymentFlywayMigrationTest {
     /**
      * Số script trong db/migration (V1 cod_settlements, V2 CHECK loại giao dịch hoàn ký quỹ,
-     * V3 drop wallets.deposit_balance).
+     * V3 drop wallets.deposit_balance, V4 CHECK loại giao dịch phí hoàn hàng, V5 sổ ký quỹ driver_escrows).
      */
-    private static final int MIGRATION_COUNT = 3;
+    private static final int MIGRATION_COUNT = 5;
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
@@ -68,6 +68,45 @@ class PaymentFlywayMigrationTest {
         assertEquals(MIGRATION_COUNT, flyway.migrate().migrationsExecuted);
         assertEquals(0, flyway.migrate().migrationsExecuted);
         assertEquals(1, successfulVersionOneRows(schema));
+    }
+
+    @Test
+    void backfillsDriverEscrowsFromLegacyTransactions() throws Exception {
+        String schema = schema("escrow_backfill");
+        createSchema(schema);
+        try (Connection connection = connection(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE " + schema + ".wallets (id BIGSERIAL PRIMARY KEY, user_id VARCHAR(100))");
+            statement.execute("CREATE TABLE " + schema + ".payment_transactions (id BIGSERIAL PRIMARY KEY, "
+                    + "wallet_id BIGINT, order_id VARCHAR(255), transaction_type VARCHAR(50), amount NUMERIC(19,2))");
+            statement.execute("INSERT INTO " + schema + ".wallets (id, user_id) VALUES (1, 'driver-a')");
+            statement.execute("INSERT INTO " + schema + ".payment_transactions (wallet_id, order_id, transaction_type, amount) VALUES "
+                    // Đơn 1: giữ 300k, chưa trả — còn 300k.
+                    + "(1, 'order-1', 'DRIVER_ESCROW_HOLD', 300000),"
+                    // Đơn 2: giữ 200k, đã trả 200k — còn 0.
+                    + "(1, 'order-2', 'DRIVER_ESCROW_HOLD', 200000), (1, 'order-2', 'DRIVER_ESCROW_REFUND', 200000),"
+                    // Đơn 3: chưa từng giữ nhưng bị "trả" nhầm từ hold_balance gộp — không tạo dòng.
+                    + "(1, 'order-3', 'DRIVER_ESCROW_REFUND', 50000),"
+                    // Đơn 4: giữ 100k nhưng đã ra 150k (lấy nhầm) — chặn ở 100k.
+                    + "(1, 'order-4', 'DRIVER_ESCROW_HOLD', 100000), (1, 'order-4', 'DRIVER_ESCROW_REMITTED', 150000)");
+        }
+
+        assertEquals(MIGRATION_COUNT, flyway(schema).migrate().migrationsExecuted);
+
+        try (Connection connection = connection(); Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SELECT order_id, held_amount, released_amount FROM "
+                     + schema + ".driver_escrows WHERE driver_user_id = 'driver-a' ORDER BY order_id")) {
+            assertTrue(result.next());
+            assertEquals("order-1", result.getString(1));
+            assertEquals(0, new java.math.BigDecimal("300000").compareTo(result.getBigDecimal(2)));
+            assertEquals(0, java.math.BigDecimal.ZERO.compareTo(result.getBigDecimal(3)));
+            assertTrue(result.next());
+            assertEquals("order-2", result.getString(1));
+            assertEquals(0, new java.math.BigDecimal("200000").compareTo(result.getBigDecimal(3)));
+            assertTrue(result.next());
+            assertEquals("order-4", result.getString(1));
+            assertEquals(0, new java.math.BigDecimal("100000").compareTo(result.getBigDecimal(3)));
+            org.junit.jupiter.api.Assertions.assertFalse(result.next());
+        }
     }
 
     private Flyway flyway(String schema) {

@@ -1,6 +1,6 @@
 import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException, Headers } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth, ApiBody, ApiHeader } from '@nestjs/swagger';
-import { StopStatusUpdateDto } from './dto/stop-status.dto';
+import { DELIVERY_FAILURE_REASONS, StopStatusUpdateDto } from './dto/stop-status.dto';
 import { DispatchService } from './dispatch.service';
 import {
   AddonOfferDecisionDto,
@@ -305,6 +305,21 @@ export class DispatchController {
     if (body.evidenceImageUrl !== undefined && (typeof body.evidenceImageUrl !== 'string' || !/^https:\/\//.test(body.evidenceImageUrl))) {
       throw new BadRequestException('Evidence URL must be HTTPS.');
     }
+    if (body.status === 'FAILED') {
+      // Giao không thành công phải có lý do + ảnh hiện trường; OTHER thì phải
+      // ghi rõ. Loại stop và điều kiện ARRIVED kiểm trong transaction.
+      if (!body.failureReason || !(DELIVERY_FAILURE_REASONS as readonly string[]).includes(body.failureReason)) {
+        throw new BadRequestException('A valid failureReason is required to report a failed stop.');
+      }
+      if (!body.evidenceImageUrl) {
+        throw new BadRequestException('An evidence photo is required to report a failed stop.');
+      }
+      if (body.failureReason === 'OTHER' && !body.notes?.trim()) {
+        throw new BadRequestException('Notes are required when failureReason is OTHER.');
+      }
+    } else if (body.failureReason !== undefined) {
+      throw new BadRequestException('failureReason is only allowed with status FAILED.');
+    }
     await this.dispatchService.assertStopOwner(stopId, request.driver.id);
     const manifest = await this.dispatchService.updateStopStatus(
       stopId,
@@ -312,6 +327,7 @@ export class DispatchController {
       {
         notes: body.notes,
         evidenceImageUrl: body.evidenceImageUrl,
+        failureReason: body.failureReason,
       },
         request.driver.id,
         operationKey,

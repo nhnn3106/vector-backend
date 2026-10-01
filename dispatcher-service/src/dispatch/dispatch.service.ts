@@ -846,81 +846,131 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Tai xe phai du so du kha dung de ky quy tien hang (declaredValue) truoc
-   * khi duoc nhan don — payment-service giu escrow ngay luc don chuyen
-   * ASSIGNED (xem OrderServiceImpl#updateOrderStatus), nen phai chan tu day,
-   * khong de tai xe nhan roi escrow-hold moi that bai am tham phia sau.
-   *
-   * Fail-closed giong assertFleetDriverCanAccept: khong xac dinh duoc so du
-   * thi tu choi nhan, khong cho qua nham.
+   * Khoá giữ ký quỹ dùng chung với order-service (DriverEscrowService#holdForAssignment
+   * dựng đúng chuỗi này sau driver.assigned) — giữ ở đây trước thì lời gọi
+   * bên đó thành no-op, không bao giờ giữ hai lần.
    */
-  private async assertDriverEscrowAffordable(
-    manifest: Manifest,
-  ): Promise<void> {
-    const totalDeclaredValue = manifest.stops
-      .filter((stop) => stop.stopType === 'PICKUP')
-      .reduce((sum, stop) => sum + (Number(stop.declaredValue) || 0), 0);
-    await this.assertDriverBalanceCovers(
-      manifest.driverId,
-      totalDeclaredValue,
-      `manifest ${manifest.manifestCode}`,
-    );
+  private escrowHoldKey(manifestId: string, orderId: string): string {
+    return `ESCROW-HOLD:${manifestId}:${orderId}`;
+  }
+
+  /** Tiền hàng cần ký quỹ theo từng đơn = tổng declaredValue các stop PICKUP của đơn đó. */
+  private escrowHoldsFor(
+    manifestId: string,
+    pickups: { orderId: string; orderCode?: string | null; declaredValue?: number | string | null }[],
+  ): { orderId: string; orderCode: string | null; amount: number; holdKey: string }[] {
+    const byOrder = new Map<string, { orderCode: string | null; amount: number }>();
+    for (const stop of pickups) {
+      const current = byOrder.get(stop.orderId) ?? { orderCode: stop.orderCode ?? null, amount: 0 };
+      current.amount += Number(stop.declaredValue) || 0;
+      byOrder.set(stop.orderId, current);
+    }
+    return [...byOrder.entries()]
+      .filter(([, hold]) => hold.amount > 0)
+      .map(([orderId, hold]) => ({
+        orderId,
+        orderCode: hold.orderCode,
+        amount: hold.amount,
+        holdKey: this.escrowHoldKey(manifestId, orderId),
+      }));
   }
 
   /**
-   * Don ghep cung phai qua dung buoc kiem nay: chi cong declaredValue cua cac
-   * diem lay hang thuoc don MOI (newOrderIds). Cac don san co tren chuyen da
-   * bi giu escrow luc nhan chuyen (da nam trong holdBalance, khong con trong
-   * balance), cong lai se tinh trung.
+   * GIỮ ký quỹ tiền hàng ngay lúc tài xế nhận chuyến / đơn ghép — một giao
+   * dịch bên payment-service: đủ tiền thì giữ hết các đơn, thiếu thì không giữ
+   * gì. Trước đây chỉ KIỂM số dư ở đây còn việc giữ chạy sau qua
+   * driver.assigned, nên giữ thất bại (nhận chuyến rồi nhận ngay đơn ghép —
+   * số dư bị tính hai lần, rút tiền chen giữa, payment-service lỗi) mà chuyến
+   * vẫn chạy không có ký quỹ.
+   *
+   * Fail-closed: thiếu tiền → 409 kèm lý do; không gọi được payment-service →
+   * 409 "thử lại", không cho nhận nhầm.
    */
-  private async assertAddonEscrowAffordable(
-    offer: ManifestAddonOffer,
-  ): Promise<void> {
-    const newOrderIds = new Set(offer.newOrderIds || []);
-    const totalDeclaredValue = (offer.proposedStops || [])
-      .filter((stop) => stop.type === 'PICKUP' && newOrderIds.has(stop.orderId))
-      .reduce((sum, stop) => sum + (Number(stop.declaredValue) || 0), 0);
-    await this.assertDriverBalanceCovers(
-      offer.driverId,
-      totalDeclaredValue,
-      `add-on offer ${offer.id}`,
-    );
-  }
-
-  private async assertDriverBalanceCovers(
+  private async holdDriverEscrow(
     driverId: string | null,
-    totalDeclaredValue: number,
+    holds: { orderId: string; orderCode: string | null; amount: number; holdKey: string }[],
     context: string,
   ): Promise<void> {
-    if (totalDeclaredValue <= 0) {
-      return;
+    if (!holds.length) return;
+    if (!driverId) {
+      throw new ConflictException('Chuyến chưa có tài xế để giữ ký quỹ.');
     }
-
+    let response: Response;
     try {
-      const response = await fetch(
-        `${this.paymentServiceUrl}/api/v1/wallets/user/${driverId}`,
-        {
-          headers: this.internalHeaders(),
-        },
+      response = await fetch(`${this.paymentServiceUrl}/api/v1/payments/driver-escrow/hold-batch`, {
+        method: 'POST',
+        headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ driverId, holds }),
+      });
+    } catch (error: any) {
+      this.logger.warn(`Cannot hold driver escrow for ${context}: ${error.message}`);
+      throw new ConflictException('Không giữ được ký quỹ tiền hàng lúc này, vui lòng thử lại.');
+    }
+    if (response.status === 409) {
+      const total = holds.reduce((sum, hold) => sum + hold.amount, 0);
+      throw new ConflictException(
+        `Số dư không đủ để ký quỹ tiền hàng (cần ${total.toLocaleString('vi-VN')}đ). Vui lòng nạp thêm tiền rồi thử nhận đơn lại.`,
       );
+    }
+    if (!response.ok) {
+      this.logger.warn(`Driver escrow hold for ${context} returned HTTP ${response.status}`);
+      throw new ConflictException('Không giữ được ký quỹ tiền hàng lúc này, vui lòng thử lại.');
+    }
+  }
+
+  /**
+   * Huỷ đúng các lần giữ vừa làm khi nhận chuyến/đơn ghép không thành công
+   * sau khi đã giữ (người khác nhận trước, offer hết hạn / bị thay thế...).
+   * Lỗi chỉ ghi log: số tiền vẫn nằm đúng dòng ký quỹ của đơn và hiện ở báo
+   * cáo đối soát của payment-service.
+   */
+  private async releaseDriverEscrowHolds(
+    driverId: string | null,
+    holds: { holdKey: string }[],
+    context: string,
+  ): Promise<void> {
+    if (!holds.length || !driverId) return;
+    try {
+      const response = await fetch(`${this.paymentServiceUrl}/api/v1/payments/driver-escrow/release-holds`, {
+        method: 'POST',
+        headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ driverId, holds: holds.map((hold) => ({ holdKey: hold.holdKey })) }),
+      });
       if (!response.ok) {
-        throw new Error(`Payment service returned HTTP ${response.status}`);
-      }
-      const wallet = await response.json();
-      const balance = Number(wallet?.balance ?? 0);
-      if (balance < totalDeclaredValue) {
-        throw new ConflictException(
-          `Số dư không đủ để ký quỹ tiền hàng (cần ${totalDeclaredValue.toLocaleString('vi-VN')}đ, hiện có ${balance.toLocaleString('vi-VN')}đ). Vui lòng nạp thêm tiền rồi thử nhận đơn lại.`,
-        );
+        throw new Error(`HTTP ${response.status}`);
       }
     } catch (error: any) {
-      if (error instanceof ConflictException) throw error;
-      this.logger.warn(
-        `Cannot validate driver wallet balance for ${context}: ${error.message}`,
-      );
-      throw new ConflictException(
-        'Không xác định được số dư ví, vui lòng thử lại.',
-      );
+      this.logger.error(`Could not release driver escrow holds for ${context}: ${error.message}`);
+    }
+  }
+
+  /**
+   * Phòng hờ trước khi tài xế xác nhận LẤY HÀNG: gọi lại đúng lần giữ của
+   * chuyến (idempotent theo holdKey). Đã giữ lúc nhận chuyến thì qua ngay;
+   * chưa giữ (chuyến tạo trước khi có bước giữ đồng bộ, lỗi lạ) thì giữ bây
+   * giờ; không đủ tiền thì không cho lấy hàng — kiện nào lên xe cũng có ký
+   * quỹ đứng sau. payment-service lỗi → 503 để outbox của app tự thử lại.
+   */
+  private async ensurePickupEscrow(stop: ManifestStop): Promise<void> {
+    const manifest = await this.manifestRepo.findOne({
+      where: { id: stop.manifestId },
+      relations: { stops: true },
+    });
+    if (!manifest) return;
+    const holds = this.escrowHoldsFor(
+      manifest.id,
+      manifest.stops.filter((item) => item.stopType === 'PICKUP' && item.orderId === stop.orderId),
+    );
+    if (!holds.length) return;
+    try {
+      await this.holdDriverEscrow(manifest.driverId, holds, `pickup ${stop.id}`);
+    } catch (error) {
+      if (error instanceof ConflictException && /Số dư không đủ/.test(error.message)) {
+        throw new ConflictException(
+          `${error.message.replace(' rồi thử nhận đơn lại', ' rồi xác nhận lấy hàng lại')}`,
+        );
+      }
+      throw new ServiceUnavailableException('Chưa xác nhận được ký quỹ tiền hàng, vui lòng thử lại.');
     }
   }
 
@@ -2463,8 +2513,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           : [],
       );
       // Khong loc theo tien ky quy (depositBalance) nua: dieu kien tien duy
-      // nhat la so du kha dung du ky quy tien hang, kiem luc tai xe bam nhan
-      // chuyen/don ghep (assertDriverEscrowAffordable/assertAddonEscrowAffordable).
+      // nhat la so du kha dung du ky quy tien hang, giu that (holdDriverEscrow)
+      // luc tai xe bam nhan chuyen/don ghep.
       const driverById = new Map<string, any>(
         drivers.map((driver: any) => [driver.id, driver]),
       );
@@ -2969,15 +3019,30 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException('Manifest offer has expired');
     }
     await this.assertFleetDriverCanAccept(manifest);
-    await this.assertDriverEscrowAffordable(manifest);
+    const escrowHolds = this.escrowHoldsFor(
+      manifest.id,
+      manifest.stops.filter((stop) => stop.stopType === 'PICKUP'),
+    );
+    await this.holdDriverEscrow(
+      manifest.driverId,
+      escrowHolds,
+      `manifest ${manifest.manifestCode}`,
+    );
 
-    const accepted = await this.manifestRepo
-      .createQueryBuilder()
-      .update(Manifest)
-      .set({ status: 'ASSIGNED' })
-      .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
-      .execute();
+    let accepted: { affected?: number | null };
+    try {
+      accepted = await this.manifestRepo
+        .createQueryBuilder()
+        .update(Manifest)
+        .set({ status: 'ASSIGNED' })
+        .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
+        .execute();
+    } catch (error) {
+      await this.releaseDriverEscrowHolds(manifest.driverId, escrowHolds, `manifest ${manifest.manifestCode}`);
+      throw error;
+    }
     if (!accepted.affected) {
+      await this.releaseDriverEscrowHolds(manifest.driverId, escrowHolds, `manifest ${manifest.manifestCode}`);
       throw new ConflictException('Manifest offer is no longer available');
     }
     manifest.status = 'ASSIGNED';
@@ -3584,16 +3649,26 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // khong hop le (sai tai xe, het han, da xu ly...) de transaction ben duoi
     // bao loi nhu cu, o day chi kiem khi offer con cho nhan.
     const pendingOffer = await this.addonOfferRepo.findOne({ where: { id } });
+    let escrowHolds: ReturnType<DispatchService['escrowHoldsFor']> = [];
     if (
       pendingOffer &&
       pendingOffer.driverId === driverId &&
       pendingOffer.status === 'PENDING' &&
       pendingOffer.expiresAt.getTime() > Date.now()
     ) {
-      await this.assertAddonEscrowAffordable(pendingOffer);
+      // Chỉ các đơn MỚI: đơn sẵn có trên chuyến đã được giữ lúc nhận chuyến.
+      const newOrderIds = new Set(pendingOffer.newOrderIds || []);
+      escrowHolds = this.escrowHoldsFor(
+        pendingOffer.manifestId,
+        (pendingOffer.proposedStops || [])
+          .filter((stop) => stop.type === 'PICKUP' && newOrderIds.has(stop.orderId)),
+      );
+      await this.holdDriverEscrow(driverId, escrowHolds, `add-on offer ${pendingOffer.id}`);
     }
+    const releaseAddonHolds = () =>
+      this.releaseDriverEscrowHolds(driverId, escrowHolds, `add-on offer ${id}`);
 
-    const result = await this.manifestRepo.manager.transaction(
+    const runAddonAcceptance = () => this.manifestRepo.manager.transaction(
       async (manager) => {
         const offerRepository = manager.getRepository(ManifestAddonOffer);
         const stopRepository = manager.getRepository(ManifestStop);
@@ -3782,8 +3857,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         };
       },
     );
+    let result: Awaited<ReturnType<typeof runAddonAcceptance>>;
+    try {
+      result = await runAddonAcceptance();
+    } catch (error) {
+      await releaseAddonHolds();
+      throw error;
+    }
 
     if (result.expired || result.superseded || !result.manifest) {
+      await releaseAddonHolds();
       if (result.expired) {
         this.dispatchGateway.emitManifestAddonResolved(
           result.offer.driverId,
@@ -4696,7 +4779,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         if (stop.stopType === 'PICKUP') {
           currentWeightKg += stop.weightKg;
           currentVolumeCbm += stop.volumeCbm;
-        } else if (stop.stopType === 'DELIVERY') {
+        } else if (stop.stopType === 'DELIVERY' || stop.stopType === 'RETURN') {
+          // A FAILED delivery keeps its goods on board; they only leave the
+          // vehicle when the RETURN stop back to the pickup completes.
           currentWeightKg -= stop.weightKg;
           currentVolumeCbm -= stop.volumeCbm;
         }
@@ -4883,7 +4968,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   async updateStopStatus(
     stopId: string,
     status: string,
-    details?: { notes?: string; evidenceImageUrl?: string } | string,
+    details?:
+      | { notes?: string; evidenceImageUrl?: string; failureReason?: string }
+      | string,
     driverId?: string,
     operationKey?: string,
   ): Promise<ManifestStop> {
@@ -4891,6 +4978,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const notes = typeof details === 'string' ? details : details?.notes;
     const evidenceImageUrl =
       typeof details === 'string' ? undefined : details?.evidenceImageUrl;
+    const failureReason =
+      typeof details === 'string' ? undefined : details?.failureReason;
     if (nextStatus === 'ARRIVED') {
       if (!driverId) throw new ForbiddenException('Only an authenticated driver can confirm arrival.');
       const candidate = await this.stopRepo.findOne({ where: { id: stopId } });
@@ -4900,8 +4989,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // the transition again after acquiring it.
       await this.arrivalGeofenceService.verifyArrival(candidate, driverId);
     }
+    if (
+      driverId &&
+      (nextStatus === 'SUCCESS' || nextStatus === 'COMPLETED')
+    ) {
+      const candidate = await this.stopRepo.findOne({ where: { id: stopId } });
+      if (candidate?.stopType === 'PICKUP' && !this.isStopTerminal(candidate.status)) {
+        await this.ensurePickupEscrow(candidate);
+      }
+    }
     const transition = await this.stopStatusEventOutbox.transition({
-      stopId, status: nextStatus, notes, evidenceImageUrl, operationKey,
+      stopId, status: nextStatus, notes, evidenceImageUrl, failureReason, operationKey,
     });
     if (!transition.changed) return transition.stop;
     const stop = transition.stop;
@@ -4981,8 +5079,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // actionable stop. Start that stop only once every earlier stop is
     // terminal, preserving pickup-before-delivery precedence for batched
     // manifests while keeping the mobile flow free of an extra action.
+    // A failed stop is just as finished as a completed one: without this the
+    // route stalls on the failed delivery, and the RETURN stop appended for it
+    // would never start.
     if (
-      (nextStatus === 'SUCCESS' || nextStatus === 'COMPLETED') &&
+      (nextStatus === 'SUCCESS' ||
+        nextStatus === 'COMPLETED' ||
+        nextStatus === 'FAILED') &&
       manifest?.stops
     ) {
       const nextPendingStop = this.findNextReadyStop(manifest.stops);
@@ -4990,8 +5093,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         await this.updateStopStatus(
           nextPendingStop.id,
           'IN_PROGRESS',
-          `Previous stop ${stop.sequenceOrder} completed.`,
+          `Previous stop ${stop.sequenceOrder} ${nextStatus === 'FAILED' ? 'failed' : 'completed'}.`,
         );
+      }
+    }
+
+    if (transition.returnStop && manifest) {
+      this.logger.log(
+        `Delivery stop ${stop.id} failed (${stop.failureReason ?? 'no reason'}); RETURN stop ${transition.returnStop.id} appended to manifest ${manifest.manifestCode}.`,
+      );
+      const updatedManifest = await this.getManifestById(manifest.id);
+      if (updatedManifest?.driverId) {
+        this.dispatchGateway.emitManifestUpdated(updatedManifest.driverId, updatedManifest);
       }
     }
 

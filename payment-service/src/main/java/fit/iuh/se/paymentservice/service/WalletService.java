@@ -8,6 +8,7 @@ import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
 import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.dto.event.OrderDeliveredEvent;
+import fit.iuh.se.paymentservice.dto.event.OrderReturnedEvent;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.TransactionStatus;
@@ -51,6 +52,7 @@ public class WalletService {
     private final ObjectMapper objectMapper;
     private final CashflowAllocationService cashflowAllocationService;
     private final CodSettlementService codSettlementService;
+    private final DriverEscrowLedger driverEscrowLedger;
 
     private static final BigDecimal DEFAULT_ADVANCE_FEE_RATE = BigDecimal.valueOf(0.015); // 1.5% instant T+0 fee
 
@@ -414,65 +416,47 @@ public class WalletService {
     // (hai khái niệm đã gộp làm một, không còn codAmount riêng).
 
     /**
-     * {@code holdKey} (chuyến + đơn, do order-service tạo) chặn giữ hai lần khi
-     * event nhận chuyến bị gửi lại; null = không kiểm trùng (lời gọi cũ).
+     * {@code holdKey} (chuyến + đơn, do order-service/dispatcher tạo) chặn giữ
+     * hai lần khi event nhận chuyến bị gửi lại; null = không kiểm trùng (lời
+     * gọi cũ). Ghi vào sổ ký quỹ theo đơn, xem {@link DriverEscrowLedger}.
      */
     @Transactional
     public boolean holdDriverEscrow(String driverId, String orderId, String orderCode, BigDecimal amount, String holdKey) {
-        if (holdKey != null && transactionRepository.findByReferenceCode(holdKey).isPresent()) {
-            log.info("Escrow {} đã giữ trước đó, bỏ qua giữ lại cho đơn {}.", holdKey, orderId);
-            return true;
-        }
-        Wallet wallet = getOrCreateWallet(driverId);
-
-        if (wallet.getBalance().compareTo(amount) < 0) {
-            throw new IllegalStateException("Insufficient balance. Available: " + wallet.getBalance());
-        }
-
-        wallet.setBalance(wallet.getBalance().subtract(amount));
-        wallet.setHoldBalance(wallet.getHoldBalance().add(amount));
-        walletRepository.save(wallet);
-
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(wallet)
-                .amount(amount)
-                .orderId(orderId)
-                .transactionType(TransactionType.DRIVER_ESCROW_HOLD)
-                .referenceCode(holdKey)
-                .status(TransactionStatus.PENDING)
-                .description("Giữ escrow lấy hàng đơn " + (orderCode != null ? orderCode : orderId))
-                .build());
+        driverEscrowLedger.hold(walletKeyResolver.canonical(driverId), orderId, orderCode, amount, holdKey);
         return true;
     }
 
+    /** Giữ ký quỹ mọi đơn của một chuyến trong một giao dịch: đủ thì giữ hết, thiếu thì không giữ gì. */
+    @Transactional
+    public void holdDriverEscrowBatch(String driverId, List<DriverEscrowLedger.HoldRequest> holds) {
+        driverEscrowLedger.holdBatch(walletKeyResolver.canonical(driverId), holds);
+    }
+
+    /** Huỷ đúng các lần giữ (theo holdKey) khi nhận chuyến/đơn ghép không thành công. */
+    @Transactional
+    public void releaseDriverEscrowHolds(String driverId, List<String> holdKeys) {
+        driverEscrowLedger.releaseHolds(walletKeyResolver.canonical(driverId), holdKeys);
+    }
+
     /**
-     * Hoàn escrow về ví tài xế. Cố ý không throw khi không đủ {@code holdBalance}
-     * để hoàn — hàm này bị gọi từ nhiều nơi có thể trùng nhau (huỷ đơn, tất toán
-     * giao hàng), nên phải là no-op an toàn khi đã hoàn rồi.
+     * Hoàn escrow về ví tài xế — chỉ trong phạm vi ký quỹ đã giữ cho ĐÚNG đơn
+     * này (trước đây đọc hold_balance gộp nên đơn thiếu ký quỹ lấy nhầm tiền
+     * của đơn khác / lệnh rút đang chờ). Không throw khi thiếu: hàm bị gọi từ
+     * nhiều nơi có thể trùng nhau (huỷ đơn, tất toán giao hàng), gọi lại khi
+     * đã hoàn hết là no-op; thiếu thật thì sổ ký quỹ ghi review.
      */
     @Transactional
     public void refundDriverEscrow(String driverId, String orderId, String orderCode, BigDecimal amount) {
-        Wallet wallet = getOrCreateWallet(driverId);
-        BigDecimal refundable = wallet.getHoldBalance().min(amount);
-
-        if (refundable.compareTo(BigDecimal.ZERO) <= 0) {
-            log.warn("Không có escrow để hoàn cho tài xế {} đơn {} (holdBalance={}, yêu cầu={})",
-                    driverId, orderId, wallet.getHoldBalance(), amount);
+        String driverUserId = walletKeyResolver.canonical(driverId);
+        BigDecimal refunded = driverEscrowLedger.release(driverUserId, orderId, orderCode, amount);
+        if (refunded.signum() <= 0) {
             return;
         }
-        if (refundable.compareTo(amount) < 0) {
-            log.warn("Chỉ hoàn được {} / {} escrow cho tài xế {} đơn {} (holdBalance không đủ).",
-                    refundable, amount, driverId, orderId);
-        }
-
-        wallet.setHoldBalance(wallet.getHoldBalance().subtract(refundable));
-        wallet.setBalance(wallet.getBalance().add(refundable));
-        walletRepository.save(wallet);
-
         transactionRepository.save(PaymentTransaction.builder()
-                .wallet(wallet)
-                .amount(refundable)
+                .wallet(getOrCreateWallet(driverUserId))
+                .amount(refunded)
                 .orderId(orderId)
+                .referenceId(driverUserId)
                 .transactionType(TransactionType.DRIVER_ESCROW_REFUND)
                 .status(TransactionStatus.SUCCESS)
                 .description("Hoàn ký quỹ tiền hàng đơn " + (orderCode != null ? orderCode : orderId))
@@ -480,59 +464,9 @@ public class WalletService {
     }
 
     /**
-     * Đơn COD: ký quỹ (holdBalance) KHÔNG hoàn về tài xế mà chuyển thẳng sang
-     * ví doanh nghiệp — tài xế đã cầm tiền mặt (declaredValue + shippingFee)
-     * từ khách nên khoản ký quỹ đang giữ trong hệ thống đóng vai trò "nộp lại
-     * tiền hàng" thay họ, không cần tài xế tự chuyển khoản nộp về công ty nữa.
-     * Cùng cơ chế trừ holdBalance như {@link #refundDriverEscrow}, chỉ khác
-     * đích đến — nên cũng an toàn khi gọi trùng (redeliver) theo cách tương tự.
-     */
-    private void remitEscrowToBusiness(String driverId, String businessUserId, String orderId, String orderCode, BigDecimal amount) {
-        if (businessUserId == null) {
-            log.warn("Đơn {} cần thu hộ nhưng thiếu businessUserId, bỏ qua chuyển tiền hàng.", orderId);
-            return;
-        }
-
-        Wallet driverWallet = getOrCreateWallet(driverId);
-        BigDecimal remittable = driverWallet.getHoldBalance().min(amount);
-        if (remittable.compareTo(BigDecimal.ZERO) <= 0) {
-            log.warn("Không có escrow để chuyển cho doanh nghiệp, đơn {} tài xế {} (holdBalance={}, yêu cầu={})",
-                    orderId, driverId, driverWallet.getHoldBalance(), amount);
-            return;
-        }
-        if (remittable.compareTo(amount) < 0) {
-            log.warn("Chỉ chuyển được {} / {} escrow cho doanh nghiệp, đơn {} tài xế {} (holdBalance không đủ).",
-                    remittable, amount, orderId, driverId);
-        }
-
-        driverWallet.setHoldBalance(driverWallet.getHoldBalance().subtract(remittable));
-        walletRepository.save(driverWallet);
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(driverWallet)
-                .amount(remittable)
-                .orderId(orderId)
-                .transactionType(TransactionType.DRIVER_ESCROW_REMITTED)
-                .status(TransactionStatus.SUCCESS)
-                .description("Chuyển tiền hàng thu hộ đơn " + (orderCode != null ? orderCode : orderId) + " cho doanh nghiệp")
-                .build());
-
-        Wallet businessWallet = getOrCreateWallet(businessUserId);
-        businessWallet.setBalance(businessWallet.getBalance().add(remittable));
-        walletRepository.save(businessWallet);
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(businessWallet)
-                .amount(remittable)
-                .orderId(orderId)
-                .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS)
-                .status(TransactionStatus.SUCCESS)
-                .description("Nhận tiền hàng thu hộ đơn " + (orderCode != null ? orderCode : orderId))
-                .build());
-    }
-
-    /**
      * Tất toán khi đơn giao thành công — 2 bước độc lập:
      * 1. Escrow (= declaredValue = tiền thu hộ với đơn COD, xem
-     *    {@link #remitEscrowToBusiness}): đơn PREPAID luôn hoàn về ví tài xế
+     *    {@link CodSettlementService#settleCash}): đơn PREPAID luôn hoàn về ví tài xế
      *    (business đã trả trước lúc đặt đơn). Đơn COD thì chuyển sang ví
      *    doanh nghiệp thay vì hoàn — TRỪ KHI khách đã chọn chuyển khoản qua QR
      *    (xem {@link #generateDeliveryCollectionQr}, để lại bút toán đánh dấu
@@ -613,6 +547,112 @@ public class WalletService {
                 }
             }
         }
+    }
+
+    /**
+     * Tất toán khi giao thất bại (không có người nhận) và hàng đã hoàn về điểm
+     * lấy — 3 bước, đều idempotent theo (orderId, tài xế):
+     * 1. Nhả ký quỹ tiền hàng về tài xế: hàng đã trả lại nguyên vẹn, tài xế
+     *    không thu đồng nào (COD đi qua {@link CodSettlementService#cancelForReturn}).
+     * 2. Thu của doanh nghiệp phí hoàn; đơn COD thu thêm phần cước vì người
+     *    nhận chưa trả (đơn PREPAID cước đã được SETTLE từ tiền giữ bên
+     *    order-service). Được phép làm ví âm — nền tảng tạm ứng cho tài xế,
+     *    doanh nghiệp bị chặn tạo đơn mới tới khi nạp đủ (xem
+     *    {@link #getBusinessBalance}).
+     * 3. Trả tài xế cước + phí hoàn qua waterfall như giao thành công PREPAID —
+     *    kể cả đơn COD, vì tài xế không cầm tiền mặt nào.
+     */
+    @Transactional
+    public void settleOrderReturn(OrderReturnedEvent event) {
+        if (event == null || event.getOrderId() == null || event.getDriverId() == null) {
+            log.warn("OrderReturnedEvent thiếu dữ liệu, bỏ qua tất toán: {}", event);
+            return;
+        }
+        String orderId = event.getOrderId();
+        String orderRef = event.getOrderCode() != null ? event.getOrderCode() : orderId;
+        boolean isCod = "COD".equalsIgnoreCase(event.getPaymentMethod());
+        BigDecimal shippingFee = nonNegative(event.getShippingFee());
+        BigDecimal returnFee = nonNegative(event.getReturnFee());
+
+        BigDecimal declaredValue = event.getDeclaredValue();
+        if (declaredValue != null && declaredValue.signum() > 0) {
+            if (isCod) {
+                codSettlementService.cancelForReturn(event);
+            } else {
+                refundDriverEscrow(event.getDriverId(), orderId, event.getOrderCode(), declaredValue);
+            }
+        }
+
+        if (event.getBusinessUserId() != null) {
+            if (isCod) {
+                chargeBusiness(event.getBusinessUserId(), event.getDriverId(), orderId, shippingFee,
+                        TransactionType.SHIPPING_FEE_CHARGE, "Thu cước đơn " + orderRef + " (giao không thành công)");
+            }
+            chargeBusiness(event.getBusinessUserId(), event.getDriverId(), orderId, returnFee,
+                    TransactionType.RETURN_FEE_CHARGE, "Phí hoàn hàng đơn " + orderRef);
+        } else {
+            log.error("Đơn {} hoàn hàng nhưng thiếu businessUserId — chưa thu được cước/phí hoàn, cần đối soát tay.", orderId);
+        }
+
+        BigDecimal paidFare = shippingFee.add(returnFee);
+        if (paidFare.signum() <= 0) {
+            return;
+        }
+        Wallet driverWallet = getOrCreateWallet(event.getDriverId());
+        boolean alreadyPaid = transactionRepository.existsByOrderIdAndWalletAndTransactionTypeIn(
+                orderId, driverWallet, List.of(TransactionType.NET_PAYOUT, TransactionType.MARGIN_LOAN_REPAYMENT,
+                        TransactionType.PLATFORM_FEE_DEDUCTION));
+        if (alreadyPaid) {
+            log.info("Đơn {} đã trả tài xế {} trước đó, bỏ qua xử lý lại.", orderId, event.getDriverId());
+            return;
+        }
+        BigDecimal base = event.getBaseShippingFee();
+        BigDecimal grossFare = (base != null && base.compareTo(shippingFee) > 0 ? base : shippingFee).add(returnFee);
+        BigDecimal feeRate = resolvePlatformFeeRate(event.getPlatformFeeRate());
+        cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(),
+                grossFare, feeRate != null ? feeRate : DEFAULT_PLATFORM_FEE_RATE, paidFare);
+    }
+
+    /** Trừ ví doanh nghiệp, cho phép xuống âm. Khoá trùng theo (orderId, tài xế, loại bút toán). */
+    private void chargeBusiness(String businessUserId, String driverId, String orderId, BigDecimal amount,
+                                TransactionType type, String description) {
+        if (amount.signum() <= 0) {
+            return;
+        }
+        if (transactionRepository.findFirstByOrderIdAndReferenceIdAndTransactionType(orderId, driverId, type).isPresent()) {
+            log.info("Đơn {} đã thu {} của doanh nghiệp (tài xế {}), bỏ qua.", orderId, type, driverId);
+            return;
+        }
+        Wallet wallet = getOrCreateWallet(businessUserId);
+        BigDecimal before = wallet.getBalance();
+        wallet.setBalance(before.subtract(amount));
+        walletRepository.save(wallet);
+        transactionRepository.save(PaymentTransaction.builder()
+                .wallet(wallet)
+                .amount(amount)
+                .orderId(orderId)
+                .referenceId(driverId)
+                .referenceType("ORDER_RETURN")
+                .transactionType(type)
+                .status(TransactionStatus.SUCCESS)
+                .balanceBefore(before)
+                .balanceAfter(wallet.getBalance())
+                .description(description)
+                .build());
+        if (wallet.getBalance().signum() < 0) {
+            log.warn("Ví doanh nghiệp {} âm {} sau khi thu {} đơn {} — chặn tạo đơn mới tới khi nạp đủ.",
+                    businessUserId, wallet.getBalance(), type, orderId);
+        }
+    }
+
+    private static BigDecimal nonNegative(BigDecimal value) {
+        return value != null && value.signum() > 0 ? value : BigDecimal.ZERO;
+    }
+
+    /** Số dư khả dụng của doanh nghiệp — âm nghĩa là đang nợ phí (cước/phí hoàn), order-service chặn tạo đơn. */
+    @Transactional
+    public BigDecimal getBusinessBalance(String userId) {
+        return getOrCreateWallet(userId).getBalance();
     }
 
     /** Khớp CashflowAllocationService.DEFAULT_PLATFORM_FEE_RATE — dùng khi event có cước gốc nhưng thiếu rate. */

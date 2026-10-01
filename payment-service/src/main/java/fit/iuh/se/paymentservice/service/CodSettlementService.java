@@ -2,6 +2,7 @@ package fit.iuh.se.paymentservice.service;
 
 import fit.iuh.se.paymentservice.dto.*;
 import fit.iuh.se.paymentservice.dto.event.OrderDeliveredEvent;
+import fit.iuh.se.paymentservice.dto.event.OrderReturnedEvent;
 import fit.iuh.se.paymentservice.entity.*;
 import fit.iuh.se.paymentservice.repository.CodSettlementRepository;
 import fit.iuh.se.paymentservice.repository.PaymentTransactionRepository;
@@ -34,6 +35,7 @@ public class CodSettlementService {
     private final StringRedisTemplate redisTemplate;
     private final tools.jackson.databind.ObjectMapper objectMapper;
     private final WalletKeyResolver walletKeyResolver;
+    private final DriverEscrowLedger escrowLedger;
 
     @Value
     public static class QrIntent {
@@ -116,29 +118,38 @@ public class CodSettlementService {
             return;
         }
 
+        // Chỉ chuyển ký quỹ của ĐÚNG đơn này (khoá ví tài xế trước, rồi mới
+        // tới ví doanh nghiệp — cùng thứ tự mọi nơi). Thiếu ký quỹ thì doanh
+        // nghiệp nhận phần có được và sổ ký quỹ ghi review, KHÔNG ném lỗi: ném
+        // lỗi ở đây rollback cả phần trả cước tài xế và message bị gửi lại mãi.
+        BigDecimal remitted = escrowLedger.consume(
+                driverUserId, event.getOrderId(), event.getOrderCode(), event.getDeclaredValue());
         Wallet driverWallet = lockWallet(driverUserId);
         Wallet businessWallet = lockWallet(event.getBusinessUserId());
         BigDecimal businessBefore = businessWallet.getBalance();
-        requireHold(driverWallet, event.getDeclaredValue());
-        driverWallet.setHoldBalance(driverWallet.getHoldBalance().subtract(event.getDeclaredValue()));
-        businessWallet.setBalance(businessWallet.getBalance().add(event.getDeclaredValue()));
 
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(driverWallet).amount(event.getDeclaredValue()).orderId(event.getOrderId())
-                .referenceId(driverUserId).referenceType(REFERENCE_TYPE)
-                .transactionType(TransactionType.DRIVER_ESCROW_REMITTED).status(TransactionStatus.SUCCESS)
-                .description("Chuyển tiền hàng thu hộ đơn " + event.getOrderCode() + " cho doanh nghiệp").build());
+        if (remitted.signum() > 0) {
+            businessWallet.setBalance(businessWallet.getBalance().add(remitted));
+            transactionRepository.save(PaymentTransaction.builder()
+                    .wallet(driverWallet).amount(remitted).orderId(event.getOrderId())
+                    .referenceId(driverUserId).referenceType(REFERENCE_TYPE)
+                    .transactionType(TransactionType.DRIVER_ESCROW_REMITTED).status(TransactionStatus.SUCCESS)
+                    .description("Chuyển tiền hàng thu hộ đơn " + event.getOrderCode() + " cho doanh nghiệp").build());
 
-        PaymentTransaction businessTx = pending(contract).orElseGet(() -> PaymentTransaction.builder()
-                .wallet(businessWallet).amount(event.getDeclaredValue()).orderId(event.getOrderId())
-                .referenceId(driverUserId).referenceType(REFERENCE_TYPE)
-                .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS).build());
-        businessTx.setWallet(businessWallet);
-        businessTx.setStatus(TransactionStatus.SUCCESS);
-        businessTx.setBalanceBefore(businessBefore);
-        businessTx.setBalanceAfter(businessWallet.getBalance());
-        businessTx.setDescription("Nhận tiền mặt thu hộ đơn " + event.getOrderCode());
-        transactionRepository.save(businessTx);
+            PaymentTransaction businessTx = pending(contract).orElseGet(() -> PaymentTransaction.builder()
+                    .wallet(businessWallet).orderId(event.getOrderId())
+                    .referenceId(driverUserId).referenceType(REFERENCE_TYPE)
+                    .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS).build());
+            businessTx.setWallet(businessWallet);
+            businessTx.setAmount(remitted);
+            businessTx.setStatus(TransactionStatus.SUCCESS);
+            businessTx.setBalanceBefore(businessBefore);
+            businessTx.setBalanceAfter(businessWallet.getBalance());
+            businessTx.setDescription("Nhận tiền mặt thu hộ đơn " + event.getOrderCode());
+            transactionRepository.save(businessTx);
+        } else {
+            pending(contract).ifPresent(tx -> tx.setStatus(TransactionStatus.CANCELLED));
+        }
 
         settlement.setState(CodSettlementState.CASH_SETTLED);
         settlement.setSettledAt(LocalDateTime.now());
@@ -172,19 +183,22 @@ public class CodSettlementService {
             return;
         }
 
+        // Tiền khách chuyển là tiền thật đã về: doanh nghiệp nhận đủ. Ký quỹ
+        // của tài xế được trả lại — chỉ trong phạm vi đã giữ cho đơn này.
+        BigDecimal refunded = escrowLedger.release(
+                settlement.getDriverUserId(), settlement.getOrderId(), settlement.getOrderCode(), amount);
         Wallet driverWallet = lockWallet(settlement.getDriverUserId());
         Wallet businessWallet = lockWallet(settlement.getBusinessUserId());
-        requireHold(driverWallet, amount);
         BigDecimal businessBefore = businessWallet.getBalance();
-        driverWallet.setHoldBalance(driverWallet.getHoldBalance().subtract(amount));
-        driverWallet.setBalance(driverWallet.getBalance().add(amount));
         businessWallet.setBalance(businessBefore.add(amount));
 
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(driverWallet).amount(amount).orderId(settlement.getOrderId())
-                .referenceId(settlement.getDriverUserId()).referenceType(REFERENCE_TYPE)
-                .transactionType(TransactionType.DRIVER_ESCROW_REFUND).status(TransactionStatus.SUCCESS)
-                .description("Hoàn escrow do khách chuyển khoản đơn " + settlement.getOrderCode()).build());
+        if (refunded.signum() > 0) {
+            transactionRepository.save(PaymentTransaction.builder()
+                    .wallet(driverWallet).amount(refunded).orderId(settlement.getOrderId())
+                    .referenceId(settlement.getDriverUserId()).referenceType(REFERENCE_TYPE)
+                    .transactionType(TransactionType.DRIVER_ESCROW_REFUND).status(TransactionStatus.SUCCESS)
+                    .description("Hoàn escrow do khách chuyển khoản đơn " + settlement.getOrderCode()).build());
+        }
 
         PaymentTransaction businessTx = pending(contract).orElseGet(() -> PaymentTransaction.builder()
                 .wallet(businessWallet).amount(amount).orderId(settlement.getOrderId())
@@ -214,15 +228,15 @@ public class CodSettlementService {
                     "Cancellation received after settlement " + settlement.getState(), settlement.getOrderCode());
             return;
         }
-        Wallet driverWallet = lockWallet(contract.getDriverUserId());
-        requireHold(driverWallet, contract.getDeclaredValue());
-        driverWallet.setHoldBalance(driverWallet.getHoldBalance().subtract(contract.getDeclaredValue()));
-        driverWallet.setBalance(driverWallet.getBalance().add(contract.getDeclaredValue()));
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(driverWallet).amount(contract.getDeclaredValue()).orderId(contract.getOrderId())
-                .referenceId(contract.getDriverUserId()).referenceType(REFERENCE_TYPE)
-                .transactionType(TransactionType.DRIVER_ESCROW_REFUND).status(TransactionStatus.SUCCESS)
-                .description("Hoàn escrow huỷ/hoàn tất trả hàng đơn " + contract.getOrderCode()).build());
+        BigDecimal refunded = escrowLedger.release(
+                contract.getDriverUserId(), contract.getOrderId(), contract.getOrderCode(), contract.getDeclaredValue());
+        if (refunded.signum() > 0) {
+            transactionRepository.save(PaymentTransaction.builder()
+                    .wallet(lockWallet(contract.getDriverUserId())).amount(refunded).orderId(contract.getOrderId())
+                    .referenceId(contract.getDriverUserId()).referenceType(REFERENCE_TYPE)
+                    .transactionType(TransactionType.DRIVER_ESCROW_REFUND).status(TransactionStatus.SUCCESS)
+                    .description("Hoàn escrow huỷ/hoàn tất trả hàng đơn " + contract.getOrderCode()).build());
+        }
         pending(contract).ifPresent(tx -> tx.setStatus(TransactionStatus.CANCELLED));
         settlement.setState(CodSettlementState.CANCELLED);
         settlement.setSettledAt(LocalDateTime.now());
@@ -253,12 +267,6 @@ public class CodSettlementService {
         walletRepository.insertIfAbsent(userId);
         return walletRepository.findByUserIdWithLock(userId)
                 .orElseThrow(() -> new IllegalStateException("Wallet could not be locked: " + userId));
-    }
-
-    private void requireHold(Wallet driverWallet, BigDecimal amount) {
-        if (driverWallet.getHoldBalance().compareTo(amount) < 0) {
-            throw new IllegalStateException("Driver escrow is insufficient for atomic COD settlement.");
-        }
     }
 
     private void recordReview(String orderId, String driverUserId, String referenceCode,
@@ -312,6 +320,28 @@ public class CodSettlementService {
         contract.setPaymentMethod("COD");
         contract.setCollectionEligible(true);
         return contract;
+    }
+
+    /**
+     * Giao thất bại rồi hoàn hàng: tài xế không thu đồng nào nên ký quỹ COD
+     * được nhả về tài xế, đúng như huỷ ({@link #cancel}). Hợp đồng dựng từ
+     * event chứ không gọi lại order-service — lúc đó đơn có thể chưa commit
+     * trạng thái cuối.
+     */
+    @Transactional
+    public void cancelForReturn(OrderReturnedEvent event) {
+        String driverUserId = walletKeyResolver.resolveDriverOwner(event.getDriverId())
+                .orElseThrow(() -> new IllegalStateException(
+                        "Cannot resolve Fleet driver to IAM wallet owner: " + event.getDriverId()));
+        CodCollectionContractDto contract = new CodCollectionContractDto();
+        contract.setOrderId(event.getOrderId());
+        contract.setOrderCode(event.getOrderCode());
+        contract.setFleetDriverId(event.getDriverId());
+        contract.setDriverUserId(driverUserId);
+        contract.setBusinessUserId(event.getBusinessUserId());
+        contract.setDeclaredValue(event.getDeclaredValue());
+        contract.setPaymentMethod(event.getPaymentMethod());
+        cancel(contract);
     }
 
     private CodCollectionContractDto fromEvent(OrderDeliveredEvent event, String driverUserId) {

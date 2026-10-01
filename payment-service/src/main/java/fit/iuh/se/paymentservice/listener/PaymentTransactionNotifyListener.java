@@ -149,6 +149,8 @@ public class PaymentTransactionNotifyListener {
             case NET_PAYOUT -> "Đã ghi nhận thực nhận";
             case ADVANCE_T0_DISBURSEMENT -> "Đã ứng tiền cước T+0";
             case SHIPPING_FEE_PAYOUT -> "Đã nhận phí vận chuyển";
+            case SHIPPING_FEE_CHARGE -> "Đã trừ cước đơn giao không thành công";
+            case RETURN_FEE_CHARGE -> "Đã trừ phí hoàn hàng";
             // Lịch sử — không code nào còn tạo 3 loại này (xem TransactionType).
             case COD_COLLECTED -> "Đã ghi nhận thu hộ tiền hàng";
             case COD_SETTLEMENT -> "Đã quyết toán tiền thu hộ";

@@ -37,5 +37,12 @@ public enum TransactionType {
      * vào ví nào — xem WalletService#recordUnmatchedTransfer (CT-15). Gắn
      * vào một ví hệ thống dùng chung, không phải ví của người chuyển tiền.
      */
-    UNMATCHED_SEPAY_TRANSFER
+    UNMATCHED_SEPAY_TRANSFER,
+    /**
+     * Giao thất bại do không có người nhận: thu của doanh nghiệp phí hoàn hàng,
+     * và với đơn COD thu thêm cước (người nhận chưa trả) — xem
+     * WalletService#settleOrderReturn. Được phép làm ví doanh nghiệp xuống âm.
+     */
+    RETURN_FEE_CHARGE,
+    SHIPPING_FEE_CHARGE
 }

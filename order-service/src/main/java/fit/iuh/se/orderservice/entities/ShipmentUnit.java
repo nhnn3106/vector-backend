@@ -67,6 +67,16 @@ public class ShipmentUnit {
     @Column(name = "driver_id")
     private UUID driverId;
 
+    /**
+     * Vì sao kiện đang/đã hoàn về điểm lấy: {@link ReturnCause#CANCELLATION}
+     * (doanh nghiệp huỷ sau khi lấy — hoàn xong thành CANCELED, hoàn tiền như
+     * cũ) hay {@link ReturnCause#DELIVERY_FAILED} (không có người nhận — hoàn
+     * xong thành RETURNED, doanh nghiệp trả đủ cước + phí hoàn). Null khi kiện
+     * chưa từng hoàn hoặc dữ liệu cũ (coi như CANCELLATION).
+     */
+    @Column(name = "return_cause", length = 30)
+    private String returnCause;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

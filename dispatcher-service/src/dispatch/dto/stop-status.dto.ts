@@ -1,5 +1,20 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
+/**
+ * Lý do giao không thành công tài xế được chọn. OTHER bắt buộc kèm ghi chú.
+ * Phải khớp app tài xế (FailedDeliveryScreen) và order-service
+ * (FleetEventListener#failureReasonLabel).
+ */
+export const DELIVERY_FAILURE_REASONS = [
+  'RECIPIENT_UNREACHABLE',
+  'RECIPIENT_RESCHEDULED',
+  'WRONG_ADDRESS',
+  'RECIPIENT_REFUSED',
+  'OTHER',
+] as const;
+
+export type DeliveryFailureReason = (typeof DELIVERY_FAILURE_REASONS)[number];
+
 export class StopStatusUpdateDto {
   @ApiProperty({ enum: ['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'], example: 'COMPLETED' })
   status: 'IN_PROGRESS' | 'ARRIVED' | 'COMPLETED' | 'FAILED';
@@ -9,4 +24,10 @@ export class StopStatusUpdateDto {
 
   @ApiPropertyOptional({ example: 'https://example-bucket.s3.ap-southeast-1.amazonaws.com/evidences/delivery/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002.jpg' })
   evidenceImageUrl?: string;
+
+  @ApiPropertyOptional({
+    enum: DELIVERY_FAILURE_REASONS,
+    description: 'Required with status FAILED on a DELIVERY stop (together with evidenceImageUrl). The stop must be ARRIVED; a RETURN stop back to the pickup address is appended automatically.',
+  })
+  failureReason?: DeliveryFailureReason;
 }

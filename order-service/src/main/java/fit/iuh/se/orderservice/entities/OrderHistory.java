@@ -21,6 +21,8 @@ public class OrderHistory {
     public static final String DRIVER_ARRIVED = "DRIVER_ARRIVED";
     /** Không giữ được escrow tiền hàng của tài xế — vận hành cần kiểm tra. */
     public static final String PAYMENT_ATTENTION = "PAYMENT_ATTENTION";
+    /** Tài xế báo giao không thành công (kèm lý do + ảnh hiện trường) — hàng đang hoàn về điểm lấy. */
+    public static final String DELIVERY_FAILED = "DELIVERY_FAILED";
 
     @Id
     @Builder.Default

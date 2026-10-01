@@ -1,15 +1,19 @@
 package fit.iuh.se.paymentservice.controller;
 
+import fit.iuh.se.paymentservice.dto.DriverEscrowHoldBatchDto;
 import fit.iuh.se.paymentservice.dto.PaymentRequestDto;
 import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
 import fit.iuh.se.paymentservice.service.CodSettlementService;
+import fit.iuh.se.paymentservice.service.DriverEscrowLedger;
 import fit.iuh.se.paymentservice.service.OrderCodContractClient;
 import fit.iuh.se.paymentservice.service.PaymentService;
 import fit.iuh.se.paymentservice.service.WalletService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -17,6 +21,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/payments")
@@ -86,6 +91,44 @@ public class PaymentController {
         }
     }
 
+    /**
+     * Giữ ký quỹ đồng bộ lúc nhận chuyến (dispatcher-service). 409 khi số dư
+     * không đủ — không đơn nào bị giữ, chuyến vẫn ở trạng thái chào.
+     */
+    @PostMapping("/driver-escrow/hold-batch")
+    public ResponseEntity<String> holdDriverEscrowBatch(
+            @RequestBody DriverEscrowHoldBatchDto request,
+            Authentication authentication) {
+        assertInternal(authentication);
+        if (request == null || request.getDriverId() == null || request.getHolds() == null) {
+            return ResponseEntity.badRequest().body("driverId and holds are required.");
+        }
+        try {
+            walletService.holdDriverEscrowBatch(request.getDriverId(), request.getHolds().stream()
+                    .map(hold -> new DriverEscrowLedger.HoldRequest(
+                            hold.getOrderId(), hold.getOrderCode(), hold.getAmount(), hold.getHoldKey()))
+                    .toList());
+            return ResponseEntity.ok("Driver escrow held successfully");
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(e.getMessage());
+        }
+    }
+
+    @PostMapping("/driver-escrow/release-holds")
+    public ResponseEntity<String> releaseDriverEscrowHolds(
+            @RequestBody DriverEscrowHoldBatchDto request,
+            Authentication authentication) {
+        assertInternal(authentication);
+        if (request == null || request.getDriverId() == null || request.getHolds() == null) {
+            return ResponseEntity.badRequest().body("driverId and holds are required.");
+        }
+        walletService.releaseDriverEscrowHolds(request.getDriverId(), request.getHolds().stream()
+                .map(DriverEscrowHoldBatchDto.Hold::getHoldKey)
+                .filter(java.util.Objects::nonNull)
+                .toList());
+        return ResponseEntity.ok("Driver escrow holds released");
+    }
+
     @PostMapping("/driver-escrow/refund")
     public ResponseEntity<String> refundDriverEscrow(
             @RequestParam String driverId,
@@ -106,6 +149,18 @@ public class PaymentController {
                     contract.getDriverUserId(), contract.getOrderId(), contract.getOrderCode(), contract.getDeclaredValue());
         }
         return ResponseEntity.ok("Driver escrow refunded successfully");
+    }
+
+    /**
+     * order-service hỏi trước khi tạo đơn: ví âm (còn nợ cước/phí hoàn của đơn
+     * giao không thành công) thì không cho tạo đơn mới tới khi nạp đủ.
+     */
+    @GetMapping("/business-balance")
+    public ResponseEntity<Map<String, Object>> businessBalance(
+            @RequestParam String userId,
+            Authentication authentication) {
+        assertInternal(authentication);
+        return ResponseEntity.ok(Map.of("userId", userId, "balance", walletService.getBusinessBalance(userId)));
     }
 
     private void assertInternal(Authentication authentication) {

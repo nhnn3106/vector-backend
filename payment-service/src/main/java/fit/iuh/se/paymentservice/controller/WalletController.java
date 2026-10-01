@@ -11,6 +11,7 @@ import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.Wallet;
 import fit.iuh.se.paymentservice.security.WalletAccessGuard;
 import fit.iuh.se.paymentservice.service.CashflowAllocationService;
+import fit.iuh.se.paymentservice.service.DriverEscrowLedger;
 import fit.iuh.se.paymentservice.service.OrderCodContractClient;
 import fit.iuh.se.paymentservice.service.WalletService;
 import fit.iuh.se.paymentservice.service.PaymentReviewService;
@@ -40,6 +41,7 @@ public class WalletController {
     private final WalletAccessGuard walletAccessGuard;
     private final OrderCodContractClient orderCodContractClient;
     private final PaymentReviewService paymentReviewService;
+    private final DriverEscrowLedger driverEscrowLedger;
 
     @GetMapping("/user/{userId}")
     public ResponseEntity<Wallet> getWalletByUserId(@PathVariable String userId) {
@@ -125,6 +127,17 @@ public class WalletController {
         assertBackOffice();
         return ResponseEntity.ok(paymentReviewService.dismiss(
                 transactionId, request.getReason(), authentication.getName()));
+    }
+
+    /**
+     * Đối soát ký quỹ tài xế: ví có hold_balance lệch (ký quỹ + lệnh rút đang
+     * chờ) và ký quỹ treo lâu. Chỉ đọc.
+     */
+    @GetMapping("/escrow-reconciliation")
+    public ResponseEntity<Map<String, Object>> escrowReconciliation(
+            @RequestParam(defaultValue = "7") int staleDays) {
+        assertBackOffice();
+        return ResponseEntity.ok(driverEscrowLedger.reconciliation(staleDays));
     }
 
     // ── Công cụ nội bộ ─────────────────────────────────────────────────────

@@ -161,6 +161,8 @@ public class OrderServiceImpl implements OrderService {
             order.setPaymentMethod(request.getPaymentMethod().toUpperCase());
         }
 
+        assertBusinessWalletNotNegative(order.getCustomerId());
+
         if ("PREPAID".equals(order.getPaymentMethod())) {
             try {
                 // Trước đây dùng Math.abs(customerId.getMostSignificantBits()) — một hàm
@@ -521,6 +523,36 @@ private void cancelLegacyOrder(
                 driverEscrowService.refundForDriver(order, driverId, amount);
             }
         });
+    }
+
+    /**
+     * Ví doanh nghiệp âm nghĩa là còn nợ cước/phí hoàn của đơn giao không
+     * thành công (payment-service cho phép thu xuống âm để trả tài xế ngay) —
+     * chặn tạo đơn mới tới khi nạp đủ. Không hỏi được payment-service thì cho
+     * qua: đơn PREPAID vẫn bị chặn ở bước giữ tiền, chặn cả đơn COD chỉ vì
+     * payment-service tạm lỗi là quá tay.
+     */
+    private void assertBusinessWalletNotNegative(UUID customerId) {
+        if (customerId == null) {
+            return;
+        }
+        BigDecimal balance;
+        try {
+            ResponseEntity<Map> response = restTemplate.getForEntity(
+                    paymentServiceBaseUrl + "/api/v1/payments/business-balance?userId=" + customerId, Map.class);
+            Object raw = response.getBody() != null ? response.getBody().get("balance") : null;
+            if (raw == null) {
+                return;
+            }
+            balance = new BigDecimal(raw.toString());
+        } catch (Exception e) {
+            log.warn("Không kiểm tra được số dư ví doanh nghiệp {} trước khi tạo đơn: {}", customerId, e.getMessage());
+            return;
+        }
+        if (balance.signum() < 0) {
+            throw new BadRequestException("Ví doanh nghiệp đang âm " + balance.negate().toPlainString()
+                    + "đ (cước/phí hoàn của đơn giao không thành công). Vui lòng nạp tiền trước khi tạo đơn mới.");
+        }
     }
 
     private OrderStatus deriveCancellationStatus(List<ShipmentUnit> units) {

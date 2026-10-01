@@ -63,6 +63,10 @@ public class Order {
     @Column(name = "delivered_at")
     private LocalDateTime deliveredAt;
 
+    /** Như ShipmentUnit#returnCause, cho đơn legacy không có kiện. */
+    @Column(name = "return_cause", length = 30)
+    private String returnCause;
+
     @Column(name = "final_amount")
     private BigDecimal finalAmount;
 

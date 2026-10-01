@@ -87,6 +87,10 @@ export class ManifestStop {
   @Column({ name: 'completion_notes', type: 'text', nullable: true })
   completionNotes: string | null;
 
+  /** Lý do giao không thành công (DELIVERY_FAILURE_REASONS) khi status = FAILED. */
+  @Column({ name: 'failure_reason', type: 'varchar', length: 40, nullable: true })
+  failureReason: string | null;
+
   @Column({ name: 'actual_arrival_at', type: 'timestamptz', nullable: true })
   actualArrivalAt: Date | null;
 
