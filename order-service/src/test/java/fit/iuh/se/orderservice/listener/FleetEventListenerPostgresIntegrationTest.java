@@ -12,6 +12,8 @@ import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
 import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
+import fit.iuh.se.orderservice.service.FailedDeliveryAttemptService;
+import fit.iuh.se.orderservice.service.SlaSnapshotService;
 import fit.iuh.se.orderservice.service.TierService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,6 +46,8 @@ class FleetEventListenerPostgresIntegrationTest {
     @Mock private DriverEscrowService driverEscrowService;
     @Mock private DeliveryOutcomeService deliveryOutcomeService;
     @Mock private TierService tierService;
+    @Mock private FailedDeliveryAttemptService failedDeliveryAttemptService;
+    @Mock private SlaSnapshotService slaSnapshotService;
     @Mock private SimpMessagingTemplate messagingTemplate;
 
     private JdbcTemplate realJdbcTemplate;
@@ -79,6 +83,8 @@ class FleetEventListenerPostgresIntegrationTest {
                 realJdbcTemplate,
                 deliveryOutcomeService,
                 tierService,
+                failedDeliveryAttemptService,
+                slaSnapshotService,
                 messagingTemplate
         );
     }

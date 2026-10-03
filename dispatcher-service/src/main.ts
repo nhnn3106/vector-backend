@@ -17,7 +17,9 @@ async function bootstrap() {
   // Configure Swagger OpenAPI Documentation
   const swaggerConfig = new DocumentBuilder()
     .setTitle('Vector Dispatcher Service API')
-    .setDescription('Dispatcher Orchestrator & Auto-Dispatch VRP Optimization API')
+    .setDescription(
+      'Dispatcher Orchestrator & Auto-Dispatch VRP Optimization API',
+    )
     .setVersion('1.0.0')
     .addTag('Dispatch & Manifests')
     .addBearerAuth()
@@ -41,7 +43,8 @@ async function bootstrap() {
   const port = process.env.RABBITMQ_PORT || '5672';
   const user = process.env.RABBITMQ_USERNAME || 'admin';
   const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
-  const rmqUrl = process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
+  const rmqUrl =
+    process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
 
   const createRmqMicroservice = (queueName: string, pattern: string) => {
     app.connectMicroservice<MicroserviceOptions>({
@@ -57,12 +60,17 @@ async function bootstrap() {
             let data = value;
             if (value && value.data && !value.pattern) {
               try {
-                data = typeof value.data === 'string' ? JSON.parse(value.data) : value.data;
+                data =
+                  typeof value.data === 'string'
+                    ? JSON.parse(value.data)
+                    : value.data;
               } catch {
                 data = value.data;
               }
             }
-            console.log(`[Dispatcher Deserializer] Queue ${queueName} mapped to pattern: ${pattern}`);
+            console.log(
+              `[Dispatcher Deserializer] Queue ${queueName} mapped to pattern: ${pattern}`,
+            );
             return { pattern, data };
           },
         },
@@ -70,26 +78,53 @@ async function bootstrap() {
     });
   };
 
-  createRmqMicroservice('dispatcher.incident_reported.queue', 'incident.reported');
+  createRmqMicroservice(
+    'dispatcher.incident_reported.queue',
+    'incident.reported',
+  );
   createRmqMicroservice('dispatcher.order_created.queue', 'order.created');
-  createRmqMicroservice('dispatcher.order_cancellation.queue', 'order.cancellation.requested');
-  createRmqMicroservice('dispatcher.enterprise_created.queue', 'enterprise.created');
-  createRmqMicroservice('dispatcher.user_business_verified.queue', 'user.business.verified');
-  createRmqMicroservice('dispatcher.driver_status_changed.queue', 'driver.status.changed');
-  createRmqMicroservice('dispatcher.driver_location_recovered.queue', 'driver.location.recovered');
-  createRmqMicroservice('dispatcher.accident_check_required.queue', 'accident.check_required');
-  createRmqMicroservice('dispatcher.accident_confirmed.queue', 'accident.confirmed');
+  createRmqMicroservice(
+    'dispatcher.order_cancellation.queue',
+    'order.cancellation.requested',
+  );
+  createRmqMicroservice(
+    'dispatcher.enterprise_created.queue',
+    'enterprise.created',
+  );
+  createRmqMicroservice(
+    'dispatcher.user_business_verified.queue',
+    'user.business.verified',
+  );
+  createRmqMicroservice(
+    'dispatcher.driver_status_changed.queue',
+    'driver.status.changed',
+  );
+  createRmqMicroservice(
+    'dispatcher.driver_location_recovered.queue',
+    'driver.location.recovered',
+  );
+  createRmqMicroservice(
+    'dispatcher.accident_check_required.queue',
+    'accident.check_required',
+  );
+  createRmqMicroservice(
+    'dispatcher.accident_confirmed.queue',
+    'accident.confirmed',
+  );
 
   const serverPort = process.env.PORT ?? 8086;
   await app.listen(serverPort);
   console.log(`[Dispatcher] HTTP Service started on port ${serverPort}`);
-  if (process.env.SWAGGER_ENABLED === 'true') console.log('[Dispatcher] Development Swagger UI available at /swagger');
+  if (process.env.SWAGGER_ENABLED === 'true')
+    console.log('[Dispatcher] Development Swagger UI available at /swagger');
 
   try {
     await app.startAllMicroservices();
     console.log('[Dispatcher] Connected to RabbitMQ microservices');
   } catch (rmqErr: any) {
-    console.warn(`[Dispatcher] RabbitMQ connection deferred: ${rmqErr.message}. HTTP service running.`);
+    console.warn(
+      `[Dispatcher] RabbitMQ connection deferred: ${rmqErr.message}. HTTP service running.`,
+    );
   }
 }
 bootstrap();

@@ -3,16 +3,21 @@ package fit.iuh.se.orderservice.controller;
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
+import fit.iuh.se.orderservice.dto.request.CancelOrderRequest;
 import fit.iuh.se.orderservice.dto.response.ApiResponse;
 import fit.iuh.se.orderservice.dto.response.CustomerOrderStatsResponse;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
+import fit.iuh.se.orderservice.dto.response.CancellationResultResponse;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.CancellationInitiatorType;
+import fit.iuh.se.orderservice.enums.CancellationReason;
 import fit.iuh.se.orderservice.exception.ForbiddenException;
 import fit.iuh.se.orderservice.service.CustomerOrderService;
 import fit.iuh.se.orderservice.service.OrderService;
+import fit.iuh.se.orderservice.service.CancellationPolicyService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -20,6 +25,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
@@ -215,13 +221,14 @@ public class OrderController {
     }
 
     @Operation(summary = "Cancel order", description = "Cancels an active order with an optional reason. A business may only cancel its own orders")
-    @PostMapping("/{id}/cancel")
+    @PostMapping(value = "/{id}/cancel", params = "reason")
     public ResponseEntity<ApiResponse<OrderResponse>> cancelOrder(
             @PathVariable UUID id,
             @RequestParam(required = false) String reason,
             @RequestParam(required = false) UUID cancelledByUserId,
             Authentication authentication) {
-        UUID actorId = cancelledByUserId;
+        CancellationPolicyService.ActorContext policyActor = authorizeCancellation(id, authentication);
+        UUID actorId = policyActor.userId();
         if (!CallerIdentity.hasAnyRole(authentication, CROSS_CUSTOMER_ROLES)) {
             UUID callerId = CallerIdentity.userId(authentication);
             OrderResponse order = orderService.getOrderById(id);
@@ -231,7 +238,51 @@ public class OrderController {
             // Người huỷ lấy từ JWT, không tin tham số client gửi lên.
             actorId = callerId;
         }
-        OrderResponse response = orderService.cancelOrder(id, reason, actorId);
-        return ResponseEntity.ok(ApiResponse.success("Order cancelled successfully", response));
+        CancelOrderRequest request = new CancelOrderRequest(CancellationReason.OTHER, reason);
+        CancellationResultResponse result = orderService.cancelOrder(
+                id,
+                request,
+                UUID.randomUUID(),
+                policyActor);
+        return ResponseEntity.ok(ApiResponse.success("Order cancelled successfully", result.getOrder()));
+    }
+
+    @Operation(summary = "Cancel order with a structured policy decision")
+    @PostMapping(value = "/{id}/cancel", params = "!reason", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<CancellationResultResponse>> cancelOrderStructured(
+            @PathVariable UUID id,
+            @Valid @RequestBody CancelOrderRequest request,
+            @RequestHeader("Idempotency-Key") UUID operationKey,
+            Authentication authentication) {
+        CancellationPolicyService.ActorContext actor = authorizeCancellation(id, authentication);
+        CancellationResultResponse result = orderService.cancelOrder(id, request, operationKey, actor);
+        return ResponseEntity.ok(ApiResponse.success("Order cancellation processed successfully", result));
+    }
+
+    private CancellationPolicyService.ActorContext authorizeCancellation(
+            UUID orderId,
+            Authentication authentication) {
+        UUID callerId = CallerIdentity.userId(authentication);
+        OrderResponse order = orderService.getOrderById(orderId);
+        if (!CallerIdentity.hasAnyRole(authentication, CROSS_CUSTOMER_ROLES)
+                && !callerId.equals(order.getCustomerId())) {
+            throw new ForbiddenException("You may only cancel your own order.");
+        }
+
+        CancellationInitiatorType initiatorType;
+        if (CallerIdentity.hasAnyRole(authentication, Set.of("ROLE_INTERNAL"))) {
+            initiatorType = CancellationInitiatorType.SYSTEM;
+        } else if (CallerIdentity.hasAnyRole(authentication, Set.of("ROLE_SUPER_ADMIN"))) {
+            initiatorType = CancellationInitiatorType.SUPER_ADMIN;
+        } else if (CallerIdentity.hasAnyRole(authentication, Set.of("ROLE_DISPATCHER"))) {
+            initiatorType = CancellationInitiatorType.DISPATCHER;
+        } else {
+            initiatorType = CancellationInitiatorType.MERCHANT;
+        }
+        return new CancellationPolicyService.ActorContext(
+                callerId,
+                initiatorType,
+                initiatorType == CancellationInitiatorType.SYSTEM,
+                false);
     }
 }

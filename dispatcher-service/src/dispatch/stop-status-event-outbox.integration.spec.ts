@@ -128,6 +128,44 @@ integration('stop status PostgreSQL outbox integration', () => {
     ).rejects.toThrow('different operation');
   });
 
+  it('does not reuse a previous transition note in a later event', async () => {
+    const stop = await fixture();
+
+    await service.transition({
+      stopId: stop.id,
+      status: 'IN_PROGRESS',
+      notes: 'Transition A',
+    });
+    await service.transition({ stopId: stop.id, status: 'ARRIVED' });
+
+    const rows = await database.query(
+      `SELECT payload
+       FROM stop_status_event_outbox
+       WHERE aggregate_id = $1
+       ORDER BY created_at`,
+      [stop.id],
+    );
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0].payload).toMatchObject({
+      eventType: 'task.status.changed',
+      previousStatus: 'PENDING',
+      newStatus: 'IN_PROGRESS',
+      notes: 'Transition A',
+    });
+    expect(rows[1].payload).toMatchObject({
+      eventType: 'task.status.changed',
+      previousStatus: 'IN_PROGRESS',
+      newStatus: 'ARRIVED',
+      notes: null,
+    });
+
+    const persistedStop = await database
+      .getRepository(ManifestStop)
+      .findOneByOrFail({ id: stop.id });
+    expect(persistedStop.completionNotes).toBe('Transition A');
+  });
+
   it('retains committed event while RabbitMQ is unavailable and across publisher restart', async () => {
     const stop = await fixture();
     await service.transition({ stopId: stop.id, status: 'IN_PROGRESS' });
@@ -247,4 +285,3 @@ integration('stop status PostgreSQL outbox integration', () => {
     expect(claimedAfterLease.attempt_count).toBe(2);
   });
 });
-

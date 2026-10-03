@@ -1,7 +1,4 @@
-import {
-  ForbiddenException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
 import { createHmac } from 'crypto';
 import { ManifestViewerAuthGuard } from './manifest-viewer-auth.guard';
@@ -9,9 +6,9 @@ import { ManifestViewerAuthGuard } from './manifest-viewer-auth.guard';
 const SECRET = 'manifest-eta-test-secret';
 
 const token = (claims: Record<string, unknown>) => {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString(
-    'base64url',
-  );
+  const header = Buffer.from(
+    JSON.stringify({ alg: 'HS256', typ: 'JWT' }),
+  ).toString('base64url');
   const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
   const signature = createHmac('sha256', SECRET)
     .update(`${header}.${payload}`)

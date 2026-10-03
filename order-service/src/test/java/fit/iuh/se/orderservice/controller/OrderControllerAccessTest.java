@@ -2,6 +2,7 @@ package fit.iuh.se.orderservice.controller;
 
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.ShipmentUnitResponse;
+import fit.iuh.se.orderservice.dto.response.CancellationResultResponse;
 import fit.iuh.se.orderservice.exception.ForbiddenException;
 import fit.iuh.se.orderservice.service.CustomerOrderService;
 import fit.iuh.se.orderservice.service.OrderService;
@@ -74,12 +75,21 @@ class OrderControllerAccessTest {
         when(orderService.getOrderById(orderId)).thenReturn(orderOf(UUID.randomUUID()));
         assertThrows(ForbiddenException.class,
                 () -> controller.cancelOrder(orderId, "x", caller, as(caller, "ROLE_BUSINESS")));
-        verify(orderService, never()).cancelOrder(any(), any(), any());
+        verify(orderService, never()).cancelOrder(any(), any(fit.iuh.se.orderservice.dto.request.CancelOrderRequest.class),
+                any(), any());
 
         UUID ownOrderId = UUID.randomUUID();
-        when(orderService.getOrderById(ownOrderId)).thenReturn(orderOf(caller));
+        OrderResponse ownOrder = orderOf(caller);
+        when(orderService.getOrderById(ownOrderId)).thenReturn(ownOrder);
+        when(orderService.cancelOrder(eq(ownOrderId),
+                any(fit.iuh.se.orderservice.dto.request.CancelOrderRequest.class), any(), any()))
+                .thenReturn(CancellationResultResponse.builder().order(ownOrder).build());
         controller.cancelOrder(ownOrderId, "x", UUID.randomUUID(), as(caller, "ROLE_BUSINESS"));
-        verify(orderService).cancelOrder(ownOrderId, "x", caller);
+        verify(orderService).cancelOrder(eq(ownOrderId),
+                argThat(request -> request.getReasonCode() == fit.iuh.se.orderservice.enums.CancellationReason.OTHER
+                        && "x".equals(request.getReasonNote())),
+                any(UUID.class),
+                argThat(actor -> caller.equals(actor.userId())));
     }
 
     @Test

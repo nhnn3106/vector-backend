@@ -11,12 +11,18 @@ import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
+import fit.iuh.se.orderservice.enums.PickupProgress;
+import fit.iuh.se.orderservice.enums.DelayAttributionStatus;
+import fit.iuh.se.orderservice.enums.DelayFaultParty;
+import fit.iuh.se.orderservice.enums.FailedDeliveryReason;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
+import fit.iuh.se.orderservice.service.FailedDeliveryAttemptService;
+import fit.iuh.se.orderservice.service.SlaSnapshotService;
 import fit.iuh.se.orderservice.service.TierService;
 import static fit.iuh.se.orderservice.service.impl.OrderServiceImpl.computeTotalDeclaredValue;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +43,11 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 
 @Slf4j
 @Component
@@ -52,6 +63,8 @@ public class FleetEventListener {
     private final JdbcTemplate jdbcTemplate;
     private final DeliveryOutcomeService deliveryOutcomeService;
     private final TierService tierService;
+    private final FailedDeliveryAttemptService failedDeliveryAttemptService;
+    private final SlaSnapshotService slaSnapshotService;
     // Chỉ những mốc này mới đáng để báo khách hàng; các trạng thái nội bộ
     // (ASSIGNED, PICKING_UP, PARTIALLY_*...) sẽ làm spam thông báo vô ích.
     private static final java.util.Set<OrderStatus> CUSTOMER_NOTIFIABLE_STATUSES = java.util.Set.of(
@@ -113,7 +126,7 @@ public class FleetEventListener {
     }
 
     private void handleShipmentUnitTransition(Order order, TaskStatusChangedEvent event, OrderStatus taskStatus) {
-        ShipmentUnitStatus targetUnitStatus = ShipmentUnitStatus.valueOf(taskStatus.name());
+        ShipmentUnitStatus targetUnitStatus = targetShipmentUnitStatus(event, taskStatus);
         List<ShipmentUnit> units = shipmentUnitRepository.findByIdIn(event.getShipmentUnitIds()).stream()
                 .filter(unit -> unit.getOrder().getId().equals(order.getId()))
                 .toList();
@@ -130,10 +143,16 @@ public class FleetEventListener {
             // it as CANCELED.
             if (unit.getStatus() == ShipmentUnitStatus.RETURNING
                     && targetUnitStatus != ShipmentUnitStatus.RETURNING
-                    && targetUnitStatus != ShipmentUnitStatus.CANCELED) {
+                    && targetUnitStatus != ShipmentUnitStatus.RETURNED) {
                 continue;
             }
 
+            if (isFailedDeliveryAttempt(event)) {
+                recordFailedDeliveryAttempt(order, unit, event);
+            }
+
+            PickupProgress nextPickupProgress = nextPickupProgress(unit.getPickupProgress(), event);
+            boolean pickupProgressAdvances = nextPickupProgress != unit.getPickupProgress();
             boolean statusAdvances = unit.getStatus() != targetUnitStatus
                     && !unit.getStatus().isTerminal()
                     && !targetUnitStatus.isLifecycleRegressionFrom(unit.getStatus());
@@ -147,7 +166,7 @@ public class FleetEventListener {
             // sự cố dù đã có người khác cầm/giao thật sự.
             boolean driverChanges = event.getDriverId() != null
                     && !event.getDriverId().equals(unit.getDriverId());
-            if (!statusAdvances && !driverChanges) {
+            if (!statusAdvances && !driverChanges && !pickupProgressAdvances) {
                 continue;
             }
 
@@ -160,6 +179,12 @@ public class FleetEventListener {
             // (chỉ còn giữ được tài xế nhận sau cùng khi đơn bị chia).
             if (driverChanges) {
                 unit.setDriverId(event.getDriverId());
+            }
+            if (pickupProgressAdvances) {
+                unit.setPickupProgress(nextPickupProgress);
+            }
+            if (isAuthoritativePickupCompletion(event)) {
+                createSlaSnapshotWhenAuthoritative(order, unit, event);
             }
             changed = true;
             // Không "advance" thì đừng ghi taskStatus vào history (vd. PICKING_UP
@@ -174,6 +199,12 @@ public class FleetEventListener {
                     .status(historyStatus)
                     .shipmentUnitId(unit.getId())
                     .driverId(event.getDriverId())
+                    .sourceEventId(event.getEventId())
+                    .sourceEventType(event.getEventType())
+                    .taskId(event.getTaskId())
+                    .taskType(event.getTaskType())
+                    .taskStatus(event.getNewStatus())
+                    .previousTaskStatus(event.getPreviousStatus())
                     .description(event.getNotes() != null && !event.getNotes().isBlank()
                             ? event.getNotes()
                             : statusAdvances
@@ -205,7 +236,7 @@ public class FleetEventListener {
     private void handleLegacyOrderTransition(Order order, TaskStatusChangedEvent event, OrderStatus targetStatus) {
         if (order.getStatus() == OrderStatus.RETURNING
                 && targetStatus != OrderStatus.RETURNING
-                && targetStatus != OrderStatus.CANCELED) {
+                && targetStatus != OrderStatus.RETURNED) {
             log.info("Ignoring stale task transition for returning order {}", order.getId());
             return;
         }
@@ -226,6 +257,12 @@ public class FleetEventListener {
                 .orderId(order.getId())
                 .status(targetStatus)
                 .driverId(event.getDriverId())
+                .sourceEventId(event.getEventId())
+                .sourceEventType(event.getEventType())
+                .taskId(event.getTaskId())
+                .taskType(event.getTaskType())
+                .taskStatus(event.getNewStatus())
+                .previousTaskStatus(event.getPreviousStatus())
                 .description(event.getNotes() != null && !event.getNotes().isBlank()
                         ? event.getNotes()
                         : "Task " + event.getTaskId() + " status changed to " + event.getNewStatus())
@@ -258,9 +295,13 @@ public class FleetEventListener {
     private OrderStatus deriveOrderStatus(List<ShipmentUnit> units) {
         if (units.isEmpty()) return OrderStatus.CREATED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNING)) return OrderStatus.RETURNING;
+        if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED)) return OrderStatus.RETURNED;
         if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED)) return OrderStatus.CANCELED;
         if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.DELIVERED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.PARTIALLY_DELIVERED;
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED)
+                && units.stream().allMatch(unit -> unit.getStatus().isTerminal())) return OrderStatus.RETURNED;
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.AWAITING_DELIVERY_DECISION)) return OrderStatus.DELAYED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELAYED)) return OrderStatus.DELAYED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.IN_TRANSIT)) {
             return allAtLeast(units, ShipmentUnitStatus.IN_TRANSIT) ? OrderStatus.IN_TRANSIT : OrderStatus.PARTIALLY_IN_TRANSIT;
@@ -524,6 +565,7 @@ public class FleetEventListener {
             case PARTIALLY_DELIVERED -> "Một phần đơn hàng đã được giao thành công.";
             case DELAYED -> "Đơn hàng đang bị trễ.";
             case RETURNING -> "Đơn hàng đang được hoàn trả.";
+            case RETURNED -> "Đơn hàng đã được hoàn trả.";
             case CANCELED -> "Đơn hàng đã bị huỷ.";
             default -> "Đơn hàng có cập nhật mới.";
         };
@@ -681,7 +723,8 @@ public class FleetEventListener {
         if ("RETURN".equalsIgnoreCase(taskType)) {
             return switch (taskStatus.toUpperCase()) {
                 case "EN_ROUTE", "IN_PROGRESS", "ARRIVED" -> OrderStatus.RETURNING;
-                case "SUCCESS", "COMPLETED", "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
+                case "SUCCESS", "COMPLETED" -> OrderStatus.RETURNED;
+                case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
                 case "FAILED" -> OrderStatus.DELAYED;
                 default -> null;
             };
@@ -694,6 +737,142 @@ public class FleetEventListener {
             case "FAILED" -> OrderStatus.DELAYED;
             case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
             default -> null;
+        };
+    }
+
+    private ShipmentUnitStatus targetShipmentUnitStatus(TaskStatusChangedEvent event, OrderStatus taskStatus) {
+        if (isFailedDeliveryAttempt(event)) {
+            return ShipmentUnitStatus.AWAITING_DELIVERY_DECISION;
+        }
+        return ShipmentUnitStatus.valueOf(taskStatus.name());
+    }
+
+    private boolean isFailedDeliveryAttempt(TaskStatusChangedEvent event) {
+        return event != null
+                && "DELIVERY".equalsIgnoreCase(event.getTaskType())
+                && "FAILED".equalsIgnoreCase(event.getNewStatus())
+                && event.getTaskId() != null;
+    }
+
+    private boolean isAuthoritativePickupCompletion(TaskStatusChangedEvent event) {
+        return event != null
+                && "PICKUP".equalsIgnoreCase(event.getTaskType())
+                && ("SUCCESS".equalsIgnoreCase(event.getNewStatus())
+                    || "COMPLETED".equalsIgnoreCase(event.getNewStatus()));
+    }
+
+    private void createSlaSnapshotWhenAuthoritative(Order order, ShipmentUnit unit, TaskStatusChangedEvent event) {
+        if (event.getTimestamp() == null
+                || event.getRouteEstimateSeconds() == null
+                || event.getRouteEstimateSource() == null
+                || event.getRouteEstimateCalculatedAt() == null
+                || order.getServiceType() == null) {
+            log.info("SLA snapshot not created for unit {} because authoritative pickup route data is incomplete", unit.getId());
+            return;
+        }
+        slaSnapshotService.createIfAbsent(
+                unit,
+                order.getServiceType(),
+                event.getTimestamp(),
+                event.getRouteEstimateSeconds(),
+                event.getRouteEstimateSource(),
+                event.getRouteEstimateCalculatedAt());
+    }
+
+    private void recordFailedDeliveryAttempt(Order order, ShipmentUnit unit, TaskStatusChangedEvent event) {
+        FailedDeliveryReason reason = event.getFailedDeliveryReason() == null
+                ? FailedDeliveryReason.UNDETERMINED
+                : event.getFailedDeliveryReason();
+        UUID deliveryCycleId = event.getDeliveryCycleId() == null
+                ? deterministicUuid("delivery-cycle:" + order.getId() + ":" + unit.getId())
+                : event.getDeliveryCycleId();
+        String idempotencyKey = event.getFailedAttemptIdempotencyKey();
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            String sourceIdentity = event.getEventId() == null
+                    ? event.getTaskId().toString()
+                    : event.getEventId().toString();
+            idempotencyKey = "failed-attempt:" + sourceIdentity + ":" + unit.getId();
+        }
+        String fingerprint = event.getFailedAttemptRequestFingerprint();
+        if (fingerprint == null || !fingerprint.matches("[0-9a-f]{64}")) {
+            fingerprint = sha256(String.join("|",
+                    order.getId().toString(),
+                    unit.getId().toString(),
+                    deliveryCycleId.toString(),
+                    event.getTaskId().toString(),
+                    reason.name()));
+        }
+        LocalDateTime occurredAt = event.getTimestamp() == null
+                ? LocalDateTime.now(ZoneOffset.UTC)
+                : event.getTimestamp();
+        List<String> evidence = new ArrayList<>();
+        if (event.getEvidenceReferences() != null) evidence.addAll(event.getEvidenceReferences());
+        if (event.getEvidenceImageUrl() != null && !event.getEvidenceImageUrl().isBlank()) {
+            evidence.add(event.getEvidenceImageUrl());
+        }
+        failedDeliveryAttemptService.record(new FailedDeliveryAttemptService.RecordAttemptCommand(
+                order.getId(),
+                unit.getId(),
+                deliveryCycleId,
+                event.getTaskId(),
+                event.getManifestId(),
+                event.getDriverId(),
+                reason,
+                occurredAt,
+                occurredAt,
+                event.getFailedAttemptActorType() == null ? "DRIVER" : event.getFailedAttemptActorType(),
+                event.getFailedAttemptActorId() == null ? event.getDriverId() : event.getFailedAttemptActorId(),
+                event.getGpsContext(),
+                event.getContextReferences(),
+                evidence,
+                event.getDelayFaultParty() == null ? DelayFaultParty.UNDETERMINED : event.getDelayFaultParty(),
+                event.getAttributionStatus() == null
+                        ? DelayAttributionStatus.PENDING_REVIEW
+                        : event.getAttributionStatus(),
+                idempotencyKey,
+                fingerprint));
+    }
+
+    private UUID deterministicUuid(String value) {
+        return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String sha256(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
+    }
+
+    /**
+     * Projects only authoritative PICKUP stop events and never moves a known
+     * pickup state backwards. UNKNOWN is lower than NOT_STARTED, but no event
+     * maps to UNKNOWN, so a late ambiguous signal can never erase known state.
+     */
+    static PickupProgress nextPickupProgress(PickupProgress current, TaskStatusChangedEvent event) {
+        PickupProgress safeCurrent = current == null ? PickupProgress.UNKNOWN : current;
+        if (event == null || !"PICKUP".equalsIgnoreCase(event.getTaskType()) || event.getNewStatus() == null) {
+            return safeCurrent;
+        }
+        PickupProgress candidate = switch (event.getNewStatus().toUpperCase()) {
+            case "EN_ROUTE", "IN_PROGRESS" -> PickupProgress.EN_ROUTE;
+            case "ARRIVED" -> PickupProgress.ARRIVED;
+            case "SUCCESS", "COMPLETED" -> PickupProgress.COMPLETED;
+            default -> safeCurrent;
+        };
+        return pickupProgressRank(candidate) > pickupProgressRank(safeCurrent) ? candidate : safeCurrent;
+    }
+
+    private static int pickupProgressRank(PickupProgress progress) {
+        return switch (progress) {
+            case UNKNOWN -> 0;
+            case NOT_STARTED -> 1;
+            case EN_ROUTE -> 2;
+            case ARRIVED -> 3;
+            case COMPLETED -> 4;
         };
     }
 }

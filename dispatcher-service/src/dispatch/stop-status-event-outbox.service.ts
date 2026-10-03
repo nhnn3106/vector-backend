@@ -117,6 +117,7 @@ export class StopStatusEventOutboxService {
         const eventId = randomUUID();
         const payload = {
           eventId,
+          eventType: 'task.status.changed',
           taskId: stop.id,
           orderId: stop.orderId,
           shipmentUnitIds: stop.shipmentUnitIds || [],
@@ -126,7 +127,9 @@ export class StopStatusEventOutboxService {
           previousStatus,
           newStatus: input.status,
           evidenceImageUrl: stop.evidenceImageUrl,
-          notes: stop.completionNotes,
+          // Event notes describe this transition only. completionNotes is
+          // durable stop state and may belong to an earlier transition.
+          notes: input.notes?.trim() || null,
           timestamp: new Date().toISOString(),
           plannedEtaAt: stop.plannedEtaAt
             ? new Date(stop.plannedEtaAt).toISOString()

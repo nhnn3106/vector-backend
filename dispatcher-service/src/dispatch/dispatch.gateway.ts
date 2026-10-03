@@ -30,7 +30,13 @@ const REVOKED_SESSION_PREFIX = 'revoked:sid:';
 const SESSION_REVOKED_CHANNEL = 'session:revoked';
 
 @WebSocketGateway({ cors: true })
-export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleInit {
+export class DispatchGateway
+  implements
+    OnGatewayInit,
+    OnGatewayConnection,
+    OnGatewayDisconnect,
+    OnModuleInit
+{
   @WebSocketServer() server: Server;
   private logger: Logger = new Logger('DispatchGateway');
 
@@ -47,13 +53,18 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   onModuleInit() {
     const subscriber = this.redisClient.duplicate();
     void subscriber.subscribe(SESSION_REVOKED_CHANNEL).catch((error) => {
-      this.logger.error(`Khong subscribe duoc kenh ${SESSION_REVOKED_CHANNEL}`, error);
+      this.logger.error(
+        `Khong subscribe duoc kenh ${SESSION_REVOKED_CHANNEL}`,
+        error,
+      );
     });
     subscriber.on('message', (_channel, revokedSessionId) => {
       for (const client of this.server.sockets.sockets.values()) {
         const authenticatedClient = client as AuthenticatedSocket;
         if (authenticatedClient.data.sid === revokedSessionId) {
-          this.logger.warn(`Ngat socket ${client.id}: session ${revokedSessionId} da bi thu hoi.`);
+          this.logger.warn(
+            `Ngat socket ${client.id}: session ${revokedSessionId} da bi thu hoi.`,
+          );
           client.disconnect(true);
         }
       }
@@ -65,14 +76,19 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     server.use(async (client, next) => {
       try {
         const claims = this.verifyToken(this.getAccessToken(client));
-        if (claims.sid && (await this.redisClient.get(REVOKED_SESSION_PREFIX + claims.sid))) {
+        if (
+          claims.sid &&
+          (await this.redisClient.get(REVOKED_SESSION_PREFIX + claims.sid))
+        ) {
           throw new Error('Session revoked.');
         }
         (client as AuthenticatedSocket).data.sid = claims.sid;
         const requestedDriverId = client.handshake.query.driverId;
         if (typeof requestedDriverId === 'string' && requestedDriverId) {
           if (!this.hasDriverRole(claims.roles)) {
-            throw new Error('Only driver accounts can register a driver socket.');
+            throw new Error(
+              'Only driver accounts can register a driver socket.',
+            );
           }
 
           const driver = await this.resolveDriver(claims.sub);
@@ -112,10 +128,14 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   emitManifestOffered(driverId: string, payload: any) {
     const socketId = this.driverSockets.get(driverId);
     if (socketId) {
-      this.logger.log(`Emitting manifest.offered to driver ${driverId} (socket: ${socketId})`);
+      this.logger.log(
+        `Emitting manifest.offered to driver ${driverId} (socket: ${socketId})`,
+      );
       this.server.to(socketId).emit('manifest.offered', payload);
     } else {
-      this.logger.warn(`Driver ${driverId} is not connected to DispatchGateway`);
+      this.logger.warn(
+        `Driver ${driverId} is not connected to DispatchGateway`,
+      );
     }
     // Also broadcast to admin monitoring
     this.server.emit('manifest.created', payload);
@@ -126,7 +146,10 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     if (socketId) {
       this.server.to(socketId).emit('manifest.accepted', payload);
     }
-    this.server.emit('manifest.status_changed', { ...payload, status: 'ASSIGNED' });
+    this.server.emit('manifest.status_changed', {
+      ...payload,
+      status: 'ASSIGNED',
+    });
   }
 
   emitManifestRejected(driverId: string, payload: any) {
@@ -134,28 +157,50 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     if (socketId) {
       this.server.to(socketId).emit('manifest.rejected', payload);
     }
-    this.server.emit('manifest.status_changed', { ...payload, status: 'REJECTED' });
+    this.server.emit('manifest.status_changed', {
+      ...payload,
+      status: 'REJECTED',
+    });
   }
 
   emitManifestAddonOffered(driverId: string, payload: any) {
     const socketId = this.driverSockets.get(driverId);
     if (socketId) {
-      this.logger.log(`Emitting manifest.addon.offered to driver ${driverId} (socket: ${socketId})`);
+      this.logger.log(
+        `Emitting manifest.addon.offered to driver ${driverId} (socket: ${socketId})`,
+      );
       this.server.to(socketId).emit('manifest.addon.offered', payload);
     } else {
-      this.logger.warn(`Driver ${driverId} is not connected to DispatchGateway for add-on offer`);
+      this.logger.warn(
+        `Driver ${driverId} is not connected to DispatchGateway for add-on offer`,
+      );
     }
   }
 
-  emitManifestAddonResolved(driverId: string, event: 'manifest.addon.accepted' | 'manifest.addon.rejected' | 'manifest.addon.expired' | 'manifest.addon.superseded', payload: any) {
+  emitManifestAddonResolved(
+    driverId: string,
+    event:
+      | 'manifest.addon.accepted'
+      | 'manifest.addon.rejected'
+      | 'manifest.addon.expired'
+      | 'manifest.addon.superseded',
+    payload: any,
+  ) {
     const socketId = this.driverSockets.get(driverId);
     if (socketId) {
       this.server.to(socketId).emit(event, payload);
     }
   }
 
-  broadcastManualInterventionRequired(payload: { orderIds: string[]; reason: string; zoneId?: string; timestamp?: string }) {
-    this.logger.warn(`[DispatchGateway] Manual intervention required for orders: ${payload.orderIds.join(', ')}`);
+  broadcastManualInterventionRequired(payload: {
+    orderIds: string[];
+    reason: string;
+    zoneId?: string;
+    timestamp?: string;
+  }) {
+    this.logger.warn(
+      `[DispatchGateway] Manual intervention required for orders: ${payload.orderIds.join(', ')}`,
+    );
     this.server.emit('dispatcher.manual_intervention_required', {
       ...payload,
       timestamp: payload.timestamp || new Date().toISOString(),
@@ -182,10 +227,14 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   emitAccidentCheckRequired(driverId: string, payload: any) {
     const socketId = this.driverSockets.get(driverId);
     if (socketId) {
-      this.logger.warn(`Emitting accident.check_required to driver ${driverId} (socket: ${socketId})`);
+      this.logger.warn(
+        `Emitting accident.check_required to driver ${driverId} (socket: ${socketId})`,
+      );
       this.server.to(socketId).emit('accident.check_required', payload);
     } else {
-      this.logger.warn(`Driver ${driverId} is not connected to DispatchGateway for accident.check_required`);
+      this.logger.warn(
+        `Driver ${driverId} is not connected to DispatchGateway for accident.check_required`,
+      );
     }
   }
 
@@ -203,8 +252,11 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     throw new Error('Missing access token.');
   }
 
-  private verifyToken(token: string): Required<Pick<JwtClaims, 'sub'>> & JwtClaims {
-    const [encodedHeader, encodedClaims, encodedSignature, ...extra] = token.split('.');
+  private verifyToken(
+    token: string,
+  ): Required<Pick<JwtClaims, 'sub'>> & JwtClaims {
+    const [encodedHeader, encodedClaims, encodedSignature, ...extra] =
+      token.split('.');
     if (!encodedHeader || !encodedClaims || !encodedSignature || extra.length) {
       throw new Error('Malformed access token.');
     }
@@ -212,22 +264,35 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     let header: { alg?: string };
     let claims: JwtClaims;
     try {
-      header = JSON.parse(Buffer.from(encodedHeader, 'base64url').toString('utf8'));
-      claims = JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8'));
+      header = JSON.parse(
+        Buffer.from(encodedHeader, 'base64url').toString('utf8'),
+      );
+      claims = JSON.parse(
+        Buffer.from(encodedClaims, 'base64url').toString('utf8'),
+      );
     } catch {
       throw new Error('Malformed access token.');
     }
 
-    const algorithms: Record<string, string> = { HS256: 'sha256', HS384: 'sha384', HS512: 'sha512' };
+    const algorithms: Record<string, string> = {
+      HS256: 'sha256',
+      HS384: 'sha384',
+      HS512: 'sha512',
+    };
     const digest = header.alg ? algorithms[header.alg] : undefined;
     const secret = process.env.JWT_SECRET;
     if (!digest || !secret || !claims.sub || typeof claims.exp !== 'number') {
       throw new Error('Invalid access token.');
     }
 
-    const expected = createHmac(digest, secret).update(`${encodedHeader}.${encodedClaims}`).digest();
+    const expected = createHmac(digest, secret)
+      .update(`${encodedHeader}.${encodedClaims}`)
+      .digest();
     const actual = Buffer.from(encodedSignature, 'base64url');
-    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+    if (
+      actual.length !== expected.length ||
+      !timingSafeEqual(actual, expected)
+    ) {
       throw new Error('Invalid access token signature.');
     }
     if (claims.exp * 1000 <= Date.now()) {
@@ -237,7 +302,9 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     return claims as Required<Pick<JwtClaims, 'sub'>> & JwtClaims;
   }
 
-  private async resolveDriver(userId: string): Promise<{ id: string; userId: string }> {
+  private async resolveDriver(
+    userId: string,
+  ): Promise<{ id: string; userId: string }> {
     const fleetUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
     const internalApiKey = process.env.INTERNAL_API_KEY;
     const response = await fetch(
@@ -266,7 +333,9 @@ export class DispatchGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   }
 
   private hasDriverRole(roles?: string[]): boolean {
-    return Array.isArray(roles) && roles.some((role) => role === 'DRIVER' || role === 'ROLE_DRIVER');
+    return (
+      Array.isArray(roles) &&
+      roles.some((role) => role === 'DRIVER' || role === 'ROLE_DRIVER')
+    );
   }
 }
-

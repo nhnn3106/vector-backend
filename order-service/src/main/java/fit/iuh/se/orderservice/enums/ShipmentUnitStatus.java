@@ -6,7 +6,7 @@ package fit.iuh.se.orderservice.enums;
  */
 public enum ShipmentUnitStatus {
     CREATED, ASSIGNED, PICKING_UP, PICKED_UP, IN_TRANSIT, DELIVERED,
-    DELAYED, RETURNING, RETURNED, CANCELED;
+    DELAYED, AWAITING_DELIVERY_DECISION, RETURNING, RETURNED, CANCELED;
 
     public boolean isTerminal() {
         return this == DELIVERED || this == RETURNED || this == CANCELED;

@@ -30,7 +30,8 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       const port = process.env.RABBITMQ_PORT || '5672';
       const user = process.env.RABBITMQ_USERNAME || 'admin';
       const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
-      const rmqUrl = process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
+      const rmqUrl =
+        process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
       this.connection = await connect(rmqUrl);
       this.channel = await this.connection.createChannel();
       console.log('[Dispatcher] Connected to RabbitMQ for publishing');
@@ -47,14 +48,20 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
   async processNewOrder(data: any) {
     try {
       if (!data.enterpriseId) {
-        console.error(`[Dispatcher] Refusing order ${data.orderId}: enterpriseId is required for merchant routing.`);
+        console.error(
+          `[Dispatcher] Refusing order ${data.orderId}: enterpriseId is required for merchant routing.`,
+        );
         return;
       }
 
       // 1. Save to DispatcherOrders
-      const existingDispatcherOrder = await this.orderRepo.findOne({ where: { orderId: data.orderId } });
+      const existingDispatcherOrder = await this.orderRepo.findOne({
+        where: { orderId: data.orderId },
+      });
       if (existingDispatcherOrder) {
-        console.log(`[Dispatcher] Ignoring duplicate OrderCreatedEvent for ${data.orderId}.`);
+        console.log(
+          `[Dispatcher] Ignoring duplicate OrderCreatedEvent for ${data.orderId}.`,
+        );
         return;
       }
 
@@ -71,8 +78,10 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       }
 
       // 2. Automatically plan and dispatch this single order using AI Routing
-      console.log(`[Dispatcher] Auto-dispatching order ${data.orderId} via VRP...`);
-      
+      console.log(
+        `[Dispatcher] Auto-dispatching order ${data.orderId} via VRP...`,
+      );
+
       const pickup = {
         lat: data.senderLat || 10.8,
         lng: data.senderLng || 106.6,
@@ -87,46 +96,49 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         contactName: data.receiverName,
         contactPhone: data.receiverPhone,
       };
-      const serviceType = data.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD';
-      const orderInputs = Array.isArray(data.shipmentUnits) && data.shipmentUnits.length > 0
-        ? data.shipmentUnits.map((unit: any) => ({
-            // The routing engine needs one node per physical unit. The parent
-            // Order UUID remains in parentOrderId and is persisted on stops.
-            orderId: unit.shipmentUnitId,
-            parentOrderId: data.orderId,
-            shipmentUnitId: unit.shipmentUnitId,
-            orderCode: unit.unitCode || data.orderCode,
-            weightKg: unit.weightKg || 0,
-            volumeCbm: unit.volumeCbm || 0,
-            lengthCm: unit.lengthCm,
-            widthCm: unit.widthCm,
-            heightCm: unit.heightCm,
-            allowSplit: false,
-            pickup,
-            delivery,
-            shippingFee: data.shippingFee || 0,
-            paymentMethod: data.paymentMethod,
-            declaredValue: data.totalDeclaredValue || 0,
-            businessUserId: data.customerId,
-            serviceType,
-          }))
-        : [{
-            orderId: data.orderId,
-            orderCode: data.orderCode,
-            weightKg: data.totalWeight || 0,
-            pickup,
-            delivery,
-            shippingFee: data.shippingFee || 0,
-            paymentMethod: data.paymentMethod,
-            declaredValue: data.totalDeclaredValue || 0,
-            businessUserId: data.customerId,
-            serviceType,
-          }];
+      const serviceType =
+        data.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD';
+      const orderInputs =
+        Array.isArray(data.shipmentUnits) && data.shipmentUnits.length > 0
+          ? data.shipmentUnits.map((unit: any) => ({
+              // The routing engine needs one node per physical unit. The parent
+              // Order UUID remains in parentOrderId and is persisted on stops.
+              orderId: unit.shipmentUnitId,
+              parentOrderId: data.orderId,
+              shipmentUnitId: unit.shipmentUnitId,
+              orderCode: unit.unitCode || data.orderCode,
+              weightKg: unit.weightKg || 0,
+              volumeCbm: unit.volumeCbm || 0,
+              lengthCm: unit.lengthCm,
+              widthCm: unit.widthCm,
+              heightCm: unit.heightCm,
+              allowSplit: false,
+              pickup,
+              delivery,
+              shippingFee: data.shippingFee || 0,
+              paymentMethod: data.paymentMethod,
+              declaredValue: data.totalDeclaredValue || 0,
+              businessUserId: data.customerId,
+              serviceType,
+            }))
+          : [
+              {
+                orderId: data.orderId,
+                orderCode: data.orderCode,
+                weightKg: data.totalWeight || 0,
+                pickup,
+                delivery,
+                shippingFee: data.shippingFee || 0,
+                paymentMethod: data.paymentMethod,
+                declaredValue: data.totalDeclaredValue || 0,
+                businessUserId: data.customerId,
+                serviceType,
+              },
+            ];
 
       await this.dispatchService.planAutoDispatch({
-        orders: orderInputs
+        orders: orderInputs,
       });
-
     } catch (error) {
       console.error(`[Dispatcher] Error processing order:`, error);
     }
@@ -136,7 +148,8 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
     if (!Array.isArray(data.shipmentUnits)) return null;
     const names: Record<string, string> = {};
     for (const unit of data.shipmentUnits) {
-      const name = typeof unit?.itemName === 'string' ? unit.itemName.trim() : '';
+      const name =
+        typeof unit?.itemName === 'string' ? unit.itemName.trim() : '';
       if (unit?.shipmentUnitId && name) names[unit.shipmentUnitId] = name;
     }
     return Object.keys(names).length > 0 ? names : null;
@@ -144,7 +157,9 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
 
   async processOrderCancellation(data: any) {
     if (!data?.orderId) {
-      console.error('[Dispatcher] Ignoring cancellation event without an orderId.');
+      console.error(
+        '[Dispatcher] Ignoring cancellation event without an orderId.',
+      );
       return;
     }
 
@@ -160,7 +175,9 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
 
   async handleEnterpriseCreated(data: any) {
     if (!data?.enterpriseId) {
-      console.error('[Dispatcher] Ignoring enterprise-created event without an enterpriseId.');
+      console.error(
+        '[Dispatcher] Ignoring enterprise-created event without an enterpriseId.',
+      );
       return;
     }
     try {
@@ -184,9 +201,13 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         .execute();
 
       if (result.identifiers.length > 0) {
-        console.log(`[Dispatcher] Created INACTIVE Merchant from enterprise ${data.enterpriseId}`);
+        console.log(
+          `[Dispatcher] Created INACTIVE Merchant from enterprise ${data.enterpriseId}`,
+        );
       } else {
-        console.log(`[Dispatcher] Merchant ${data.enterpriseId} is already projected; skipping.`);
+        console.log(
+          `[Dispatcher] Merchant ${data.enterpriseId} is already projected; skipping.`,
+        );
       }
     } catch (error) {
       console.error(`[Dispatcher] Error creating merchant:`, error);
@@ -196,11 +217,15 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
   async handleEnterpriseVerified(data: any) {
     try {
       if (data.verifyStatus !== 'APPROVED') {
-        console.log(`[Dispatcher] Enterprise ${data.enterpriseId} verifyStatus is ${data.verifyStatus}, ignoring.`);
+        console.log(
+          `[Dispatcher] Enterprise ${data.enterpriseId} verifyStatus is ${data.verifyStatus}, ignoring.`,
+        );
         return;
       }
-      
-      const merchant = await this.merchantRepo.findOne({ where: { id: data.enterpriseId } });
+
+      const merchant = await this.merchantRepo.findOne({
+        where: { id: data.enterpriseId },
+      });
       if (merchant) {
         merchant.status = 'ACTIVE'; // Step 2: Update to ACTIVE
         merchant.merchantName = data.companyLegalName || merchant.merchantName;
@@ -209,10 +234,14 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         merchant.lat = data.latitude ?? merchant.lat;
         merchant.lng = data.longitude ?? merchant.lng;
         await this.merchantRepo.save(merchant);
-        console.log(`[Dispatcher] Activated Merchant ${data.enterpriseId} after verification.`);
+        console.log(
+          `[Dispatcher] Activated Merchant ${data.enterpriseId} after verification.`,
+        );
       } else {
         if (!data.companyLegalName || !data.phoneNumber) {
-          console.error(`[Dispatcher] Cannot create verified Merchant ${data.enterpriseId}: verification event lacks merchant snapshot.`);
+          console.error(
+            `[Dispatcher] Cannot create verified Merchant ${data.enterpriseId}: verification event lacks merchant snapshot.`,
+          );
           return;
         }
         // Idempotent: nếu một CREATED event chạy song song vừa chèn hàng, upsert
@@ -229,7 +258,9 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
           },
           { conflictPaths: ['id'], skipUpdateIfNoValuesChanged: true },
         );
-        console.log(`[Dispatcher] Upserted ACTIVE Merchant ${data.enterpriseId} from out-of-order verification event.`);
+        console.log(
+          `[Dispatcher] Upserted ACTIVE Merchant ${data.enterpriseId} from out-of-order verification event.`,
+        );
       }
     } catch (error) {
       console.error(`[Dispatcher] Error verifying merchant:`, error);
@@ -238,7 +269,9 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
 
   async handleDriverBecameAvailable(data: any) {
     if (!data?.driverId) {
-      console.error('[Dispatcher] Ignoring driver.status.changed without a driverId.');
+      console.error(
+        '[Dispatcher] Ignoring driver.status.changed without a driverId.',
+      );
       return;
     }
     this.dispatchService.triggerFastRecoveryCheck(
@@ -248,7 +281,9 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
 
   async handleDriverLocationRecovered(data: any) {
     if (!data?.driverId) {
-      console.error('[Dispatcher] Ignoring driver.location.recovered without a driverId.');
+      console.error(
+        '[Dispatcher] Ignoring driver.location.recovered without a driverId.',
+      );
       return;
     }
     this.dispatchService.triggerFastRecoveryCheck(
@@ -288,7 +323,9 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
 
   async handleAccidentCheckRequired(data: any) {
     if (!data?.driverId) {
-      console.error('[Dispatcher] Ignoring accident.check_required without a driverId.');
+      console.error(
+        '[Dispatcher] Ignoring accident.check_required without a driverId.',
+      );
       return;
     }
     this.dispatchGateway.emitAccidentCheckRequired(data.driverId, {
@@ -299,10 +336,15 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
 
   async handleAccidentConfirmed(data: any) {
     if (!data?.driverId) {
-      console.error('[Dispatcher] Ignoring accident.confirmed without a driverId.');
+      console.error(
+        '[Dispatcher] Ignoring accident.confirmed without a driverId.',
+      );
       return;
     }
-    console.log(`[Dispatcher] Processing AccidentConfirmed for driver ${data.driverId}:`, data);
+    console.log(
+      `[Dispatcher] Processing AccidentConfirmed for driver ${data.driverId}:`,
+      data,
+    );
     try {
       this.dispatchGateway.emitIncidentAlert({
         title: '🚨 TAI NẠN',
@@ -318,10 +360,14 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         typeof data.lat === 'number' ? data.lat : null,
         typeof data.lng === 'number' ? data.lng : null,
         {
-          driverName: typeof data.driverName === 'string' ? data.driverName : undefined,
-          driverPhone: typeof data.driverPhone === 'string' ? data.driverPhone : undefined,
+          driverName:
+            typeof data.driverName === 'string' ? data.driverName : undefined,
+          driverPhone:
+            typeof data.driverPhone === 'string' ? data.driverPhone : undefined,
           vehiclePlateNumber:
-            typeof data.vehiclePlateNumber === 'string' ? data.vehiclePlateNumber : undefined,
+            typeof data.vehiclePlateNumber === 'string'
+              ? data.vehiclePlateNumber
+              : undefined,
         },
       );
     } catch (error) {
