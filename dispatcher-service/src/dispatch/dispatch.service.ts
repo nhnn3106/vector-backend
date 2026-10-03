@@ -5328,7 +5328,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     request.status = decision;
     request.decisionBy = decidedBy;
     request.decisionAt = new Date();
-    request.decisionNote = decisionNote;
+    request.decisionNote = decisionNote ?? null;
     return this.arrivalExceptionRepo.save(request);
   }
 }

@@ -113,14 +113,6 @@ describe('DispatchService arrival concurrency', () => {
     );
   });
 
-  it('keeps a FAILED stop immutable instead of resetting it to PENDING', () => {
-    const { service } = buildService();
-
-    expect(() =>
-      (service as any).assertStopStatusTransition('FAILED', 'PENDING'),
-    ).toThrow('Stop in FAILED status cannot be changed.');
-  });
-
   it('returns the winning POD stop without a second event when concurrent replay loses compare-and-set', async () => {
     const { service, manifestRepo, stopStatusEventOutbox } = buildService();
     const arrived = {

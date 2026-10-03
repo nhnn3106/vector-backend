@@ -29,7 +29,6 @@ public class CancellationPolicyService {
 
         if (status == ShipmentUnitStatus.PICKED_UP
                 || status == ShipmentUnitStatus.IN_TRANSIT
-                || status == ShipmentUnitStatus.AWAITING_DELIVERY_DECISION
                 || status == ShipmentUnitStatus.RETURNING
                 || progress == PickupProgress.COMPLETED) {
             return new StageDecision(CancellationStage.AFTER_PICKUP, source(progress));

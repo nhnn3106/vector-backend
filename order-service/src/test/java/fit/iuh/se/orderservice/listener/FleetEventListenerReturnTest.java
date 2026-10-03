@@ -15,8 +15,6 @@ import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
-import fit.iuh.se.orderservice.service.FailedDeliveryAttemptService;
-import fit.iuh.se.orderservice.service.SlaSnapshotService;
 import fit.iuh.se.orderservice.service.TierService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -53,8 +51,6 @@ class FleetEventListenerReturnTest {
     @Mock private JdbcTemplate jdbcTemplate;
     @Mock private DeliveryOutcomeService deliveryOutcomeService;
     @Mock private TierService tierService;
-    @Mock private FailedDeliveryAttemptService failedDeliveryAttemptService;
-    @Mock private SlaSnapshotService slaSnapshotService;
 
     @InjectMocks private FleetEventListener listener;
 
@@ -90,27 +86,6 @@ class FleetEventListenerReturnTest {
 
         assertEquals(ShipmentUnitStatus.RETURNING, order.getShipmentUnits().getFirst().getStatus());
         verify(shipmentUnitRepository, never()).saveAll(any());
-    }
-
-    @Test
-    void failedDeliveryCreatesAttemptAndMovesUnitToAwaitingDecision() {
-        UUID orderId = UUID.randomUUID();
-        UUID unitId = UUID.randomUUID();
-        Order order = order(orderId, OrderStatus.IN_TRANSIT, unitId, ShipmentUnitStatus.IN_TRANSIT);
-        order.getShipmentUnits().getFirst().setPickupProgress(PickupProgress.COMPLETED);
-        TaskStatusChangedEvent failed = event(orderId, unitId, "DELIVERY", "FAILED");
-        failed.setEventId(UUID.randomUUID());
-        failed.setTimestamp(java.time.LocalDateTime.of(2026, 10, 3, 12, 0));
-        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
-        when(jdbcTemplate.update(any(String.class), any(UUID.class))).thenReturn(1);
-        when(shipmentUnitRepository.findByIdIn(List.of(unitId))).thenReturn(order.getShipmentUnits());
-        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(order.getShipmentUnits());
-
-        listener.handleTaskStatusChanged(failed);
-
-        assertEquals(ShipmentUnitStatus.AWAITING_DELIVERY_DECISION, order.getShipmentUnits().getFirst().getStatus());
-        assertEquals(OrderStatus.DELAYED, order.getStatus());
-        verify(failedDeliveryAttemptService).record(any(FailedDeliveryAttemptService.RecordAttemptCommand.class));
     }
 
     @Test

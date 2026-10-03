@@ -471,7 +471,7 @@ public class OrderServiceImpl implements OrderService {
                     case DELIVERED, CANCELED, RETURNED -> {
                         // A delivered or already-final unit remains immutable.
                     }
-                    case DELAYED, AWAITING_DELIVERY_DECISION -> throw new BadRequestException(
+                    case DELAYED -> throw new BadRequestException(
                             "Order contains a delivery-exception shipment unit and requires manual review before cancellation");
                 }
             }
