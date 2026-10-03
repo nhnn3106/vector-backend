@@ -389,7 +389,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    */
   private async markOrdersWaitingForDriver(
     parentOrderIds: string[],
-    reason: 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY',
+    reason: 'DEPENDENCY_UNAVAILABLE' | 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY',
   ): Promise<void> {
     if (!parentOrderIds.length) return;
     await this.orderRepo
@@ -1516,19 +1516,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       if (dependencyError) {
         finalCode = 'DEPENDENCY_UNAVAILABLE';
       } else if (this.lastVehicleSearchDiagnostics?.availableDrivers === 0) {
-        finalCode = 'NO_ACTIVE_VEHICLE';
+        finalCode = 'NO_AVAILABLE_DRIVER';
       } else if (this.lastVehicleSearchDiagnostics?.freshLocationDrivers === 0) {
-        finalCode = 'DRIVER_GPS_STALE';
+        finalCode = 'NO_FRESH_LOCATION';
       } else if (vehicles.length === 0) {
         finalCode = 'NO_DRIVER_IN_RADIUS';
       }
 
       return {
-        success: false,
+        success: addon.acceptedOrderIds.size > 0,
         message:
           'No vehicles could be assigned after expanding search radius to maximum limit.',
         totalManifests: 0,
-        totalOrdersDispatched: 0,
+        totalOrdersDispatched: addon.acceptedOrderIds.size,
         unassignedOrderIds: pendingOrderIds,
         waitingReason,
         manifests: [],
