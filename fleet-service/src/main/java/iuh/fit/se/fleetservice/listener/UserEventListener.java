@@ -8,11 +8,13 @@ import iuh.fit.se.fleetservice.dto.event.DriverVerifiedEvent;
 import iuh.fit.se.fleetservice.entity.Drivers;
 import iuh.fit.se.fleetservice.entity.VehicleCategories;
 import iuh.fit.se.fleetservice.entity.Vehicles;
+import iuh.fit.se.fleetservice.enums.Refrigeration;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
 import iuh.fit.se.fleetservice.service.DriverProjectionService;
+import iuh.fit.se.fleetservice.service.VehicleCategoryOwnership;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -23,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.text.Normalizer;
 import java.util.Locale;
 
 @Slf4j
@@ -37,6 +40,7 @@ public class UserEventListener {
     private final VehicleCategoryRepository vehicleCategoryRepository;
     private final ObjectProvider<DemoFleetFixture> demoFleetFixtureProvider;
     private final DriverProjectionService driverProjectionService;
+    private final VehicleCategoryOwnership vehicleCategoryOwnership;
 
     @RabbitListener(queues = RabbitMQConfig.FLEET_DRIVER_CREATED_QUEUE)
     @Transactional
@@ -91,7 +95,12 @@ public class UserEventListener {
                 if (event.getNationalId() != null && !event.getNationalId().isBlank()) {
                     driver.setNationalId(event.getNationalId().trim());
                 }
-                if (event.getVehiclePlateNumber() != null && !event.getVehiclePlateNumber().isBlank()) {
+                if (isMotorbike(event.getVehicleType())) {
+                    // iam đã chặn lúc nộp; đây là chốt chặn thứ hai cho event cũ/lạc.
+                    log.warn("Skipping vehicle alias for driver {}: motorbikes are not accepted (declared \"{}\").",
+                            driver.getId(), event.getVehicleType());
+                    driversRepository.save(driver);
+                } else if (event.getVehiclePlateNumber() != null && !event.getVehiclePlateNumber().isBlank()) {
                     upsertVehicleAlias(event, driver);
                 } else {
                     driversRepository.save(driver);
@@ -119,6 +128,7 @@ public class UserEventListener {
         try {
             DriverProjectionService.ProjectionResult result = driverProjectionService.applyVerified(event);
             log.info("Processed eventType=user.driver.verified userId={} result={}", event.getUserId(), result);
+            applyRefrigerationReview(event);
         } catch (Exception e) {
             log.error("Failed to process DriverVerifiedEvent for userId {}: {}", event.getUserId(), e.getMessage());
             throw e;
@@ -143,12 +153,16 @@ public class UserEventListener {
             return;
         }
 
-        VehicleCategories category = vehicle.getVehicleCategories();
+        // Xe đang dùng chung loại (vd xe demo) thì tách loại riêng trước khi ghi thông số tự khai.
+        VehicleCategories category = vehicleCategoryOwnership.ownedCategory(vehicle, "driver-declared-");
         if (event.getVehicleType() != null) category.setVehicleType(guessVehicleType(event.getVehicleType()));
         if (event.getVehicleMaxWeightKg() != null) category.setMaxWeight(event.getVehicleMaxWeightKg());
         if (event.getVehicleBoxLengthCm() != null) category.setBoxLength(event.getVehicleBoxLengthCm());
         if (event.getVehicleBoxWidthCm() != null) category.setBoxWidth(event.getVehicleBoxWidthCm());
         if (event.getVehicleBoxHeightCm() != null) category.setBoxHeight(event.getVehicleBoxHeightCm());
+        // Năng lực lạnh theo đăng kiểm; mỗi lần khai lại đều phải chờ admin duyệt lại.
+        category.setRefrigeration(parseRefrigeration(event.getVehicleRefrigeration()));
+        category.setRefrigerationVerified(false);
         vehicleCategoryRepository.save(category);
 
         vehicle.setBrand(event.getVehicleBrand());
@@ -162,6 +176,49 @@ public class UserEventListener {
         log.info("Linked Fleet vehicle {} to freelance driver {}", event.getVehiclePlateNumber(), driver.getId());
     }
 
+    /**
+     * Ghi quyết định của admin về năng lực lạnh lên loại xe hiện tại của tài
+     * xế. Từ chối cả hồ sơ cũng tắt luôn. Xe thường (null) giữ nguyên.
+     */
+    private void applyRefrigerationReview(DriverVerifiedEvent event) {
+        boolean rejected = "REJECTED".equals(event.getVerifyStatus());
+        if (!rejected && event.getRefrigerationVerified() == null) {
+            return;
+        }
+        boolean verified = !rejected && Boolean.TRUE.equals(event.getRefrigerationVerified());
+        driversRepository.findByUserId(event.getUserId())
+                .map(Drivers::getCurrentVehicleId)
+                .flatMap(vehiclesRepository::findById)
+                .map(Vehicles::getVehicleCategories)
+                .ifPresentOrElse(category -> {
+                    category.setRefrigerationVerified(verified);
+                    vehicleCategoryRepository.save(category);
+                    log.info("Refrigeration {} for driver userId={} (category {}, {}).",
+                            verified ? "verified" : "not verified", event.getUserId(), category.getId(),
+                            category.getRefrigeration());
+                }, () -> log.warn("No vehicle to apply refrigeration review for userId={}.", event.getUserId()));
+    }
+
+    private static Refrigeration parseRefrigeration(String value) {
+        if (value == null) {
+            return Refrigeration.NONE;
+        }
+        try {
+            return Refrigeration.valueOf(value);
+        } catch (IllegalArgumentException e) {
+            return Refrigeration.NONE;
+        }
+    }
+
+    private static boolean isMotorbike(String declaredType) {
+        if (declaredType == null || declaredType.isBlank()) {
+            return false;
+        }
+        String normalized = Normalizer.normalize(declaredType, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+        return normalized.contains("mô tô") || normalized.contains("xe máy") || normalized.contains("gắn máy")
+                || normalized.contains("motorbike") || normalized.contains("scooter");
+    }
+
     private VehicleType guessVehicleType(String declaredType) {
         if (declaredType == null || declaredType.isBlank()) {
             return null;
@@ -169,9 +226,6 @@ public class UserEventListener {
         String normalized = declaredType.toLowerCase(Locale.ROOT);
         if (normalized.contains("tải") || normalized.contains("truck")) {
             return VehicleType.TRUCK;
-        }
-        if (normalized.contains("máy") || normalized.contains("motorbike") || normalized.contains("scooter")) {
-            return VehicleType.MOTORBIKE;
         }
         if (normalized.contains("van") || normalized.contains("bán tải")) {
             return VehicleType.VAN;

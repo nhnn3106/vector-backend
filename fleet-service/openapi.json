@@ -1699,8 +1699,7 @@
             "type": "string",
             "enum": [
                 "TRUCK",
-                "VAN",
-                "MOTORBIKE"
+                "VAN"
             ]
         },
         "maxWeight": {
@@ -1735,8 +1734,7 @@
             "type": "string",
             "enum": [
                 "TRUCK",
-                "VAN",
-                "MOTORBIKE"
+                "VAN"
             ]
         },
         "maxWeight": {
@@ -1779,8 +1777,7 @@
             "type": "string",
             "enum": [
                 "TRUCK",
-                "VAN",
-                "MOTORBIKE"
+                "VAN"
             ]
         },
         "maxWeight": {
@@ -1815,8 +1812,7 @@
             "type": "string",
             "enum": [
                 "TRUCK",
-                "VAN",
-                "MOTORBIKE"
+                "VAN"
             ]
         },
         "maxWeight": {
@@ -2165,8 +2161,7 @@
             "type": "string",
             "enum": [
                 "TRUCK",
-                "VAN",
-                "MOTORBIKE"
+                "VAN"
             ]
         },
         "maxWeight": {
@@ -2201,8 +2196,7 @@
             "type": "string",
             "enum": [
                 "TRUCK",
-                "VAN",
-                "MOTORBIKE"
+                "VAN"
             ]
         },
         "maxWeight": {

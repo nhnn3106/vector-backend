@@ -27,6 +27,7 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 from app.models.vrp_schemas import (
     InsertOrdersRequest,
     InsertOrdersResponse,
+    LocationPoint,
     ManifestPlanResponse,
     ManifestStopResponse,
     OrderDispatchInput,
@@ -35,6 +36,7 @@ from app.models.vrp_schemas import (
     VehicleDispatchInput,
 )
 from app.services.bin_packing_service import BinPackingService
+from app.services.cargo_compat import incompatibility
 from app.services.osrm_service import OsrmService
 from app.services.vrp_service import VrpService
 
@@ -423,12 +425,28 @@ class RouteInsertionService:
         packing = BinPackingService()
         rejected: List[RejectedOrder] = []
         candidates: List[Tuple[OrderDispatchInput, int, int]] = []
+        # Hàng đang trên xe / sẽ lấy trên chuyến này (kích thước + dễ vỡ + đứng), để
+        # kiện mới phải xếp CÙNG với nó — không được đè lên kiện dễ vỡ đang chở.
+        on_board = self._units_on_board(stops)
+        accepted_for_packing: List[OrderDispatchInput] = []
         for order in request.orders:
+            reason = incompatibility(order, vehicle)
+            if reason:
+                rejected.append(RejectedOrder(orderId=order.orderId, reason="INCOMPATIBLE", detail=reason))
+                continue
             if not packing.evaluate_packing([order], vehicle).get("is_feasible", False):
                 rejected.append(
                     RejectedOrder(orderId=order.orderId, reason="CAPACITY", detail="DIMENSIONS")
                 )
                 continue
+            if on_board and packing.unpackable_orders(
+                on_board + accepted_for_packing + [order], vehicle, fixed_prefix=len(on_board)
+            ):
+                rejected.append(
+                    RejectedOrder(orderId=order.orderId, reason="CAPACITY", detail="PACKING")
+                )
+                continue
+            accepted_for_packing.append(order)
             volume = VrpService.get_order_volume(order)
             nodes.append(
                 RouteNode(
@@ -480,6 +498,31 @@ class RouteInsertionService:
         )
 
     # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _units_on_board(stops) -> List[OrderDispatchInput]:
+        """Units of the running route that carry their size (dispatcher sends them from
+        manifest_stops.unit_specs). Taken from the stops still ahead: a unit whose pickup or
+        delivery is pending is, or will be, in the box. Without sizes nothing is added (old
+        behaviour: only the new order is checked)."""
+        units: Dict[str, OrderDispatchInput] = {}
+        for stop in stops:
+            status = (stop.status or "PENDING").upper()
+            if status not in {"PENDING", "IN_PROGRESS", "ARRIVED"}:
+                continue
+            for unit in stop.units or []:
+                if unit.unitId in units or not (unit.lengthCm and unit.widthCm and unit.heightCm):
+                    continue
+                point = LocationPoint(lat=stop.lat, lng=stop.lng)
+                units[unit.unitId] = OrderDispatchInput(
+                    orderId=f"onboard:{unit.unitId}",
+                    weightKg=unit.weightKg or 0.0,
+                    lengthCm=unit.lengthCm, widthCm=unit.widthCm, heightCm=unit.heightCm,
+                    volumeCbm=unit.lengthCm * unit.widthCm * unit.heightCm / 1_000_000,
+                    fragile=unit.fragile, keepUpright=unit.keepUpright,
+                    pickup=point, delivery=point,
+                )
+        return list(units.values())
+
     @staticmethod
     def _start_location(vehicle: VehicleDispatchInput, request: InsertOrdersRequest) -> Tuple[float, float]:
         if vehicle.currentLocation:

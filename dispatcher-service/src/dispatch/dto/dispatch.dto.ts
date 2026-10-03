@@ -1,3 +1,5 @@
+import { Refrigeration, TemperatureRequirement } from '../cargo-requirements';
+
 export interface LocationDto {
   lat: number;
   lng: number;
@@ -46,6 +48,23 @@ export interface OrderInputDto {
   businessUserId?: string;
   /** EXPRESS được dispatch trước, chỉ cho tài xế rảnh, và đi một chuyến riêng. */
   serviceType?: 'STANDARD' | 'EXPRESS';
+  /** Hàng dễ vỡ: không được đặt kiện khác lên trên (xem cargo-requirements.ts). */
+  fragile?: boolean;
+  /** Chỉ được xoay quanh trục đứng. */
+  keepUpright?: boolean;
+  /** Mức nhiệt kiện cần; quyết định loại xe lạnh nào chở được. */
+  temperatureRequirement?: TemperatureRequirement;
+}
+
+/** Một kiện ở điểm dừng: AI Routing dùng để xếp thùng hàng đang chở khi ghép đơn. */
+export interface StopUnitInputDto {
+  unitId: string;
+  weightKg?: number;
+  lengthCm?: number;
+  widthCm?: number;
+  heightCm?: number;
+  fragile?: boolean;
+  keepUpright?: boolean;
 }
 
 export interface ManifestStopInputDto {
@@ -56,6 +75,8 @@ export interface ManifestStopInputDto {
   sequence: number;
   orderId: string;
   shipmentUnitIds?: string[];
+  /** Kích thước + dễ vỡ/đứng của các kiện ở điểm này (từ manifest_stops.unit_specs). */
+  units?: StopUnitInputDto[];
   orderCode?: string;
   type: 'PICKUP' | 'DELIVERY';
   address?: string;
@@ -78,6 +99,10 @@ export interface VehicleInputDto {
   boxLengthM?: number;
   boxWidthM?: number;
   boxHeightM?: number;
+  /** Năng lực lạnh đã được admin duyệt; chưa duyệt = NONE. */
+  refrigeration?: Refrigeration;
+  /** Mức nhiệt chuyến đang chạy của xe (xe lạnh một vùng nhiệt); undefined với xe rảnh. */
+  currentTemperatureMode?: TemperatureRequirement;
   currentLocation?: LocationDto;
   currentWeightKg?: number;
   currentVolumeCbm?: number;

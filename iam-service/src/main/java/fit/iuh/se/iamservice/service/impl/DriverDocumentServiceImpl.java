@@ -1,5 +1,6 @@
 package fit.iuh.se.iamservice.service.impl;
 
+import fit.iuh.se.iamservice.util.VehicleBodyTypes;
 import fit.iuh.se.iamservice.dto.event.DriverDocumentSubmittedEvent;
 import fit.iuh.se.iamservice.dto.request.DriverVehicleDocumentRequest;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
@@ -34,6 +35,11 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
         Driver driver = driverRepository.findByUserId(userId).orElse(null);
         if (driver == null) {
             return AuthResponse.builder().status(404).message("Không tìm thấy hồ sơ tài xế.").build();
+        }
+        // Nền tảng chỉ nhận xe tải/van chở hàng (bỏ MOTORBIKE — PLAN_XeChuyenDung_HangDacThu.md).
+        if (VehicleBodyTypes.isMotorbike(request.getVehicleType())) {
+            return AuthResponse.builder().status(400)
+                    .message("Vector chỉ nhận xe tải hoặc xe van chở hàng, không nhận xe máy.").build();
         }
 
         // Sửa thông tin định danh chỉ khi hồ sơ chưa được duyệt (nộp lại sau khi bị từ chối).
@@ -97,6 +103,11 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
         document.setVehicleBoxWidthCm(request.getVehicleBoxWidthCm());
         document.setVehicleBoxHeightCm(request.getVehicleBoxHeightCm());
         document.setVehicleInspectionExpiryDate(request.getVehicleInspectionExpiryDate());
+        // Năng lực lạnh theo đăng kiểm; khai lại thì phải duyệt lại.
+        String refrigeration = refrigerationFromVehicleType(request.getVehicleType());
+        document.setVehicleRefrigeration(refrigeration);
+        document.setRefrigerationApproved(null);
+        document.setRefrigerationRejectReason(null);
         driverVehicleDocumentRepository.save(document);
 
         try {
@@ -118,6 +129,7 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
                     .vehicleBoxWidthCm(request.getVehicleBoxWidthCm())
                     .vehicleBoxHeightCm(request.getVehicleBoxHeightCm())
                     .vehicleInspectionExpiryDate(request.getVehicleInspectionExpiryDate())
+                    .vehicleRefrigeration(refrigeration)
                     .build());
         } catch (Exception e) {
             // The record is already saved; fleet-service's alias copy will
@@ -127,6 +139,11 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
 
         log.info("Saved registration documents for driver: {}", driver.getId());
         return AuthResponse.builder().status(200).message("Đã lưu giấy tờ thành công").build();
+    }
+
+    private static String refrigerationFromVehicleType(String vehicleType) {
+        String refrigeration = VehicleBodyTypes.refrigerationOf(VehicleBodyTypes.fromText(vehicleType));
+        return refrigeration != null ? refrigeration : "NONE";
     }
 
     private static String trimToNull(String value) {

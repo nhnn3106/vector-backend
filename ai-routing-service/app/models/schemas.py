@@ -30,3 +30,7 @@ class PricingQuoteRequest(BaseModel):
     # Tỉ lệ cầu/cung quanh điểm lấy do order-service lấy từ dispatcher-service.
     # Bỏ trống = không có dữ liệu, không thu phụ phí cung – cầu.
     demand_ratio: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    # Hàng đặc thù (PLAN_XeChuyenDung_HangDacThu.md): một mức nhiệt cho cả đơn,
+    # và số kiện dễ vỡ (mỗi kiện một khoản phí thao tác).
+    temperature_requirement: Literal["AMBIENT", "CHILLED", "FROZEN"] = "AMBIENT"
+    fragile_units: int = Field(default=0, ge=0)

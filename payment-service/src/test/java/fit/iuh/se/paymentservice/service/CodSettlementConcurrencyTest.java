@@ -254,6 +254,51 @@ class CodSettlementConcurrencyTest {
                 .filter(tx -> tx.getTransactionType() == TransactionType.DRIVER_ESCROW_REFUND).count());
     }
 
+    @Test
+    void zeroDeclaredValueShippingFeePaidByQrNeverTouchesBusinessWallet() {
+        BigDecimal fee = new BigDecimal("17500.00");
+        saveWallet("driver-fee", BigDecimal.ZERO, BigDecimal.ZERO);
+        saveWallet("business-fee", BigDecimal.ZERO, BigDecimal.ZERO);
+        when(walletKeyResolver.resolveDriverOwner("fleet-fee")).thenReturn(Optional.of("driver-fee"));
+        CodCollectionContractDto contract = contract("order-fee", "ORD-FEE", "fleet-fee",
+                "driver-fee", "business-fee", BigDecimal.ZERO);
+        contract.setCollectionKind(CodCollectionContractDto.KIND_SHIPPING_FEE);
+        contract.setShippingFee(fee);
+
+        service.prepareQr(contract);
+        DeliveryCollectionSessionDto session = session("order-fee", "ORD-FEE", "fleet-fee",
+                "driver-fee", "business-fee", BigDecimal.ZERO);
+        session.setCollectionKind(CodCollectionContractDto.KIND_SHIPPING_FEE);
+        session.setShippingFee(fee);
+        stubSession("FEECODE", session);
+        service.settleQr("FEECODE", fee, "sepay-fee");
+
+        CodSettlement settlement = settlementRepository.findByOrderIdAndDriverUserId("order-fee", "driver-fee").orElseThrow();
+        assertEquals(CodSettlementState.QR_SETTLED, settlement.getState());
+        assertEquals(CodCollectionContractDto.KIND_SHIPPING_FEE, settlement.getKind());
+        assertMoney(BigDecimal.ZERO, walletRepository.findByUserId("business-fee").orElseThrow().getBalance());
+        assertTrue(transactionRepository.findByOrderId("order-fee").isEmpty());
+        assertTrue(service.settleShippingFeeOnDelivery("order-fee", "fleet-fee"));
+    }
+
+    @Test
+    void shippingFeeQrAbandonedForCashIsClosedOnDelivery() {
+        BigDecimal fee = new BigDecimal("17500.00");
+        when(walletKeyResolver.resolveDriverOwner("fleet-fee-cash")).thenReturn(Optional.of("driver-fee-cash"));
+        CodCollectionContractDto contract = contract("order-fee-cash", "ORD-FEE-CASH", "fleet-fee-cash",
+                "driver-fee-cash", "business-fee-cash", BigDecimal.ZERO);
+        contract.setCollectionKind(CodCollectionContractDto.KIND_SHIPPING_FEE);
+        contract.setShippingFee(fee);
+        service.prepareQr(contract);
+
+        assertFalse(service.settleShippingFeeOnDelivery("order-fee-cash", "fleet-fee-cash"));
+        assertEquals(CodSettlementState.CASH_SETTLED, settlementRepository
+                .findByOrderIdAndDriverUserId("order-fee-cash", "driver-fee-cash").orElseThrow().getState());
+        // Không có phiên QR nào: thu tiền mặt như cũ.
+        when(walletKeyResolver.resolveDriverOwner("fleet-none")).thenReturn(Optional.of("driver-none"));
+        assertFalse(service.settleShippingFeeOnDelivery("order-none", "fleet-none"));
+    }
+
     private void stubSession(String code, DeliveryCollectionSessionDto session) {
         when(valueOperations.get("delivery-collection:" + code)).thenReturn(objectMapper.writeValueAsString(session));
     }

@@ -1,5 +1,6 @@
 package fit.iuh.se.orderservice.dto.request;
 
+import fit.iuh.se.orderservice.enums.TemperatureRequirement;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -30,4 +31,9 @@ public class PricingPackageRequest {
 
     @Min(value = 1, message = "Package quantity must be at least one")
     private int quantity;
+
+    /** Cờ hàng đi vào khoá báo giá (phụ phí ở Phase 3). */
+    private Boolean isFragile;
+
+    private TemperatureRequirement temperatureRequirement;
 }

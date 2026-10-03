@@ -1,5 +1,6 @@
 package fit.iuh.se.orderservice.listener;
 
+import fit.iuh.se.orderservice.service.ShippingFeeSplit;
 import fit.iuh.se.orderservice.config.RabbitMQConfig;
 import fit.iuh.se.orderservice.dto.event.AccidentConfirmedEvent;
 import fit.iuh.se.orderservice.dto.event.IncidentReportedEvent;
@@ -432,10 +433,16 @@ public class FleetEventListener {
      * Đơn COD không đi qua ví doanh nghiệp nên trước đây giữ nguyên UNPAID mãi
      * dù đã giao và thu tiền xong. Tài xế chỉ hoàn tất được điểm giao COD khi đã
      * thu (tiền mặt, hoặc chuyển khoản đã được webhook Sepay khớp), nên giao
-     * xong = đã thu hộ: COLLECTED.
+     * xong = đã thu hộ: COLLECTED. Giao không thành công rồi hoàn hết hàng
+     * (RETURNED) thì không thu hộ được gì, nhưng doanh nghiệp đã bị trừ ví cước
+     * + phí hoàn (payment-service, order.returned): CHARGED thay vì UNPAID mãi.
      */
     private void markCodCollectedIfApplicable(Order order, OrderStatus targetStatus, List<ShipmentUnit> units) {
         if (!"COD".equalsIgnoreCase(order.getPaymentMethod()) || !"UNPAID".equals(order.getPaymentStatus())) {
+            return;
+        }
+        if (targetStatus == OrderStatus.RETURNED) {
+            order.setPaymentStatus("CHARGED");
             return;
         }
         boolean deliveredOrSettled = targetStatus == OrderStatus.DELIVERED
@@ -569,14 +576,14 @@ public class FleetEventListener {
             if (!otherUnits.isEmpty()) {
                 BigDecimal declared = sumDeclaredValue(otherUnits);
                 publishDeliveredEvent(order, driverId, declared,
-                        driverShare(shippingFee, declared, totalDeclaredValue, otherUnits.size(), units.size(), driverCount),
-                        driverShare(baseShippingFee, declared, totalDeclaredValue, otherUnits.size(), units.size(), driverCount));
+                        driverShare(order, shippingFee, declared, totalDeclaredValue, otherUnits, units, driverCount),
+                        driverShare(order, baseShippingFee, declared, totalDeclaredValue, otherUnits, units, driverCount));
             }
             if (!returnedUnits.isEmpty()) {
                 BigDecimal declared = sumDeclaredValue(returnedUnits);
                 publishReturnedEvent(order, driverId, declared,
-                        driverShare(shippingFee, declared, totalDeclaredValue, returnedUnits.size(), units.size(), driverCount),
-                        driverShare(baseShippingFee, declared, totalDeclaredValue, returnedUnits.size(), units.size(), driverCount));
+                        driverShare(order, shippingFee, declared, totalDeclaredValue, returnedUnits, units, driverCount),
+                        driverShare(order, baseShippingFee, declared, totalDeclaredValue, returnedUnits, units, driverCount));
             }
         }
     }
@@ -664,13 +671,12 @@ public class FleetEventListener {
         }
         BigDecimal totalDeclaredValue = units.stream().map(FleetEventListener::declaredValueOf)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (totalDeclaredValue.compareTo(BigDecimal.ZERO) > 0) {
-            BigDecimal unownedValue = unowned.stream().map(FleetEventListener::declaredValueOf)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-            return amount.multiply(unownedValue).divide(totalDeclaredValue, 2, RoundingMode.HALF_UP);
-        }
-        return amount.multiply(BigDecimal.valueOf(unowned.size()))
-                .divide(BigDecimal.valueOf(units.size()), 2, RoundingMode.HALF_UP);
+        BigDecimal unownedValue = unowned.stream().map(FleetEventListener::declaredValueOf)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        // Kiện dễ vỡ huỷ trước khi lên xe thì doanh nghiệp được hoàn cả phí dễ vỡ của nó.
+        return ShippingFeeSplit.share(amount, ShippingFeeSplit.fragilePortion(amount, order),
+                totalDeclaredValue, units.size(), ShippingFeeSplit.fragileUnits(units),
+                unownedValue, unowned.size(), ShippingFeeSplit.fragileUnits(unowned));
     }
 
     private static BigDecimal declaredValueOf(ShipmentUnit unit) {
@@ -701,25 +707,22 @@ public class FleetEventListener {
     /**
      * Phần của một tài xế trong một khoản cước của đơn: cả đơn nếu chỉ một tài
      * xế, theo tỉ lệ declaredValue nếu có, không thì theo số kiện mỗi người
-     * chở. Dùng chung cho cước thực trả và cước gốc để hai số luôn chia cùng
-     * một tỉ lệ. Phải khớp dispatcher-service `shippingFeeShare` — đó là số
-     * phí ship app tài xế bảo thu ở điểm giao COD.
+     * chở; phí kiện dễ vỡ thuộc riêng tài xế chở kiện dễ vỡ (ShippingFeeSplit).
+     * Dùng chung cho cước thực trả và cước gốc để hai số luôn chia cùng một
+     * quy tắc. Phải khớp dispatcher-service `shippingFeeShare` — đó là số phí
+     * ship app tài xế bảo thu ở điểm giao COD.
      */
-    private BigDecimal driverShare(BigDecimal amount, BigDecimal driverDeclaredValue, BigDecimal totalDeclaredValue,
-                                   int driverUnitCount, int totalUnitCount, int driverCount) {
+    private BigDecimal driverShare(Order order, BigDecimal amount, BigDecimal driverDeclaredValue, BigDecimal totalDeclaredValue,
+                                   List<ShipmentUnit> driverUnits, List<ShipmentUnit> allUnits, int driverCount) {
         // Chở mọi kiện của đơn (kể cả kiện sau đó hoàn) thì nhận đủ. Chỉ còn
         // một tài xế nhưng có kiện huỷ trước khi lên xe thì vẫn chia theo tỉ
         // lệ — phần của kiện huỷ đã hoàn cho doanh nghiệp / không ai thu.
-        if (driverCount == 1 && driverUnitCount >= totalUnitCount) {
+        if (driverCount == 1 && driverUnits.size() >= allUnits.size()) {
             return amount;
         }
-        if (totalDeclaredValue.compareTo(BigDecimal.ZERO) > 0) {
-            return amount.multiply(driverDeclaredValue).divide(totalDeclaredValue, 2, RoundingMode.HALF_UP);
-        }
-        // Không kiện nào khai giá trị nên không có cơ sở chia theo
-        // declaredValue — chia theo số kiện mỗi tài xế chở.
-        return amount.multiply(BigDecimal.valueOf(driverUnitCount))
-                .divide(BigDecimal.valueOf(totalUnitCount), 2, RoundingMode.HALF_UP);
+        return ShippingFeeSplit.share(amount, ShippingFeeSplit.fragilePortion(amount, order),
+                totalDeclaredValue, allUnits.size(), ShippingFeeSplit.fragileUnits(allUnits),
+                driverDeclaredValue, driverUnits.size(), ShippingFeeSplit.fragileUnits(driverUnits));
     }
 
     private BigDecimal unitDeclaredValue(ShipmentUnit unit) {

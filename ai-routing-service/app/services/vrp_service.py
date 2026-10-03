@@ -11,6 +11,7 @@ from app.models.vrp_schemas import (
 )
 from app.services.osrm_service import OsrmService
 from app.services.bin_packing_service import BinPackingService
+from app.services.cargo_compat import compatible, temperature_groups
 
 logger = logging.getLogger("vrp_service")
 
@@ -88,6 +89,12 @@ class VrpService:
                 manifests=[]
             )
 
+        # Một chuyến chỉ một mức nhiệt (xe lạnh một vùng nhiệt). Lô trộn mức thì giải
+        # từng mức, lạnh trước; xe đã nhận chuyến ở mức trước không dùng lại.
+        groups = temperature_groups(orders)
+        if len(groups) > 1:
+            return await self._optimize_per_temperature(groups, vehicles)
+
         # 1. Prefer Google OR-Tools if available
         if ORTOOLS_AVAILABLE and len(orders) > 0:
             try:
@@ -96,7 +103,11 @@ class VrpService:
                 # with rotation); an item that does not fit is forbidden on that vehicle
                 # and the plan is solved again, so it goes to another vehicle or stays
                 # unassigned instead of being loaded into a box it cannot fit.
-                forbidden: Set[Tuple[str, str]] = set()
+                # Lớp Compatibility: cấm sẵn kiện–xe không tương thích (xe lạnh / mức
+                # nhiệt chuyến đang chạy) trước lần giải đầu — solver không cần biết.
+                forbidden: Set[Tuple[str, str]] = {
+                    (o.orderId, v.vehicleId) for o in orders for v in vehicles if not compatible(o, v)
+                }
                 pinned: Dict[str, str] = {}
                 result = None
                 for attempt in range(MAX_PACKING_REPAIRS + 1):
@@ -129,6 +140,26 @@ class VrpService:
         # 2. Fallback to Nearest Neighbor Heuristic with Precedence & Capacity
         logger.info("Executing robust Nearest-Neighbor PDP Heuristic solver...")
         return self._solve_with_heuristic(orders, vehicles)
+
+    async def _optimize_per_temperature(
+        self,
+        groups: List[List[OrderDispatchInput]],
+        vehicles: List[VehicleDispatchInput],
+    ) -> OptimizeVrpResponse:
+        manifests: List[ManifestPlanResponse] = []
+        unassigned: List[str] = []
+        success = True
+        used: Set[str] = set()
+        for group in groups:
+            free = [v for v in vehicles if v.vehicleId not in used]
+            result = await self.optimize_routes(OptimizeVrpRequest(orders=group, vehicles=free))
+            success = success and result.success
+            manifests.extend(result.manifests)
+            unassigned.extend(result.unassignedOrders)
+            used.update(m.vehicleId for m in result.manifests)
+        return OptimizeVrpResponse(
+            success=success, totalManifests=len(manifests), unassignedOrders=unassigned, manifests=manifests,
+        )
 
     # =========================================================================
     # GOOGLE OR-TOOLS SOLVER (VRP-PDP with Dual-Capacity Constraints & En-route)
@@ -669,6 +700,9 @@ class VrpService:
             remaining_orders: List[OrderDispatchInput] = []
 
             for o in unassigned_orders:
+                if not compatible(o, v):
+                    remaining_orders.append(o)
+                    continue
                 o_vol = self.get_order_volume(o)
                 o_w = o.weightKg or 1.0
                 if (cur_w + o_w <= max_w) and (cur_v + o_vol <= max_v):

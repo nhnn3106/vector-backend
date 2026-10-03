@@ -59,6 +59,19 @@ public class DriverVehicleDocument {
     @Column(length = 20)
     private String vehicleInspectionExpiryDate;
 
+    /**
+     * NONE / CHILLED / FROZEN, do server suy từ vehicleType ("bảo ôn" / "đông lạnh")
+     * lúc nộp — không lấy giá trị app gửi lên.
+     */
+    @Column(length = 16)
+    private String vehicleRefrigeration;
+
+    /** Quyết định riêng của admin về năng lực lạnh; null = chưa duyệt (mỗi lần nộp lại đều về null). */
+    private Boolean refrigerationApproved;
+
+    @Column(length = 500)
+    private String refrigerationRejectReason;
+
     @CreatedDate
     @Column(nullable = false, updatable = false)
     private Instant createdAt;

@@ -49,6 +49,18 @@ class PricingConfig:
     max_surge_multiplier: Decimal = Decimal("2")
     #: Bậc phụ phí mưa theo cường độ mưa (mm/h). Rỗng = tắt.
     rain_tiers: Tuple[SurchargeTier, ...] = ()
+    #: Hệ số hàng mát (xe bảo ôn) và hàng đông (xe đông lạnh), nhân trước phụ phí.
+    chilled_multiplier: Decimal = Decimal("1.2")
+    frozen_multiplier: Decimal = Decimal("1.3")
+    #: Phí thao tác mỗi kiện dễ vỡ, cộng sau phụ phí (không đổi theo giờ/mưa).
+    fragile_fee_per_unit: Decimal = Decimal("5000")
+
+    def cargo_multiplier(self, temperature_requirement: str) -> Decimal:
+        if temperature_requirement == "FROZEN":
+            return self.frozen_multiplier
+        if temperature_requirement == "CHILLED":
+            return self.chilled_multiplier
+        return Decimal("1")
 
     def is_peak_hour(self, hour: int) -> bool:
         return any(start <= hour <= end for start, end in self.peak_windows)
@@ -79,6 +91,9 @@ class PricingConfig:
                 {"minMmPerHour": float(threshold), "surcharge": float(rate)}
                 for threshold, rate in self.rain_tiers
             ],
+            "chilledMultiplier": float(self.chilled_multiplier),
+            "frozenMultiplier": float(self.frozen_multiplier),
+            "fragileFeePerUnit": int(self.fragile_fee_per_unit),
         }
 
 
@@ -106,6 +121,9 @@ DEFAULT_MAX_SURGE_MULTIPLIER = "2"
 # Cường độ mưa (mm/h) theo cách chia thường dùng của khí tượng: mưa nhỏ < 2,5,
 # mưa vừa 2,5–7,6, mưa to > 7,6. Dưới 0,5 mm/h (mưa phùn, lất phất) không thu.
 DEFAULT_RAIN_TIERS = "0.5:0.05,2.5:0.1,7.6:0.2"
+DEFAULT_CHILLED_MULTIPLIER = "1.2"
+DEFAULT_FROZEN_MULTIPLIER = "1.3"
+DEFAULT_FRAGILE_FEE_PER_UNIT = "5000"
 
 
 def load_pricing_config(env: Optional[dict] = None) -> PricingConfig:
@@ -133,6 +151,15 @@ def load_pricing_config(env: Optional[dict] = None) -> PricingConfig:
         ),
         rain_tiers=_read_tiers(
             source, "PRICING_RAIN_TIERS", DEFAULT_RAIN_TIERS, "mm/h"
+        ),
+        chilled_multiplier=_read_multiplier(
+            source, "PRICING_CHILLED_MULTIPLIER", DEFAULT_CHILLED_MULTIPLIER
+        ),
+        frozen_multiplier=_read_multiplier(
+            source, "PRICING_FROZEN_MULTIPLIER", DEFAULT_FROZEN_MULTIPLIER
+        ),
+        fragile_fee_per_unit=_read_amount(
+            source, "PRICING_FRAGILE_FEE_PER_UNIT", DEFAULT_FRAGILE_FEE_PER_UNIT
         ),
     )
 

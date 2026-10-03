@@ -55,6 +55,14 @@ public class Order {
     @Column(name = "tier_discount_amount")
     private BigDecimal tierDiscountAmount;
 
+    /** Phần cước tăng vì hàng lạnh (trước phụ phí và ưu đãi hạng). */
+    @Column(name = "cargo_fee")
+    private BigDecimal cargoFee;
+
+    /** Phí kiện dễ vỡ (trước ưu đãi hạng). */
+    @Column(name = "fragile_fee")
+    private BigDecimal fragileFee;
+
     /** Báo giá đã dùng để tính cước (xem {@link PricingQuote}) — tra lại phụ phí cao điểm / cung – cầu khi đối soát. */
     @Column(name = "pricing_quote_id")
     private java.util.UUID pricingQuoteId;

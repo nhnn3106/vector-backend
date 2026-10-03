@@ -51,11 +51,12 @@ public class CodSettlementService {
             throw new IllegalStateException("COD settlement is already terminal: " + settlement.getState());
         }
 
-        Optional<PaymentTransaction> pending = transactionRepository
-                .findFirstByOrderIdAndReferenceIdAndTransactionTypeAndStatus(
+        // Phí ship qua QR không đi qua ví doanh nghiệp nên không có bút toán chờ.
+        Optional<PaymentTransaction> pending = contract.isShippingFeeCollection() ? Optional.empty()
+                : transactionRepository.findFirstByOrderIdAndReferenceIdAndTransactionTypeAndStatus(
                         contract.getOrderId(), contract.getDriverUserId(),
                         TransactionType.COD_REMITTANCE_TO_BUSINESS, TransactionStatus.PENDING);
-        if (pending.isEmpty()) {
+        if (pending.isEmpty() && !contract.isShippingFeeCollection()) {
             transactionRepository.save(PaymentTransaction.builder()
                     .wallet(lockWallet(contract.getBusinessUserId()))
                     .amount(contract.getDeclaredValue())
@@ -76,6 +77,8 @@ public class CodSettlementService {
                 .driverUserId(contract.getDriverUserId())
                 .businessUserId(contract.getBusinessUserId())
                 .declaredValue(contract.getDeclaredValue())
+                .collectionKind(contract.kind())
+                .shippingFee(contract.getShippingFee())
                 .build();
         redisTemplate.opsForValue().set(SESSION_PREFIX + code,
                 objectMapper.writeValueAsString(session), SESSION_TTL);
@@ -183,6 +186,18 @@ public class CodSettlementService {
             return;
         }
 
+        if (contract.isShippingFeeCollection()) {
+            // Phí ship về tài khoản công ty, không thuộc doanh nghiệp và không
+            // có ký quỹ nào để hoàn. Tài xế được trả cước lúc giao xong
+            // (WalletService#settleOrderDelivery thấy QR_SETTLED nên trả qua
+            // waterfall thay vì trừ phí nền tảng như khi thu tiền mặt).
+            settlement.setState(CodSettlementState.QR_SETTLED);
+            settlement.setWinningReferenceCode(referenceCode);
+            settlement.setSettledAt(LocalDateTime.now());
+            redisTemplate.delete(SESSION_PREFIX + collectionCode);
+            return;
+        }
+
         // Tiền khách chuyển là tiền thật đã về: doanh nghiệp nhận đủ. Ký quỹ
         // của tài xế được trả lại — chỉ trong phạm vi đã giữ cho đơn này.
         BigDecimal refunded = escrowLedger.release(
@@ -242,16 +257,51 @@ public class CodSettlementService {
         settlement.setSettledAt(LocalDateTime.now());
     }
 
+    /**
+     * Phí ship của đơn COD khai giá 0 lúc giao xong: true nếu khách đã chuyển
+     * khoản qua QR (tài xế không cầm tiền mặt). Còn OPEN thì chốt thành
+     * CASH_SETTLED — tài xế đã chọn lại tiền mặt, webhook tới muộn sẽ vào
+     * review. Không có dòng nào = thu tiền mặt như trước giờ.
+     */
+    @Transactional
+    public boolean settleShippingFeeOnDelivery(String orderId, String fleetDriverId) {
+        return closeShippingFee(orderId, fleetDriverId, CodSettlementState.CASH_SETTLED);
+    }
+
+    /** Giao thất bại rồi hoàn: true nếu người nhận đã trả phí ship qua QR trước đó. */
+    @Transactional
+    public boolean settleShippingFeeOnReturn(String orderId, String fleetDriverId) {
+        return closeShippingFee(orderId, fleetDriverId, CodSettlementState.CANCELLED);
+    }
+
+    private boolean closeShippingFee(String orderId, String fleetDriverId, CodSettlementState openTarget) {
+        Optional<String> driverUserId = walletKeyResolver.resolveDriverOwner(fleetDriverId);
+        if (driverUserId.isEmpty()) {
+            return false;
+        }
+        Optional<CodSettlement> found = settlementRepository.findForUpdate(orderId, driverUserId.get());
+        if (found.isEmpty() || !CodCollectionContractDto.KIND_SHIPPING_FEE.equals(found.get().getKind())) {
+            return false;
+        }
+        CodSettlement settlement = found.get();
+        if (settlement.getState() == CodSettlementState.OPEN) {
+            settlement.setState(openTarget);
+            settlement.setSettledAt(LocalDateTime.now());
+        }
+        return settlement.getState() == CodSettlementState.QR_SETTLED;
+    }
+
     private CodSettlement ensureAndLock(CodCollectionContractDto contract) {
         settlementRepository.insertOpenIfAbsent(contract.getOrderId(), contract.getDriverUserId(),
                 contract.getFleetDriverId(), contract.getBusinessUserId(), contract.getOrderCode(),
-                contract.getDeclaredValue());
+                contract.kind(), contract.collectionAmount());
         CodSettlement settlement = settlementRepository
                 .findForUpdate(contract.getOrderId(), contract.getDriverUserId())
                 .orElseThrow(() -> new IllegalStateException("COD settlement row was not created."));
         if (!settlement.getFleetDriverId().equals(contract.getFleetDriverId())
                 || !settlement.getBusinessUserId().equals(contract.getBusinessUserId())
-                || settlement.getAmount().compareTo(contract.getDeclaredValue()) != 0) {
+                || !settlement.getKind().equals(contract.kind())
+                || settlement.getAmount().compareTo(contract.collectionAmount()) != 0) {
             throw new IllegalStateException("COD settlement contract does not match its immutable source data.");
         }
         return settlement;
@@ -317,6 +367,8 @@ public class CodSettlementService {
         contract.setDriverUserId(session.getDriverUserId());
         contract.setBusinessUserId(session.getBusinessUserId());
         contract.setDeclaredValue(session.getDeclaredValue());
+        contract.setCollectionKind(session.getCollectionKind());
+        contract.setShippingFee(session.getShippingFee());
         contract.setPaymentMethod("COD");
         contract.setCollectionEligible(true);
         return contract;

@@ -612,6 +612,8 @@ async function updateManifestStopStatus(req, res) {
         status: req.body.status,
         notes: req.body.notes,
         evidenceImageUrl: req.body.evidenceImageUrl,
+        // Bắt buộc khi status = FAILED ở điểm giao (giao không thành công).
+        failureReason: req.body.failureReason,
       })
     });
 

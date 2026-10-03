@@ -30,6 +30,8 @@ public class OrderResponse {
     private BigDecimal baseShippingFee;
     private BigDecimal tierDiscountRate;
     private BigDecimal tierDiscountAmount;
+    private BigDecimal cargoFee;
+    private BigDecimal fragileFee;
     private java.util.UUID pricingQuoteId;
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime deliveredAt;

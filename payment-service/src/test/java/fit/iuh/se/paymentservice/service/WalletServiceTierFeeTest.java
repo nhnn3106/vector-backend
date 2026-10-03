@@ -65,6 +65,34 @@ class WalletServiceTierFeeTest {
     }
 
     @Test
+    void zeroValueCodWhoseShippingFeeWasPaidByQrPaysTheDriverInsteadOfDeductingFee() {
+        OrderDeliveredEvent event = event(new BigDecimal("0.10"));
+        event.setPaymentMethod("COD");
+        event.setDeclaredValue(BigDecimal.ZERO);
+        when(codSettlementService.settleShippingFeeOnDelivery("order-1", "driver-1")).thenReturn(true);
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).processTripGrossEarnings(
+                eq("driver-1"), eq("order-1"), eq("ORD-1"), eq(new BigDecimal("50000")), eq(new BigDecimal("0.10")));
+        verify(cashflowAllocationService, never()).settleCodCashFare(
+                anyString(), anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void zeroValueCodPaidInCashStillDeductsThePlatformFee() {
+        OrderDeliveredEvent event = event(new BigDecimal("0.10"));
+        event.setPaymentMethod("COD");
+        event.setDeclaredValue(BigDecimal.ZERO);
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).settleCodCashFare(
+                eq("driver-1"), eq("order-1"), eq("ORD-1"), eq(new BigDecimal("50000")),
+                eq(new BigDecimal("0.10")), eq(new BigDecimal("50000")));
+    }
+
+    @Test
     void anEventWithoutARateFallsBackToTheDefaultFee() {
         walletService.settleOrderDelivery(event(null));
 

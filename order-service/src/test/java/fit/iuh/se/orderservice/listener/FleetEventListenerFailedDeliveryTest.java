@@ -119,7 +119,8 @@ class FleetEventListenerFailedDeliveryTest {
 
         assertEquals(ShipmentUnitStatus.RETURNED, unit.getStatus());
         assertEquals(OrderStatus.RETURNED, order.getStatus());
-        assertEquals("UNPAID", order.getPaymentStatus());
+        // COD hoàn hết hàng: không thu hộ được gì nhưng doanh nghiệp đã bị trừ cước + phí hoàn.
+        assertEquals("CHARGED", order.getPaymentStatus());
 
         ArgumentCaptor<OrderReturnedEvent> returned = ArgumentCaptor.forClass(OrderReturnedEvent.class);
         verify(orderEventPublisher).publishOrderReturned(returned.capture());

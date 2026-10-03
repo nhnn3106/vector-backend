@@ -21,6 +21,7 @@ import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.enums.PriorityType;
 import fit.iuh.se.orderservice.enums.ServiceType;
+import fit.iuh.se.orderservice.enums.TemperatureRequirement;
 import fit.iuh.se.orderservice.exception.BadRequestException;
 import fit.iuh.se.orderservice.exception.ResourceNotFoundException;
 import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
@@ -73,6 +74,7 @@ public class OrderServiceImpl implements OrderService {
     private final fit.iuh.se.orderservice.geo.OrderAreaTagger orderAreaTagger;
     private final fit.iuh.se.orderservice.service.QuotedPriceService quotedPriceService;
     private final org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
+    private final fit.iuh.se.orderservice.service.ColdChainAvailability coldChainAvailability;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -89,6 +91,7 @@ public class OrderServiceImpl implements OrderService {
         tierService.enterpriseTierForOwner(callerUserId).ifPresentOrElse(
                 tier -> applyTierDiscount(quote, tier.getDiscountRate(), tier.getTier()),
                 () -> applyTierDiscount(quote, BigDecimal.ZERO, null));
+        coldChainAvailability.warningFor(quote.getTemperatureRequirement()).ifPresent(quote::setColdChainWarning);
         return quote;
     }
 
@@ -118,6 +121,9 @@ public class OrderServiceImpl implements OrderService {
             throw new ForbiddenException("customerId must be the IAM owner of the selected enterprise.");
         }
 
+        assertSingleTemperature(request);
+        assertFragileItemsDeclareValue(request);
+
         Order order = orderMapper.toEntity(request);
         orderMapper.linkRelationships(order); // Explicitly link relationships because MapStruct builder bypasses @AfterMapping
 
@@ -143,6 +149,8 @@ public class OrderServiceImpl implements OrderService {
         order.setBaseShippingFee(quote.getBaseShippingFee());
         order.setTierDiscountRate(quote.getTierDiscountRate());
         order.setTierDiscountAmount(quote.getTierDiscountAmount());
+        order.setCargoFee(quote.getCargoFee());
+        order.setFragileFee(quote.getFragileFee());
         order.setShippingFee(quote.getShippingFee());
         log.info(
                 "Calculated shipping fee: {} VND for {} km (surge multiplier: {})",
@@ -550,7 +558,10 @@ private void cancelLegacyOrder(
             return;
         }
         if (balance.signum() < 0) {
-            throw new BadRequestException("Ví doanh nghiệp đang âm " + balance.negate().toPlainString()
+            // JSON trả số dạng double (15000.0) — làm tròn tới đồng và nhóm hàng nghìn kiểu Việt Nam: 15.000đ.
+            String owed = java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("vi-VN"))
+                    .format(balance.negate().setScale(0, java.math.RoundingMode.HALF_UP));
+            throw new BadRequestException("Ví doanh nghiệp đang âm " + owed
                     + "đ (cước/phí hoàn của đơn giao không thành công). Vui lòng nạp tiền trước khi tạo đơn mới.");
         }
     }
@@ -660,6 +671,8 @@ private void cancelLegacyOrder(
                     .totalWeight(totalWeight)
                     .paymentMethod(order.getPaymentMethod())
                     .shippingFee(order.getShippingFee())
+                    .baseShippingFee(order.getBaseShippingFee())
+                    .fragileFee(order.getFragileFee())
                     .totalDeclaredValue(computeTotalDeclaredValue(order))
                     .shipmentUnits(toShipmentUnitDispatchDtos(order))
                     .timestamp(java.time.LocalDateTime.now())
@@ -690,6 +703,39 @@ private void cancelLegacyOrder(
         }
     }
 
+    /**
+     * Một đơn chỉ có một mức nhiệt: xe lạnh một vùng nhiệt không chở chung hàng
+     * đông với hàng mát/thường, và phụ phí lạnh tính cho cả đơn. Muốn gửi cả hai
+     * thì tạo hai đơn.
+     */
+    private void assertSingleTemperature(CreateOrderRequest request) {
+        if (request.getItems() == null) {
+            return;
+        }
+        long distinct = request.getItems().stream()
+                .map(item -> item.getTemperatureRequirement() != null
+                        ? item.getTemperatureRequirement() : TemperatureRequirement.AMBIENT)
+                .distinct()
+                .count();
+        if (distinct > 1) {
+            throw new BadRequestException(
+                    "Một đơn chỉ được có một mức nhiệt độ (thường / mát / đông). Hãy tách hàng khác nhiệt độ thành đơn riêng.");
+        }
+    }
+
+    /** Kiện dễ vỡ phải có giá trị khai báo — làm cơ sở bồi thường khi vỡ. */
+    private void assertFragileItemsDeclareValue(CreateOrderRequest request) {
+        if (request.getItems() == null) {
+            return;
+        }
+        boolean missing = request.getItems().stream()
+                .anyMatch(item -> Boolean.TRUE.equals(item.getIsFragile())
+                        && (item.getDeclaredValue() == null || item.getDeclaredValue().signum() <= 0));
+        if (missing) {
+            throw new BadRequestException("Kiện hàng dễ vỡ phải khai giá trị hàng hoá (lớn hơn 0) để làm cơ sở bồi thường.");
+        }
+    }
+
     private List<ShipmentUnitDispatchDto> toShipmentUnitDispatchDtos(Order order) {
         if (order.getShipmentUnits() == null) {
             return List.of();
@@ -711,6 +757,9 @@ private void cancelLegacyOrder(
                     .heightCm(heightCm)
                     .volumeCbm((lengthCm * widthCm * heightCm) / 1_000_000D)
                     .fragile(Boolean.TRUE.equals(item.getIsFragile()))
+                    .keepUpright(Boolean.TRUE.equals(item.getKeepUpright()))
+                    .temperatureRequirement(item.getTemperatureRequirement() != null
+                            ? item.getTemperatureRequirement() : TemperatureRequirement.AMBIENT)
                     .declaredValue(item.getDeclaredValue() != null ? item.getDeclaredValue() : BigDecimal.ZERO)
                     .build();
         }).toList();
@@ -740,6 +789,8 @@ private void cancelLegacyOrder(
                         .width(item.getWidth())
                         .height(item.getHeight())
                         .quantity(item.getQuantity())
+                        .isFragile(item.getIsFragile())
+                        .temperatureRequirement(item.getTemperatureRequirement())
                         .build()).toList())
                 .build();
     }

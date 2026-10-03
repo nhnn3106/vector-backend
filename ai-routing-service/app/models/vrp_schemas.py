@@ -1,6 +1,9 @@
 from pydantic import BaseModel, Field
 from typing import List, Optional, Literal
 
+TemperatureRequirement = Literal["AMBIENT", "CHILLED", "FROZEN"]
+Refrigeration = Literal["NONE", "CHILLED", "FROZEN"]
+
 
 class LocationPoint(BaseModel):
     lat: float = Field(..., description="Latitude coordinate")
@@ -11,6 +14,17 @@ class LocationPoint(BaseModel):
 class TimeWindow(BaseModel):
     startMin: float = Field(default=0.0, description="Start time window in minutes from shift start")
     endMin: float = Field(default=1440.0, description="End time window in minutes from shift start")
+
+
+class UnitSpecInput(BaseModel):
+    """One physical unit handled at a stop — lets the insertion router pack what is already on board."""
+    unitId: str
+    weightKg: Optional[float] = None
+    lengthCm: Optional[float] = None
+    widthCm: Optional[float] = None
+    heightCm: Optional[float] = None
+    fragile: bool = False
+    keepUpright: bool = False
 
 
 class ManifestStopInput(BaseModel):
@@ -26,6 +40,9 @@ class ManifestStopInput(BaseModel):
     stopId: Optional[str] = Field(None, description="Existing ManifestStop id, echoed back so callers can re-sequence in place")
     status: Optional[str] = Field(None, description="PENDING, IN_PROGRESS or ARRIVED; ARRIVED stops are pinned first")
     shipmentUnitIds: Optional[List[str]] = Field(None, description="Shipment units handled at this stop")
+    units: Optional[List[UnitSpecInput]] = Field(
+        None, description="Size and handling flags of the units at this stop (packing of the load on board)"
+    )
 
 
 class OrderDispatchInput(BaseModel):
@@ -40,6 +57,11 @@ class OrderDispatchInput(BaseModel):
     delivery: LocationPoint = Field(..., description="Delivery location details")
     pickupTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed time window for pickup")
     deliveryTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed time window for delivery")
+    fragile: bool = Field(default=False, description="Fragile: nothing may be stacked on top of this item")
+    keepUpright: bool = Field(default=False, description="May only be rotated around the vertical axis")
+    temperatureRequirement: TemperatureRequirement = Field(
+        default="AMBIENT", description="AMBIENT, CHILLED (0-8°C) or FROZEN (<= -18°C)"
+    )
 
 
 class VehicleDispatchInput(BaseModel):
@@ -51,6 +73,13 @@ class VehicleDispatchInput(BaseModel):
     boxLengthM: Optional[float] = Field(None, description="Box inner length in meters")
     boxWidthM: Optional[float] = Field(None, description="Box inner width in meters")
     boxHeightM: Optional[float] = Field(None, description="Box inner height in meters")
+    refrigeration: Refrigeration = Field(
+        default="NONE", description="Admin-verified cold-chain capability: NONE, CHILLED or FROZEN"
+    )
+    currentTemperatureMode: Optional[TemperatureRequirement] = Field(
+        default=None,
+        description="Temperature of the trip the vehicle is running (single-zone reefer); null for an idle vehicle",
+    )
     currentLocation: Optional[LocationPoint] = Field(None, description="Current GPS coordinates of the vehicle")
     currentWeightKg: float = Field(default=0.0, ge=0, description="Current weight of loaded packages")
     currentVolumeCbm: float = Field(default=0.0, ge=0, description="Current volume of loaded packages")
@@ -118,7 +147,7 @@ class InsertOrdersRequest(BaseModel):
 
 class RejectedOrder(BaseModel):
     orderId: str
-    reason: Literal["CAPACITY", "PRECEDENCE", "DELAY_TOLERANCE", "EXTRA_TIME"]
+    reason: Literal["CAPACITY", "PRECEDENCE", "DELAY_TOLERANCE", "EXTRA_TIME", "INCOMPATIBLE"]
     detail: Optional[str] = None
 
 

@@ -527,7 +527,12 @@ public class WalletService {
                 // cước gốc (nền tảng chịu ưu đãi), không vượt số thực trả.
                 BigDecimal base = event.getBaseShippingFee();
                 boolean discounted = base != null && base.compareTo(shippingFee) > 0;
-                if (isCod) {
+                // Đơn COD khai giá 0 có thể đã thu phí ship qua QR về tài khoản
+                // công ty: tài xế không cầm đồng nào nên trả cước như PREPAID.
+                boolean feePaidByQr = isCod
+                        && (declaredValue == null || declaredValue.signum() <= 0)
+                        && codSettlementService.settleShippingFeeOnDelivery(orderId, event.getDriverId());
+                if (isCod && !feePaidByQr) {
                     // Đơn COD: tài xế đã thu tiền mặt TOÀN BỘ phí ship từ khách và
                     // doanh nghiệp không bị trừ ví, nên không cộng cước vào ví nữa
                     // (trước đây cộng NET_PAYOUT -> tài xế nhận 2 lần, nền tảng trả
@@ -583,8 +588,13 @@ public class WalletService {
             }
         }
 
+        // Người nhận đã trả phí ship qua QR rồi mới giao thất bại: cước đã có,
+        // không thu thêm của doanh nghiệp.
+        boolean feePaidByQr = isCod
+                && (declaredValue == null || declaredValue.signum() <= 0)
+                && codSettlementService.settleShippingFeeOnReturn(orderId, event.getDriverId());
         if (event.getBusinessUserId() != null) {
-            if (isCod) {
+            if (isCod && !feePaidByQr) {
                 chargeBusiness(event.getBusinessUserId(), event.getDriverId(), orderId, shippingFee,
                         TransactionType.SHIPPING_FEE_CHARGE, "Thu cước đơn " + orderRef + " (giao không thành công)");
             }
@@ -673,7 +683,8 @@ public class WalletService {
     }
 
     /**
-     * Mã VietQR để khách nhận hàng chuyển khoản tiền hàng thay vì trả tiền mặt.
+     * Mã VietQR để khách nhận hàng chuyển khoản tiền hàng thay vì trả tiền mặt
+     * (đơn COD khai giá 0: chuyển khoản phí ship).
      * Ghi ngay một bút toán PENDING gắn {@code orderId} để {@link #settleOrderDelivery}
      * biết mà nhường việc thu tiền cho webhook, kể cả khi event giao hàng tới
      * trước lúc khách thật sự chuyển khoản.
@@ -685,15 +696,16 @@ public class WalletService {
         // code, so client-supplied order code / owner / amount are never compared.
         CodSettlementService.QrIntent intent = codSettlementService.prepareQr(contract);
         String content = "VEC GIAO " + intent.getCollectionCode();
+        BigDecimal amount = contract.collectionAmount();
         return DeliveryCollectionQrDto.builder()
                 .orderId(contract.getOrderId())
                 .orderCode(contract.getOrderCode())
-                .amount(contract.getDeclaredValue())
+                .amount(amount)
                 .bankName(companyBankName)
                 .accountNumber(companyAccountNo)
                 .accountHolder(companyAccountName)
                 .transferContent(content)
-                .qrImageUrl(buildVietQrUrl(contract.getDeclaredValue(), content))
+                .qrImageUrl(buildVietQrUrl(amount, content))
                 .expiresAt(intent.getExpiresAt())
                 .build();
     }
