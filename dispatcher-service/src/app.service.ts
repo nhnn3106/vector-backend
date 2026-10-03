@@ -83,15 +83,15 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       );
 
       const pickup = {
-        lat: data.senderLat || 10.8,
-        lng: data.senderLng || 106.6,
+        lat: data.senderLat,
+        lng: data.senderLng,
         address: data.senderAddress || 'Unknown Pickup',
         contactName: data.senderName,
         contactPhone: data.senderPhone,
       };
       const delivery = {
-        lat: data.receiverLat || 10.8,
-        lng: data.receiverLng || 106.6,
+        lat: data.receiverLat,
+        lng: data.receiverLng,
         address: data.receiverAddress || 'Unknown Delivery',
         contactName: data.receiverName,
         contactPhone: data.receiverPhone,

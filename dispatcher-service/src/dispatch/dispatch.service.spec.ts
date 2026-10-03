@@ -1773,18 +1773,16 @@ describe('DispatchService — one order never gets two open manifests (BUG-5)', 
         },
       ],
     });
-    jest
-      .spyOn(service as any, 'buildStopSnapshots')
-      .mockReturnValue([
-        {
-          orderId: 'order-1',
-          shipmentUnitIds: ['unit-3', 'unit-4'],
-          type: 'PICKUP',
-          sequence: 1,
-          lat: 1,
-          lng: 1,
-        },
-      ]);
+    jest.spyOn(service as any, 'buildStopSnapshots').mockReturnValue([
+      {
+        orderId: 'order-1',
+        shipmentUnitIds: ['unit-3', 'unit-4'],
+        type: 'PICKUP',
+        sequence: 1,
+        lat: 1,
+        lng: 1,
+      },
+    ]);
     const units = ['unit-3', 'unit-4'].map((id) => ({
       orderId: id,
       parentOrderId: 'order-1',
@@ -2199,7 +2197,7 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
         id: 'order-uuid',
         orderCode: 'ORD-EXP',
         serviceType: 'EXPRESS',
-        contact: { senderAddress: 'A', receiverAddress: 'B' },
+        contact: { senderAddress: 'A', receiverAddress: 'B', senderLat: 10, senderLng: 106, receiverLat: 10, receiverLng: 106 },
       }),
     })) as any;
 

@@ -33,7 +33,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway } from './dispatch.gateway';
 import { ArrivalGeofenceService } from './arrival-geofence.service';
 import { ManifestEtaService } from './manifest-eta.service';
-import { haversineKm } from './geo.util';
+import { haversineKm, isValidCoordinate } from './geo.util';
 import { readServiceDurationSeconds } from './service-time';
 import { StopStatusEventOutboxService } from './stop-status-event-outbox.service';
 
@@ -1235,6 +1235,32 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    const invalidPickupOrders = candidateOrders.filter(
+      (o) => !isValidCoordinate(o.pickup.lat, o.pickup.lng),
+    );
+    if (invalidPickupOrders.length > 0) {
+      return {
+        success: false,
+        message: 'INVALID_PICKUP_COORDINATES',
+        invalidOrderIds: invalidPickupOrders.map((o) => o.orderId),
+        totalManifests: 0,
+        manifests: [],
+      };
+    }
+
+    const invalidDeliveryOrders = candidateOrders.filter(
+      (o) => !isValidCoordinate(o.delivery.lat, o.delivery.lng),
+    );
+    if (invalidDeliveryOrders.length > 0) {
+      return {
+        success: false,
+        message: 'INVALID_DELIVERY_COORDINATES',
+        invalidOrderIds: invalidDeliveryOrders.map((o) => o.orderId),
+        totalManifests: 0,
+        manifests: [],
+      };
+    }
+
     // EXPRESS: mỗi đơn hỏa tốc là một lần dispatch riêng, chạy TRƯỚC đơn thường
     // để giành tài xế rảnh gần nhất. Không bao giờ để VRP gộp đơn EXPRESS với
     // đơn khác, kể cả với một đơn EXPRESS khác. Các kiện của cùng một đơn vẫn đi
@@ -1307,8 +1333,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const centerLng = candidateOrders[0]?.pickup?.lng || 106.6881;
-    const centerLat = candidateOrders[0]?.pickup?.lat || 10.8225;
+    const centerLng = candidateOrders[0]?.pickup?.lng;
+    const centerLat = candidateOrders[0]?.pickup?.lat;
 
     // Busy vehicles are handled by the insertion router: it merges the new
     // orders into the running route (and may re-sequence the remaining stops)
@@ -2213,15 +2239,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           const base = {
             orderCode: o.orderCode,
             pickup: {
-              lat: o.contact?.senderLat || 10.8225,
-              lng: o.contact?.senderLng || 106.6881,
+              lat: o.contact?.senderLat,
+              lng: o.contact?.senderLng,
               address: o.contact?.senderAddress || 'Pickup Address',
               contactName: o.contact?.senderName,
               contactPhone: o.contact?.senderPhone,
             },
             delivery: {
-              lat: o.contact?.receiverLat || 10.7769,
-              lng: o.contact?.receiverLng || 106.6953,
+              lat: o.contact?.receiverLat,
+              lng: o.contact?.receiverLng,
               address: o.contact?.receiverAddress || 'Delivery Address',
               contactName: o.contact?.receiverName,
               contactPhone: o.contact?.receiverPhone,
@@ -2379,8 +2405,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    */
   private async gatherAvailableVehicles(
     request: AutoDispatchPlanRequest,
-    centerLng: number = 106.68,
-    centerLat: number = 10.8,
+    centerLng?: number,
+    centerLat?: number,
     radius: number = 1000,
     blacklistedVehicleIds: string[] = [],
     blacklistedDriverIds: string[] = [],
@@ -2719,8 +2745,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         const stops: any[] = [];
         let seq = 1;
         let totalDist = 0;
-        let prevLat = v.currentLocation?.lat || 10.8225;
-        let prevLng = v.currentLocation?.lng || 106.6881;
+        let prevLat = v.currentLocation?.lat;
+        let prevLng = v.currentLocation?.lng;
 
         // 0. Preserve existing pending stops first, in their committed order —
         // the vehicle is already en route to them and they must not be dropped
@@ -2737,7 +2763,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: pending.lat,
             lng: pending.lng,
           });
-          totalDist += haversineKm(prevLat, prevLng, pending.lat, pending.lng);
+          if (prevLat != null && prevLng != null) {
+            totalDist += haversineKm(prevLat, prevLng, pending.lat, pending.lng);
+          }
           prevLat = pending.lat;
           prevLng = pending.lng;
         }
@@ -2753,12 +2781,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: ord.pickup.lat,
             lng: ord.pickup.lng,
           });
-          totalDist += haversineKm(
-            prevLat,
-            prevLng,
-            ord.pickup.lat,
-            ord.pickup.lng,
-          );
+          if (prevLat != null && prevLng != null) {
+            totalDist += haversineKm(
+              prevLat,
+              prevLng,
+              ord.pickup.lat,
+              ord.pickup.lng,
+            );
+          }
           prevLat = ord.pickup.lat;
           prevLng = ord.pickup.lng;
         }
@@ -2774,12 +2804,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: ord.delivery.lat,
             lng: ord.delivery.lng,
           });
-          totalDist += haversineKm(
-            prevLat,
-            prevLng,
-            ord.delivery.lat,
-            ord.delivery.lng,
-          );
+          if (prevLat != null && prevLng != null) {
+            totalDist += haversineKm(
+              prevLat,
+              prevLng,
+              ord.delivery.lat,
+              ord.delivery.lng,
+            );
+          }
           prevLat = ord.delivery.lat;
           prevLng = ord.delivery.lng;
         }
@@ -4265,6 +4297,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         'Order is missing pickup/delivery contact details.',
       );
     }
+    if (!isValidCoordinate(order.contact.senderLat, order.contact.senderLng)) {
+      throw new BadRequestException('INVALID_PICKUP_COORDINATES');
+    }
+    if (
+      !isValidCoordinate(order.contact.receiverLat, order.contact.receiverLng)
+    ) {
+      throw new BadRequestException('INVALID_DELIVERY_COORDINATES');
+    }
 
     const vehicleRes = await fetch(
       `${this.fleetServiceUrl}/api/v1/vehicles/${vehicleId}`,
@@ -4897,6 +4937,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         'Order is missing pickup/delivery contact details.',
       );
     }
+    if (!isValidCoordinate(order.contact.senderLat, order.contact.senderLng)) {
+      throw new BadRequestException('INVALID_PICKUP_COORDINATES');
+    }
+    if (
+      !isValidCoordinate(order.contact.receiverLat, order.contact.receiverLng)
+    ) {
+      throw new BadRequestException('INVALID_DELIVERY_COORDINATES');
+    }
     if (order.serviceType === 'EXPRESS') {
       throw new ConflictException(
         `Đơn ${order.orderCode} là đơn HỎA TỐC, phải đi chuyến riêng — hãy gán vào một xe đang rảnh.`,
@@ -4918,8 +4966,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     const newOrderInputs = this.buildUnitOrderInputs(order, shipmentUnitIds);
     const fallbackLocation = {
-      lat: order.contact.senderLat ?? 10.8225,
-      lng: order.contact.senderLng ?? 106.6881,
+      lat: order.contact.senderLat,
+      lng: order.contact.senderLng,
     };
     const currentLocation =
       (await this.fetchDriverCurrentLocation(manifest.driverId)) ||
