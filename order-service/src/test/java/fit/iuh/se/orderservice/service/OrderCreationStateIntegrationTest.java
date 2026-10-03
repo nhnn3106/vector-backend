@@ -231,6 +231,92 @@ class OrderCreationStateIntegrationTest {
         assertEquals(before, intents.count()); assertTrue(operations.findById(key).isEmpty());
     }
 
+    @Test void concurrentVoucherRedemptionHasExactlyOneWinner() throws Exception {
+        UUID voucherId = UUID.randomUUID(), owner = UUID.randomUUID(), enterpriseId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO enterprise_loyalty_vouchers
+                (id, code, enterprise_id, owner_user_id, source_period_start, source_period_end,
+                 delivered_order_count, historical_average_base_shipping_fee, milestone_order_count, milestone_rate,
+                 voucher_amount, minimum_eligible_base_shipping_fee, status, issued_at, expires_at)
+                VALUES (?, 'EV-RACE-1', ?, ?, CURRENT_TIMESTAMP - INTERVAL '1 day', CURRENT_TIMESTAMP,
+                        20, 50000, 20, 0.20, 10000, 40000, 'AVAILABLE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + INTERVAL '30 days')
+                """, voucherId, enterpriseId, owner);
+
+        long beforeOrders = orders.count();
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            Callable<Boolean> createWithVoucher = () -> {
+                start.await();
+                Order order = order("PREPAID");
+                order.setCustomerId(owner);
+                order.setEnterpriseId(enterpriseId);
+                order.setLoyaltyVoucherId(voucherId);
+                order.setBaseShippingFee(new BigDecimal("50000"));
+                order.setShippingFee(new BigDecimal("50000"));
+                order.setFinalAmount(new BigDecimal("50000"));
+                try {
+                    state.initialize(UUID.randomUUID(), owner, "9".repeat(64), order);
+                    return true;
+                } catch (fit.iuh.se.orderservice.exception.ConflictException expected) {
+                    return false;
+                }
+            };
+            var a = executor.submit(createWithVoucher);
+            var b = executor.submit(createWithVoucher);
+            start.countDown();
+            boolean resultA = a.get(30, TimeUnit.SECONDS);
+            boolean resultB = b.get(30, TimeUnit.SECONDS);
+            assertNotEquals(resultA, resultB, "Exactly one transaction must succeed in consuming the voucher");
+        }
+
+        // Database final state:
+        String voucherStatus = jdbc.queryForObject("SELECT status FROM enterprise_loyalty_vouchers WHERE id = ?", String.class, voucherId);
+        assertEquals("USED", voucherStatus);
+        UUID usedOrderId = jdbc.queryForObject("SELECT used_order_id FROM enterprise_loyalty_vouchers WHERE id = ?", UUID.class, voucherId);
+        assertNotNull(usedOrderId);
+
+        assertEquals(beforeOrders + 1, orders.count());
+        Order winnerOrder = orders.findById(usedOrderId).orElseThrow();
+        assertEquals(voucherId, winnerOrder.getLoyaltyVoucherId());
+        assertEquals("EV-RACE-1", winnerOrder.getLoyaltyVoucherCode());
+        assertEquals(0, new BigDecimal("10000").compareTo(winnerOrder.getLoyaltyVoucherAmount()));
+        assertEquals(0, new BigDecimal("40000").compareTo(winnerOrder.getFinalAmount()));
+    }
+
+    @Test void replayWithSameVoucherDoesNotDoubleConsumeAndMismatchThrowsConflict() {
+        UUID voucherId = UUID.randomUUID(), owner = UUID.randomUUID(), enterpriseId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO enterprise_loyalty_vouchers
+                (id, code, enterprise_id, owner_user_id, source_period_start, source_period_end,
+                 delivered_order_count, historical_average_base_shipping_fee, milestone_order_count, milestone_rate,
+                 voucher_amount, minimum_eligible_base_shipping_fee, status, issued_at, expires_at)
+                VALUES (?, 'EV-REPLAY-1', ?, ?, CURRENT_TIMESTAMP - INTERVAL '1 day', CURRENT_TIMESTAMP,
+                        20, 50000, 20, 0.20, 10000, 40000, 'AVAILABLE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + INTERVAL '30 days')
+                """, voucherId, enterpriseId, owner);
+
+        UUID key = UUID.randomUUID();
+        String fingerprint = "7".repeat(64);
+        Order order = order("PREPAID");
+        order.setCustomerId(owner);
+        order.setEnterpriseId(enterpriseId);
+        order.setLoyaltyVoucherId(voucherId);
+        order.setBaseShippingFee(new BigDecimal("50000"));
+        order.setShippingFee(new BigDecimal("50000"));
+        order.setFinalAmount(new BigDecimal("50000"));
+
+        UUID orderId = state.initialize(key, owner, fingerprint, order);
+        assertEquals(orderId, order.getId());
+        assertEquals("USED", jdbc.queryForObject("SELECT status FROM enterprise_loyalty_vouchers WHERE id = ?", String.class, voucherId));
+
+        var replayResult = state.result(key, owner, fingerprint);
+        assertEquals(202, replayResult.httpStatus());
+        assertTrue(replayResult.body().contains("PAYMENT_PENDING"));
+
+        assertThrows(fit.iuh.se.orderservice.exception.ConflictException.class,
+                () -> state.result(key, owner, "8".repeat(64)));
+    }
+
     private Order order(String payment) {
         return Order.builder().orderCode("ORD-" + UUID.randomUUID()).customerId(UUID.randomUUID())
                 .enterpriseId(UUID.randomUUID()).paymentMethod(payment).finalAmount(new BigDecimal("100.00"))
