@@ -35,15 +35,18 @@ public class OrderCreationState {
     private final PrepaidHoldProperties properties;
     private final OrderServiceImpl orderService;
     private final OrderHistoryRepository histories;
+    private final EnterpriseLoyaltyService loyalty;
 
     @Transactional
     public UUID initialize(UUID key, UUID owner, String fingerprint, Order order) {
+        loyalty.applySnapshot(order);
         boolean prepaid = "PREPAID".equals(order.getPaymentMethod());
         boolean requiresHold = prepaid && order.getFinalAmount().signum() > 0;
         order.setStatus(requiresHold ? OrderStatus.PAYMENT_PENDING : OrderStatus.CREATED);
         order.setPaymentStatus(requiresHold ? OrderPaymentStatuses.PENDING
                 : prepaid ? OrderPaymentStatuses.HELD : OrderPaymentStatuses.UNPAID);
         orders.saveAndFlush(order);
+        loyalty.consume(order);
         OrderCreateOperation operation = OrderCreateOperation.builder().idempotencyKey(key).ownerUserId(owner)
                 .requestFingerprint(fingerprint).orderId(order.getId()).build();
         // Persist, not merge: the PK is the final arbiter; a losing transaction

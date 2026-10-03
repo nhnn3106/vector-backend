@@ -93,6 +93,7 @@ public class OrderServiceImpl implements OrderService {
     private final CancellationDecisionRepository cancellationDecisionRepository;
     private final CancellationPolicyService cancellationPolicyService;
     private final CancellationRequestClaimService cancellationRequestClaimService;
+    private final fit.iuh.se.orderservice.service.EnterpriseLoyaltyService loyalty;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -108,6 +109,20 @@ public class OrderServiceImpl implements OrderService {
         tierService.enterpriseTierForOwner(callerUserId).ifPresentOrElse(
                 tier -> applyTierDiscount(quote, tier.getDiscountRate(), tier.getTier()),
                 () -> applyTierDiscount(quote, BigDecimal.ZERO, null));
+        quote.setLoyaltyVoucherAmount(BigDecimal.ZERO);
+        if (request.getLoyaltyVoucherId() != null) {
+            var voucher = loyalty.eligible(request.getLoyaltyVoucherId(), request.getEnterpriseId(),
+                    callerUserId, quote.getBaseShippingFee());
+            // Selected enterprise, not an arbitrary owner's first tier, controls
+            // the authoritative tier discount for this voucher quote.
+            quote.setShippingFee(quote.getBaseShippingFee());
+            applyTierDiscount(quote, tierService.discountRateForEnterprise(voucher.enterpriseId()), null);
+            BigDecimal applied = voucher.voucherAmount().min(quote.getShippingFee().max(BigDecimal.ZERO));
+            quote.setLoyaltyVoucherId(voucher.id());
+            quote.setLoyaltyVoucherCode(voucher.code());
+            quote.setLoyaltyVoucherAmount(applied);
+            quote.setShippingFee(quote.getShippingFee().subtract(applied));
+        }
         return quote;
     }
 

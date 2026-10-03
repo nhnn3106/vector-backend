@@ -41,7 +41,8 @@ class OrderCreationStateIntegrationTest {
     @EnableJpaRepositories(basePackageClasses = OrderRepository.class)
     @ComponentScan(basePackageClasses = OrderMapper.class)
     @Import({OrderCreationState.class, OrderCreationJson.class, PrepaidHoldProperties.class,
-            OrderCreationService.class, PrepaidHoldReconciler.class})
+            OrderCreationService.class, PrepaidHoldReconciler.class, EnterpriseLoyaltyService.class,
+            EnterpriseLoyaltyPolicy.class, fit.iuh.se.orderservice.config.EnterpriseLoyaltyProperties.class})
     static class Config {
         @Bean DataSource dataSource() {
             return new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
@@ -62,6 +63,7 @@ class OrderCreationStateIntegrationTest {
         @Bean OrderServiceImpl orderService() { return mock(OrderServiceImpl.class); }
         @Bean OrderHistoryRepository histories() { return mock(OrderHistoryRepository.class); }
         @Bean org.springframework.web.client.RestTemplate restTemplate() { return new org.springframework.web.client.RestTemplate(); }
+        @Bean JdbcTemplate jdbcTemplate(DataSource dataSource) { return new JdbcTemplate(dataSource); }
     }
 
     @Autowired DataSource dataSource;
@@ -81,6 +83,8 @@ class OrderCreationStateIntegrationTest {
         jdbc.execute("DROP TABLE order_create_operations");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V3__order_creation_financial_safety.sql"),
                 new ClassPathResource("db/migration/V4__allow_payment_pending_order_status.sql")).execute(dataSource);
+        jdbc.execute("ALTER TABLE orders DROP COLUMN loyalty_voucher_id, DROP COLUMN loyalty_voucher_code, DROP COLUMN loyalty_voucher_amount");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V5__enterprise_loyalty_vouchers.sql")).execute(dataSource);
     }
     @BeforeEach void resetCallbacks() {
         orderService = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(orderService);

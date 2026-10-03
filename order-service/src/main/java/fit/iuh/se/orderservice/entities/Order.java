@@ -55,6 +55,16 @@ public class Order {
     @Column(name = "tier_discount_amount")
     private BigDecimal tierDiscountAmount;
 
+    @Column(name = "loyalty_voucher_id", updatable = false)
+    private UUID loyaltyVoucherId;
+
+    @Column(name = "loyalty_voucher_code", length = 64, updatable = false)
+    private String loyaltyVoucherCode;
+
+    @Builder.Default
+    @Column(name = "loyalty_voucher_amount", nullable = false, precision = 19, scale = 2, updatable = false)
+    private BigDecimal loyaltyVoucherAmount = BigDecimal.ZERO;
+
     /** Lúc mọi kiện đã giao xong — mốc tính hạn 7 ngày được sửa đánh giá và số đơn xét hạng. */
     @Column(name = "delivered_at")
     private LocalDateTime deliveredAt;

@@ -28,6 +28,9 @@ public class OrderResponse {
     private BigDecimal baseShippingFee;
     private BigDecimal tierDiscountRate;
     private BigDecimal tierDiscountAmount;
+    private UUID loyaltyVoucherId;
+    private String loyaltyVoucherCode;
+    private BigDecimal loyaltyVoucherAmount;
     private LocalDateTime deliveredAt;
     private String paymentMethod;
     private String paymentStatus;
