@@ -861,7 +861,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(status);
   }
 
-  private async assertFleetDriverCanAccept(manifest: Manifest): Promise<void> {
+  private async assertAcceptancePrerequisites(
+    manifest: Manifest,
+    isAddon = false,
+  ): Promise<void> {
     if (!manifest.driverId || !manifest.vehicleId) {
       throw new ConflictException(
         'Manifest is missing its Fleet driver or vehicle.',
@@ -871,30 +874,90 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     try {
       const response = await fetch(
         `${this.fleetServiceUrl}/api/v1/drivers/${manifest.driverId}`,
-        {
-          headers: this.internalHeaders(),
-        },
+        { headers: this.internalHeaders() },
       );
-      if (!response.ok) {
-        throw new Error(`Fleet returned HTTP ${response.status}`);
-      }
+      if (!response.ok) throw new Error('DEPENDENCY_UNAVAILABLE');
       const driver = await response.json();
-      if (
-        driver.status !== 'AVAILABLE' ||
-        driver.currentVehicleId !== manifest.vehicleId
-      ) {
-        throw new ConflictException(
-          'Driver is no longer available for this manifest.',
-        );
+      
+      if (driver.verifyStatus !== 'APPROVED') {
+        throw new ConflictException({ code: 'DRIVER_NOT_ELIGIBLE', message: 'Driver KYC is not approved.' });
+      }
+      const expectedStatus = isAddon ? 'BUSY' : 'AVAILABLE';
+      if (driver.status !== expectedStatus) {
+        throw new ConflictException({ code: 'DRIVER_NOT_AVAILABLE', message: `Driver is no longer ${expectedStatus}.` });
+      }
+      if (driver.currentVehicleId !== manifest.vehicleId) {
+        throw new ConflictException({ code: 'DRIVER_VEHICLE_PAIRING_CHANGED', message: 'Driver is no longer paired with this vehicle.' });
       }
     } catch (error: any) {
       if (error instanceof ConflictException) throw error;
-      this.logger.warn(
-        `Cannot validate Fleet availability for manifest ${manifest.manifestCode}: ${error.message}`,
+      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Fleet driver validation failed.' });
+    }
+
+    try {
+      const response = await fetch(
+        `${this.fleetServiceUrl}/api/v1/vehicles/${manifest.vehicleId}`,
+        { headers: this.internalHeaders() },
       );
-      throw new ConflictException(
-        'Fleet availability cannot be confirmed; the offer remains open.',
+      if (!response.ok) throw new Error('DEPENDENCY_UNAVAILABLE');
+      const vehicle = await response.json();
+      
+      if (vehicle.status !== 'ACTIVE') {
+        throw new ConflictException({ code: 'VEHICLE_NOT_ACTIVE', message: 'Vehicle is not ACTIVE.' });
+      }
+      if (vehicle.currentDriverId !== manifest.driverId) {
+        throw new ConflictException({ code: 'DRIVER_VEHICLE_PAIRING_CHANGED', message: 'Vehicle is no longer paired with this driver.' });
+      }
+    } catch (error: any) {
+      if (error instanceof ConflictException) throw error;
+      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Fleet vehicle validation failed.' });
+    }
+
+    const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
+    try {
+      const response = await fetch(
+        `${locationUrl}/api/v1/locations/drivers/${encodeURIComponent(manifest.driverId)}`,
+        { headers: this.internalHeaders() },
       );
+      if (!response.ok) {
+        if (response.status === 404) {
+          throw new ConflictException({ code: 'NO_FRESH_LOCATION', message: 'Driver has no fresh location.' });
+        }
+        throw new Error('DEPENDENCY_UNAVAILABLE');
+      }
+      const payload = await response.json();
+      const location = payload?.data ?? payload;
+      const lat = Number(location?.latitude);
+      const lng = Number(location?.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        throw new ConflictException({ code: 'NO_FRESH_LOCATION', message: 'Driver has no fresh location.' });
+      }
+    } catch (error: any) {
+      if (error instanceof ConflictException) throw error;
+      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Location validation failed.' });
+    }
+  }
+
+  private async assertAddonOrdersEligible(orderIds: string[]): Promise<void> {
+    const parentOrderIds = [...new Set(orderIds.map(id => id.split('_PART_')[0]))];
+    
+    for (const id of parentOrderIds) {
+      try {
+        const response = await fetch(
+          `${this.orderServiceUrl}/api/v1/orders/${id}`,
+          { headers: this.internalHeaders() },
+        );
+        if (!response.ok) throw new Error('DEPENDENCY_UNAVAILABLE');
+        const payload = await response.json();
+        const order = payload?.data ?? payload;
+        
+        if (!['CREATED', 'DELAYED'].includes(order.status)) {
+           throw new ConflictException({ code: 'ORDER_NOT_ELIGIBLE', message: `Order ${id} is no longer eligible (${order.status}).` });
+        }
+      } catch (error: any) {
+        if (error instanceof ConflictException) throw error;
+        throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: `Order validation failed for ${id}.` });
+      }
     }
   }
 
@@ -3054,7 +3117,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       await this.expireManifestOffer(id);
       throw new ConflictException('Manifest offer has expired');
     }
-    await this.assertFleetDriverCanAccept(manifest);
+    await this.assertAcceptancePrerequisites(manifest);
     await this.assertDriverEscrowAffordable(manifest);
 
     const accepted = await this.manifestRepo
@@ -3772,6 +3835,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             manifest: null as Manifest | null,
           };
         }
+
+        await this.assertAcceptancePrerequisites(manifest, true);
+        await this.assertAddonOrdersEligible(offer.newOrderIds);
 
         // Offers from the insertion router carry stop ids and re-sequence the
         // existing stops in place; older offers (VRP) rebuild the pending stops.
