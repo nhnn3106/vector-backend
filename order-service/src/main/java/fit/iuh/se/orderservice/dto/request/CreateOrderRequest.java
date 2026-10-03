@@ -24,6 +24,8 @@ public class CreateOrderRequest {
     @NotNull(message = "Enterprise ID is required for a business order")
     private UUID enterpriseId;
 
+    private UUID loyaltyVoucherId;
+
     private BigDecimal shippingFee;
 
     /**

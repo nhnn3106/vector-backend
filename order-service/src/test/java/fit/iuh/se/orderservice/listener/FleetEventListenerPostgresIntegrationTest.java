@@ -34,7 +34,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
+@org.testcontainers.junit.jupiter.Testcontainers
 class FleetEventListenerPostgresIntegrationTest {
+
+    @org.testcontainers.junit.jupiter.Container
+    static final org.testcontainers.containers.PostgreSQLContainer<?> POSTGRES =
+            new org.testcontainers.containers.PostgreSQLContainer<>("postgres:16-alpine");
 
     @Mock private OrderRepository orderRepository;
     @Mock private OrderHistoryRepository orderHistoryRepository;
@@ -54,13 +59,13 @@ class FleetEventListenerPostgresIntegrationTest {
     void setUp() {
         String dbUrl = System.getenv().getOrDefault(
                 "ORDER_TEST_DATABASE_URL",
-                "jdbc:postgresql://127.0.0.1:5432/vector_order_e2e"
+                POSTGRES.getJdbcUrl()
         );
         DriverManagerDataSource dataSource = new DriverManagerDataSource();
         dataSource.setDriverClassName("org.postgresql.Driver");
         dataSource.setUrl(dbUrl);
-        dataSource.setUsername(System.getenv().getOrDefault("ORDER_TEST_DB_USER", "vector_e2e"));
-        dataSource.setPassword(System.getenv().getOrDefault("ORDER_TEST_DB_PASSWORD", "vector_e2e_local_only"));
+        dataSource.setUsername(System.getenv().getOrDefault("ORDER_TEST_DB_USER", POSTGRES.getUsername()));
+        dataSource.setPassword(System.getenv().getOrDefault("ORDER_TEST_DB_PASSWORD", POSTGRES.getPassword()));
         realJdbcTemplate = new JdbcTemplate(dataSource);
 
         realJdbcTemplate.execute(

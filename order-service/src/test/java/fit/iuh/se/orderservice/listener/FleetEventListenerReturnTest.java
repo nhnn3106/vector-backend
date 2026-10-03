@@ -7,6 +7,7 @@ import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.OrderItem;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.PickupProgress;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
@@ -70,6 +71,7 @@ class FleetEventListenerReturnTest {
 
         verify(orderHistoryRepository, times(1)).save(any(OrderHistory.class));
         verify(shipmentUnitRepository, times(1)).saveAll(any());
+        assertEquals(PickupProgress.EN_ROUTE, order.getShipmentUnits().getFirst().getPickupProgress());
     }
 
     @Test
@@ -87,7 +89,7 @@ class FleetEventListenerReturnTest {
     }
 
     @Test
-    void closesAReturnAsCanceledWithoutRefundingPayment() {
+    void closesAReturnAsReturnedWithoutRefundingPayment() {
         UUID orderId = UUID.randomUUID();
         UUID unitId = UUID.randomUUID();
         Order order = order(orderId, OrderStatus.RETURNING, unitId, ShipmentUnitStatus.RETURNING);
@@ -99,8 +101,8 @@ class FleetEventListenerReturnTest {
 
         listener.handleTaskStatusChanged(event(orderId, unitId, "RETURN", "SUCCESS"));
 
-        assertEquals(ShipmentUnitStatus.CANCELED, order.getShipmentUnits().getFirst().getStatus());
-        assertEquals(OrderStatus.CANCELED, order.getStatus());
+        assertEquals(ShipmentUnitStatus.RETURNED, order.getShipmentUnits().getFirst().getStatus());
+        assertEquals(OrderStatus.RETURNED, order.getStatus());
         verify(restTemplate, never()).postForEntity(any(String.class), any(), any(Class.class));
     }
 
@@ -147,7 +149,7 @@ class FleetEventListenerReturnTest {
                 .build();
         listener.handleTaskStatusChanged(event);
 
-        assertEquals(ShipmentUnitStatus.CANCELED, returningUnit.getStatus());
+        assertEquals(ShipmentUnitStatus.RETURNED, returningUnit.getStatus());
         assertEquals(OrderStatus.PARTIALLY_DELIVERED, order.getStatus());
 
         ArgumentCaptor<OrderDeliveredEvent> eventCaptor = ArgumentCaptor.forClass(OrderDeliveredEvent.class);

@@ -3,10 +3,12 @@ package fit.iuh.se.orderservice.service;
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
+import fit.iuh.se.orderservice.dto.request.CancelOrderRequest;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
+import fit.iuh.se.orderservice.dto.response.CancellationResultResponse;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 
 import java.util.List;
@@ -35,4 +37,10 @@ public interface OrderService {
     OrderResponse updateOrderStatus(UUID id, UpdateOrderStatusRequest request);
 
     OrderResponse cancelOrder(UUID id, String reason, UUID cancelledByUserId);
+
+    CancellationResultResponse cancelOrder(
+            UUID id,
+            CancelOrderRequest request,
+            UUID operationKey,
+            fit.iuh.se.orderservice.service.CancellationPolicyService.ActorContext actor);
 }

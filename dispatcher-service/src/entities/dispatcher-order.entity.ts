@@ -1,4 +1,11 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  CreateDateColumn,
+  UpdateDateColumn,
+  Index,
+} from 'typeorm';
 
 @Entity('dispatcher_orders')
 @Index('idx_dispatcher_orders_created_at', ['createdAt'])
@@ -33,6 +40,7 @@ export class DispatcherOrder {
 
   @Column({ name: 'waiting_reason', type: 'varchar', nullable: true })
   waitingReason:
+    | 'DEPENDENCY_UNAVAILABLE'
     | 'NO_AVAILABLE_DRIVER'
     | 'NO_FRESH_LOCATION'
     | 'NO_CAPACITY'

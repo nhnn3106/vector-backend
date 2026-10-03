@@ -1,4 +1,12 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, ManyToOne, JoinColumn } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  CreateDateColumn,
+  UpdateDateColumn,
+  ManyToOne,
+  JoinColumn,
+} from 'typeorm';
 import { Manifest } from './manifest.entity';
 
 @Entity('manifest_stops')
@@ -9,7 +17,9 @@ export class ManifestStop {
   @Column({ name: 'manifest_id', type: 'uuid' })
   manifestId: string;
 
-  @ManyToOne(() => Manifest, (manifest) => manifest.stops, { onDelete: 'CASCADE' })
+  @ManyToOne(() => Manifest, (manifest) => manifest.stops, {
+    onDelete: 'CASCADE',
+  })
   @JoinColumn({ name: 'manifest_id' })
   manifest: Manifest;
 
@@ -45,7 +55,13 @@ export class ManifestStop {
   volumeCbm: number;
 
   /** Phí ship của đơn — đơn COD thì tài xế thu tiền mặt trực tiếp từ khách cùng lúc với declaredValue. */
-  @Column({ name: 'shipping_fee', type: 'numeric', precision: 15, scale: 2, nullable: true })
+  @Column({
+    name: 'shipping_fee',
+    type: 'numeric',
+    precision: 15,
+    scale: 2,
+    nullable: true,
+  })
   shippingFee: number | null;
 
   /** "COD" hay "PREPAID" — cách doanh nghiệp trả phí ship của đơn này. */
@@ -53,7 +69,13 @@ export class ManifestStop {
   paymentMethod: string | null;
 
   /** Tổng giá trị khai báo của kiện hàng — cơ sở ký quỹ, và với đơn COD cũng chính là số tiền cần thu hộ từ người nhận. */
-  @Column({ name: 'declared_value', type: 'numeric', precision: 15, scale: 2, nullable: true })
+  @Column({
+    name: 'declared_value',
+    type: 'numeric',
+    precision: 15,
+    scale: 2,
+    nullable: true,
+  })
   declaredValue: number | null;
 
   /** Id người dùng IAM của doanh nghiệp đặt đơn. */

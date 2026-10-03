@@ -36,6 +36,8 @@ public class DispatcherEventListener {
 
     @RabbitListener(queues = RabbitMQConfig.DRIVER_ASSIGNED_QUEUE)
     public void handleDriverAssigned(DriverAssignedEvent event) {
+        if (orderRepository.findById(event.getOrderId())
+                .map(order -> order.getStatus() == OrderStatus.PAYMENT_PENDING).orElse(false)) return;
         log.info("Received DriverAssignedEvent for order: {}", event.getOrderCode());
 
         try {
@@ -93,6 +95,7 @@ public class DispatcherEventListener {
                 return;
             }
             OrderContact contact = orderOpt.get().getContact();
+            if (orderOpt.get().getStatus() == OrderStatus.PAYMENT_PENDING) return;
             if (contact == null) {
                 log.warn("Order {} has no OrderContact to sync pickup handoff onto", event.getOrderId());
                 return;
@@ -151,7 +154,7 @@ public class DispatcherEventListener {
         for (var orderId : event.getOrderIds()) {
             try {
                 var order = orderRepository.findById(orderId).orElse(null);
-                if (order == null || order.getStatus().isTerminal()) {
+                if (order == null || order.getStatus() == OrderStatus.PAYMENT_PENDING || order.getStatus().isTerminal()) {
                     continue;
                 }
 

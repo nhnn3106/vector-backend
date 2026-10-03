@@ -1,4 +1,9 @@
-import { bucketDemand, cellIndex, levelOf, scoreCells } from './demand-grid.util';
+import {
+  bucketDemand,
+  cellIndex,
+  levelOf,
+  scoreCells,
+} from './demand-grid.util';
 
 describe('demand-grid util', () => {
   it('buckets points in the same ~1km cell together and sums weights', () => {
@@ -34,7 +39,12 @@ describe('demand-grid util', () => {
     ];
     const cells = scoreCells(bucketDemand(points), drivers, 2);
     expect(cells).toHaveLength(2);
-    expect(cells[0]).toMatchObject({ orders: 2, drivers: 0, score: 1, level: 'HIGH' });
+    expect(cells[0]).toMatchObject({
+      orders: 2,
+      drivers: 0,
+      score: 1,
+      level: 'HIGH',
+    });
     expect(cells[1]).toMatchObject({ orders: 2, drivers: 2, level: 'MEDIUM' });
     expect(cells[1].score).toBeCloseTo(1 / 3, 2);
   });
@@ -42,14 +52,22 @@ describe('demand-grid util', () => {
   it('places the cell center inside the source cell', () => {
     const [iLat, iLng] = cellIndex(10.7761, 106.7001);
     const [cLat, cLng] = cellIndex(
-      scoreCells(bucketDemand([
-        { lat: 10.7761, lng: 106.7001, weight: 1 },
-        { lat: 10.7762, lng: 106.7002, weight: 1 },
-      ]), [], 2)[0].lat,
-      scoreCells(bucketDemand([
-        { lat: 10.7761, lng: 106.7001, weight: 1 },
-        { lat: 10.7762, lng: 106.7002, weight: 1 },
-      ]), [], 2)[0].lng,
+      scoreCells(
+        bucketDemand([
+          { lat: 10.7761, lng: 106.7001, weight: 1 },
+          { lat: 10.7762, lng: 106.7002, weight: 1 },
+        ]),
+        [],
+        2,
+      )[0].lat,
+      scoreCells(
+        bucketDemand([
+          { lat: 10.7761, lng: 106.7001, weight: 1 },
+          { lat: 10.7762, lng: 106.7002, weight: 1 },
+        ]),
+        [],
+        2,
+      )[0].lng,
     );
     expect([cLat, cLng]).toEqual([iLat, iLng]);
   });
