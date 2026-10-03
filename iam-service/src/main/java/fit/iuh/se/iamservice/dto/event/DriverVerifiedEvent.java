@@ -16,4 +16,6 @@ public class DriverVerifiedEvent {
     private UUID driverId;
     private String role;
     private String verifyStatus;
+    /** Admin xác nhận năng lực lạnh của xe (chỉ có ý nghĩa khi APPROVED và xe khai là xe lạnh). */
+    private Boolean refrigerationVerified;
 }

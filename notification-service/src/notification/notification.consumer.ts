@@ -210,9 +210,11 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
     const title = approved
       ? isDriver ? 'Hồ sơ tài xế đã được duyệt' : 'Hồ sơ doanh nghiệp đã được duyệt'
       : isDriver ? 'Hồ sơ tài xế bị từ chối' : 'Hồ sơ doanh nghiệp bị từ chối';
-    const body = approved
+    const baseBody = approved
       ? isDriver ? 'Bạn đã có thể bật nhận chuyến.' : 'Bạn đã có thể tạo đơn hàng.'
       : `Lý do: ${payload.rejectReason || 'không rõ'}. Vui lòng cập nhật và nộp lại hồ sơ.`;
+    // vd duyệt tài xế nhưng từ chối năng lực lạnh của xe.
+    const body = payload.note ? `${baseBody} ${payload.note}` : baseBody;
     const notification = await this.notificationService.createAndNotify({
       userId: payload.userId,
       title,

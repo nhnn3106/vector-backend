@@ -1,5 +1,6 @@
 package fit.iuh.se.paymentservice.entity;
 
+import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
@@ -35,6 +36,11 @@ public class CodSettlement {
 
     @Column(name = "order_code", length = 100)
     private String orderCode;
+
+    /** GOODS = tiền hàng trả doanh nghiệp; SHIPPING_FEE = phí ship đơn COD khai giá 0. */
+    @Column(name = "kind", nullable = false, length = 24)
+    @Builder.Default
+    private String kind = CodCollectionContractDto.KIND_GOODS;
 
     @Column(name = "amount", nullable = false, precision = 19, scale = 2)
     private BigDecimal amount;

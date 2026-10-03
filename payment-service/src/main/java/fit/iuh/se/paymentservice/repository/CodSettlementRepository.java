@@ -17,10 +17,10 @@ public interface CodSettlementRepository extends JpaRepository<CodSettlement, Lo
     @Query(value = """
             INSERT INTO cod_settlements
                 (order_id, driver_user_id, fleet_driver_id, business_user_id, order_code,
-                 amount, state, created_at, updated_at, version)
+                 kind, amount, state, created_at, updated_at, version)
             VALUES
                 (:orderId, :driverUserId, :fleetDriverId, :businessUserId, :orderCode,
-                 :amount, 'OPEN', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+                 :kind, :amount, 'OPEN', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
             ON CONFLICT (order_id, driver_user_id) DO NOTHING
             """, nativeQuery = true)
     int insertOpenIfAbsent(
@@ -29,6 +29,7 @@ public interface CodSettlementRepository extends JpaRepository<CodSettlement, Lo
             @Param("fleetDriverId") String fleetDriverId,
             @Param("businessUserId") String businessUserId,
             @Param("orderCode") String orderCode,
+            @Param("kind") String kind,
             @Param("amount") BigDecimal amount);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

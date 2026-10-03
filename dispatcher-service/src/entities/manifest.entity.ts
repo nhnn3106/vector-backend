@@ -1,5 +1,6 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, OneToMany, VersionColumn, Index } from 'typeorm';
 import { ManifestStop } from './manifest-stop.entity';
+import type { TemperatureRequirement } from '../dispatch/cargo-requirements';
 
 @Index('uq_active_manifest_driver', ['driverId'], {
   unique: true,
@@ -37,6 +38,11 @@ export class Manifest {
    */
   @Column({ name: 'service_type', type: 'varchar', default: 'STANDARD' })
   serviceType: 'STANDARD' | 'EXPRESS';
+
+  // Xe lạnh chỉ có một vùng nhiệt: mọi kiện trên một chuyến cùng một mức.
+  // Ghép đơn (add-on) chỉ nhận kiện cùng mức. Xem PLAN_XeChuyenDung_HangDacThu.md.
+  @Column({ name: 'temperature_mode', type: 'varchar', default: 'AMBIENT' })
+  temperatureMode: TemperatureRequirement;
 
   /** Deadline for a driver to accept an initial manifest offer. */
   @Column({ name: 'offer_expires_at', type: 'timestamp with time zone', nullable: true })

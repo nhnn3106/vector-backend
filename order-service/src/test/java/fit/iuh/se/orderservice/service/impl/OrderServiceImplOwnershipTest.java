@@ -1,6 +1,7 @@
 package fit.iuh.se.orderservice.service.impl;
 
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
+import fit.iuh.se.orderservice.exception.BadRequestException;
 import fit.iuh.se.orderservice.exception.ForbiddenException;
 import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
 import fit.iuh.se.orderservice.mapper.OrderMapper;
@@ -16,11 +17,16 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -49,5 +55,26 @@ class OrderServiceImplOwnershipTest {
         assertThrows(ForbiddenException.class, () -> service.createOrder(request, "Bearer verified"));
 
         verifyNoInteractions(orderMapper, orderRepository, pricingQuoteService, orderEventPublisher);
+    }
+
+    @Test
+    void negativeBusinessWalletBlocksNewOrdersWithAReadableAmount() {
+        // payment-service trả số qua JSON nên tới đây là double (-15000.0).
+        when(restTemplate.getForEntity(anyString(), eq(java.util.Map.class)))
+                .thenReturn(org.springframework.http.ResponseEntity.ok(java.util.Map.of("balance", -15000.0)));
+
+        BadRequestException error = assertThrows(BadRequestException.class, () ->
+                ReflectionTestUtils.invokeMethod(service, "assertBusinessWalletNotNegative", UUID.randomUUID()));
+
+        assertTrue(error.getMessage().startsWith("Ví doanh nghiệp đang âm 15.000đ "), error.getMessage());
+    }
+
+    @Test
+    void walletCheckDoesNotBlockWhenPaymentServiceIsUnreachable() {
+        when(restTemplate.getForEntity(anyString(), eq(java.util.Map.class)))
+                .thenThrow(new org.springframework.web.client.ResourceAccessException("down"));
+
+        assertDoesNotThrow(() ->
+                ReflectionTestUtils.invokeMethod(service, "assertBusinessWalletNotNegative", UUID.randomUUID()));
     }
 }

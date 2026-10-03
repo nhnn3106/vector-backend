@@ -65,4 +65,4 @@ Defines the dimensions, types, and capacities of vehicles.
 Specifies the physical type classification of the vehicle:
 - `TRUCK`: Medium to large cargo trucks.
 - `VAN`: Commercial delivery vans.
-- `MOTORBIKE`: Standard delivery motorbikes.
+- ~~`MOTORBIKE`~~: removed 2026-10-03 — the platform only accepts cargo trucks/vans.

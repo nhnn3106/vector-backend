@@ -16,6 +16,8 @@ public interface VehicleMapper {
     @Mapping(target = "boxLength", source = "vehicleCategories.boxLength")
     @Mapping(target = "boxWidth", source = "vehicleCategories.boxWidth")
     @Mapping(target = "boxHeight", source = "vehicleCategories.boxHeight")
+    @Mapping(target = "refrigeration", source = "vehicleCategories.refrigeration")
+    @Mapping(target = "refrigerationVerified", source = "vehicleCategories.refrigerationVerified")
     VehicleResponse toResponse(Vehicles vehicle);
 
     List<VehicleResponse> toResponseList(List<Vehicles> vehicles);

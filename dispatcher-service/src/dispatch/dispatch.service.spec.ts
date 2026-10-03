@@ -1727,3 +1727,89 @@ describe('pickup confirmation requires the order escrow', () => {
     expect(stopStatusEventOutbox.transition).not.toHaveBeenCalled();
   });
 });
+
+describe('DispatchService — declined offers are not re-offered to the same driver', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const unit = (orderId: string, parentOrderId: string, over: Partial<any> = {}) => ({
+    orderId,
+    parentOrderId,
+    pickup: { lat: 10.8, lng: 106.7 },
+    delivery: { lat: 10.75, lng: 106.65 },
+    weightKg: 10,
+    serviceType: 'STANDARD',
+    ...over,
+  });
+
+  function stubRecursivePlans(service: DispatchService) {
+    const original = (service as any).planAutoDispatch.bind(service);
+    const calls: any[] = [];
+    jest
+      .spyOn(service as any, 'planAutoDispatch')
+      .mockImplementation((request: any, blacklist: any, ctx: any, skip: any) => {
+        if (!ctx?.declinedOffersApplied) return original(request, blacklist, ctx, skip);
+        calls.push({ orderIds: request.orders.map((o: any) => o.orderId), ctx });
+        return Promise.resolve({ success: true, manifests: [], unassignedOrderIds: [], totalOrdersDispatched: 0 });
+      });
+    return calls;
+  }
+
+  it('excludes every driver who declined the order recently and counts the attempt from history', async () => {
+    const { service, stopRepo, addonOfferRepo } = buildService();
+    // Same driver rejected twice (two manifests), another driver let an add-on offer expire.
+    stopRepo.find.mockResolvedValue([
+      { orderId: 'parent-A', manifest: { id: 'm1', driverId: 'drv-near', vehicleId: 'veh-near' } },
+      { orderId: 'parent-A', manifest: { id: 'm2', driverId: 'drv-near', vehicleId: 'veh-near' } },
+    ]);
+    addonOfferRepo.find.mockResolvedValue([
+      { id: 'addon-1', driverId: 'drv-busy', vehicleId: 'veh-busy', newOrderSnapshots: [unit('u-A1', 'parent-A')] },
+      { id: 'addon-2', driverId: 'drv-other', vehicleId: 'veh-other', newOrderSnapshots: [unit('u-Z', 'parent-Z')] },
+    ]);
+    const calls = stubRecursivePlans(service);
+
+    await service.planAutoDispatch({ orders: [unit('u-A1', 'parent-A'), unit('u-A2', 'parent-A'), unit('u-B1', 'parent-B')] } as any);
+
+    expect(calls).toHaveLength(2);
+    const fresh = calls.find((call) => call.orderIds.includes('u-B1'));
+    expect(fresh.orderIds).toEqual(['u-B1']);
+    expect(fresh.ctx.excludedDriverIds ?? []).toEqual([]);
+
+    const declined = calls.find((call) => call.orderIds.includes('u-A1'));
+    expect(declined.orderIds).toEqual(['u-A1', 'u-A2']);
+    expect(declined.ctx.excludedDriverIds.sort()).toEqual(['drv-busy', 'drv-near']);
+    expect(declined.ctx.excludedVehicleIds.sort()).toEqual(['veh-busy', 'veh-near']);
+    expect(declined.ctx.attempt).toBe(4); // 3 declined offers -> this is offer #4
+  });
+
+  it('dispatches a declined EXPRESS order before the ordinary batch', async () => {
+    const { service, stopRepo, addonOfferRepo } = buildService();
+    stopRepo.find.mockResolvedValue([
+      { orderId: 'parent-X', manifest: { id: 'm1', driverId: 'drv-1', vehicleId: 'veh-1' } },
+      { orderId: 'parent-S', manifest: { id: 'm2', driverId: 'drv-2', vehicleId: 'veh-2' } },
+    ]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    const calls = stubRecursivePlans(service);
+
+    await service.planAutoDispatch({
+      orders: [unit('u-S', 'parent-S'), unit('u-F', 'parent-F'), unit('u-X', 'parent-X', { serviceType: 'EXPRESS' })],
+    } as any);
+
+    expect(calls.map((call) => call.orderIds)).toEqual([['u-X'], ['u-F'], ['u-S']]);
+  });
+
+  it('plans normally when nobody declined the orders', async () => {
+    const { service, stopRepo, addonOfferRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    const helper = jest.spyOn(service as any, 'planWithDeclinedOfferExclusions');
+    jest.spyOn(service as any, 'parentOrdersOnLiveManifests').mockResolvedValue(new Set());
+    jest.spyOn(service as any, 'offerAddonInsertions').mockResolvedValue({ offers: [], acceptedOrderIds: new Set() });
+    jest.spyOn(service as any, 'gatherAvailableVehicles').mockResolvedValue([]);
+    jest.spyOn(service as any, 'markOrdersWaitingForDriver').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'notifyManualInterventionRequired').mockResolvedValue(undefined);
+
+    await service.planAutoDispatch({ orders: [unit('u-B1', 'parent-B')] } as any);
+
+    expect(helper).not.toHaveBeenCalled();
+  });
+});

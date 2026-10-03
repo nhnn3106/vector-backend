@@ -6,6 +6,7 @@ import iuh.fit.se.fleetservice.entity.VehicleCategories;
 import iuh.fit.se.fleetservice.entity.Vehicles;
 import iuh.fit.se.fleetservice.enums.DriverStatus;
 import iuh.fit.se.fleetservice.enums.VehicleStatus;
+import iuh.fit.se.fleetservice.enums.Refrigeration;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
@@ -32,6 +33,9 @@ public class DemoFleetFixture {
     private static final Pattern DEMO_DRIVER_EMAIL = Pattern.compile("^driver(0[1-5])@vector\\.test$");
     private static final String VAN_CATEGORY_NAME = "Demo Van 1,000 kg";
     private static final String TRUCK_CATEGORY_NAME = "Demo Truck 3,000 kg";
+    /** Xe đông lạnh đã duyệt cho driver05 — để luồng hàng lạnh có xe thử ngay sau khi seed. */
+    private static final String REEFER_CATEGORY_NAME = "Demo Reefer 3,000 kg";
+    private static final int REEFER_DRIVER_NUMBER = 5;
 
     private final DriversRepository driversRepository;
     private final VehiclesRepository vehiclesRepository;
@@ -45,7 +49,7 @@ public class DemoFleetFixture {
 
         int driverNumber = Integer.parseInt(matcher.group(1));
         boolean useTruck = driverNumber >= 4;
-        VehicleCategories category = ensureCategory(useTruck);
+        VehicleCategories category = driverNumber == REEFER_DRIVER_NUMBER ? ensureReeferCategory() : ensureCategory(useTruck);
         String plateNumber = "51D-DEMO-%02d".formatted(driverNumber);
 
         Vehicles vehicle = vehiclesRepository.findByPlateNumber(plateNumber)
@@ -62,6 +66,21 @@ public class DemoFleetFixture {
         driver.setStatus(DriverStatus.AVAILABLE);
         driversRepository.save(driver);
         log.info("Prepared demo vehicle {} for Fleet driver {}", savedVehicle.getPlateNumber(), driver.getId());
+    }
+
+    private VehicleCategories ensureReeferCategory() {
+        return vehicleCategoryRepository.findByName(REEFER_CATEGORY_NAME).orElseGet(() ->
+                vehicleCategoryRepository.save(VehicleCategories.builder()
+                        .name(REEFER_CATEGORY_NAME)
+                        .vehicleType(VehicleType.TRUCK)
+                        .maxWeight(3_000D)
+                        .boxLength(500D)
+                        .boxWidth(220D)
+                        .boxHeight(220D)
+                        .refrigeration(Refrigeration.FROZEN)
+                        .refrigerationVerified(true)
+                        .build())
+        );
     }
 
     private VehicleCategories ensureCategory(boolean useTruck) {

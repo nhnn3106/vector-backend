@@ -7,7 +7,8 @@ import { Merchant } from './entities/merchant.entity';
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { DispatchService } from './dispatch/dispatch.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
-import { shippingFeeShare } from './dispatch/shipping-fee-share';
+import { fragileFeePortion, shippingFeeShare } from './dispatch/shipping-fee-share';
+import { unitCargoRequirements, unitSpecsOf } from './dispatch/cargo-requirements';
 
 @Injectable()
 export class AppService implements OnModuleInit, OnModuleDestroy {
@@ -66,6 +67,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
           pickupLat: Number.isFinite(data.senderLat) ? data.senderLat : null,
           pickupLng: Number.isFinite(data.senderLng) ? data.senderLng : null,
           unitItemNames: this.unitItemNamesOf(data),
+          unitSpecs: unitSpecsOf(data.shipmentUnits),
         });
         await this.orderRepo.save(dispatcherOrder);
         console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
@@ -91,6 +93,11 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       const serviceType = data.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD';
       const unitCount = Array.isArray(data.shipmentUnits) ? data.shipmentUnits.length : 0;
       const orderDeclaredValue = Number(data.totalDeclaredValue) || 0;
+      // Phí kiện dễ vỡ thuộc riêng các kiện dễ vỡ (xem shippingFeeShare).
+      const orderFragileFee = fragileFeePortion(data.shippingFee, data.baseShippingFee, data.fragileFee);
+      const orderFragileUnits = Array.isArray(data.shipmentUnits)
+        ? data.shipmentUnits.filter((unit: any) => unit?.fragile === true).length
+        : 0;
       // Tiền của riêng từng kiện: đơn có thể bị chia cho nhiều xe, mỗi điểm dừng
       // chỉ mang tiền hàng + phần phí ship của các kiện trên xe đó. Event cũ
       // (order-service chưa gửi declaredValue từng kiện) thì chia đều theo kiện.
@@ -112,11 +119,17 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
             allowSplit: false,
             pickup,
             delivery,
-            shippingFee: shippingFeeShare(data.shippingFee, orderDeclaredValue, unitCount, unitDeclaredValueOf(unit), 1),
+            shippingFee: shippingFeeShare(data.shippingFee, orderDeclaredValue, unitCount, unitDeclaredValueOf(unit), 1, {
+              fee: orderFragileFee,
+              orderUnits: orderFragileUnits,
+              partUnits: unit.fragile === true ? 1 : 0,
+            }),
             paymentMethod: data.paymentMethod,
             declaredValue: unitDeclaredValueOf(unit),
             businessUserId: data.customerId,
             serviceType,
+            // Cờ hàng (lạnh / dễ vỡ / đứng) — thiếu thì đơn lạnh bị coi là hàng thường.
+            ...unitCargoRequirements(unit),
           }))
         : [{
             orderId: data.orderId,

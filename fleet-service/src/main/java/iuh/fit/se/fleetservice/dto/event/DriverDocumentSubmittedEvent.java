@@ -30,4 +30,6 @@ public class DriverDocumentSubmittedEvent {
     private Double vehicleBoxWidthCm;
     private Double vehicleBoxHeightCm;
     private String vehicleInspectionExpiryDate;
+    /** NONE / CHILLED / FROZEN do iam suy từ "Loại phương tiện" trên đăng kiểm. */
+    private String vehicleRefrigeration;
 }

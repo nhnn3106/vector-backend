@@ -44,4 +44,25 @@ class WalletServiceDeliveryQrTest {
         assertEquals(new BigDecimal("500000"), qr.getAmount());
         assertEquals("ORD-284197-D96D", qr.getOrderCode());
     }
+
+    @Test
+    void zeroDeclaredValueContractChargesShippingFeeOnQr() {
+        ReflectionTestUtils.setField(walletService, "companyBankId", "970422");
+        ReflectionTestUtils.setField(walletService, "companyAccountNo", "123");
+        ReflectionTestUtils.setField(walletService, "companyAccountName", "VECTOR");
+        CodCollectionContractDto contract = new CodCollectionContractDto();
+        contract.setOrderId("order-2");
+        contract.setOrderCode("ORD-2");
+        contract.setDeclaredValue(BigDecimal.ZERO);
+        contract.setCollectionKind(CodCollectionContractDto.KIND_SHIPPING_FEE);
+        contract.setShippingFee(new BigDecimal("17500"));
+        contract.setPaymentMethod("COD");
+        contract.setCollectionEligible(true);
+        when(codSettlementService.prepareQr(contract))
+                .thenReturn(new CodSettlementService.QrIntent("FEE123", LocalDateTime.now().plusHours(1)));
+
+        DeliveryCollectionQrDto qr = walletService.generateDeliveryCollectionQr(contract);
+
+        assertEquals(new BigDecimal("17500"), qr.getAmount());
+    }
 }

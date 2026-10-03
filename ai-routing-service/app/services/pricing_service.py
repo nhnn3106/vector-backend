@@ -25,6 +25,13 @@ class PricingEstimate:
     #: Cường độ mưa đã dùng (mm/h); None = không lấy được dữ liệu thời tiết.
     rain_mm_per_hour: Optional[float] = None
     rain_surcharge_rate: float = 0.0
+    #: Hàng lạnh: hệ số đã áp và phần giá tăng vì nó (trước phụ phí).
+    temperature_requirement: str = "AMBIENT"
+    cargo_multiplier: float = 1.0
+    cargo_fee: int = 0
+    #: Phí kiện dễ vỡ (cộng sau phụ phí).
+    fragile_units: int = 0
+    fragile_fee: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -59,6 +66,8 @@ class PricingService:
         demand_ratio: Optional[float] = None,
         now: Optional[datetime] = None,
         rain_mm_per_hour: Optional[float] = None,
+        temperature_requirement: str = "AMBIENT",
+        fragile_units: int = 0,
     ) -> PricingEstimate:
         """Giá = làm_tròn_1000((mở cửa + đơn giá km × km) × hệ số dịch vụ × hệ số phụ phí).
 
@@ -95,11 +104,22 @@ class PricingService:
         rain_multiplier = min(cap, Decimal("1") + peak_add + rain_add)
         surge_multiplier = min(cap, Decimal("1") + peak_add + rain_add + demand_add)
 
-        amount_before_surge = (base_fare + distance_fee) * service_multiplier
+        # Hệ số hàng (mát/đông) nhân trước phụ phí như hệ số EXPRESS: chi phí chạy
+        # máy lạnh tăng theo quãng đường. Trần phụ phí không cắt hệ số này.
+        cargo_multiplier = self.config.cargo_multiplier(temperature_requirement)
+        amount_without_cargo = (base_fare + distance_fee) * service_multiplier
+        amount_before_surge = amount_without_cargo * cargo_multiplier
         price_before_surge = self._round_to_thousand(amount_before_surge)
         price_with_peak = self._round_to_thousand(amount_before_surge * peak_multiplier)
         price_with_rain = self._round_to_thousand(amount_before_surge * rain_multiplier)
-        estimated_price = self._round_to_thousand(amount_before_surge * surge_multiplier)
+        surged_price = self._round_to_thousand(amount_before_surge * surge_multiplier)
+        # Phần tăng vì hàng lạnh tính TRƯỚC phụ phí, để các dòng chi tiết cộng đúng ra
+        # tổng: gốc + phụ phí hàng lạnh + phụ phí (cao điểm/mưa/cung–cầu) + dễ vỡ.
+        cargo_fee = price_before_surge - self._round_to_thousand(amount_without_cargo)
+        # Phí dễ vỡ là phí thao tác cố định theo kiện, cộng ngoài phụ phí.
+        units = max(0, int(fragile_units))
+        fragile_fee = self._round_to_thousand(self.config.fragile_fee_per_unit * units)
+        estimated_price = surged_price + fragile_fee
 
         return PricingEstimate(
             estimated_price=estimated_price,
@@ -107,14 +127,19 @@ class PricingService:
             distance_fee=self._round_to_thousand(distance_fee),
             service_multiplier=float(service_multiplier),
             surge_multiplier=float(surge_multiplier),
-            surge_fee=estimated_price - price_before_surge,
+            surge_fee=surged_price - price_before_surge,
             is_peak_time=is_peak_time,
             peak_fee=price_with_peak - price_before_surge,
             rain_fee=price_with_rain - price_with_peak,
-            demand_fee=estimated_price - price_with_rain,
+            demand_fee=surged_price - price_with_rain,
             demand_ratio=demand_ratio,
             # Phần thực sự áp dụng sau khi chạm trần, không phải bậc danh nghĩa.
             demand_surcharge_rate=float(surge_multiplier - rain_multiplier),
             rain_mm_per_hour=rain_mm_per_hour,
             rain_surcharge_rate=float(rain_multiplier - peak_multiplier),
+            temperature_requirement=temperature_requirement,
+            cargo_multiplier=float(cargo_multiplier),
+            cargo_fee=cargo_fee,
+            fragile_units=units,
+            fragile_fee=fragile_fee,
         )

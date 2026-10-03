@@ -112,6 +112,41 @@ class CodCollectionContractServiceTest {
         assertFalse(service.resolve(orderId, fleetDriverId).isCollectionEligible());
     }
 
+    @Test
+    void zeroDeclaredValueCodOrderCollectsDriverShareOfShippingFee() {
+        UUID orderId = UUID.randomUUID();
+        UUID fleetDriverId = UUID.randomUUID();
+        Order order = order(orderId, UUID.randomUUID());
+        order.setShippingFee(new BigDecimal("25000.00"));
+        ShipmentUnit mine = unit(order, fleetDriverId, "0");
+        ShipmentUnit other = unit(order, UUID.randomUUID(), "0");
+        ShipmentUnit third = unit(order, UUID.randomUUID(), "0");
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(List.of(mine, other, third));
+        when(restTemplate.exchange(anyString(), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(ResponseEntity.ok(Map.of("userId", UUID.randomUUID().toString())));
+
+        CodCollectionContractResponse contract = service.resolve(orderId, fleetDriverId);
+
+        assertAll(
+                () -> assertEquals("SHIPPING_FEE", contract.getCollectionKind()),
+                () -> assertEquals(0, new BigDecimal("8333").compareTo(contract.getShippingFee())),
+                () -> assertTrue(contract.isCollectionEligible()));
+    }
+
+    @Test
+    void zeroDeclaredValueCodOrderWithoutShippingFeeIsNotEligible() {
+        UUID orderId = UUID.randomUUID();
+        UUID fleetDriverId = UUID.randomUUID();
+        Order order = order(orderId, UUID.randomUUID());
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(List.of(unit(order, fleetDriverId, "0")));
+        when(restTemplate.exchange(anyString(), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(ResponseEntity.ok(Map.of("userId", UUID.randomUUID().toString())));
+
+        assertFalse(service.resolve(orderId, fleetDriverId).isCollectionEligible());
+    }
+
     private Order order(UUID orderId, UUID businessUserId) {
         return Order.builder().id(orderId).orderCode("ORD-001").customerId(businessUserId)
                 .paymentMethod("COD").status(OrderStatus.IN_TRANSIT).build();

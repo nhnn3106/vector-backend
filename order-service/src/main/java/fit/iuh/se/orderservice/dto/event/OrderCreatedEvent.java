@@ -39,6 +39,9 @@ public class OrderCreatedEvent implements Serializable {
     private Double totalWeight;
     private String paymentMethod;
     private java.math.BigDecimal shippingFee;
+    /** Cước gốc (trước ưu đãi hạng) và phí kiện dễ vỡ trong đó — dispatcher chia phí dễ vỡ cho riêng kiện dễ vỡ. */
+    private java.math.BigDecimal baseShippingFee;
+    private java.math.BigDecimal fragileFee;
     private java.math.BigDecimal totalDeclaredValue;
     private List<ShipmentUnitDispatchDto> shipmentUnits;
     
