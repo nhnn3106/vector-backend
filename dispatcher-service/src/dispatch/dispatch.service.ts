@@ -135,6 +135,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     'ADDON_MAX_EXTRA_MINUTES',
     30,
   );
+
+  private readonly standardMaxSearchRadiusKm: number = (() => {
+    const raw = process.env.STANDARD_MAX_SEARCH_RADIUS_KM;
+    if (raw === undefined || raw === '') return 50;
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed) || parsed < 3) {
+      throw new Error(`Invalid STANDARD_MAX_SEARCH_RADIUS_KM: ${raw}`);
+    }
+    return parsed;
+  })();
   private readonly aiRoutingInsertTimeoutMs = this.readPositiveIntegerEnv(
     'AI_ROUTING_INSERT_TIMEOUT_MS',
     8_000,
@@ -330,7 +340,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    */
   private classifyWaitingReason(
     idleOnly = false,
-  ): 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY' {
+    dependencyError = false,
+  ):
+    | 'DEPENDENCY_UNAVAILABLE'
+    | 'NO_AVAILABLE_DRIVER'
+    | 'NO_FRESH_LOCATION'
+    | 'NO_CAPACITY' {
+    if (dependencyError) {
+      return 'DEPENDENCY_UNAVAILABLE';
+    }
     const diagnostics = this.lastVehicleSearchDiagnostics;
     if (
       !diagnostics ||
@@ -346,9 +364,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   private describeWaitingReason(
-    reason: 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY',
+    reason:
+      | 'DEPENDENCY_UNAVAILABLE'
+      | 'NO_AVAILABLE_DRIVER'
+      | 'NO_FRESH_LOCATION'
+      | 'NO_CAPACITY',
   ): string {
     switch (reason) {
+      case 'DEPENDENCY_UNAVAILABLE':
+        return 'Lỗi kết nối đến dịch vụ phụ thuộc (Fleet/Location/AI)';
       case 'NO_AVAILABLE_DRIVER':
         return 'Chưa có tài xế nào trực tuyến/rảnh trong toàn hệ thống';
       case 'NO_FRESH_LOCATION':
@@ -1245,6 +1269,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         invalidOrderIds: invalidPickupOrders.map((o) => o.orderId),
         totalManifests: 0,
         manifests: [],
+        failures: invalidPickupOrders.map((o) => ({
+          orderId: o.orderId,
+          code: 'INVALID_PICKUP_COORDINATES',
+          stage: 'validation',
+          retryable: false,
+        })),
       };
     }
 
@@ -1258,6 +1288,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         invalidOrderIds: invalidDeliveryOrders.map((o) => o.orderId),
         totalManifests: 0,
         manifests: [],
+        failures: invalidDeliveryOrders.map((o) => ({
+          orderId: o.orderId,
+          code: 'INVALID_DELIVERY_COORDINATES',
+          stage: 'validation',
+          retryable: false,
+        })),
       };
     }
 
@@ -1375,24 +1411,34 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     let currentRadius = 3;
     const maxRadius = isExpressBatch
       ? Math.max(currentRadius, this.expressMaxSearchRadiusKm)
-      : 50;
+      : this.standardMaxSearchRadiusKm;
     const step = 2;
     let vrpResult = null;
     let vehicles: VehicleInputDto[] = [];
+
+    let dependencyError = false;
 
     // 2 & 3. Auto-expanding radius loop
     while (currentRadius <= maxRadius) {
       this.logger.log(
         `Searching for vehicles within ${currentRadius}km radius...`,
       );
-      vehicles = await this.gatherAvailableVehicles(
-        request,
-        centerLng,
-        centerLat,
-        currentRadius,
-        resolvedRetryContext.excludedVehicleIds,
-        resolvedRetryContext.excludedDriverIds,
-      );
+      try {
+        vehicles = await this.gatherAvailableVehicles(
+          request,
+          centerLng,
+          centerLat,
+          currentRadius,
+          resolvedRetryContext.excludedVehicleIds,
+          resolvedRetryContext.excludedDriverIds,
+        );
+      } catch (err: any) {
+        if (err.message === 'DEPENDENCY_UNAVAILABLE') {
+          dependencyError = true;
+          break;
+        }
+        throw err;
+      }
 
       if (vehicles && vehicles.length > 0) {
         try {
@@ -1417,6 +1463,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             );
           }
         } catch (err: any) {
+          if (err.message === 'DEPENDENCY_UNAVAILABLE' || err.code === 'ECONNREFUSED' || err.status === 502 || err.status === 503 || err.status === 504) {
+            dependencyError = true;
+            break;
+          }
           this.logger.warn(
             `AI Routing failed at radius ${currentRadius}km: ${err.message}`,
           );
@@ -1451,7 +1501,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         pendingOrderIds,
         orders,
       );
-      const waitingReason = this.classifyWaitingReason(isExpressBatch);
+      const waitingReason = this.classifyWaitingReason(isExpressBatch, dependencyError);
       await this.markOrdersWaitingForDriver(
         pendingParentOrderIds,
         waitingReason,
@@ -1461,6 +1511,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         reason: `${isExpressBatch ? 'Đơn HỎA TỐC chưa có tài xế rảnh: ' : ''}${this.describeWaitingReason(waitingReason)} (đã mở rộng bán kính quét đến ${maxRadius}km, loại trừ ${blacklistedVehicleIds.length} xe từ chối).`,
         zoneId: request.zoneId || 'HCM-ALL',
       });
+
+      let finalCode = 'NO_CAPACITY';
+      if (dependencyError) {
+        finalCode = 'DEPENDENCY_UNAVAILABLE';
+      } else if (this.lastVehicleSearchDiagnostics?.availableDrivers === 0) {
+        finalCode = 'NO_ACTIVE_VEHICLE';
+      } else if (this.lastVehicleSearchDiagnostics?.freshLocationDrivers === 0) {
+        finalCode = 'DRIVER_GPS_STALE';
+      } else if (vehicles.length === 0) {
+        finalCode = 'NO_DRIVER_IN_RADIUS';
+      }
+
       return {
         success: false,
         message:
@@ -1471,6 +1533,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         waitingReason,
         manifests: [],
         addonOffers: addon.offers,
+        failures: pendingOrderIds.map((orderId) => ({
+          orderId,
+          code: finalCode,
+          stage: 'dispatch',
+          retryable: true,
+          radiusReachedKm: Math.min(currentRadius, maxRadius),
+        })),
       };
     }
 
@@ -2426,7 +2495,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(
           `Could not fetch Fleet dispatch snapshot (vehicles=${vehicleResponse.status}, drivers=${driverResponse.status}).`,
         );
-        return [];
+        throw new Error('DEPENDENCY_UNAVAILABLE');
       }
 
       const rawVehicles = await vehicleResponse.json();
@@ -2465,16 +2534,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(
           `Could not fetch fresh Redis GEO candidates (HTTP ${locationResponse.status}).`,
         );
-        // Redis GEO lookup itself failed — no location data reachable at any
-        // radius on this attempt, available or busy-with-manifest alike.
-        this.lastVehicleSearchDiagnostics = {
-          availableDrivers: drivers.filter(
-            (driver: any) => driver.status === 'AVAILABLE',
-          ).length,
-          busyDriversWithActiveManifest: 0,
-          freshLocationDrivers: 0,
-        };
-        return [];
+        throw new Error('DEPENDENCY_UNAVAILABLE');
       }
       const locationPayload = await locationResponse.json();
       const locationMap = new Map<string, any>(

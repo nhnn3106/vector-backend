@@ -40,7 +40,11 @@ export class DispatcherOrder {
 
   @Column({ name: 'waiting_reason', type: 'varchar', nullable: true })
   waitingReason:
-    'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY' | null;
+    | 'DEPENDENCY_UNAVAILABLE'
+    | 'NO_AVAILABLE_DRIVER'
+    | 'NO_FRESH_LOCATION'
+    | 'NO_CAPACITY'
+    | null;
 
   @Column({ name: 'dispatch_attempt_count', type: 'int', default: 0 })
   dispatchAttemptCount: number;
