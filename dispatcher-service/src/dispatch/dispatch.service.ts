@@ -5505,4 +5505,31 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     request.decisionNote = decisionNote ?? null;
     return this.arrivalExceptionRepo.save(request);
   }
+
+  async listArrivalExceptions(
+    status?: 'PENDING' | 'APPROVED' | 'REJECTED',
+  ): Promise<ArrivalExceptionRequest[]> {
+    const where: any = {};
+    if (status) {
+      where.status = status;
+    }
+    return this.arrivalExceptionRepo.find({
+      where,
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  async getActiveArrivalException(
+    stopId: string,
+    driverId: string,
+  ): Promise<ArrivalExceptionRequest | null> {
+    const request = await this.arrivalExceptionRepo.findOne({
+      where: {
+        stopId,
+        driverId,
+      },
+      order: { createdAt: 'DESC' },
+    });
+    return request;
+  }
 }

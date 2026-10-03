@@ -502,6 +502,35 @@ export class DispatchController {
     return { success: true, data: exception };
   }
 
+  @Get('arrival-exceptions')
+  @UseGuards(DispatcherAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'List arrival exceptions (Admin)',
+    description: 'Fetch a list of arrival exception requests for review.',
+  })
+  async listArrivalExceptions(@Query('status') status?: 'PENDING' | 'APPROVED' | 'REJECTED') {
+    const exceptions = await this.dispatchService.listArrivalExceptions(status);
+    return { success: true, data: exceptions };
+  }
+
+  @Get('manifests/stops/:stopId/arrival-exceptions/active')
+  @UseGuards(DriverAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Get active arrival exception for a stop',
+    description: 'Driver checks if they have a pending/approved/rejected request for this stop.',
+  })
+  async getActiveArrivalException(
+    @Param('stopId') stopId: string,
+    @Req() request: AuthenticatedDriverRequest,
+  ) {
+    const exception = await this.dispatchService.getActiveArrivalException(
+      stopId,
+      request.driver.id,
+    );
+    return { success: true, data: exception };
+  }
   private assertRequestedDriver(
     requestedDriverId: string,
     authenticatedDriverId: string,
