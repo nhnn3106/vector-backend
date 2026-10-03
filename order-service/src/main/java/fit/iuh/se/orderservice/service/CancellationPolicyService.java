@@ -52,6 +52,7 @@ public class CancellationPolicyService {
 
     public StageDecision deriveLegacyOrderStage(fit.iuh.se.orderservice.entities.Order order) {
         return switch (order.getStatus()) {
+            case PAYMENT_PENDING -> throw new fit.iuh.se.orderservice.exception.ConflictException("ORDER_PAYMENT_PENDING");
             case CREATED -> new StageDecision(CancellationStage.BEFORE_ASSIGNMENT, CancellationStageSource.LEGACY_INFERRED);
             case PICKED_UP, PARTIALLY_PICKED_UP, IN_TRANSIT, PARTIALLY_IN_TRANSIT, RETURNING ->
                     new StageDecision(CancellationStage.AFTER_PICKUP, CancellationStageSource.LEGACY_INFERRED);

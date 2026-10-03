@@ -4702,6 +4702,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     declaredValue: number;
     dimItems: any[];
   } {
+    if (order.status === 'PAYMENT_PENDING') {
+      throw new ConflictException('ORDER_PAYMENT_PENDING');
+    }
     const items: any[] = order.items || [];
     const itemById = new Map<string, any>(
       items.map((item: any) => [item.id, item]),
@@ -4786,6 +4789,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     order: any,
     shipmentUnitIds?: string[],
   ): OrderInputDto[] {
+    if (order.status === 'PAYMENT_PENDING') {
+      throw new ConflictException('ORDER_PAYMENT_PENDING');
+    }
     const items: any[] = order.items || [];
     const itemById = new Map<string, any>(
       items.map((item: any) => [item.id, item]),

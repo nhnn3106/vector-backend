@@ -21,7 +21,7 @@ class PaymentFlywayMigrationTest {
      * Số script trong db/migration (V1 cod_settlements, V2 CHECK loại giao dịch hoàn ký quỹ,
      * V3 drop wallets.deposit_balance).
      */
-    private static final int MIGRATION_COUNT = 3;
+    private static final int MIGRATION_COUNT = 4;
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");

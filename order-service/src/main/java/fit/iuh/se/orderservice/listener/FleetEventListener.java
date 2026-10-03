@@ -79,6 +79,7 @@ public class FleetEventListener {
         }
 
         Order order = orderOpt.get();
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) return;
         // Kết quả từng điểm giao theo tài xế — nguồn xét hạng. Ghi trước khi
         // xử lý trạng thái vì một stop giao thất bại chỉ còn là DELAYED ở đơn.
         try {
@@ -567,6 +568,7 @@ public class FleetEventListener {
         }
 
         Order order = orderOpt.get();
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) return;
         order.setStatus(OrderStatus.DELAYED);
 
         String historyDesc = String.format("[INCIDENT] Severity: %s, Type: %s - %s",
@@ -632,6 +634,7 @@ public class FleetEventListener {
         }
 
         Order order = orderOpt.get();
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) return;
         if (order.getStatus().isTerminal()) {
             log.info("Order {} is already terminal ({}); accident has no impact.", order.getId(), order.getStatus());
             return;

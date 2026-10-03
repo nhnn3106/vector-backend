@@ -45,6 +45,7 @@ public class OrderController {
 
     private final OrderService orderService;
     private final CustomerOrderService customerOrderService;
+    private final fit.iuh.se.orderservice.service.OrderCreationService orderCreationService;
 
     @Operation(summary = "Get a delivery quote", description = "Calculates the route-based shipping fee, including any active surge pricing")
     @PostMapping("/quote")
@@ -64,12 +65,25 @@ public class OrderController {
 
     @Operation(summary = "Create a new order", description = "Creates a new shipping order along with items and contact info")
     @PostMapping
-    public ResponseEntity<ApiResponse<OrderResponse>> createOrder(
+    public ResponseEntity<String> createOrder(
             @Valid @RequestBody CreateOrderRequest request,
-            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorizationHeader) {
-        OrderResponse response = orderService.createOrder(request, authorizationHeader);
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.success("Order created successfully", response));
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorizationHeader,
+            @RequestHeader(value = "Idempotency-Key", required = false) String suppliedKey,
+            Authentication authentication) {
+        UUID key = suppliedKey == null ? UUID.randomUUID() : parseCreateKey(suppliedKey);
+        var result = orderCreationService.create(key, CallerIdentity.userId(authentication), request, authorizationHeader);
+        return ResponseEntity.status(result.httpStatus()).contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", key.toString()).body(result.body());
+    }
+
+    private UUID parseCreateKey(String value) {
+        try {
+            UUID key = UUID.fromString(value);
+            if (!key.toString().equalsIgnoreCase(value)) throw new IllegalArgumentException();
+            return key;
+        } catch (IllegalArgumentException invalid) {
+            throw new fit.iuh.se.orderservice.exception.BadRequestException("INVALID_IDEMPOTENCY_KEY");
+        }
     }
 
     @Operation(summary = "Get order by ID", description = "Retrieves an order details by its UUID")

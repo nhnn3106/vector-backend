@@ -75,6 +75,8 @@ import java.security.NoSuchAlgorithmException;
 @RequiredArgsConstructor
 public class OrderServiceImpl implements OrderService {
 
+    private final org.springframework.beans.factory.ObjectProvider<fit.iuh.se.orderservice.service.OrderCreationService> creationService;
+
     private final OrderRepository orderRepository;
     private final OrderHistoryRepository orderHistoryRepository;
     private final OrderMapper orderMapper;
@@ -125,8 +127,15 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
-    @Transactional
     public OrderResponse createOrder(CreateOrderRequest request, String authorizationHeader) {
+        UUID owner = enterpriseOwnershipResolver.resolveOwnerUserId(request.getEnterpriseId(), authorizationHeader);
+        if (!owner.equals(request.getCustomerId())) {
+            throw new ForbiddenException("customerId must be the IAM owner of the selected enterprise.");
+        }
+        return creationService.getObject().createLegacy(request, authorizationHeader, owner);
+    }
+
+    public Order prepareOrder(CreateOrderRequest request, String authorizationHeader) {
         log.info("Creating new order for customer: {}", request.getCustomerId());
 
         UUID ownerUserId = enterpriseOwnershipResolver.resolveOwnerUserId(
@@ -140,7 +149,7 @@ public class OrderServiceImpl implements OrderService {
 
         // Set generated & calculated fields
         order.setOrderCode(generateOrderCode());
-        order.setPaymentStatus("UNPAID");
+        order.setPaymentStatus(fit.iuh.se.orderservice.enums.OrderPaymentStatuses.UNPAID);
         order.setStatus(OrderStatus.CREATED);
         
         if (order.getServiceType() == null) {
@@ -174,48 +183,7 @@ public class OrderServiceImpl implements OrderService {
             order.setPaymentMethod(request.getPaymentMethod().toUpperCase());
         }
 
-        if ("PREPAID".equals(order.getPaymentMethod())) {
-            try {
-                // Trước đây dùng Math.abs(customerId.getMostSignificantBits()) — một hàm
-                // băm mất mát, không tra ngược được và có thể đụng độ. Ví phải khoá theo
-                // đúng id người dùng IAM thì cổng doanh nghiệp mới tra ra được ví của họ.
-                String walletUserId = order.getCustomerId() != null ? order.getCustomerId().toString() : null;
-                if (walletUserId == null) {
-                    throw new BadRequestException("Đơn thiếu customerId nên không xác định được ví để trừ tiền.");
-                }
-                // order.getId() chưa có ở bước này (chưa lưu DB) — chỉ có orderCode để
-                // đối chiếu, đủ để bút toán ghi rõ đơn nào thay vì chung chung.
-                String holdUrl = paymentServiceBaseUrl + "/api/v1/payments/hold?userId=" + walletUserId
-                        + "&amount=" + order.getFinalAmount() + "&orderCode=" + order.getOrderCode();
-                ResponseEntity<String> response = restTemplate.postForEntity(holdUrl, null, String.class);
-                
-                if (response.getStatusCode().is2xxSuccessful()) {
-                    order.setPaymentStatus("HELD");
-                } else {
-                    throw new BadRequestException("Insufficient wallet balance for PREPAID order.");
-                }
-            } catch (Exception e) {
-                throw new BadRequestException("Payment hold failed: " + e.getMessage());
-            }
-        }
-
-        Order savedOrder = orderRepository.save(order);
-
-        // Add Initial History
-        OrderHistory initialHistory = OrderHistory.builder()
-                .orderId(savedOrder.getId())
-                .status(OrderStatus.CREATED)
-                .description("Order created successfully")
-                .updatedByUserId(request.getCustomerId())
-                .build();
-        orderHistoryRepository.save(initialHistory);
-        
-        publishOrderCreatedEvent(savedOrder);
-        
-        log.info("Order created successfully with ID: {} and code: {}", savedOrder.getId(), savedOrder.getOrderCode());
-        OrderResponse response = orderMapper.toResponse(savedOrder);
-        response.setHistories(List.of(orderHistoryMapper.toResponse(initialHistory)));
-        return response;
+        return order;
     }
 
     @Override
@@ -283,6 +251,9 @@ public class OrderServiceImpl implements OrderService {
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
 
         OrderStatus newStatus = request.getStatus();
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING || newStatus == OrderStatus.PAYMENT_PENDING) {
+            throw new fit.iuh.se.orderservice.exception.ConflictException("ORDER_PAYMENT_PENDING");
+        }
         log.info("Updating status for order {} from {} to {}", id, order.getStatus(), newStatus);
 
         if (newStatus == null) {
@@ -351,6 +322,8 @@ public class OrderServiceImpl implements OrderService {
             CancelOrderRequest request,
             UUID operationKey,
             CancellationPolicyService.ActorContext actor) {
+        orderRepository.findById(id).filter(order -> order.getStatus() == OrderStatus.PAYMENT_PENDING)
+                .ifPresent(order -> { throw new fit.iuh.se.orderservice.exception.ConflictException("ORDER_PAYMENT_PENDING"); });
         String normalizedNote = normalizeReasonNote(request.getReasonNote());
         String fingerprint = cancellationFingerprint(
                 id, actor.userId(), request.getReasonCode(), normalizedNote);
@@ -375,6 +348,9 @@ public class OrderServiceImpl implements OrderService {
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
         List<ShipmentUnit> units = order.getShipmentUnits() == null
                 ? List.of() : new ArrayList<>(order.getShipmentUnits());
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) {
+            throw new fit.iuh.se.orderservice.exception.ConflictException("ORDER_PAYMENT_PENDING");
+        }
         FaultParty faultParty = cancellationPolicyService.deriveFaultParty(request.getReasonCode(), actor);
         List<CancellationDecision> decisions = new ArrayList<>();
         int unchangedScopes = 0;
@@ -437,6 +413,9 @@ public class OrderServiceImpl implements OrderService {
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
 
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) {
+            throw new fit.iuh.se.orderservice.exception.ConflictException("ORDER_PAYMENT_PENDING");
+        }
         if (order.getStatus() == OrderStatus.DELIVERED || order.getStatus() == OrderStatus.CANCELED) {
             throw new BadRequestException("Order cannot be cancelled in status: " + order.getStatus());
         }
@@ -814,7 +793,7 @@ private void cancelLegacyOrder(
         return code;
     }
 
-    private void publishOrderCreatedEvent(Order order) {
+    public void publishOrderCreatedEvent(Order order) {
         try {
             fit.iuh.se.orderservice.entities.OrderContact contact = order.getContact();
             Double totalWeight = 0.0;
