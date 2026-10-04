@@ -6,8 +6,8 @@ Refrigeration = Literal["NONE", "CHILLED", "FROZEN"]
 
 
 class LocationPoint(BaseModel):
-    lat: float = Field(..., description="Latitude coordinate")
-    lng: float = Field(..., description="Longitude coordinate")
+    lat: float = Field(..., ge=-90.0, le=90.0, description="Latitude coordinate")
+    lng: float = Field(..., ge=-180.0, le=180.0, description="Longitude coordinate")
     address: Optional[str] = Field(None, description="Physical address string")
 
 
@@ -33,8 +33,8 @@ class ManifestStopInput(BaseModel):
     orderCode: Optional[str] = Field(None, description="Order code")
     type: Literal["PICKUP", "DELIVERY"] = Field(..., description="Action to perform at this stop")
     address: Optional[str] = Field(None, description="Stop address")
-    lat: float = Field(..., description="Latitude")
-    lng: float = Field(..., description="Longitude")
+    lat: float = Field(..., ge=-90.0, le=90.0, description="Latitude")
+    lng: float = Field(..., ge=-180.0, le=180.0, description="Longitude")
     weightKg: float = Field(default=0.0, description="Weight to load (positive) or unload (negative) at this stop")
     volumeCbm: float = Field(default=0.0, description="Volume to load (positive) or unload (negative) at this stop")
     stopId: Optional[str] = Field(None, description="Existing ManifestStop id, echoed back so callers can re-sequence in place")
@@ -98,8 +98,8 @@ class ManifestStopResponse(BaseModel):
     orderCode: Optional[str] = Field(None, description="Order code")
     type: Literal["PICKUP", "DELIVERY"] = Field(..., description="Action to perform at this stop")
     address: Optional[str] = Field(None, description="Stop address")
-    lat: float = Field(..., description="Latitude")
-    lng: float = Field(..., description="Longitude")
+    lat: float = Field(..., ge=-90.0, le=90.0, description="Latitude")
+    lng: float = Field(..., ge=-180.0, le=180.0, description="Longitude")
     stopId: Optional[str] = Field(None, description="Existing ManifestStop id; null for stops of new orders")
     etaMin: Optional[float] = Field(None, description="Estimated arrival, minutes from now")
     delayMin: Optional[float] = Field(None, description="Minutes later than the original ETA (existing delivery stops only)")

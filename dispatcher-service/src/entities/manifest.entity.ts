@@ -1,14 +1,25 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, OneToMany, VersionColumn, Index } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  CreateDateColumn,
+  UpdateDateColumn,
+  OneToMany,
+  VersionColumn,
+  Index,
+} from 'typeorm';
 import { ManifestStop } from './manifest-stop.entity';
 import type { TemperatureRequirement } from '../dispatch/cargo-requirements';
 
 @Index('uq_active_manifest_driver', ['driverId'], {
   unique: true,
-  where: '"driver_id" IS NOT NULL AND "status" IN (\'OFFERED\', \'ASSIGNED\', \'IN_PROGRESS\')',
+  where:
+    "\"driver_id\" IS NOT NULL AND \"status\" IN ('OFFERED', 'ASSIGNED', 'IN_PROGRESS')",
 })
 @Index('uq_active_manifest_vehicle', ['vehicleId'], {
   unique: true,
-  where: '"vehicle_id" IS NOT NULL AND "status" IN (\'OFFERED\', \'ASSIGNED\', \'IN_PROGRESS\')',
+  where:
+    "\"vehicle_id\" IS NOT NULL AND \"status\" IN ('OFFERED', 'ASSIGNED', 'IN_PROGRESS')",
 })
 @Index('idx_manifest_terminal_status_driver', ['status', 'driverId'])
 @Entity('manifests')
@@ -45,7 +56,11 @@ export class Manifest {
   temperatureMode: TemperatureRequirement;
 
   /** Deadline for a driver to accept an initial manifest offer. */
-  @Column({ name: 'offer_expires_at', type: 'timestamp with time zone', nullable: true })
+  @Column({
+    name: 'offer_expires_at',
+    type: 'timestamp with time zone',
+    nullable: true,
+  })
   offerExpiresAt: Date | null;
 
   /** One-based number of this offer in its automatic re-dispatch chain. */
@@ -53,16 +68,25 @@ export class Manifest {
   offerAttempt: number;
 
   /** Fleet vehicles excluded after a reject or a timeout in this retry chain. */
-  @Column({ name: 'excluded_vehicle_ids', type: 'jsonb', default: () => "'[]'::jsonb" })
+  @Column({
+    name: 'excluded_vehicle_ids',
+    type: 'jsonb',
+    default: () => "'[]'::jsonb",
+  })
   excludedVehicleIds: string[];
 
   /** Fleet drivers excluded after a reject or a timeout in this retry chain. */
-  @Column({ name: 'excluded_driver_ids', type: 'jsonb', default: () => "'[]'::jsonb" })
+  @Column({
+    name: 'excluded_driver_ids',
+    type: 'jsonb',
+    default: () => "'[]'::jsonb",
+  })
   excludedDriverIds: string[];
 
   /** Why the offer was closed; RETRY_EXHAUSTED keeps the order out of periodic auto-recovery. */
   @Column({ name: 'offer_resolution', type: 'varchar', nullable: true })
-  offerResolution: 'DRIVER_REJECTED' | 'OFFER_TIMEOUT' | 'RETRY_EXHAUSTED' | null;
+  offerResolution:
+    'DRIVER_REJECTED' | 'OFFER_TIMEOUT' | 'RETRY_EXHAUSTED' | null;
 
   @Column({ name: 'total_weight', type: 'float', default: 0 })
   totalWeight: number;

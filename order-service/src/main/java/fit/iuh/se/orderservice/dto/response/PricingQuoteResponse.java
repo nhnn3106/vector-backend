@@ -26,6 +26,9 @@ public class PricingQuoteResponse {
     private String tierLabel;
     private BigDecimal tierDiscountRate;
     private BigDecimal tierDiscountAmount;
+    private java.util.UUID loyaltyVoucherId;
+    private String loyaltyVoucherCode;
+    private BigDecimal loyaltyVoucherAmount;
     private String currency;
     private Double distanceKm;
     private Double durationMinutes;

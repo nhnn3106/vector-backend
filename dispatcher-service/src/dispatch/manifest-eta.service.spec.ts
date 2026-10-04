@@ -233,8 +233,8 @@ describe('ManifestEtaService', () => {
 
       await service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER);
 
-      const routingCall = (global.fetch as jest.Mock).mock.calls.find(([input]) =>
-        String(input).includes('/route-durations'),
+      const routingCall = (global.fetch as jest.Mock).mock.calls.find(
+        ([input]) => String(input).includes('/route-durations'),
       );
       expect(routingCall).toBeDefined();
       expect((routingCall![1] as RequestInit).headers).toMatchObject({
@@ -324,14 +324,15 @@ describe('ManifestEtaService', () => {
     expect(result.etaSource).toBe('FALLBACK');
     expect(result.etaStale).toBe(true);
     expect(result.routingProvider).toBe('HAVERSINE');
-    expect(result.stops[0].estimatedDurationRemainingSeconds).toBeGreaterThan(0);
+    expect(result.stops[0].estimatedDurationRemainingSeconds).toBeGreaterThan(
+      0,
+    );
   });
 
   it('does not call Location or OSRM for a terminal manifest', async () => {
-    const route = manifest(
-      [stop('delivery', 1, 'DELIVERY', 'SUCCESS')],
-      { status: 'COMPLETED' },
-    );
+    const route = manifest([stop('delivery', 1, 'DELIVERY', 'SUCCESS')], {
+      status: 'COMPLETED',
+    });
     const { service } = buildService(route);
     const fetchSpy = jest.spyOn(global, 'fetch');
 
@@ -351,8 +352,12 @@ describe('ManifestEtaService', () => {
       service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER),
     ]);
 
-    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) => String(input));
-    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(1);
+    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) =>
+      String(input),
+    );
+    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(
+      1,
+    );
   });
 
   it('keeps a pending add-on from changing cached ETA while the official route version is unchanged', async () => {
@@ -364,8 +369,12 @@ describe('ManifestEtaService', () => {
     const second = await service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER);
 
     expect(second).toEqual(first);
-    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) => String(input));
-    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(1);
+    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) =>
+      String(input),
+    );
+    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(
+      1,
+    );
   });
 
   it('does not return an in-progress ETA after the stop arrives within the cache TTL', async () => {
@@ -387,8 +396,12 @@ describe('ManifestEtaService', () => {
     expect(second.routeVersion).toBe(first.routeVersion);
     expect(second.stops[0].status).toBe('ARRIVED');
     expect(second.stops[0].estimatedArrivalAt).toBeNull();
-    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) => String(input));
-    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(1);
+    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) =>
+      String(input),
+    );
+    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(
+      1,
+    );
   });
 
   it('recalculates after an accepted add-on advances the route version', async () => {
@@ -427,10 +440,9 @@ describe('ManifestEtaService', () => {
 
   it('discards an old calculation when route version changes during the network call', async () => {
     const versionThree = manifest([stop('old', 1, 'PICKUP', 'IN_PROGRESS')]);
-    const versionFour = manifest(
-      [stop('new', 1, 'DELIVERY', 'IN_PROGRESS')],
-      { version: 4 },
-    );
+    const versionFour = manifest([stop('new', 1, 'DELIVERY', 'IN_PROGRESS')], {
+      version: 4,
+    });
     const { service, repo, setManifest } = buildService(versionThree);
     mockFreshGpsAndOsrm([120]);
     let versionReadCount = 0;
@@ -447,8 +459,12 @@ describe('ManifestEtaService', () => {
 
     expect(result.routeVersion).toBe(4);
     expect(result.stops.map((item) => item.stopId)).toEqual(['new']);
-    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) => String(input));
-    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(2);
+    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) =>
+      String(input),
+    );
+    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(
+      2,
+    );
   });
 
   it('returns only the authenticated business stops', async () => {
@@ -476,15 +492,28 @@ describe('ManifestEtaService', () => {
     const { service } = buildService(route);
     mockFreshGpsAndOsrm([120, 180]);
 
-    const businessA = await service.getManifestEtas(MANIFEST_ID, BUSINESS_VIEWER);
+    const businessA = await service.getManifestEtas(
+      MANIFEST_ID,
+      BUSINESS_VIEWER,
+    );
     const admin = await service.getManifestEtas(MANIFEST_ID, ADMIN_VIEWER);
-    const businessB = await service.getManifestEtas(MANIFEST_ID, BUSINESS_B_VIEWER);
+    const businessB = await service.getManifestEtas(
+      MANIFEST_ID,
+      BUSINESS_B_VIEWER,
+    );
 
     expect(businessA.stops.map((item) => item.stopId)).toEqual(['business-a']);
-    expect(admin.stops.map((item) => item.stopId)).toEqual(['business-a', 'business-b']);
+    expect(admin.stops.map((item) => item.stopId)).toEqual([
+      'business-a',
+      'business-b',
+    ]);
     expect(businessB.stops.map((item) => item.stopId)).toEqual(['business-b']);
-    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) => String(input));
-    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(1);
+    const urls = (global.fetch as jest.Mock).mock.calls.map(([input]) =>
+      String(input),
+    );
+    expect(urls.filter((url) => url.includes('/route-durations'))).toHaveLength(
+      1,
+    );
   });
 
   it('hides a manifest from a business that owns no stop', async () => {

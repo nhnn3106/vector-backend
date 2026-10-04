@@ -19,6 +19,9 @@ import java.util.List;
 @Builder
 public class PricingQuoteRequest {
 
+    private java.util.UUID enterpriseId;
+    private java.util.UUID loyaltyVoucherId;
+
     @NotNull(message = "Pickup location is required")
     @Valid
     private PricingLocationRequest pickup;

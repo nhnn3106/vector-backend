@@ -1,4 +1,8 @@
-import { EntitySubscriberInterface, EventSubscriber, InsertEvent } from 'typeorm';
+import {
+  EntitySubscriberInterface,
+  EventSubscriber,
+  InsertEvent,
+} from 'typeorm';
 import { DispatcherOrder } from './dispatcher-order.entity';
 import { ManifestStop } from './manifest-stop.entity';
 
@@ -8,9 +12,7 @@ import { ManifestStop } from './manifest-stop.entity';
  * chỗ này thay vì truyền tên kiện qua từng snapshot.
  */
 @EventSubscriber()
-export class ManifestStopPackageNamesSubscriber
-  implements EntitySubscriberInterface<ManifestStop>
-{
+export class ManifestStopPackageNamesSubscriber implements EntitySubscriberInterface<ManifestStop> {
   listenTo() {
     return ManifestStop;
   }
@@ -24,7 +26,10 @@ export class ManifestStopPackageNamesSubscriber
     }
     const order = await event.manager
       .getRepository(DispatcherOrder)
-      .findOne({ where: { orderId: stop.orderId }, select: { id: true, unitItemNames: true, unitSpecs: true } });
+      .findOne({
+        where: { orderId: stop.orderId },
+        select: { id: true, unitItemNames: true, unitSpecs: true },
+      });
 
     // Thông số kiện (lạnh/dễ vỡ/kích thước) của đúng các kiện ở điểm này.
     if (needsSpecs && order?.unitSpecs) {
@@ -33,11 +38,12 @@ export class ManifestStopPackageNamesSubscriber
           ? stop.shipmentUnitIds
           : Object.keys(order.unitSpecs);
       const specs = Object.fromEntries(
-        specUnitIds.filter((unitId) => order.unitSpecs![unitId]).map((unitId) => [unitId, order.unitSpecs![unitId]]),
+        specUnitIds
+          .filter((unitId) => order.unitSpecs![unitId])
+          .map((unitId) => [unitId, order.unitSpecs![unitId]]),
       );
       stop.unitSpecs = Object.keys(specs).length > 0 ? specs : null;
     }
-
     const namesByUnit = order?.unitItemNames;
     if (!needsNames || !namesByUnit) return;
 

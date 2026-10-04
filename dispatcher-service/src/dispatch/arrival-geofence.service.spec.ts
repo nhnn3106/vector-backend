@@ -41,29 +41,38 @@ describe('ArrivalGeofenceService', () => {
 
   it('calculates metres with Haversine without rounding before comparison', () => {
     expect(calculateHaversineDistanceMeters(0, 0, 0, 0)).toBe(0);
-    expect(calculateHaversineDistanceMeters(0, 0, 0, 0.001)).toBeCloseTo(111.195, 2);
+    expect(calculateHaversineDistanceMeters(0, 0, 0, 0.001)).toBeCloseTo(
+      111.195,
+      2,
+    );
   });
 
   it.each([
     ['PICKUP', 150],
     ['DELIVERY', 100],
     ['RETURN', 100],
-  ])('accepts %s at its configured radius boundary', async (stopType, radius) => {
-    const degreesAtRadius = (radius / 6_371_000) * (180 / Math.PI);
-    const service = new ArrivalGeofenceService();
-    global.fetch = jest.fn(async () =>
-      locationResponse({
-        driverId: DRIVER_ID,
-        latitude: degreesAtRadius,
-        longitude: 0,
-        lastSeenAt: new Date().toISOString(),
-      }),
-    ) as any;
+  ])(
+    'accepts %s at its configured radius boundary',
+    async (stopType, radius) => {
+      const degreesAtRadius = (radius / 6_371_000) * (180 / Math.PI);
+      const service = new ArrivalGeofenceService();
+      global.fetch = jest.fn(async () =>
+        locationResponse({
+          driverId: DRIVER_ID,
+          latitude: degreesAtRadius,
+          longitude: 0,
+          lastSeenAt: new Date().toISOString(),
+        }),
+      ) as any;
 
-    await expect(
-      service.verifyArrival(stop({ stopType, lat: 0, lng: 0 }) as any, DRIVER_ID),
-    ).resolves.toBeUndefined();
-  });
+      await expect(
+        service.verifyArrival(
+          stop({ stopType, lat: 0, lng: 0 }) as any,
+          DRIVER_ID,
+        ),
+      ).resolves.toBeUndefined();
+    },
+  );
 
   it('rejects a driver one metre outside the delivery radius', async () => {
     const degreesAt101Metres = (101 / 6_371_000) * (180 / Math.PI);
@@ -120,7 +129,9 @@ describe('ArrivalGeofenceService', () => {
     const service = new ArrivalGeofenceService();
     global.fetch = jest.fn(async () => locationResponse(data as any)) as any;
 
-    await expect(service.verifyArrival(stop() as any, DRIVER_ID)).rejects.toMatchObject({
+    await expect(
+      service.verifyArrival(stop() as any, DRIVER_ID),
+    ).rejects.toMatchObject({
       response: expect.objectContaining({ code }),
     } as Partial<ArrivalGeofenceException>);
   });
@@ -131,8 +142,12 @@ describe('ArrivalGeofenceService', () => {
       throw new Error('timeout');
     }) as any;
 
-    await expect(service.verifyArrival(stop() as any, DRIVER_ID)).rejects.toMatchObject({
-      response: expect.objectContaining({ code: 'DRIVER_LOCATION_UNAVAILABLE' }),
+    await expect(
+      service.verifyArrival(stop() as any, DRIVER_ID),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'DRIVER_LOCATION_UNAVAILABLE',
+      }),
     } as Partial<ArrivalGeofenceException>);
   });
 });

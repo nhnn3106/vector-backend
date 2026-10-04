@@ -22,7 +22,10 @@ describe('DemandService.refreshDemand window', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         DemandService,
-        { provide: getRepositoryToken(DispatcherOrder), useValue: { createQueryBuilder: () => queryBuilder } },
+        {
+          provide: getRepositoryToken(DispatcherOrder),
+          useValue: { createQueryBuilder: () => queryBuilder },
+        },
         { provide: 'REDIS_CLIENT', useValue: redis },
       ],
     }).compile();

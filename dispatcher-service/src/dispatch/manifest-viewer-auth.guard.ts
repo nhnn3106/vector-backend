@@ -31,8 +31,7 @@ export class ManifestViewerAuthGuard implements CanActivate {
   ]);
 
   canActivate(context: ExecutionContext): boolean {
-    const request =
-      context.switchToHttp().getRequest<ManifestViewerRequest>();
+    const request = context.switchToHttp().getRequest<ManifestViewerRequest>();
     const authorization = request.headers.authorization;
     const token = authorization?.startsWith('Bearer ')
       ? authorization.slice(7)
@@ -46,7 +45,9 @@ export class ManifestViewerAuthGuard implements CanActivate {
     if (!claims.sub) {
       throw new UnauthorizedException('Access token subject is missing.');
     }
-    if (!roles.some((role) => ManifestViewerAuthGuard.ALLOWED_ROLES.has(role))) {
+    if (
+      !roles.some((role) => ManifestViewerAuthGuard.ALLOWED_ROLES.has(role))
+    ) {
       throw new ForbiddenException(
         'Only BUSINESS, DISPATCHER, or SUPER_ADMIN accounts can view manifest ETA.',
       );

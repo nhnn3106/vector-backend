@@ -166,16 +166,16 @@ class FleetEventListenerFailedDeliveryTest {
     }
 
     @Test
-    void returnAfterEnterpriseCancellationStillClosesAsCanceled() {
+    void returnAfterEnterpriseCancellationClosesAsReturned() {
         Order order = order("COD", "UNPAID", ShipmentUnitStatus.RETURNING, null);
         ShipmentUnit unit = order.getShipmentUnits().getFirst();
         stubOrder(order);
 
         listener.handleTaskStatusChanged(event(unit, "RETURN", "SUCCESS"));
 
-        assertEquals(ShipmentUnitStatus.CANCELED, unit.getStatus());
-        assertEquals(OrderStatus.CANCELED, order.getStatus());
-        verify(orderEventPublisher, never()).publishOrderReturned(any());
+        assertEquals(ShipmentUnitStatus.RETURNED, unit.getStatus());
+        assertEquals(OrderStatus.RETURNED, order.getStatus());
+        verify(orderEventPublisher).publishOrderReturned(any());
     }
 
     @Test

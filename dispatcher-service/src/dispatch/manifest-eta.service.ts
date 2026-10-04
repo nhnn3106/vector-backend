@@ -196,9 +196,7 @@ export class ManifestEtaService {
     const visibleStops = sortedStops.filter(
       (stop) => stop.status.toUpperCase() !== 'CANCELED',
     );
-    const stopEtas = visibleStops.map((stop) =>
-      this.toEmptyStopEta(stop),
-    );
+    const stopEtas = visibleStops.map((stop) => this.toEmptyStopEta(stop));
     const responseBase = {
       manifestId: manifest.id,
       routeVersion: manifest.version,
@@ -436,9 +434,7 @@ export class ManifestEtaService {
     return durations;
   }
 
-  private calculateHaversineLegDurations(
-    coordinates: Coordinate[],
-  ): number[] {
+  private calculateHaversineLegDurations(coordinates: Coordinate[]): number[] {
     const durations: number[] = [];
     for (let index = 1; index < coordinates.length; index += 1) {
       const from = coordinates[index - 1];
@@ -460,8 +456,7 @@ export class ManifestEtaService {
           stop.status.toUpperCase() === 'ARRIVED',
       )
       .reduce(
-        (total, stop) =>
-          total + this.getServiceDurationSeconds(stop.stopType),
+        (total, stop) => total + this.getServiceDurationSeconds(stop.stopType),
         0,
       );
   }
@@ -505,12 +500,9 @@ export class ManifestEtaService {
   }
 
   private isTerminalManifest(status: string): boolean {
-    return [
-      'COMPLETED',
-      'CANCELED',
-      'REJECTED',
-      'ABORTED_INCIDENT',
-    ].includes(status.toUpperCase());
+    return ['COMPLETED', 'CANCELED', 'REJECTED', 'ABORTED_INCIDENT'].includes(
+      status.toUpperCase(),
+    );
   }
 
   private hasAnyRole(roles: string[], allowed: string[]): boolean {
@@ -525,17 +517,28 @@ export class ManifestEtaService {
     return key ? { 'X-Internal-Api-Key': key } : {};
   }
 
-  private pruneCache(manifestId: string, routeVersion: number, fingerprint: string): void {
+  private pruneCache(
+    manifestId: string,
+    routeVersion: number,
+    fingerprint: string,
+  ): void {
     const now = Date.now();
     const currentKey = this.cacheKey(manifestId, routeVersion, fingerprint);
     for (const [key, cached] of this.cache) {
-      if (cached.expiresAt <= now || (key.startsWith(`${manifestId}:`) && key !== currentKey)) {
+      if (
+        cached.expiresAt <= now ||
+        (key.startsWith(`${manifestId}:`) && key !== currentKey)
+      ) {
         this.cache.delete(key);
       }
     }
   }
 
-  private cacheKey(manifestId: string, routeVersion: number, fingerprint: string): string {
+  private cacheKey(
+    manifestId: string,
+    routeVersion: number,
+    fingerprint: string,
+  ): string {
     return `${manifestId}:${routeVersion}:${fingerprint}`;
   }
 
@@ -544,7 +547,10 @@ export class ManifestEtaService {
       .sort((a, b) => a.sequenceOrder - b.sequenceOrder)
       .map((stop) => {
         const status = stop.status.toUpperCase();
-        const updatedAt = stop.updatedAt instanceof Date ? stop.updatedAt.toISOString() : String(stop.updatedAt);
+        const updatedAt =
+          stop.updatedAt instanceof Date
+            ? stop.updatedAt.toISOString()
+            : String(stop.updatedAt);
         return `${stop.id}:${status}:${updatedAt}`;
       });
     return parts.join('|');
