@@ -15,8 +15,7 @@ seeders and normal RabbitMQ events to rebuild projections.
   accounts, and five approved driver-KYC accounts.
 - Dispatcher creates its five merchant projections from IAM enterprise events.
 - Fleet creates the five driver projections from IAM driver events, then creates
-  five assigned vehicles and three vehicle categories for those demo drivers
-  (van, truck, and a verified FROZEN reefer truck for driver05).
+  five assigned vehicles and two vehicle categories for those demo drivers.
 - Order starts empty. Test orders and their physical `shipment_units` must be
   created through the real order API or business UI.
 

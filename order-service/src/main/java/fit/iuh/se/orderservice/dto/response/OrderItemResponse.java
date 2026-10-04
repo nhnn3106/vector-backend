@@ -1,6 +1,5 @@
 package fit.iuh.se.orderservice.dto.response;
 
-import fit.iuh.se.orderservice.enums.TemperatureRequirement;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -20,8 +19,6 @@ public class OrderItemResponse {
     private Double weight;
     private Integer quantity;
     private Boolean isFragile;
-    private Boolean keepUpright;
-    private TemperatureRequirement temperatureRequirement;
     private BigDecimal declaredValue;
     private String notes;
 }

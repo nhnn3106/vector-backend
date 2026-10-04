@@ -37,9 +37,6 @@ public class DriverKycResponse {
     private Double vehicleBoxWidthCm;
     private Double vehicleBoxHeightCm;
     private String vehicleInspectionExpiryDate;
-    private String vehicleRefrigeration;
-    private Boolean refrigerationApproved;
-    private String refrigerationRejectReason;
     private VerifyStatus verifyStatus;
     private String rejectReason;
     private Instant verifiedAt;

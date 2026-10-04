@@ -213,8 +213,6 @@ Sources: `Vehicles.java`, `VehicleCategories.java`.
 | `vehicle_categories` | `boxLength` | `box_length` | double, nullable, centimetres (cm) | Internal cargo-box length. Dispatcher converts to `boxLengthM` exactly once before calling AI Routing. |
 | `vehicle_categories` | `boxWidth` | `box_width` | double, nullable, centimetres (cm) | Internal cargo-box width; same cm unit as length/height. |
 | `vehicle_categories` | `boxHeight` | `box_height` | double, nullable, centimetres (cm) | Internal cargo-box height; cubic capacity is `(length * width * height) / 1,000,000` in m³. |
-| `vehicle_categories` | `refrigeration` | `refrigeration` | `Refrigeration`, nullable (null reads as `NONE`): `NONE`, `CHILLED`, `FROZEN` | Cold-chain capability from the inspection certificate: "bảo ôn" → `CHILLED`, "đông lạnh" → `FROZEN`. |
-| `vehicle_categories` | `refrigerationVerified` | `refrigeration_verified` | boolean, nullable (null reads as false) | Admin confirmed `refrigeration`; dispatch treats an unverified vehicle as `NONE`. |
 
 ### `vehicle_bookings`
 
@@ -338,8 +336,6 @@ Sources: `OrderItem.java`, `OrderHistory.java`.
 | `order_items` | `weight` | `weight` | double, nullable | Item weight; unit must match vehicle category and manifest weight. |
 | `order_items` | `quantity` | `quantity` | int, nullable | Number of like items. |
 | `order_items` | `isFragile` | `is_fragile` | boolean, nullable | Whether special fragile handling is requested. |
-| `order_items` | `keepUpright` | `keep_upright` | boolean, nullable (defaults false on insert) | Item may only rotate around its vertical axis when packed. |
-| `order_items` | `temperatureRequirement` | `temperature_requirement` | `TemperatureRequirement`, nullable (defaults `AMBIENT` on insert): `AMBIENT`, `CHILLED`, `FROZEN` | Same value for every item of one order (create-order rejects mixed temperatures). |
 | `order_items` | `declaredValue` | `declared_value` | `BigDecimal(15,2)`, nullable | Declared item value, not `totalAmount`. |
 | `order_items` | `notes` | `notes` | text, nullable | Item-specific handling note. |
 | `order_histories` | `id` | `id` | UUID, generated PK | History-event ID. |
@@ -494,7 +490,6 @@ Sources: `manifest.entity.ts`, `manifest-stop.entity.ts`. Manifest `version` is 
 | `manifests` | `vehicleId` | `vehicle_id` | UUID, nullable logical Fleet reference | Vehicle assigned to plan. |
 | `manifests` | `zoneId` | `zone_id` | varchar, nullable logical Dispatcher reference | Dispatch zone code. |
 | `manifests` | `status` | `status` | varchar, default `ASSIGNED`; active values include `OFFERED`, `ASSIGNED`, `IN_PROGRESS`, `COMPLETED`, `REJECTED`, `CANCELED` | Execution-plan lifecycle. `OFFERED`, `ASSIGNED`, and `IN_PROGRESS` are a durable exclusive reservation of both `driver_id` and `vehicle_id` for a new manifest. `REJECTED` closes an unaccepted offer; retry exhaustion is recorded separately in `offer_resolution`. |
-| `manifests` | `temperatureMode` | `temperature_mode` | varchar, default `AMBIENT`: `AMBIENT`, `CHILLED`, `FROZEN` | One temperature per trip (single-zone reefer); add-ons must match. Set by dispatch from Phase 4 of PLAN_XeChuyenDung_HangDacThu.md. |
 | `manifests` | `offerExpiresAt` | `offer_expires_at` | timestamp with time zone, nullable | Deadline for a driver to accept an initial `OFFERED` manifest. The Dispatcher cron is the durable owner of timeout processing; it must not be replaced by an in-memory timer. |
 | `manifests` | `offerAttempt` | `offer_attempt` | int, required, default `1` | One-based offer number in an automatic re-dispatch chain; an initial dispatch is attempt 1. |
 | `manifests` | `excludedVehicleIds` | `excluded_vehicle_ids` | JSONB UUID string array, required, default `[]` | Fleet vehicles excluded from this offer because they rejected or timed out in an earlier attempt of the same chain. Logical references only. |

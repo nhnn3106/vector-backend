@@ -14,26 +14,21 @@ import iuh.fit.se.fleetservice.entity.VehicleCategories;
 import iuh.fit.se.fleetservice.entity.Vehicles;
 import iuh.fit.se.fleetservice.exception.BusinessRuleViolationException;
 import iuh.fit.se.fleetservice.exception.ResourceNotFoundException;
-import iuh.fit.se.fleetservice.service.VehicleCategoryOwnership;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
 import iuh.fit.se.fleetservice.service.VehiclesService;
-import iuh.fit.se.fleetservice.enums.Refrigeration;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 
 @Service
 @Transactional
 @RequiredArgsConstructor
-@Slf4j
 public class VehiclesServiceImpl implements VehiclesService {
 
     private final VehiclesRepository vehiclesRepository;
     private final DriversRepository driversRepository;
     private final VehicleCategoryRepository vehicleCategoryRepository;
-    private final VehicleCategoryOwnership vehicleCategoryOwnership;
 
     @Override
     public VehicleResponse create(VehicleCreateRequest request) {
@@ -61,8 +56,7 @@ public class VehiclesServiceImpl implements VehiclesService {
             vehicle.setPlateNumber(request.getPlateNumber());
         }
 
-        // Sửa một xe không được đổi các xe khác dùng chung loại.
-        VehicleCategories category = vehicleCategoryOwnership.ownedCategory(vehicle, "vehicle-");
+        VehicleCategories category = vehicle.getVehicleCategories();
         if (category == null) {
             category = new VehicleCategories();
         }
@@ -86,21 +80,6 @@ public class VehiclesServiceImpl implements VehiclesService {
         }
         if (request.getBoxHeight() != null) {
             category.setBoxHeight(request.getBoxHeight());
-            hasCategoryUpdate = true;
-        }
-        if (request.getRefrigeration() != null || request.getRefrigerationVerified() != null) {
-            // Chỉ admin sửa được năng lực lạnh sau khi duyệt — giữ dấu vết thay đổi.
-            log.info("AUDIT vehicle {} refrigeration {}/{} -> {}/{}", vehicle.getPlateNumber(),
-                    category.getRefrigeration(), category.getRefrigerationVerified(),
-                    request.getRefrigeration() != null ? request.getRefrigeration() : category.getRefrigeration(),
-                    request.getRefrigerationVerified() != null ? request.getRefrigerationVerified() : category.getRefrigerationVerified());
-        }
-        if (request.getRefrigeration() != null) {
-            category.setRefrigeration(request.getRefrigeration());
-            hasCategoryUpdate = true;
-        }
-        if (request.getRefrigerationVerified() != null) {
-            category.setRefrigerationVerified(request.getRefrigerationVerified());
             hasCategoryUpdate = true;
         }
 
@@ -148,8 +127,6 @@ public class VehiclesServiceImpl implements VehiclesService {
                 .boxLength(request.getBoxLength())
                 .boxWidth(request.getBoxWidth())
                 .boxHeight(request.getBoxHeight())
-                .refrigeration(request.getRefrigeration() != null ? request.getRefrigeration() : Refrigeration.NONE)
-                .refrigerationVerified(Boolean.TRUE.equals(request.getRefrigerationVerified()))
                 .build();
         return vehicleCategoryRepository.save(category);
     }
@@ -174,8 +151,6 @@ public class VehiclesServiceImpl implements VehiclesService {
                 .boxLength(category != null ? category.getBoxLength() : null)
                 .boxWidth(category != null ? category.getBoxWidth() : null)
                 .boxHeight(category != null ? category.getBoxHeight() : null)
-                .refrigeration(category != null ? category.getRefrigeration() : Refrigeration.NONE)
-                .refrigerationVerified(category != null && category.getRefrigerationVerified())
                 .brand(vehicle.getBrand())
                 .color(vehicle.getColor())
                 .registrationCertificateFrontImageUrl(vehicle.getRegistrationCertificateFrontImageUrl())

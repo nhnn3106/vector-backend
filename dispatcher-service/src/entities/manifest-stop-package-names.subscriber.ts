@@ -17,29 +17,14 @@ export class ManifestStopPackageNamesSubscriber
 
   async beforeInsert(event: InsertEvent<ManifestStop>): Promise<void> {
     const stop = event.entity;
-    const needsNames = !(stop?.packageNames && stop.packageNames.length > 0);
-    const needsSpecs = !stop?.unitSpecs;
-    if (!stop?.orderId || (!needsNames && !needsSpecs)) {
+    if (!stop?.orderId || (stop.packageNames && stop.packageNames.length > 0)) {
       return;
     }
     const order = await event.manager
       .getRepository(DispatcherOrder)
-      .findOne({ where: { orderId: stop.orderId }, select: { id: true, unitItemNames: true, unitSpecs: true } });
-
-    // Thông số kiện (lạnh/dễ vỡ/kích thước) của đúng các kiện ở điểm này.
-    if (needsSpecs && order?.unitSpecs) {
-      const specUnitIds =
-        stop.shipmentUnitIds && stop.shipmentUnitIds.length > 0
-          ? stop.shipmentUnitIds
-          : Object.keys(order.unitSpecs);
-      const specs = Object.fromEntries(
-        specUnitIds.filter((unitId) => order.unitSpecs![unitId]).map((unitId) => [unitId, order.unitSpecs![unitId]]),
-      );
-      stop.unitSpecs = Object.keys(specs).length > 0 ? specs : null;
-    }
-
+      .findOne({ where: { orderId: stop.orderId }, select: { id: true, unitItemNames: true } });
     const namesByUnit = order?.unitItemNames;
-    if (!needsNames || !namesByUnit) return;
+    if (!namesByUnit) return;
 
     // Stop cũ không có shipmentUnitIds nghĩa là xử lý cả đơn.
     const unitIds =

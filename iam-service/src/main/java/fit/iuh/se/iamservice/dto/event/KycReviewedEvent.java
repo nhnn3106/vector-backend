@@ -22,6 +22,4 @@ public class KycReviewedEvent {
     /** APPROVED | REJECTED */
     private String verifyStatus;
     private String rejectReason;
-    /** Ghi chú thêm cho thông báo, vd năng lực lạnh bị từ chối dù hồ sơ được duyệt. */
-    private String note;
 }

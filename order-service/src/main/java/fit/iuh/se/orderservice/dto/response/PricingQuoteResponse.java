@@ -49,15 +49,6 @@ public class PricingQuoteResponse {
     private Double demandRatio;
     /** Phụ phí cung – cầu thực áp dụng (vd 0.1 = +10%), sau khi chạm trần. */
     private BigDecimal demandSurchargeRate;
-    /** Hàng đặc thù: mức nhiệt cả đơn, hệ số và phần giá tăng vì hàng lạnh (trước phụ phí). */
-    private fit.iuh.se.orderservice.enums.TemperatureRequirement temperatureRequirement;
-    private BigDecimal cargoMultiplier;
-    private BigDecimal cargoFee;
-    /** Số kiện dễ vỡ và phí thao tác của chúng. */
-    private Integer fragileUnits;
-    private BigDecimal fragileFee;
-    /** Cảnh báo khi chưa có xe lạnh nào phù hợp; null = không có gì cần báo. */
-    private String coldChainWarning;
     private Integer packageCount;
     private Double totalWeightKg;
     private Double totalVolumeCbm;

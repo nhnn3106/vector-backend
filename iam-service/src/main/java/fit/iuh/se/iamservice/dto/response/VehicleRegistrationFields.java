@@ -14,12 +14,7 @@ import lombok.Setter;
 @Builder
 public class VehicleRegistrationFields {
     private String plateNumber;
-    /** "Loại phương tiện" exactly as printed, e.g. "Ô tô tải (đông lạnh)". */
     private String vehicleType;
-    /** THUONG / BAO_ON / DONG_LANH / XE_MAY / KHAC — read from the vehicleType line, never guessed from the photo. */
-    private String bodyType;
-    /** NONE / CHILLED / FROZEN implied by bodyType; null for XE_MAY / KHAC (not an accepted cargo vehicle). */
-    private String refrigeration;
     private String brand;
     private Double maxWeightKg;
     private Double boxLengthCm;

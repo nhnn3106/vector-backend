@@ -6,7 +6,6 @@ import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.DriverLicenseFields;
 import fit.iuh.se.iamservice.dto.response.VehicleRegistrationFields;
 import fit.iuh.se.iamservice.enums.DocumentType;
-import fit.iuh.se.iamservice.util.VehicleBodyTypes;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -64,20 +63,6 @@ public class GeminiDocumentVisionService {
               mm như in trên giấy, chỉ chép lại đúng con số, KHÔNG tự quy đổi hay làm tròn sang
               đơn vị khác. Nếu giấy không ghi kích thước thùng hàng riêng (ví dụ xe không phải xe
               tải thùng), để trống.
-
-            Loại phương tiện và loại thùng:
-            - vehicleType: chép NGUYÊN VĂN dòng "Loại phương tiện" (Type) in trên giấy, kể cả phần
-              trong ngoặc, ví dụ "Ô tô tải (đông lạnh)", "Ô tô tải (thùng kín)", "Ô tô tải (bảo ôn)".
-              Không viết lại, không rút gọn, không dịch.
-            - bodyType: phân loại CHỈ dựa trên chữ ở dòng "Loại phương tiện" vừa đọc — KHÔNG suy
-              đoán từ hình dáng, màu sắc hay ảnh chụp thùng xe:
-              * DONG_LANH: có chữ "đông lạnh".
-              * BAO_ON: có chữ "bảo ôn" (thùng cách nhiệt / làm mát) và KHÔNG có "đông lạnh".
-              * THUONG: ô tô tải/van chở hàng không thuộc hai loại trên (thùng kín, có mui,
-                mui bạt, thùng lửng, tải van...).
-              * XE_MAY: mô tô, xe máy, xe gắn máy.
-              * KHAC: không đọc được dòng "Loại phương tiện", hoặc là loại xe khác (ô tô con,
-                xe khách, xe chuyên dùng không chở hàng, đầu kéo...).
 
             Định dạng ngày tháng dd/MM/yyyy.
             """;
@@ -217,10 +202,6 @@ public class GeminiDocumentVisionService {
                 "properties", Map.ofEntries(
                         Map.entry("plateNumber", Map.of("type", "STRING")),
                         Map.entry("vehicleType", Map.of("type", "STRING")),
-                        Map.entry("bodyType", Map.of(
-                                "type", "STRING",
-                                "format", "enum",
-                                "enum", List.of("THUONG", "BAO_ON", "DONG_LANH", "XE_MAY", "KHAC"))),
                         Map.entry("brand", Map.of("type", "STRING")),
                         Map.entry("maxWeightKg", Map.of("type", "NUMBER")),
                         Map.entry("boxLengthMm", Map.of("type", "NUMBER")),
@@ -262,31 +243,10 @@ public class GeminiDocumentVisionService {
         return valueCm;
     }
 
-    /**
-     * The model's bodyType is only a fallback: when the transcribed "Loại
-     * phương tiện" line itself names the box type, that printed text wins, so
-     * a misclassification can never turn an ordinary truck into a cold-chain
-     * one (or the reverse) while the certificate says otherwise.
-     */
-    private String resolveBodyType(String vehicleType, String modelBodyType) {
-        String fromText = VehicleBodyTypes.fromText(vehicleType);
-        if (fromText != null) {
-            if (modelBodyType != null && !modelBodyType.equals(fromText)) {
-                log.warn("Document scan bodyType mismatch: model said {} but vehicleType text \"{}\" means {}.",
-                        modelBodyType, vehicleType, fromText);
-            }
-            return fromText;
-        }
-        return modelBodyType == null || modelBodyType.isBlank() ? VehicleBodyTypes.KHAC : modelBodyType;
-    }
-
     private VehicleRegistrationFields toVehicleRegistrationFields(VehicleRegistrationRawFields raw) {
-        String bodyType = resolveBodyType(raw.getVehicleType(), raw.getBodyType());
         return VehicleRegistrationFields.builder()
                 .plateNumber(raw.getPlateNumber())
                 .vehicleType(raw.getVehicleType())
-                .bodyType(bodyType)
-                .refrigeration(VehicleBodyTypes.refrigerationOf(bodyType))
                 .brand(raw.getBrand())
                 .maxWeightKg(raw.getMaxWeightKg())
                 .boxLengthCm(mmToPlausibleCm(raw.getBoxLengthMm()))
@@ -310,7 +270,6 @@ public class GeminiDocumentVisionService {
     private static class VehicleRegistrationRawFields {
         private String plateNumber;
         private String vehicleType;
-        private String bodyType;
         private String brand;
         private Double maxWeightKg;
         private Double boxLengthMm;

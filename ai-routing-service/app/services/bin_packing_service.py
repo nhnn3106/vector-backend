@@ -48,40 +48,19 @@ class BinPackingService:
         )
 
     @classmethod
-    def _supported(
-        cls,
-        box: Tuple[float, ...],
-        placed: List[Tuple[float, ...]],
-        placed_stackable: Optional[List[bool]] = None,
-    ) -> bool:
-        """Enough of the base rests on the floor / other boxes, and none of those is fragile.
-
-        A fragile (non-stackable) box may sit on top of others, but nothing may rest on it.
-        """
+    def _supported(cls, box: Tuple[float, ...], placed: List[Tuple[float, ...]]) -> bool:
         if box[2] <= cls.EPS:
             return True
         base = box[3] * box[4]
         carried = 0.0
-        for index, other in enumerate(placed):
+        for other in placed:
             if abs(other[2] + other[5] - box[2]) > cls.EPS:
                 continue
             ox = min(box[0] + box[3], other[0] + other[3]) - max(box[0], other[0])
             oy = min(box[1] + box[4], other[1] + other[4]) - max(box[1], other[1])
             if ox > cls.EPS and oy > cls.EPS:
-                if placed_stackable is not None and not placed_stackable[index]:
-                    return False
                 carried += ox * oy
         return carried >= cls.MIN_SUPPORT * base - cls.EPS
-
-    @staticmethod
-    def _orientations(item: Tuple[float, float, float], upright: bool) -> List[Tuple[float, float, float]]:
-        """6 rotations, or only the 2 that keep the declared height vertical for an upright item."""
-        if upright:
-            length, width, height = item
-            options = {(length, width, height), (width, length, height)}
-        else:
-            options = set(permutations(item))
-        return sorted(options, key=lambda o: (o[2], -o[0] * o[1]))
 
     @classmethod
     def _pack_in_order(
@@ -89,17 +68,14 @@ class BinPackingService:
         items: List[Tuple[float, float, float]],
         bin_dims: Tuple[float, float, float],
         order: List[int],
-        upright: Optional[List[bool]] = None,
-        stackable: Optional[List[bool]] = None,
     ) -> Tuple[List[Optional[Tuple[float, ...]]], List[int]]:
         placements: List[Optional[Tuple[float, ...]]] = [None] * len(items)
         placed: List[Tuple[float, ...]] = []
-        placed_stackable: List[bool] = []
         points: List[Tuple[float, float, float]] = [(0.0, 0.0, 0.0)]
         unplaced: List[int] = []
 
         for index in order:
-            orientations = cls._orientations(items[index], bool(upright and upright[index]))
+            orientations = sorted(set(permutations(items[index])), key=lambda o: (o[2], -o[0] * o[1]))
             chosen: Optional[Tuple[float, ...]] = None
             for point in sorted(points, key=lambda p: (p[2], p[1], p[0])):
                 for dx, dy, dz in orientations:
@@ -112,7 +88,7 @@ class BinPackingService:
                         continue
                     if any(cls._overlaps(box, other) for other in placed):
                         continue
-                    if not cls._supported(box, placed, placed_stackable):
+                    if not cls._supported(box, placed):
                         continue
                     chosen = box
                     break
@@ -123,7 +99,6 @@ class BinPackingService:
                 continue
             placements[index] = chosen
             placed.append(chosen)
-            placed_stackable.append(True if stackable is None else stackable[index])
             x, y, z, dx, dy, dz = chosen
             points = [p for p in points if not (abs(p[0] - x) < cls.EPS and abs(p[1] - y) < cls.EPS and abs(p[2] - z) < cls.EPS)]
             points += [(x + dx, y, z), (x, y + dy, z), (x, y, z + dz)]
@@ -134,9 +109,6 @@ class BinPackingService:
         cls,
         items: List[Tuple[float, float, float]],
         bin_dims: Tuple[float, float, float],
-        upright: Optional[List[bool]] = None,
-        stackable: Optional[List[bool]] = None,
-        fixed_prefix: int = 0,
     ) -> Tuple[List[Optional[Tuple[float, ...]]], List[int]]:
         """Greedy extreme-point packing of boxes into one cargo box.
 
@@ -147,12 +119,6 @@ class BinPackingService:
         Returns (placements aligned with `items`, indexes of the items that did not
         fit). It is a heuristic: "fits" is always a real arrangement, "does not fit"
         is conservative.
-
-        ``upright[i]``: item i may only turn around its vertical axis (keeps its height).
-        ``stackable[i]`` False: nothing may rest on item i (fragile). Both default to the
-        old behaviour (any rotation, everything stackable).
-        ``fixed_prefix``: the first N items are already loaded — always placed first and in the
-        given order (a load on board is not unloaded to slide a new box under it).
         """
         def volume(i: int) -> float:
             return items[i][0] * items[i][1] * items[i][2]
@@ -164,18 +130,10 @@ class BinPackingService:
             sorted(indexes, key=lambda i: (-sorted(items[i])[-1] * sorted(items[i])[-2], -volume(i), i)),
             sorted(indexes, key=lambda i: (-min(items[i]), -volume(i), i)),
         ]
-        if stackable is not None and not all(stackable):
-            # Kiện dễ vỡ xếp SAU CÙNG (nằm trên): đặt nó xuống sàn trước thì kiện thường
-            # không còn chỗ, dù đảo thứ tự là vừa. Sắp ổn định nên giữ nguyên thứ tự còn lại.
-            strategies = [sorted(order, key=lambda i: not stackable[i]) for order in strategies]
-        if fixed_prefix > 0:
-            # Hàng đang trên xe nằm yên: xếp trước, đúng thứ tự; chỉ kiện mới được đổi thứ tự.
-            prefix = list(range(min(fixed_prefix, len(items))))
-            strategies = [prefix + [i for i in order if i >= fixed_prefix] for order in strategies]
         best: Optional[Tuple[List[Optional[Tuple[float, ...]]], List[int]]] = None
         best_key: Optional[Tuple[int, float]] = None
         for order in strategies:
-            placements, unplaced = cls._pack_in_order(items, bin_dims, order, upright, stackable)
+            placements, unplaced = cls._pack_in_order(items, bin_dims, order)
             key = (len(unplaced), sum(volume(i) for i in unplaced))
             if best_key is None or key < best_key:
                 best, best_key = (placements, unplaced), key
@@ -184,18 +142,10 @@ class BinPackingService:
         assert best is not None
         return best
 
-    def unpackable_orders(
-        self, orders: List[OrderDispatchInput], vehicle: VehicleDispatchInput, fixed_prefix: int = 0
-    ) -> List[str]:
+    def unpackable_orders(self, orders: List[OrderDispatchInput], vehicle: VehicleDispatchInput) -> List[str]:
         """orderIds that cannot be arranged inside the vehicle's cargo box together with the others."""
         bin_dims = self._get_bin_dimensions(vehicle)
-        _, unplaced = self.pack_items(
-            [self._get_item_dimensions(o) for o in orders],
-            bin_dims,
-            upright=[bool(getattr(o, "keepUpright", False)) for o in orders],
-            stackable=[not bool(getattr(o, "fragile", False)) for o in orders],
-            fixed_prefix=fixed_prefix,
-        )
+        _, unplaced = self.pack_items([self._get_item_dimensions(o) for o in orders], bin_dims)
         return [orders[i].orderId for i in unplaced]
 
     @staticmethod
@@ -229,23 +179,14 @@ class BinPackingService:
             total_item_volume += item_volume
 
             # Basic Dimension Constraint: Can the item physically fit through the door/length?
-            if getattr(order, "keepUpright", False):
-                # Hàng giữ thẳng đứng: chiều cao không được nằm ngang để "lách" vừa thùng.
-                footprint = sorted([item_l, item_w], reverse=True)
-                bin_footprint = sorted([bin_l, bin_w], reverse=True)
-                can_fit = (
-                    item_h <= bin_h
-                    and footprint[0] <= bin_footprint[0]
-                    and footprint[1] <= bin_footprint[1]
-                )
-            else:
-                item_dims_sorted = sorted([item_l, item_w, item_h], reverse=True)
-                can_fit = True
-                # Check if any dimension of the item exceeds the corresponding largest dimension of the bin
-                for i in range(3):
-                    if item_dims_sorted[i] > bin_dims_sorted[i]:
-                        can_fit = False
-                        break
+            item_dims_sorted = sorted([item_l, item_w, item_h], reverse=True)
+            
+            can_fit = True
+            # Check if any dimension of the item exceeds the corresponding largest dimension of the bin
+            for i in range(3):
+                if item_dims_sorted[i] > bin_dims_sorted[i]:
+                    can_fit = False
+                    break
             
             if not can_fit:
                 warnings.append(f"Order {order.orderId} ({item_l}x{item_w}x{item_h}m) exceeds vehicle {vehicle.vehicleId} box limits.")

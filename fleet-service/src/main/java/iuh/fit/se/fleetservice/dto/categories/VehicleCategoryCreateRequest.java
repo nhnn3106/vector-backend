@@ -1,6 +1,5 @@
 package iuh.fit.se.fleetservice.dto.categories;
 
-import iuh.fit.se.fleetservice.enums.Refrigeration;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -30,8 +29,4 @@ public class VehicleCategoryCreateRequest {
     @NotNull(message = "Box height is required!")
     @Positive(message = "Box height must be greater than 0")
     private Double boxHeight;
-
-    /** Chỉ admin gọi các API này; xe tự khai qua đăng ký đi đường event. */
-    private Refrigeration refrigeration;
-    private Boolean refrigerationVerified;
 }

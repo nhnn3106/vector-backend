@@ -8,13 +8,11 @@ import iuh.fit.se.fleetservice.dto.event.DriverVerifiedEvent;
 import iuh.fit.se.fleetservice.entity.Drivers;
 import iuh.fit.se.fleetservice.entity.VehicleCategories;
 import iuh.fit.se.fleetservice.entity.Vehicles;
-import iuh.fit.se.fleetservice.enums.Refrigeration;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
 import iuh.fit.se.fleetservice.service.DriverProjectionService;
-import iuh.fit.se.fleetservice.service.VehicleCategoryOwnership;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -40,7 +38,6 @@ public class UserEventListener {
     private final VehicleCategoryRepository vehicleCategoryRepository;
     private final ObjectProvider<DemoFleetFixture> demoFleetFixtureProvider;
     private final DriverProjectionService driverProjectionService;
-    private final VehicleCategoryOwnership vehicleCategoryOwnership;
 
     @RabbitListener(queues = RabbitMQConfig.FLEET_DRIVER_CREATED_QUEUE)
     @Transactional
@@ -128,7 +125,6 @@ public class UserEventListener {
         try {
             DriverProjectionService.ProjectionResult result = driverProjectionService.applyVerified(event);
             log.info("Processed eventType=user.driver.verified userId={} result={}", event.getUserId(), result);
-            applyRefrigerationReview(event);
         } catch (Exception e) {
             log.error("Failed to process DriverVerifiedEvent for userId {}: {}", event.getUserId(), e.getMessage());
             throw e;
@@ -153,16 +149,12 @@ public class UserEventListener {
             return;
         }
 
-        // Xe đang dùng chung loại (vd xe demo) thì tách loại riêng trước khi ghi thông số tự khai.
-        VehicleCategories category = vehicleCategoryOwnership.ownedCategory(vehicle, "driver-declared-");
+        VehicleCategories category = vehicle.getVehicleCategories();
         if (event.getVehicleType() != null) category.setVehicleType(guessVehicleType(event.getVehicleType()));
         if (event.getVehicleMaxWeightKg() != null) category.setMaxWeight(event.getVehicleMaxWeightKg());
         if (event.getVehicleBoxLengthCm() != null) category.setBoxLength(event.getVehicleBoxLengthCm());
         if (event.getVehicleBoxWidthCm() != null) category.setBoxWidth(event.getVehicleBoxWidthCm());
         if (event.getVehicleBoxHeightCm() != null) category.setBoxHeight(event.getVehicleBoxHeightCm());
-        // Năng lực lạnh theo đăng kiểm; mỗi lần khai lại đều phải chờ admin duyệt lại.
-        category.setRefrigeration(parseRefrigeration(event.getVehicleRefrigeration()));
-        category.setRefrigerationVerified(false);
         vehicleCategoryRepository.save(category);
 
         vehicle.setBrand(event.getVehicleBrand());
@@ -174,40 +166,6 @@ public class UserEventListener {
         driver.setCurrentVehicleId(savedVehicle.getId());
         driversRepository.save(driver);
         log.info("Linked Fleet vehicle {} to freelance driver {}", event.getVehiclePlateNumber(), driver.getId());
-    }
-
-    /**
-     * Ghi quyết định của admin về năng lực lạnh lên loại xe hiện tại của tài
-     * xế. Từ chối cả hồ sơ cũng tắt luôn. Xe thường (null) giữ nguyên.
-     */
-    private void applyRefrigerationReview(DriverVerifiedEvent event) {
-        boolean rejected = "REJECTED".equals(event.getVerifyStatus());
-        if (!rejected && event.getRefrigerationVerified() == null) {
-            return;
-        }
-        boolean verified = !rejected && Boolean.TRUE.equals(event.getRefrigerationVerified());
-        driversRepository.findByUserId(event.getUserId())
-                .map(Drivers::getCurrentVehicleId)
-                .flatMap(vehiclesRepository::findById)
-                .map(Vehicles::getVehicleCategories)
-                .ifPresentOrElse(category -> {
-                    category.setRefrigerationVerified(verified);
-                    vehicleCategoryRepository.save(category);
-                    log.info("Refrigeration {} for driver userId={} (category {}, {}).",
-                            verified ? "verified" : "not verified", event.getUserId(), category.getId(),
-                            category.getRefrigeration());
-                }, () -> log.warn("No vehicle to apply refrigeration review for userId={}.", event.getUserId()));
-    }
-
-    private static Refrigeration parseRefrigeration(String value) {
-        if (value == null) {
-            return Refrigeration.NONE;
-        }
-        try {
-            return Refrigeration.valueOf(value);
-        } catch (IllegalArgumentException e) {
-            return Refrigeration.NONE;
-        }
     }
 
     private static boolean isMotorbike(String declaredType) {

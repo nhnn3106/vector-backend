@@ -58,7 +58,7 @@ public class CodCollectionContractService {
         // Đơn COD khai giá 0 không có tiền hàng để thu, nhưng người nhận vẫn
         // trả phí ship — cho phép trả phí ship đó qua QR thay cho tiền mặt.
         boolean shippingFeeOnly = declaredValue.signum() == 0;
-        BigDecimal shippingFee = shippingFeeOnly ? driverShippingFee(order, driverUnits, orderUnits) : BigDecimal.ZERO;
+        BigDecimal shippingFee = shippingFeeOnly ? driverShippingFee(order, driverUnits.size(), orderUnits.size()) : BigDecimal.ZERO;
         BigDecimal collectionAmount = shippingFeeOnly ? shippingFee : declaredValue;
         boolean eligible = "COD".equalsIgnoreCase(order.getPaymentMethod())
                 && order.getCustomerId() != null
@@ -85,15 +85,14 @@ public class CodCollectionContractService {
 
     /**
      * Phần phí ship tài xế này thu ở điểm giao. Đơn khai giá 0 nên chia theo số
-     * kiện như FleetEventListener#driverShare (phí kiện dễ vỡ thuộc riêng kiện
-     * dễ vỡ); làm tròn tới đồng vì VietQR chỉ nhận số tiền nguyên.
+     * kiện như FleetEventListener#driverShare; làm tròn tới đồng vì VietQR chỉ
+     * nhận số tiền nguyên.
      */
-    private static BigDecimal driverShippingFee(Order order, List<ShipmentUnit> driverUnits, List<ShipmentUnit> orderUnits) {
+    private static BigDecimal driverShippingFee(Order order, int driverUnitCount, int totalUnitCount) {
         BigDecimal fee = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
-        if (driverUnits.size() < orderUnits.size()) {
-            fee = ShippingFeeSplit.share(fee, ShippingFeeSplit.fragilePortion(fee, order),
-                    BigDecimal.ZERO, orderUnits.size(), ShippingFeeSplit.fragileUnits(orderUnits),
-                    BigDecimal.ZERO, driverUnits.size(), ShippingFeeSplit.fragileUnits(driverUnits));
+        if (driverUnitCount < totalUnitCount) {
+            fee = fee.multiply(BigDecimal.valueOf(driverUnitCount))
+                    .divide(BigDecimal.valueOf(totalUnitCount), 2, RoundingMode.HALF_UP);
         }
         return fee.setScale(0, RoundingMode.HALF_UP);
     }

@@ -1,6 +1,5 @@
 package fit.iuh.se.orderservice.dto.request;
 
-import fit.iuh.se.orderservice.enums.TemperatureRequirement;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -40,12 +39,6 @@ public class CreateOrderItemRequest {
     private int quantity;
 
     private Boolean isFragile;
-
-    /** Hàng có chiều (chỉ xoay quanh trục đứng). Mặc định false. */
-    private Boolean keepUpright;
-
-    /** Mặc định AMBIENT. Mọi kiện trong một đơn phải cùng một mức. */
-    private TemperatureRequirement temperatureRequirement;
 
     private BigDecimal declaredValue;
 

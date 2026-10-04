@@ -1,6 +1,5 @@
 package fit.iuh.se.orderservice.entities;
 
-import fit.iuh.se.orderservice.enums.TemperatureRequirement;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -46,25 +45,9 @@ public class OrderItem {
     @Column(name = "is_fragile")
     private Boolean isFragile;
 
-    /** Chỉ được xoay quanh trục đứng khi xếp thùng. */
-    @Column(name = "keep_upright")
-    private Boolean keepUpright;
-
-    /** Cả đơn dùng chung một mức (không trộn nhiệt độ trong một đơn). */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "temperature_requirement", length = 16)
-    private TemperatureRequirement temperatureRequirement;
-
     @Column(name = "declared_value", precision = 15, scale = 2)
     private BigDecimal declaredValue;
 
     @Column(name = "notes", columnDefinition = "TEXT")
     private String notes;
-
-    /** MapStruct ghi đè null lên @Builder.Default, nên điền mặc định ở đây. */
-    @PrePersist
-    void applyCargoDefaults() {
-        if (keepUpright == null) keepUpright = false;
-        if (temperatureRequirement == null) temperatureRequirement = TemperatureRequirement.AMBIENT;
-    }
 }

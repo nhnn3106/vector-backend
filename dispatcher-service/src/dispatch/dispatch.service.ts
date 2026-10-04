@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, LessThanOrEqual, MoreThan, Raw, Repository } from 'typeorm';
+import { In, IsNull, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -35,17 +35,7 @@ import { ManifestEtaService } from './manifest-eta.service';
 import { haversineKm } from './geo.util';
 import { readServiceDurationSeconds } from './service-time';
 import { StopStatusEventOutboxService } from './stop-status-event-outbox.service';
-import { fragileFeePortion, shippingFeeShare } from './shipping-fee-share';
-import {
-  canCarry,
-  itemCargoRequirements,
-  lotTemperature,
-  mergedCargoRequirements,
-  TEMPERATURE_LABELS,
-  TEMPERATURE_ORDER,
-  TemperatureRequirement,
-  vehicleRefrigeration,
-} from './cargo-requirements';
+import { shippingFeeShare } from './shipping-fee-share';
 
 /**
  * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
@@ -64,15 +54,6 @@ type DispatchRetryContext = {
   attempt: number;
   excludedVehicleIds: string[];
   excludedDriverIds: string[];
-  /** Set once planAutoDispatch has merged each order's declined-offer history in. */
-  declinedOffersApplied?: boolean;
-};
-
-/** Lời chào bị từ chối/hết hạn gần đây cho một đơn cha. */
-type DeclinedOfferHistory = {
-  offerCount: number;
-  driverIds: Set<string>;
-  vehicleIds: Set<string>;
 };
 
 type PickupCluster = {
@@ -109,8 +90,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     /** BUSY drivers already running an active manifest — still eligible for an add-on offer. */
     busyDriversWithActiveManifest: number;
     freshLocationDrivers: number;
-    /** Xe (ACTIVE, có tài xế) chở được mức nhiệt của lượt — 0 với hàng lạnh nghĩa là chưa có xe lạnh phù hợp. */
-    compatibleFleetVehicles?: number;
   } | null = null;
 
   private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
@@ -119,12 +98,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly aiRoutingUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
   private readonly manifestOfferTimeoutSeconds = this.readPositiveIntegerEnv('MANIFEST_OFFER_TIMEOUT_SECONDS', 60);
   private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv('MANIFEST_MAX_REDISPATCH_ATTEMPTS', 3);
-  /**
-   * Tài xế đã từ chối (hoặc để hết hạn) lời chào cho một đơn thì không được
-   * chào lại chính đơn đó trong khoảng này — áp dụng cho mọi đường dispatch
-   * (cron, chào lại, đơn mới), không chỉ lần chào lại ngay sau khi từ chối.
-   */
-  private readonly declinedOfferCooldownMinutes = this.readPositiveIntegerEnv('DISPATCH_REJECT_COOLDOWN_MINUTES', 15);
   private readonly pickupClusterRadiusKm = this.readPositiveNumberEnv('DISPATCH_PICKUP_CLUSTER_RADIUS_KM', 3);
   private readonly fleetRequestTimeoutMs = this.readPositiveIntegerEnv('FLEET_REQUEST_TIMEOUT_MS', 10_000);
   /** Busy drivers within this radius of the new pickup are tried for an add-on insertion. */
@@ -136,8 +109,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * nới tiếp đến 50km như đơn thường.
    */
   private readonly expressMaxSearchRadiusKm = this.readPositiveNumberEnv('EXPRESS_MAX_SEARCH_RADIUS_KM', 10);
-  /** Đơn HỎA TỐC hàng lạnh: xe lạnh ít nên quét xa hơn trần EXPRESS thường. */
-  private readonly coldMaxSearchRadiusKm = this.readPositiveNumberEnv('COLD_MAX_SEARCH_RADIUS_KM', 25);
   /**
    * Detour tolerance: an existing delivery stop may arrive at most this many
    * minutes later than before, on top of one pickup service time (see
@@ -331,15 +302,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * presence must not be reported as "no driver available". An EXPRESS
    * batch (`idleOnly`) never goes to a busy driver, so for it they don't count.
    */
-  private classifyWaitingReason(idleOnly = false, temperature: TemperatureRequirement = 'AMBIENT'):
+  private classifyWaitingReason(idleOnly = false):
     | 'NO_AVAILABLE_DRIVER'
     | 'NO_FRESH_LOCATION'
-    | 'NO_CAPACITY'
-    | 'NO_COMPATIBLE_VEHICLE' {
+    | 'NO_CAPACITY' {
     const diagnostics = this.lastVehicleSearchDiagnostics;
-    if (temperature !== 'AMBIENT' && diagnostics?.compatibleFleetVehicles === 0) {
-      return 'NO_COMPATIBLE_VEHICLE';
-    }
     if (
       !diagnostics ||
       (diagnostics.availableDrivers === 0 &&
@@ -354,7 +321,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   private describeWaitingReason(
-    reason: 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY' | 'NO_COMPATIBLE_VEHICLE',
+    reason: 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY',
   ): string {
     switch (reason) {
       case 'NO_AVAILABLE_DRIVER':
@@ -363,8 +330,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         return 'Có tài xế trực tuyến nhưng chưa gửi vị trí GPS đủ mới';
       case 'NO_CAPACITY':
         return 'Có tài xế khả dụng nhưng không xe nào phù hợp tải trọng/lộ trình';
-      case 'NO_COMPATIBLE_VEHICLE':
-        return 'Chưa có xe lạnh phù hợp (đã duyệt, đang hoạt động, có tài xế) cho mức nhiệt của đơn';
     }
   }
 
@@ -375,7 +340,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    */
   private async markOrdersWaitingForDriver(
     parentOrderIds: string[],
-    reason: 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY' | 'NO_COMPATIBLE_VEHICLE',
+    reason: 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY',
   ): Promise<void> {
     if (!parentOrderIds.length) return;
     await this.orderRepo
@@ -1268,24 +1233,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    // Tài xế đã từ chối/để hết hạn lời chào của một đơn không được chào lại
-    // chính đơn đó (dù lần dispatch này đến từ cron, chào lại hay đơn mới).
-    // Mỗi đơn có lịch sử từ chối riêng nên được dispatch riêng với danh sách
-    // loại trừ của nó; các đơn còn lại đi chung một lượt như cũ.
-    if (!retryContext?.declinedOffersApplied) {
-      const declinedByParent = await this.findRecentlyDeclinedOffers(candidateOrders);
-      if (declinedByParent.size > 0) {
-        return this.planWithDeclinedOfferExclusions(
-          request,
-          candidateOrders,
-          declinedByParent,
-          blacklistedVehicleIds,
-          retryContext,
-          skipPickupClustering,
-        );
-      }
-    }
-
     // EXPRESS: mỗi đơn hỏa tốc là một lần dispatch riêng, chạy TRƯỚC đơn thường
     // để giành tài xế rảnh gần nhất. Không bao giờ để VRP gộp đơn EXPRESS với
     // đơn khác, kể cả với một đơn EXPRESS khác. Các kiện của cùng một đơn vẫn đi
@@ -1326,32 +1273,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
     }
     const isExpressBatch = isSingleExpressBatch;
-
-    // Xe lạnh chỉ có một vùng nhiệt: một chuyến chỉ một mức nhiệt. Lượt có nhiều
-    // mức thì dispatch từng mức, lạnh trước để giành xe lạnh (hiếm) cho hàng lạnh.
-    // Mỗi đơn chỉ một mức (order-service chặn đơn trộn) nên kiện của một đơn
-    // không bị tách ở đây. PLAN_XeChuyenDung_HangDacThu.md, Phase 4.
-    const temperatureLots = TEMPERATURE_ORDER
-      .map((temperature) => candidateOrders.filter((order) => lotTemperature([order]) === temperature))
-      .filter((lot) => lot.length > 0);
-    if (temperatureLots.length > 1) {
-      const lotResults: any[] = [];
-      for (const lot of temperatureLots) {
-        lotResults.push(
-          await this.planAutoDispatch(
-            { ...request, orders: lot },
-            blacklistedVehicleIds,
-            retryContext,
-            skipPickupClustering,
-          ),
-        );
-      }
-      return this.mergeDispatchResults(
-        lotResults,
-        `Planned ${temperatureLots.length} temperature lot(s) (cold first).`,
-      );
-    }
-    const lotTemp = lotTemperature(candidateOrders);
 
     if (!skipPickupClustering && !isExpressBatch) {
       const pickupClusters = this.clusterOrdersByPickup(candidateOrders);
@@ -1431,12 +1352,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     let currentRadius = 3;
     const maxRadius = isExpressBatch
-      ? Math.max(
-          currentRadius,
-          lotTemp !== 'AMBIENT'
-            ? Math.max(this.expressMaxSearchRadiusKm, this.coldMaxSearchRadiusKm)
-            : this.expressMaxSearchRadiusKm,
-        )
+      ? Math.max(currentRadius, this.expressMaxSearchRadiusKm)
       : 50;
     const step = 2;
     let vrpResult = null;
@@ -1541,14 +1457,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         pendingOrderIds,
         orders,
       );
-      const waitingReason = this.classifyWaitingReason(isExpressBatch, lotTemp);
+      const waitingReason = this.classifyWaitingReason(isExpressBatch);
       await this.markOrdersWaitingForDriver(
         pendingParentOrderIds,
         waitingReason,
       );
       await this.notifyManualInterventionRequired({
         orderIds: pendingOrderIds,
-        reason: `${isExpressBatch ? 'Đơn HỎA TỐC chưa có tài xế rảnh: ' : ''}${lotTemp !== 'AMBIENT' ? `[${TEMPERATURE_LABELS[lotTemp]}] ` : ''}${this.describeWaitingReason(waitingReason)} (đã mở rộng bán kính quét đến ${maxRadius}km, loại trừ ${resolvedRetryContext.excludedDriverIds.length} tài xế đã từ chối, lần chào thứ ${resolvedRetryContext.attempt}).`,
+        reason: `${isExpressBatch ? 'Đơn HỎA TỐC chưa có tài xế rảnh: ' : ''}${this.describeWaitingReason(waitingReason)} (đã mở rộng bán kính quét đến ${maxRadius}km, loại trừ ${blacklistedVehicleIds.length} xe từ chối).`,
         zoneId: request.zoneId || 'HCM-ALL',
       });
       return {
@@ -1600,12 +1516,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         if (isExpressBatch || activeManifest.serviceType === 'EXPRESS') {
           this.logger.warn(
             `Skipping add-on offer for ${activeManifest.manifestCode}: EXPRESS orders and routes are never merged.`,
-          );
-          continue;
-        }
-        if ((activeManifest.temperatureMode || 'AMBIENT') !== lotTemp) {
-          this.logger.warn(
-            `Skipping add-on offer for ${activeManifest.manifestCode}: trip runs ${activeManifest.temperatureMode || 'AMBIENT'}, orders need ${lotTemp}.`,
           );
           continue;
         }
@@ -1719,165 +1629,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   private isExpressOrder(order: OrderInputDto): boolean {
     return order.serviceType === 'EXPRESS';
-  }
-
-  /**
-   * Lời chào (chuyến mới hoặc đơn ghép) bị tài xế từ chối hoặc để hết hạn
-   * trong DISPATCH_REJECT_COOLDOWN_MINUTES vừa qua, gom theo đơn cha. Suy ra từ
-   * manifest REJECTED / add-on offer REJECTED|EXPIRED đã lưu, nên không phụ
-   * thuộc lần dispatch nào đang chạy và vẫn đúng sau khi Dispatcher khởi động lại.
-   */
-  private async findRecentlyDeclinedOffers(
-    orders: OrderInputDto[],
-  ): Promise<Map<string, DeclinedOfferHistory>> {
-    const history = new Map<string, DeclinedOfferHistory>();
-    const parentIds = this.uniqueIds(
-      orders.map((order) => order.parentOrderId || order.orderId),
-    );
-    if (parentIds.length === 0) return history;
-
-    // So với NOW() của Postgres: updated_at là timestamp không múi giờ.
-    const declinedRecently = Raw(
-      (column) => `${column} >= NOW() - make_interval(mins => :cooldownMinutes)`,
-      { cooldownMinutes: this.declinedOfferCooldownMinutes },
-    );
-    const record = (
-      parentId: string,
-      offerKey: string,
-      driverId: string | null,
-      vehicleId: string | null,
-      seenOffers: Set<string>,
-    ) => {
-      const entry = history.get(parentId) ?? {
-        offerCount: 0,
-        driverIds: new Set<string>(),
-        vehicleIds: new Set<string>(),
-      };
-      if (!seenOffers.has(`${parentId}:${offerKey}`)) {
-        seenOffers.add(`${parentId}:${offerKey}`);
-        entry.offerCount += 1;
-      }
-      if (driverId) entry.driverIds.add(driverId);
-      if (vehicleId) entry.vehicleIds.add(vehicleId);
-      history.set(parentId, entry);
-    };
-    const seenOffers = new Set<string>();
-
-    const [rejectedStops, declinedAddons] = await Promise.all([
-      this.stopRepo.find({
-        where: {
-          orderId: In(parentIds),
-          stopType: 'PICKUP',
-          manifest: {
-            status: 'REJECTED',
-            // RETRY_EXHAUSTED ghi đè lý do của lần từ chối cuối cùng.
-            offerResolution: In(['DRIVER_REJECTED', 'OFFER_TIMEOUT', 'RETRY_EXHAUSTED']),
-            updatedAt: declinedRecently,
-          },
-        },
-        relations: { manifest: true },
-      }),
-      this.addonOfferRepo.find({
-        where: {
-          status: In(['REJECTED', 'EXPIRED']),
-          updatedAt: declinedRecently,
-        },
-      }),
-    ]);
-
-    const wanted = new Set(parentIds);
-    for (const stop of rejectedStops ?? []) {
-      if (!stop.manifest) continue;
-      record(stop.orderId, stop.manifest.id, stop.manifest.driverId, stop.manifest.vehicleId, seenOffers);
-    }
-    for (const offer of declinedAddons ?? []) {
-      const offerParents = this.uniqueIds(
-        (offer.newOrderSnapshots || []).map(
-          (order) => order.parentOrderId || order.orderId,
-        ),
-      ).filter((id) => wanted.has(id));
-      for (const parentId of offerParents) {
-        record(parentId, offer.id, offer.driverId, offer.vehicleId, seenOffers);
-      }
-    }
-    return history;
-  }
-
-  /**
-   * Dispatch lại các đơn có lịch sử từ chối, mỗi đơn một lượt với danh sách
-   * loại trừ của riêng nó; các đơn khác đi chung một lượt. Thứ tự giữ ưu tiên
-   * EXPRESS: đơn hỏa tốc bị từ chối → lượt chung (tự xếp EXPRESS trước) → đơn
-   * thường bị từ chối.
-   */
-  private async planWithDeclinedOfferExclusions(
-    request: AutoDispatchPlanRequest,
-    candidateOrders: OrderInputDto[],
-    declinedByParent: Map<string, DeclinedOfferHistory>,
-    blacklistedVehicleIds: string[],
-    retryContext: Partial<DispatchRetryContext> | undefined,
-    skipPickupClustering: boolean,
-  ) {
-    const parentOf = (order: OrderInputDto) => order.parentOrderId || order.orderId;
-    const declinedGroups = new Map<string, OrderInputDto[]>();
-    const freshOrders: OrderInputDto[] = [];
-    for (const order of candidateOrders) {
-      if (!declinedByParent.has(parentOf(order))) {
-        freshOrders.push(order);
-        continue;
-      }
-      const group = declinedGroups.get(parentOf(order)) ?? [];
-      group.push(order);
-      declinedGroups.set(parentOf(order), group);
-    }
-
-    const planDeclinedGroup = (parentId: string, group: OrderInputDto[]) => {
-      const declined = declinedByParent.get(parentId)!;
-      this.logger.log(
-        `Order ${parentId}: ${declined.offerCount} offer(s) declined in the last ${this.declinedOfferCooldownMinutes} min; excluding ${declined.driverIds.size} driver(s) from this dispatch.`,
-      );
-      return this.planAutoDispatch(
-        { ...request, orders: group },
-        blacklistedVehicleIds,
-        {
-          attempt: Math.max(retryContext?.attempt || 1, declined.offerCount + 1),
-          excludedVehicleIds: this.uniqueIds([
-            ...(retryContext?.excludedVehicleIds || []),
-            ...declined.vehicleIds,
-          ]),
-          excludedDriverIds: this.uniqueIds([
-            ...(retryContext?.excludedDriverIds || []),
-            ...declined.driverIds,
-          ]),
-          declinedOffersApplied: true,
-        },
-        skipPickupClustering,
-      );
-    };
-
-    const groups = [...declinedGroups.entries()];
-    const isExpressGroup = ([, group]: [string, OrderInputDto[]]) =>
-      group.some((order) => this.isExpressOrder(order));
-    const results: any[] = [];
-    for (const [parentId, group] of groups.filter(isExpressGroup)) {
-      results.push(await planDeclinedGroup(parentId, group));
-    }
-    if (freshOrders.length > 0) {
-      results.push(
-        await this.planAutoDispatch(
-          { ...request, orders: freshOrders },
-          blacklistedVehicleIds,
-          { ...retryContext, declinedOffersApplied: true },
-          skipPickupClustering,
-        ),
-      );
-    }
-    for (const [parentId, group] of groups.filter((entry) => !isExpressGroup(entry))) {
-      results.push(await planDeclinedGroup(parentId, group));
-    }
-    return this.mergeDispatchResults(
-      results,
-      `Planned ${declinedGroups.size} order(s) with declined-offer exclusions and ${freshOrders.length} other order unit(s).`,
-    );
   }
 
   /** EXPRESS units grouped per parent order, so each order gets its own dispatch run. */
@@ -2031,7 +1782,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         zoneId: request.zoneId || 'HCM-ALL',
         status: 'OFFERED',
         serviceType,
-        temperatureMode: lotTemperature(orders),
         offerExpiresAt: new Date(
           Date.now() + this.manifestOfferTimeoutSeconds * 1_000,
         ),
@@ -2538,7 +2288,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             businessUserId: o.customerId,
             serviceType: o.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD',
           };
-          const itemById = new Map<string, any>(
+          const itemById = new Map(
             (o.items || []).map((item: any) => [item.id, item]),
           );
           if (Array.isArray(o.shipmentUnits) && o.shipmentUnits.length > 0) {
@@ -2589,7 +2339,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                   lengthCm,
                   widthCm,
                   heightCm,
-                  ...itemCargoRequirements(item),
                   // Tiền của riêng kiện này, không phải cả đơn (xem shippingFeeShare).
                   declaredValue: item.declaredValue || 0,
                   shippingFee: shippingFeeShare(
@@ -2598,11 +2347,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                     orderUnitCount,
                     item.declaredValue || 0,
                     1,
-                    {
-                      fee: fragileFeePortion(o.shippingFee, o.baseShippingFee, o.fragileFee),
-                      orderUnits: this.fragileUnitCount(o.shipmentUnits, itemById),
-                      partUnits: item.isFragile === true ? 1 : 0,
-                    },
                   ),
                 };
               });
@@ -2621,7 +2365,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                   }
                 : base.pickup,
               orderId: o.id,
-              ...mergedCargoRequirements(o.items || []),
               weightKg: o.items
                 ? o.items.reduce(
                     (sum: number, item: any) =>
@@ -2824,16 +2567,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         driver.status === 'BUSY' &&
         activeManifestByDriverId.has(driver.id) &&
         activeManifestByDriverId.get(driver.id)!.serviceType !== 'EXPRESS';
-      // Lớp Compatibility: lượt hàng lạnh chỉ xét xe lạnh đã duyệt chở được mức đó;
-      // xe đang chạy chỉ nhận thêm kiện cùng mức nhiệt với chuyến của nó.
-      const lotTemp = lotTemperature(request?.orders || []);
       this.lastVehicleSearchDiagnostics = {
-        compatibleFleetVehicles: vehicles.filter(
-          (vehicle: any) =>
-            vehicle.status === 'ACTIVE' &&
-            vehicle.currentDriverId &&
-            canCarry(vehicleRefrigeration(vehicle), lotTemp),
-        ).length,
         availableDrivers: eligibleDrivers.filter(
           (driver: any) => driver.status === 'AVAILABLE',
         ).length,
@@ -2879,9 +2613,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           ) {
             return null;
           }
-          const refrigeration = vehicleRefrigeration(vehicle);
-          if (!canCarry(refrigeration, lotTemp)) return null;
-          if (activeManifest && (activeManifest.temperatureMode || 'AMBIENT') !== lotTemp) return null;
 
           const maxWeightKg = Number(vehicle.maxWeight);
           const boxLengthCm = Number(vehicle.boxLength);
@@ -2923,10 +2654,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               boxLengthM: boxLengthCm / 100,
               boxWidthM: boxWidthCm / 100,
               boxHeightM: boxHeightCm / 100,
-              refrigeration,
-              currentTemperatureMode: activeManifest
-                ? activeManifest.temperatureMode || 'AMBIENT'
-                : undefined,
               currentLocation: {
                 lat: location.latitude,
                 lng: location.longitude,
@@ -3022,15 +2749,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
       const remainingOrders: OrderInputDto[] = [];
       for (const ord of pendingOrders) {
-        // Cùng quy tắc với AI Routing: xe phải chở được mức nhiệt, và một chuyến
-        // (kể cả chuyến đang chạy) chỉ một mức nhiệt.
-        const temperature = lotTemperature([ord]);
-        const tripTemperature = v.currentTemperatureMode
-          || (assignedForVehicle.length > 0 ? lotTemperature([assignedForVehicle[0]]) : undefined);
-        if (!canCarry(v.refrigeration, temperature) || (tripTemperature && tripTemperature !== temperature)) {
-          remainingOrders.push(ord);
-          continue;
-        }
         const w = ord.weightKg || 1;
         const vol = ord.volumeCbm || 0.05;
         const maxW = v.maxWeightKg || 1500;
@@ -3452,8 +3170,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // EXPRESS order would be redispatched as a standard one.
     for (const orderInput of [...redispatchable, ...needsManualIntervention]) {
       orderInput.serviceType = manifest.serviceType || 'STANDARD';
-      // Hàng lạnh đang trên xe gặp sự cố phải sang một xe lạnh khác.
-      orderInput.temperatureRequirement = manifest.temperatureMode || orderInput.temperatureRequirement || 'AMBIENT';
     }
 
     this.logger.warn(
@@ -3598,19 +3314,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const pickupAlreadyDone = this.isStopTerminal(statusOf(pickupStop));
 
       for (const unitId of unitIds) {
-        // Thông số thật của kiện (subscriber chụp lúc tạo stop); không có thì chia đều như cũ.
-        const spec = destinationStop.unitSpecs?.[unitId] || deliveryStop.unitSpecs?.[unitId];
         const orderInput: OrderInputDto = {
-          ...(spec
-            ? {
-                fragile: spec.fragile,
-                keepUpright: spec.keepUpright,
-                temperatureRequirement: spec.temperatureRequirement,
-                lengthCm: spec.lengthCm,
-                widthCm: spec.widthCm,
-                heightCm: spec.heightCm,
-              }
-            : {}),
           orderId: unitId,
           shipmentUnitId: unitId !== deliveryStop.orderId ? unitId : undefined,
           parentOrderId: deliveryStop.orderId,
@@ -4662,14 +4366,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    // Một đơn chỉ một mức nhiệt (order-service chặn đơn trộn).
-    const orderTemperature = mergedCargoRequirements(order.items || []).temperatureRequirement;
-    if (!canCarry(vehicleRefrigeration(vehicle), orderTemperature)) {
-      throw new ConflictException(
-        `Xe ${vehicle.plateNumber} không chở được ${TEMPERATURE_LABELS[orderTemperature]} (cần xe ${orderTemperature === 'FROZEN' ? 'đông lạnh' : 'bảo ôn hoặc đông lạnh'} đã được duyệt).`,
-      );
-    }
-
     const totalWeightKg = payload.weightKg;
     const totalVolumeCbm = payload.volumeCbm;
     const totalDeclaredValue = payload.declaredValue;
@@ -4681,14 +4377,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           (order.shipmentUnits || []).length,
           totalDeclaredValue,
           payload.unitIds.length,
-          {
-            fee: fragileFeePortion(order.shippingFee, order.baseShippingFee, order.fragileFee),
-            orderUnits: this.fragileUnitCount(order.shipmentUnits, this.itemsById(order.items)),
-            partUnits: this.fragileUnitCount(
-              (order.shipmentUnits || []).filter((unit: any) => payload.unitIds!.includes(unit.id)),
-              this.itemsById(order.items),
-            ),
-          },
         )
       : order.shippingFee ?? null;
     const maxWeightKg = vehicle.maxWeight || 0;
@@ -4717,14 +4405,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           `Kiện "${oversizedItem.itemName || ''}" không vừa kích thước thùng xe ${vehicle.plateNumber}.`,
         );
       }
-      // Xếp thử thật (AI Routing): tổng thể tích vừa chưa chắc xếp được, nhất là khi
-      // có kiện dễ vỡ (không được đè lên) hay kiện phải giữ thẳng đứng.
-      const unpackable = await this.unpackableForManualAssign(order, shipmentUnitIds, vehicle, driverId);
-      if (unpackable.length > 0) {
-        throw new BadRequestException(
-          `Không xếp được ${unpackable.length} kiện vào thùng xe ${vehicle.plateNumber} (kiện dễ vỡ không được đè lên / kiện phải giữ thẳng đứng / không đủ chỗ).`,
-        );
-      }
     }
 
     const distanceKm =
@@ -4746,7 +4426,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       status: 'OFFERED',
       // Một manifest gán tay chỉ chứa đúng đơn này, nên mang luôn loại dịch vụ của đơn.
       serviceType: order.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD',
-      temperatureMode: orderTemperature,
       offerExpiresAt: new Date(
         Date.now() + this.manifestOfferTimeoutSeconds * 1_000,
       ),
@@ -4841,12 +4520,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     boxWidthCm: number,
     boxHeightCm: number,
   ): boolean {
-    if (item.keepUpright === true) {
-      // Hàng giữ thẳng đứng: chiều cao không được nằm ngang để "lách" vừa thùng.
-      const footprint = [item.length || 0, item.width || 0].sort((a, b) => a - b);
-      const floor = [boxLengthCm, boxWidthCm].sort((a, b) => a - b);
-      return (item.height || 0) <= boxHeightCm && footprint[0] <= floor[0] && footprint[1] <= floor[1];
-    }
     const dims = [item.length || 0, item.width || 0, item.height || 0].sort(
       (a, b) => a - b,
     );
@@ -4978,52 +4651,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * parentOrderId = đơn cha) — đúng khuôn `gatherCandidateOrders`, để
    * `buildStopSnapshots` gộp lại đúng đơn và giữ đủ id kiện.
    */
-  /**
-   * Kiện của lượt gán tay không xếp được vào thùng xe (AI Routing VRP một xe, có
-   * xếp thùng 3D với dễ vỡ/giữ thẳng đứng). Không gọi được AI Routing thì trả
-   * rỗng: các bước kiểm tải trọng/thể tích/kích thước phía trên vẫn đã chặn.
-   */
-  private async unpackableForManualAssign(
-    order: any,
-    shipmentUnitIds: string[] | undefined,
-    vehicle: any,
-    driverId: string,
-  ): Promise<string[]> {
-    const units = this.buildUnitOrderInputs(order, shipmentUnitIds);
-    if (units.length < 2) return [];
-    const boxLengthCm = Number(vehicle.boxLength);
-    const boxWidthCm = Number(vehicle.boxWidth);
-    const boxHeightCm = Number(vehicle.boxHeight);
-    const vehicleInput: VehicleInputDto = {
-      vehicleId: vehicle.id,
-      driverId,
-      plateNumber: vehicle.plateNumber,
-      maxWeightKg: Number(vehicle.maxWeight) || undefined,
-      maxVolumeCbm: (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000,
-      boxLengthM: boxLengthCm / 100,
-      boxWidthM: boxWidthCm / 100,
-      boxHeightM: boxHeightCm / 100,
-      refrigeration: vehicleRefrigeration(vehicle),
-      currentLocation: units[0].pickup,
-    };
-    try {
-      const res = await fetch(`${this.aiRoutingUrl}/api/v1/routing/optimize-vrp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...this.internalHeaders() },
-        body: JSON.stringify({ orders: units, vehicles: [vehicleInput] }),
-      });
-      if (!res.ok) {
-        this.logger.warn(`Manual-assign packing check skipped: AI Routing HTTP ${res.status}.`);
-        return [];
-      }
-      const result = await res.json();
-      return Array.isArray(result?.unassignedOrders) ? result.unassignedOrders : [];
-    } catch (err: any) {
-      this.logger.warn(`Manual-assign packing check skipped: ${err.message}`);
-      return [];
-    }
-  }
-
   private buildUnitOrderInputs(order: any, shipmentUnitIds?: string[]): OrderInputDto[] {
     const items: any[] = order.items || [];
     const itemById = new Map<string, any>(items.map((item: any) => [item.id, item]));
@@ -5057,7 +4684,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         0,
       );
       const declaredValue = items.reduce((sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0);
-      return [{ ...base, ...mergedCargoRequirements(items), orderId: order.id, weightKg, volumeCbm, declaredValue } as OrderInputDto];
+      return [{ ...base, orderId: order.id, weightKg, volumeCbm, declaredValue } as OrderInputDto];
     }
 
     const requested = shipmentUnitIds && shipmentUnitIds.length > 0 ? new Set(shipmentUnitIds) : null;
@@ -5094,7 +4721,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lengthCm,
         widthCm,
         heightCm,
-        ...itemCargoRequirements(item),
         declaredValue: item.declaredValue || 0,
         shippingFee: shippingFeeShare(
           order.shippingFee,
@@ -5102,23 +4728,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           allUnits.length,
           item.declaredValue || 0,
           1,
-          {
-            fee: fragileFeePortion(order.shippingFee, order.baseShippingFee, order.fragileFee),
-            orderUnits: this.fragileUnitCount(allUnits, itemById),
-            partUnits: item.isFragile === true ? 1 : 0,
-          },
         ),
       } as OrderInputDto;
     });
-  }
-
-  /** Số kiện dễ vỡ trong danh sách shipment unit (cờ nằm trên món hàng của kiện). */
-  private fragileUnitCount(units: any[] | undefined, itemById: Map<string, any>): number {
-    return (units || []).filter((unit: any) => itemById.get(unit.orderItemId)?.isFragile === true).length;
-  }
-
-  private itemsById(items: any[] | undefined): Map<string, any> {
-    return new Map<string, any>((items || []).map((item: any) => [item.id, item]));
   }
 
   /** Tổng giá trị khai báo của cả đơn (mỗi món × số lượng). */
@@ -5180,18 +4792,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           sequence: stop.sequenceOrder,
           orderId: stop.orderId,
           shipmentUnitIds: stop.shipmentUnitIds || undefined,
-          // Hàng đang chở, để kiện ghép thêm phải xếp cùng (không đè lên kiện dễ vỡ).
-          units: stop.unitSpecs
-            ? Object.entries(stop.unitSpecs).map(([unitId, spec]) => ({
-                unitId,
-                weightKg: spec.weightKg,
-                lengthCm: spec.lengthCm,
-                widthCm: spec.widthCm,
-                heightCm: spec.heightCm,
-                fragile: spec.fragile,
-                keepUpright: spec.keepUpright,
-              }))
-            : undefined,
           orderCode: stop.orderCode || '',
           // AI Routing only knows PICKUP/DELIVERY; a RETURN stop unloads goods
           // at the original pickup, which is a delivery for routing purposes.
@@ -5230,8 +4830,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       boxLengthM: boxLengthCm / 100,
       boxWidthM: boxWidthCm / 100,
       boxHeightM: boxHeightCm / 100,
-      refrigeration: vehicleRefrigeration(vehicle),
-      currentTemperatureMode: manifest.temperatureMode || 'AMBIENT',
       currentLocation: { lat: currentLocation.lat, lng: currentLocation.lng },
       currentWeightKg: Math.max(0, currentWeightKg),
       currentVolumeCbm: Math.max(0, currentVolumeCbm),
@@ -5300,14 +4898,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
     const vehicle = await vehicleRes.json();
 
-    const orderTemperature = mergedCargoRequirements(order.items || []).temperatureRequirement;
-    const tripTemperature = manifest.temperatureMode || 'AMBIENT';
-    if (orderTemperature !== tripTemperature || !canCarry(vehicleRefrigeration(vehicle), orderTemperature)) {
-      throw new ConflictException(
-        `Không ghép được ${TEMPERATURE_LABELS[orderTemperature]} vào chuyến ${manifest.manifestCode} (chuyến đang chở ${TEMPERATURE_LABELS[tripTemperature]}, xe ${vehicle.plateNumber}). Một chuyến chỉ một mức nhiệt.`,
-      );
-    }
-
     const newOrderInputs = this.buildUnitOrderInputs(order, shipmentUnitIds);
     const fallbackLocation = { lat: order.contact.senderLat ?? 10.8225, lng: order.contact.senderLng ?? 106.6881 };
     const currentLocation = (await this.fetchDriverCurrentLocation(manifest.driverId)) || fallbackLocation;
@@ -5321,11 +4911,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
     if (!insertion.plan || !insertion.acceptedOrderIds?.length) {
       const reasons = (insertion.rejectedOrders || []).map((item: any) => item.reason);
-      const detail = reasons.includes('INCOMPATIBLE')
-        ? 'xe/chuyến không chở được mức nhiệt của kiện'
-        : reasons.includes('CAPACITY')
-          ? 'vượt tải trọng, thể tích hoặc kích thước thùng còn lại của chuyến'
-          : 'làm trễ quá dung sai của các đơn đang giao trên chuyến';
+      const detail = reasons.includes('CAPACITY')
+        ? 'vượt tải trọng, thể tích hoặc kích thước thùng còn lại của chuyến'
+        : 'làm trễ quá dung sai của các đơn đang giao trên chuyến';
       throw new BadRequestException(`Không xếp được kiện vào xe ${vehicle.plateNumber}: ${detail}.`);
     }
 

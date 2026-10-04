@@ -1,6 +1,5 @@
 package fit.iuh.se.orderservice.service;
 
-import fit.iuh.se.orderservice.enums.TemperatureRequirement;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
@@ -84,11 +83,6 @@ public class QuotedPriceService {
                 .rainFee(fresh.getRainFee())
                 .rainMmPerHour(fresh.getRainMmPerHour())
                 .rainSurchargeRate(fresh.getRainSurchargeRate())
-                .temperatureRequirement(fresh.getTemperatureRequirement())
-                .fragileUnits(fresh.getFragileUnits())
-                .cargoMultiplier(fresh.getCargoMultiplier())
-                .cargoFee(fresh.getCargoFee())
-                .fragileFee(fresh.getFragileFee())
                 .createdAt(now)
                 .expiresAt(now.plusMinutes(ttlMinutes))
                 .build());
@@ -122,15 +116,6 @@ public class QuotedPriceService {
             throw new ConflictException(
                     "Báo giá không khớp địa chỉ hoặc loại dịch vụ của đơn. Vui lòng xem lại phí vận chuyển.");
         }
-        // Báo giá hàng thường rồi tạo đơn hàng đông lạnh / thêm kiện dễ vỡ là sai giá.
-        TemperatureRequirement quotedTemperature = stored.getTemperatureRequirement() != null
-                ? stored.getTemperatureRequirement() : TemperatureRequirement.AMBIENT;
-        int quotedFragileUnits = stored.getFragileUnits() != null ? stored.getFragileUnits() : 0;
-        if (quotedTemperature != CargoPricing.temperatureOf(request.getPackages())
-                || quotedFragileUnits != CargoPricing.fragileUnitsOf(request.getPackages())) {
-            throw new ConflictException(
-                    "Báo giá không khớp loại hàng của đơn (nhiệt độ / số kiện dễ vỡ). Vui lòng xem lại phí vận chuyển.");
-        }
         return toResponse(stored);
     }
 
@@ -161,12 +146,6 @@ public class QuotedPriceService {
                 .rainFee(stored.getRainFee())
                 .rainMmPerHour(stored.getRainMmPerHour())
                 .rainSurchargeRate(stored.getRainSurchargeRate())
-                .temperatureRequirement(stored.getTemperatureRequirement() != null
-                        ? stored.getTemperatureRequirement() : TemperatureRequirement.AMBIENT)
-                .cargoMultiplier(stored.getCargoMultiplier() != null ? stored.getCargoMultiplier() : java.math.BigDecimal.ONE)
-                .cargoFee(stored.getCargoFee() != null ? stored.getCargoFee() : java.math.BigDecimal.ZERO)
-                .fragileUnits(stored.getFragileUnits() != null ? stored.getFragileUnits() : 0)
-                .fragileFee(stored.getFragileFee() != null ? stored.getFragileFee() : java.math.BigDecimal.ZERO)
                 .build();
     }
 }

@@ -102,23 +102,6 @@ public class PricingQuote {
     @Column(name = "demand_surcharge_rate", precision = 6, scale = 4)
     private BigDecimal demandSurchargeRate;
 
-    /** Cờ hàng đã dùng để tính giá; tạo đơn phải khớp. Null với báo giá cũ = hàng thường. */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "temperature_requirement", length = 16)
-    private fit.iuh.se.orderservice.enums.TemperatureRequirement temperatureRequirement;
-
-    @Column(name = "fragile_units")
-    private Integer fragileUnits;
-
-    @Column(name = "cargo_multiplier", precision = 6, scale = 3)
-    private BigDecimal cargoMultiplier;
-
-    @Column(name = "cargo_fee")
-    private BigDecimal cargoFee;
-
-    @Column(name = "fragile_fee")
-    private BigDecimal fragileFee;
-
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

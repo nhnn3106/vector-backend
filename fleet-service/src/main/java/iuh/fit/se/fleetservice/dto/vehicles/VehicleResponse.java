@@ -4,7 +4,6 @@ import java.time.LocalDate;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.VehicleStatus;
-import iuh.fit.se.fleetservice.enums.Refrigeration;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import lombok.Builder;
 import lombok.Value;
@@ -19,8 +18,6 @@ public class VehicleResponse {
     Double boxLength;
     Double boxWidth;
     Double boxHeight;
-    Refrigeration refrigeration;
-    Boolean refrigerationVerified;
     String brand;
     String color;
     String registrationCertificateFrontImageUrl;

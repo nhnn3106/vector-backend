@@ -70,9 +70,6 @@ public class AdminKycServiceImpl implements AdminKycService {
         String rejectReason = validateReview(request);
         Driver driver = driverRepository.findById(driverId)
                 .orElseThrow(() -> new RuntimeException("Driver not found"));
-        DriverVehicleDocument vehicleDocument = driverVehicleDocumentRepository
-                .findByDriverId(driver.getId()).orElse(null);
-        Boolean refrigerationVerified = reviewRefrigeration(request, vehicleDocument);
 
         User admin = userRepository.findById(adminId)
                 .orElseThrow(() -> new RuntimeException("Admin not found"));
@@ -95,7 +92,6 @@ public class AdminKycServiceImpl implements AdminKycService {
                     .driverId(driver.getId())
                     .role("DRIVER")
                     .verifyStatus("APPROVED")
-                    .refrigerationVerified(refrigerationVerified)
                     .build());
         } else {
             // Từ chối (kể cả thu hồi hồ sơ đã duyệt): fleet phải biết để không cho
@@ -105,7 +101,6 @@ public class AdminKycServiceImpl implements AdminKycService {
                     .driverId(driver.getId())
                     .role("DRIVER")
                     .verifyStatus("REJECTED")
-                    .refrigerationVerified(false)
                     .build());
         }
         userEventPublisher.publishKycReviewed(KycReviewedEvent.builder()
@@ -113,10 +108,6 @@ public class AdminKycServiceImpl implements AdminKycService {
                 .subject("DRIVER")
                 .verifyStatus(request.getStatus().name())
                 .rejectReason(rejectReason)
-                .note(Boolean.FALSE.equals(refrigerationVerified)
-                        ? "Năng lực lạnh của xe chưa được xác nhận: " + vehicleDocument.getRefrigerationRejectReason()
-                                + ". Xe sẽ chỉ nhận hàng thường; khai lại đăng kiểm để được duyệt lại."
-                        : null)
                 .build());
 
         Driver savedDriver = driverRepository.save(driver);
@@ -179,32 +170,6 @@ public class AdminKycServiceImpl implements AdminKycService {
                 org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "updatedAt"));
     }
 
-    /**
-     * Quyết định riêng cho năng lực lạnh khi duyệt tài xế có xe khai là xe lạnh
-     * (bảo ôn / đông lạnh). Duyệt tài xế nhưng từ chối năng lực lạnh thì xe vẫn
-     * chạy, chỉ nhận hàng thường. Trả về null khi không có gì để quyết (từ chối
-     * cả hồ sơ, hoặc xe thường).
-     */
-    private Boolean reviewRefrigeration(VerifyRequest request, DriverVehicleDocument document) {
-        boolean coldVehicle = document != null && document.getVehicleRefrigeration() != null
-                && !"NONE".equals(document.getVehicleRefrigeration());
-        if (request.getStatus() != VerifyStatus.APPROVED || !coldVehicle) {
-            return null;
-        }
-        if (request.getRefrigerationApproved() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Xe khai là xe lạnh theo đăng kiểm: vui lòng xác nhận hoặc từ chối năng lực lạnh");
-        }
-        String reason = request.getRefrigerationRejectReason() != null ? request.getRefrigerationRejectReason().trim() : "";
-        if (!request.getRefrigerationApproved() && reason.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng nhập lý do từ chối năng lực lạnh");
-        }
-        document.setRefrigerationApproved(request.getRefrigerationApproved());
-        document.setRefrigerationRejectReason(request.getRefrigerationApproved() ? null : reason);
-        driverVehicleDocumentRepository.save(document);
-        return request.getRefrigerationApproved();
-    }
-
     private String validateReview(VerifyRequest request) {
         if (request == null || (request.getStatus() != VerifyStatus.APPROVED && request.getStatus() != VerifyStatus.REJECTED)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Trạng thái duyệt phải là APPROVED hoặc REJECTED");
@@ -246,9 +211,6 @@ public class AdminKycServiceImpl implements AdminKycService {
                 .vehicleBoxWidthCm(vehicleDocument != null ? vehicleDocument.getVehicleBoxWidthCm() : null)
                 .vehicleBoxHeightCm(vehicleDocument != null ? vehicleDocument.getVehicleBoxHeightCm() : null)
                 .vehicleInspectionExpiryDate(vehicleDocument != null ? vehicleDocument.getVehicleInspectionExpiryDate() : null)
-                .vehicleRefrigeration(vehicleDocument != null ? vehicleDocument.getVehicleRefrigeration() : null)
-                .refrigerationApproved(vehicleDocument != null ? vehicleDocument.getRefrigerationApproved() : null)
-                .refrigerationRejectReason(vehicleDocument != null ? vehicleDocument.getRefrigerationRejectReason() : null)
                 .verifyStatus(driver.getVerifyStatus())
                 .rejectReason(driver.getRejectReason())
                 .verifiedAt(driver.getVerifiedAt())

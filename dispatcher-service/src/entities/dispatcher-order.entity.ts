@@ -1,4 +1,3 @@
-import type { UnitSpec } from '../dispatch/cargo-requirements';
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 
 @Entity('dispatcher_orders')
@@ -37,7 +36,6 @@ export class DispatcherOrder {
     | 'NO_AVAILABLE_DRIVER'
     | 'NO_FRESH_LOCATION'
     | 'NO_CAPACITY'
-    | 'NO_COMPATIBLE_VEHICLE'
     | null;
 
   @Column({ name: 'dispatch_attempt_count', type: 'int', default: 0 })
@@ -86,13 +84,6 @@ export class DispatcherOrder {
    */
   @Column({ name: 'unit_item_names', type: 'jsonb', nullable: true })
   unitItemNames: Record<string, string> | null;
-
-  /**
-   * shipmentUnitId -> thông số kiện (kích thước, khối lượng, dễ vỡ, giữ thẳng
-   * đứng, nhiệt độ) chụp từ order.created; subscriber chép xuống manifest_stops.
-   */
-  @Column({ name: 'unit_specs', type: 'jsonb', nullable: true })
-  unitSpecs: Record<string, UnitSpec> | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

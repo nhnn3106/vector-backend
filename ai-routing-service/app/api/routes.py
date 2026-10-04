@@ -187,8 +187,6 @@ async def quote_pricing(request: PricingQuoteRequest):
             service_type=request.service_type,
             demand_ratio=request.demand_ratio,
             rain_mm_per_hour=rain_mm_per_hour,
-            temperature_requirement=request.temperature_requirement,
-            fragile_units=request.fragile_units,
         )
 
         return {
@@ -211,11 +209,6 @@ async def quote_pricing(request: PricingQuoteRequest):
                 "rainFee": estimate.rain_fee,
                 "rainMmPerHour": estimate.rain_mm_per_hour,
                 "rainSurchargeRate": estimate.rain_surcharge_rate,
-                "temperatureRequirement": estimate.temperature_requirement,
-                "cargoMultiplier": estimate.cargo_multiplier,
-                "cargoFee": estimate.cargo_fee,
-                "fragileUnits": estimate.fragile_units,
-                "fragileFee": estimate.fragile_fee,
             },
         }
     except Exception as error:

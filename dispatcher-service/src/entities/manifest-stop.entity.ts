@@ -1,4 +1,3 @@
-import type { UnitSpec } from '../dispatch/cargo-requirements';
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, ManyToOne, JoinColumn } from 'typeorm';
 import { Manifest } from './manifest.entity';
 
@@ -76,14 +75,6 @@ export class ManifestStop {
    */
   @Column({ name: 'package_names', type: 'jsonb', nullable: true })
   packageNames: string[] | null;
-
-  /**
-   * Thông số từng kiện ở điểm này (shipmentUnitId -> UnitSpec). Luồng điều phối
-   * lại sau sự cố dựng kiện từ stop, nên phải có cờ lạnh/dễ vỡ và kích thước ở
-   * đây. Tự điền lúc insert (ManifestStopPackageNamesSubscriber).
-   */
-  @Column({ name: 'unit_specs', type: 'jsonb', nullable: true })
-  unitSpecs: Record<string, UnitSpec> | null;
 
   // PENDING -> IN_PROGRESS -> ARRIVED -> SUCCESS is the operational lifecycle.
   // COMPLETED remains readable for records created by older mobile clients.

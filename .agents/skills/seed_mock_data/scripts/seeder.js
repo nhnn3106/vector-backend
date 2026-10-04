@@ -123,9 +123,7 @@ async function validateNativeSeed(iamClient, fleetClient, dispatcherClient, orde
       (SELECT COUNT(*)::int FROM vehicles) AS vehicles,
       (SELECT COUNT(*)::int FROM vehicles v JOIN drivers d ON d.current_vehicle_id = v.id AND v.current_driver_id = d.id) AS assigned_pairs,
       (SELECT COUNT(*)::int FROM vehicle_categories) AS categories,
-      (SELECT COUNT(*)::int FROM vehicle_categories WHERE vehicle_type = 'MOTORBIKE') AS motorbikes,
-      (SELECT COUNT(*)::int FROM vehicles v JOIN vehicle_categories c ON c.id = v.category_id
-        WHERE c.refrigeration = 'FROZEN' AND c.refrigeration_verified) AS verified_reefers
+      (SELECT COUNT(*)::int FROM vehicle_categories WHERE vehicle_type = 'MOTORBIKE') AS motorbikes
   `);
   const dispatcher = await dispatcherClient.query(`
     SELECT
@@ -149,7 +147,7 @@ async function validateNativeSeed(iamClient, fleetClient, dispatcherClient, orde
     iamCounts.users === 11 && iamCounts.enterprises === 5 && iamCounts.drivers === 5 && iamCounts.roles === 4 &&
     iamCounts.business_users === 5 && iamCounts.driver_users === 5 && iamCounts.admins === 1 &&
     fleetCounts.drivers === 5 && fleetCounts.ready_drivers === 5 && fleetCounts.vehicles === 5 &&
-    fleetCounts.assigned_pairs === 5 && fleetCounts.categories === 3 && fleetCounts.motorbikes === 0 && fleetCounts.verified_reefers === 1 &&
+    fleetCounts.assigned_pairs === 5 && fleetCounts.categories === 2 && fleetCounts.motorbikes === 0 &&
     dispatcherCounts.merchants === 5 && dispatcherCounts.active_merchants === 5 && dispatcherCounts.dispatcher_orders === 0 &&
     dispatcherCounts.manifests === 0 && dispatcherCounts.manifest_stops === 0 &&
     orderCounts.orders === 0 && orderCounts.shipment_units === 0;

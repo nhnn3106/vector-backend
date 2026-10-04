@@ -1,6 +1,5 @@
 package iuh.fit.se.fleetservice.service.impl;
 
-import iuh.fit.se.fleetservice.enums.Refrigeration;
 import java.util.List;
 import java.util.UUID;
 
@@ -13,12 +12,10 @@ import iuh.fit.se.fleetservice.entity.VehicleCategories;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
 import iuh.fit.se.fleetservice.service.VehicleCategoryService;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 
 
 @Service
 @RequiredArgsConstructor
-@Slf4j
 public class VehicleCategoryImpl implements VehicleCategoryService {
     private final VehicleCategoryRepository  repository;
     @Override
@@ -45,8 +42,6 @@ public class VehicleCategoryImpl implements VehicleCategoryService {
                 .boxHeight(request.getBoxHeight())
                 .boxWidth(request.getBoxWidth())
                 .boxLength(request.getBoxLength())
-                .refrigeration(request.getRefrigeration() != null ? request.getRefrigeration() : Refrigeration.NONE)
-                .refrigerationVerified(Boolean.TRUE.equals(request.getRefrigerationVerified()))
                 .build();
 
         return repository.save(vehicleCategories);
@@ -67,14 +62,6 @@ public class VehicleCategoryImpl implements VehicleCategoryService {
         if(request.getMaxWeight() != null)  categories.setMaxWeight(request.getMaxWeight());
         if(request.getBoxLength() != null)  categories.setBoxLength(request.getBoxLength());
         if(request.getBoxWidth() != null)  categories.setBoxWidth(request.getBoxWidth());
-        if (request.getRefrigeration() != null || request.getRefrigerationVerified() != null) {
-            log.info("AUDIT vehicle category {} refrigeration {}/{} -> {}/{}", categories.getName(),
-                    categories.getRefrigeration(), categories.getRefrigerationVerified(),
-                    request.getRefrigeration() != null ? request.getRefrigeration() : categories.getRefrigeration(),
-                    request.getRefrigerationVerified() != null ? request.getRefrigerationVerified() : categories.getRefrigerationVerified());
-        }
-        if(request.getRefrigeration() != null)  categories.setRefrigeration(request.getRefrigeration());
-        if(request.getRefrigerationVerified() != null)  categories.setRefrigerationVerified(request.getRefrigerationVerified());
 
         return repository.save(categories);
     }

@@ -1,6 +1,5 @@
 package iuh.fit.se.fleetservice.entity;
 
-import iuh.fit.se.fleetservice.enums.Refrigeration;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
@@ -38,24 +37,4 @@ public class VehicleCategories {
 
     @Column(name = "box_height")
     private Double boxHeight;
-
-    /** Lấy từ đăng kiểm (bảo ôn / đông lạnh); NONE với thùng thường. */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "refrigeration", length = 16)
-    @Builder.Default
-    private Refrigeration refrigeration = Refrigeration.NONE;
-
-    /** Admin đã đối chiếu đăng kiểm; chưa duyệt thì dispatch coi xe như NONE. */
-    @Column(name = "refrigeration_verified")
-    @Builder.Default
-    private Boolean refrigerationVerified = false;
-
-    /** Dòng cũ tạo trước khi có cột (ddl-auto=update để null) đọc như xe thường. */
-    public Refrigeration getRefrigeration() {
-        return refrigeration != null ? refrigeration : Refrigeration.NONE;
-    }
-
-    public Boolean getRefrigerationVerified() {
-        return Boolean.TRUE.equals(refrigerationVerified);
-    }
 }

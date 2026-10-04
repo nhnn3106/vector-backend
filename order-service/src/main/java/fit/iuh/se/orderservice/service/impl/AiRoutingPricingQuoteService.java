@@ -1,6 +1,5 @@
 package fit.iuh.se.orderservice.service.impl;
 
-import fit.iuh.se.orderservice.service.CargoPricing;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
@@ -45,9 +44,7 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
             AiPricingQuoteRequest payload = new AiPricingQuoteRequest(
                     List.of(toAiLocation(request.getPickup()), toAiLocation(request.getDropoff())),
                     request.getServiceType().name(),
-                    demandRatio,
-                    CargoPricing.temperatureOf(request.getPackages()).name(),
-                    CargoPricing.fragileUnitsOf(request.getPackages()));
+                    demandRatio);
 
             AiPricingQuoteResponse response = restClient.post()
                     .uri("/api/v1/pricing/quote")
@@ -86,11 +83,6 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
                     .rainFee(quote.rainFee())
                     .rainMmPerHour(quote.rainMmPerHour())
                     .rainSurchargeRate(quote.rainSurchargeRate())
-                    .temperatureRequirement(CargoPricing.temperatureOf(request.getPackages()))
-                    .cargoMultiplier(quote.cargoMultiplier() != null ? quote.cargoMultiplier() : BigDecimal.ONE)
-                    .cargoFee(quote.cargoFee() != null ? quote.cargoFee() : BigDecimal.ZERO)
-                    .fragileUnits(CargoPricing.fragileUnitsOf(request.getPackages()))
-                    .fragileFee(quote.fragileFee() != null ? quote.fragileFee() : BigDecimal.ZERO)
                     .packageCount(packageCount)
                     .totalWeightKg(totalWeightKg)
                     .totalVolumeCbm(totalVolumeCbm)
@@ -110,9 +102,7 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
     private record AiPricingQuoteRequest(
             List<AiLocation> locations,
             @JsonProperty("service_type") String serviceType,
-            @JsonProperty("demand_ratio") Double demandRatio,
-            @JsonProperty("temperature_requirement") String temperatureRequirement,
-            @JsonProperty("fragile_units") int fragileUnits) {
+            @JsonProperty("demand_ratio") Double demandRatio) {
         @JsonProperty("service_type")
         @Override
         public String serviceType() {
@@ -123,18 +113,6 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
         @Override
         public Double demandRatio() {
             return demandRatio;
-        }
-
-        @JsonProperty("temperature_requirement")
-        @Override
-        public String temperatureRequirement() {
-            return temperatureRequirement;
-        }
-
-        @JsonProperty("fragile_units")
-        @Override
-        public int fragileUnits() {
-            return fragileUnits;
         }
     }
 
@@ -160,9 +138,6 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
             BigDecimal demandSurchargeRate,
             BigDecimal rainFee,
             Double rainMmPerHour,
-            BigDecimal rainSurchargeRate,
-            BigDecimal cargoMultiplier,
-            BigDecimal cargoFee,
-            BigDecimal fragileFee) {
+            BigDecimal rainSurchargeRate) {
     }
 }
