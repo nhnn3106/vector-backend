@@ -33,6 +33,7 @@ export class DispatcherOrder {
 
   @Column({ name: 'waiting_reason', type: 'varchar', nullable: true })
   waitingReason:
+    | 'DEPENDENCY_UNAVAILABLE'
     | 'NO_AVAILABLE_DRIVER'
     | 'NO_FRESH_LOCATION'
     | 'NO_CAPACITY'

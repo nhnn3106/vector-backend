@@ -6,33 +6,43 @@ import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
 import fit.iuh.se.orderservice.dto.request.CreateOrderRequest;
 import fit.iuh.se.orderservice.dto.request.UpdateOrderStatusRequest;
+import fit.iuh.se.orderservice.dto.request.CancelOrderRequest;
 import fit.iuh.se.orderservice.dto.event.ShipmentUnitDispatchDto;
 import fit.iuh.se.orderservice.dto.event.OrderCancellationRequestedEvent;
 import fit.iuh.se.orderservice.dto.response.OrderHistoryResponse;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.dto.response.PageResponse;
 import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
+import fit.iuh.se.orderservice.dto.response.CancellationDecisionResponse;
+import fit.iuh.se.orderservice.dto.response.CancellationResultResponse;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.OrderItem;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
+import fit.iuh.se.orderservice.entities.CancellationDecision;
+import fit.iuh.se.orderservice.entities.CancellationRequest;
 import fit.iuh.se.orderservice.enums.MembershipTier;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.enums.PriorityType;
 import fit.iuh.se.orderservice.enums.ServiceType;
+import fit.iuh.se.orderservice.enums.*;
 import fit.iuh.se.orderservice.exception.BadRequestException;
 import fit.iuh.se.orderservice.exception.ResourceNotFoundException;
 import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
 import fit.iuh.se.orderservice.mapper.OrderMapper;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.repositories.CancellationDecisionRepository;
+import fit.iuh.se.orderservice.repositories.CancellationRequestRepository;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
 import fit.iuh.se.orderservice.service.OrderService;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
 import fit.iuh.se.orderservice.service.TierPolicy;
 import fit.iuh.se.orderservice.service.TierService;
 import fit.iuh.se.orderservice.service.EnterpriseOwnershipResolver;
+import fit.iuh.se.orderservice.service.CancellationPolicyService;
+import fit.iuh.se.orderservice.service.CancellationRequestClaimService;
 import fit.iuh.se.orderservice.exception.ForbiddenException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -53,11 +63,19 @@ import org.springframework.web.client.RestTemplate;
 import org.springframework.http.ResponseEntity;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class OrderServiceImpl implements OrderService {
+
+    private final org.springframework.beans.factory.ObjectProvider<fit.iuh.se.orderservice.service.OrderCreationService> creationService;
 
     private final OrderRepository orderRepository;
     private final OrderHistoryRepository orderHistoryRepository;
@@ -73,6 +91,11 @@ public class OrderServiceImpl implements OrderService {
     private final fit.iuh.se.orderservice.geo.OrderAreaTagger orderAreaTagger;
     private final fit.iuh.se.orderservice.service.QuotedPriceService quotedPriceService;
     private final org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
+    private final CancellationRequestRepository cancellationRequestRepository;
+    private final CancellationDecisionRepository cancellationDecisionRepository;
+    private final CancellationPolicyService cancellationPolicyService;
+    private final CancellationRequestClaimService cancellationRequestClaimService;
+    private final fit.iuh.se.orderservice.service.EnterpriseLoyaltyService loyalty;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -89,6 +112,20 @@ public class OrderServiceImpl implements OrderService {
         tierService.enterpriseTierForOwner(callerUserId).ifPresentOrElse(
                 tier -> applyTierDiscount(quote, tier.getDiscountRate(), tier.getTier()),
                 () -> applyTierDiscount(quote, BigDecimal.ZERO, null));
+        quote.setLoyaltyVoucherAmount(BigDecimal.ZERO);
+        if (request.getLoyaltyVoucherId() != null) {
+            var voucher = loyalty.eligible(request.getLoyaltyVoucherId(), request.getEnterpriseId(),
+                    callerUserId, quote.getBaseShippingFee());
+            // Selected enterprise, not an arbitrary owner's first tier, controls
+            // the authoritative tier discount for this voucher quote.
+            quote.setShippingFee(quote.getBaseShippingFee());
+            applyTierDiscount(quote, tierService.discountRateForEnterprise(voucher.enterpriseId()), null);
+            BigDecimal applied = voucher.voucherAmount().min(quote.getShippingFee().max(BigDecimal.ZERO));
+            quote.setLoyaltyVoucherId(voucher.id());
+            quote.setLoyaltyVoucherCode(voucher.code());
+            quote.setLoyaltyVoucherAmount(applied);
+            quote.setShippingFee(quote.getShippingFee().subtract(applied));
+        }
         return quote;
     }
 
@@ -108,8 +145,15 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
-    @Transactional
     public OrderResponse createOrder(CreateOrderRequest request, String authorizationHeader) {
+        UUID owner = enterpriseOwnershipResolver.resolveOwnerUserId(request.getEnterpriseId(), authorizationHeader);
+        if (!owner.equals(request.getCustomerId())) {
+            throw new ForbiddenException("customerId must be the IAM owner of the selected enterprise.");
+        }
+        return creationService.getObject().createLegacy(request, authorizationHeader, owner);
+    }
+
+    public Order prepareOrder(CreateOrderRequest request, String authorizationHeader) {
         log.info("Creating new order for customer: {}", request.getCustomerId());
 
         UUID ownerUserId = enterpriseOwnershipResolver.resolveOwnerUserId(
@@ -123,7 +167,7 @@ public class OrderServiceImpl implements OrderService {
 
         // Set generated & calculated fields
         order.setOrderCode(generateOrderCode());
-        order.setPaymentStatus("UNPAID");
+        order.setPaymentStatus(fit.iuh.se.orderservice.enums.OrderPaymentStatuses.UNPAID);
         order.setStatus(OrderStatus.CREATED);
         
         if (order.getServiceType() == null) {
@@ -162,49 +206,7 @@ public class OrderServiceImpl implements OrderService {
         }
 
         assertBusinessWalletNotNegative(order.getCustomerId());
-
-        if ("PREPAID".equals(order.getPaymentMethod())) {
-            try {
-                // Trước đây dùng Math.abs(customerId.getMostSignificantBits()) — một hàm
-                // băm mất mát, không tra ngược được và có thể đụng độ. Ví phải khoá theo
-                // đúng id người dùng IAM thì cổng doanh nghiệp mới tra ra được ví của họ.
-                String walletUserId = order.getCustomerId() != null ? order.getCustomerId().toString() : null;
-                if (walletUserId == null) {
-                    throw new BadRequestException("Đơn thiếu customerId nên không xác định được ví để trừ tiền.");
-                }
-                // order.getId() chưa có ở bước này (chưa lưu DB) — chỉ có orderCode để
-                // đối chiếu, đủ để bút toán ghi rõ đơn nào thay vì chung chung.
-                String holdUrl = paymentServiceBaseUrl + "/api/v1/payments/hold?userId=" + walletUserId
-                        + "&amount=" + order.getFinalAmount() + "&orderCode=" + order.getOrderCode();
-                ResponseEntity<String> response = restTemplate.postForEntity(holdUrl, null, String.class);
-                
-                if (response.getStatusCode().is2xxSuccessful()) {
-                    order.setPaymentStatus("HELD");
-                } else {
-                    throw new BadRequestException("Insufficient wallet balance for PREPAID order.");
-                }
-            } catch (Exception e) {
-                throw new BadRequestException("Payment hold failed: " + e.getMessage());
-            }
-        }
-
-        Order savedOrder = orderRepository.save(order);
-
-        // Add Initial History
-        OrderHistory initialHistory = OrderHistory.builder()
-                .orderId(savedOrder.getId())
-                .status(OrderStatus.CREATED)
-                .description("Order created successfully")
-                .updatedByUserId(request.getCustomerId())
-                .build();
-        orderHistoryRepository.save(initialHistory);
-        
-        publishOrderCreatedEvent(savedOrder);
-        
-        log.info("Order created successfully with ID: {} and code: {}", savedOrder.getId(), savedOrder.getOrderCode());
-        OrderResponse response = orderMapper.toResponse(savedOrder);
-        response.setHistories(List.of(orderHistoryMapper.toResponse(initialHistory)));
-        return response;
+        return order;
     }
 
     @Override
@@ -272,6 +274,9 @@ public class OrderServiceImpl implements OrderService {
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
 
         OrderStatus newStatus = request.getStatus();
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING || newStatus == OrderStatus.PAYMENT_PENDING) {
+            throw new fit.iuh.se.orderservice.exception.ConflictException("ORDER_PAYMENT_PENDING");
+        }
         log.info("Updating status for order {} from {} to {}", id, order.getStatus(), newStatus);
 
         if (newStatus == null) {
@@ -330,9 +335,110 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public OrderResponse cancelOrder(UUID id, String reason, UUID cancelledByUserId) {
+        return cancelOrderInternal(id, reason, cancelledByUserId, null, List.of());
+    }
+
+    @Override
+    @Transactional
+    public CancellationResultResponse cancelOrder(
+            UUID id,
+            CancelOrderRequest request,
+            UUID operationKey,
+            CancellationPolicyService.ActorContext actor) {
+        orderRepository.findById(id).filter(order -> order.getStatus() == OrderStatus.PAYMENT_PENDING)
+                .ifPresent(order -> { throw new fit.iuh.se.orderservice.exception.ConflictException("ORDER_PAYMENT_PENDING"); });
+        String normalizedNote = normalizeReasonNote(request.getReasonNote());
+        String fingerprint = cancellationFingerprint(
+                id, actor.userId(), request.getReasonCode(), normalizedNote);
+
+        cancellationRequestClaimService.claim(
+                UUID.randomUUID(), operationKey, fingerprint, id,
+                request.getReasonCode(), normalizedNote, actor);
+
+        CancellationRequest cancellationRequest = cancellationRequestRepository
+                .findLockedByOperationKey(operationKey)
+                .orElseThrow(() -> new IllegalStateException("Cancellation request claim was not persisted."));
+        if (!cancellationRequest.getOrderId().equals(id)
+                || !cancellationRequest.getRequestFingerprint().equals(fingerprint)) {
+            throw new fit.iuh.se.orderservice.exception.ConflictException(
+                    "Idempotency-Key was used for a different cancellation operation.");
+        }
+        if (cancellationRequest.getStatus() != CancellationDecisionStatus.PENDING) {
+            return cancellationResult(cancellationRequest, true);
+        }
+
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
+        List<ShipmentUnit> units = order.getShipmentUnits() == null
+                ? List.of() : new ArrayList<>(order.getShipmentUnits());
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) {
+            throw new fit.iuh.se.orderservice.exception.ConflictException("ORDER_PAYMENT_PENDING");
+        }
+        FaultParty faultParty = cancellationPolicyService.deriveFaultParty(request.getReasonCode(), actor);
+        List<CancellationDecision> decisions = new ArrayList<>();
+        int unchangedScopes = 0;
+
+        if (units.isEmpty()) {
+            if (order.getStatus() == OrderStatus.DELIVERED
+                    || order.getStatus() == OrderStatus.CANCELED
+                    || order.getStatus() == OrderStatus.RETURNING
+                    || order.getStatus() == OrderStatus.RETURNED) {
+                unchangedScopes++;
+            } else {
+                decisions.add(newDecision(cancellationRequest, order, null,
+                        cancellationPolicyService.deriveLegacyOrderStage(order), faultParty, actor));
+            }
+        } else {
+            for (ShipmentUnit unit : units) {
+                if (unit.getStatus() == ShipmentUnitStatus.DELIVERED
+                        || unit.getStatus() == ShipmentUnitStatus.CANCELED
+                        || unit.getStatus() == ShipmentUnitStatus.RETURNED
+                        || unit.getStatus() == ShipmentUnitStatus.RETURNING) {
+                    unchangedScopes++;
+                    continue;
+                }
+                decisions.add(newDecision(cancellationRequest, order, unit,
+                        cancellationPolicyService.deriveCancellationStage(unit), faultParty, actor));
+            }
+        }
+        if (!decisions.isEmpty()) {
+            cancellationDecisionRepository.saveAll(decisions);
+        }
+
+        OrderResponse orderResponse;
+        if (decisions.isEmpty()) {
+            orderResponse = orderMapper.toResponse(order);
+            orderResponse.setHistories(getOrderHistories(id));
+        } else {
+            orderResponse = cancelOrderInternal(
+                    id, normalizedNote, actor.userId(), cancellationRequest, decisions);
+            decisions.forEach(decision -> {
+                decision.setStatus(CancellationDecisionStatus.APPLIED);
+                decision.setResolvedAt(LocalDateTime.now());
+            });
+            cancellationDecisionRepository.saveAll(decisions);
+            writeTypedCancellationHistory(cancellationRequest, decisions, orderResponse.getStatus());
+        }
+
+        cancellationRequest.setFinalAction(finalAction(decisions, unchangedScopes));
+        cancellationRequest.setStatus(CancellationDecisionStatus.APPLIED);
+        cancellationRequest.setResolvedAt(LocalDateTime.now());
+        cancellationRequestRepository.save(cancellationRequest);
+        return cancellationResult(cancellationRequest, false, orderResponse);
+    }
+
+    private OrderResponse cancelOrderInternal(
+            UUID id,
+            String reason,
+            UUID cancelledByUserId,
+            CancellationRequest policyRequest,
+            List<CancellationDecision> policyDecisions) {
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
 
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) {
+            throw new fit.iuh.se.orderservice.exception.ConflictException("ORDER_PAYMENT_PENDING");
+        }
         if (order.getStatus() == OrderStatus.DELIVERED || order.getStatus() == OrderStatus.CANCELED) {
             throw new BadRequestException("Order cannot be cancelled in status: " + order.getStatus());
         }
@@ -370,7 +476,7 @@ public class OrderServiceImpl implements OrderService {
                         // A delivered or already-final unit remains immutable.
                     }
                     case DELAYED -> throw new BadRequestException(
-                            "Order contains a delayed shipment unit and requires manual review before cancellation");
+                            "Order contains a delivery-exception shipment unit and requires manual review before cancellation");
                 }
             }
             order.setStatus(deriveCancellationStatus(units));
@@ -380,7 +486,6 @@ public class OrderServiceImpl implements OrderService {
             // to match selected shipment-unit ids.
             cancelWholeOrder = units.stream()
                     .allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED);
-            refundPrepaidHoldIfApplicable(order);
             if (!cancelWholeOrder) {
                 releaseUnitsCancelledBeforePickup(order, cancelledUnits);
             }
@@ -392,6 +497,10 @@ public class OrderServiceImpl implements OrderService {
                         new fit.iuh.se.orderservice.service.OrderRemainderCancelledEvent(order, units));
             }
         }
+        // Eligibility depends on the authoritative final state. This must run
+        // after both legacy and shipment-unit branches establish CANCELED, and
+        // intentionally remains a no-op for RETURNING.
+        refundPrepaidHoldIfApplicable(order);
 
         OrderHistory orderHistory = OrderHistory.builder()
                 .orderId(id)
@@ -420,7 +529,9 @@ public class OrderServiceImpl implements OrderService {
                 cancelWholeOrder,
                 returnWholeOrder,
                 reason,
-                cancelledByUserId);
+                cancelledByUserId,
+                policyRequest,
+                policyDecisions);
 
         log.info("Cancellation requested for order {}: {} unit(s) cancelled, {} unit(s) returning", id,
                 cancelUnitIds.size(), returnUnitIds.size());
@@ -474,8 +585,6 @@ private void cancelLegacyOrder(
         List<UUID> cancelUnitIds,
         List<UUID> returnUnitIds
 ) {
-    refundPrepaidHoldIfApplicable(order);
-
     // Xử lý trạng thái order legacy
     switch (order.getStatus()) {
         case CREATED,
@@ -595,9 +704,21 @@ private void cancelLegacyOrder(
             boolean cancelWholeOrder,
             boolean returnWholeOrder,
             String reason,
-            UUID cancelledByUserId) {
+            UUID cancelledByUserId,
+            CancellationRequest policyRequest,
+            List<CancellationDecision> policyDecisions) {
         try {
+            CancellationDecision representative = policyDecisions.stream()
+                    .max(Comparator.comparing(decision -> decision.getStage().ordinal()))
+                    .orElse(null);
             orderEventPublisher.publishOrderCancellationRequested(OrderCancellationRequestedEvent.builder()
+                    .requestId(policyRequest == null ? null : policyRequest.getId())
+                    .operationKey(policyRequest == null ? null : policyRequest.getOperationKey())
+                    .stage(representative == null ? null : representative.getStage())
+                    .stageSource(representative == null ? null : representative.getStageSource())
+                    .reasonCode(policyRequest == null ? null : policyRequest.getReasonCode())
+                    .faultParty(representative == null ? null : representative.getFaultParty())
+                    .policyVersion(policyRequest == null ? null : policyRequest.getPolicyVersion())
                     .orderId(order.getId())
                     .cancelShipmentUnitIds(cancelUnitIds)
                     .returnShipmentUnitIds(returnUnitIds)
@@ -609,6 +730,140 @@ private void cancelLegacyOrder(
                     .build());
         } catch (Exception exception) {
             log.error("Failed to publish cancellation request for order {}", order.getId(), exception);
+        }
+    }
+
+    private CancellationDecision newDecision(
+            CancellationRequest request,
+            Order order,
+            ShipmentUnit unit,
+            CancellationPolicyService.StageDecision stage,
+            FaultParty faultParty,
+            CancellationPolicyService.ActorContext actor) {
+        return CancellationDecision.builder()
+                .request(request)
+                .orderId(order.getId())
+                .shipmentUnitId(unit == null ? null : unit.getId())
+                .stage(stage.stage())
+                .stageSource(stage.source())
+                .reasonCode(request.getReasonCode())
+                .reasonNote(request.getReasonNote())
+                .initiatorType(actor.initiatorType())
+                .initiatorUserId(actor.userId())
+                .faultParty(faultParty)
+                .feeAmount(cancellationPolicyService.feeAmount())
+                .driverCompensationAmount(cancellationPolicyService.driverCompensationAmount())
+                .currency(CancellationPolicyService.CURRENCY)
+                .policyVersion(CancellationPolicyService.POLICY_VERSION)
+                .status(CancellationDecisionStatus.PENDING)
+                .build();
+    }
+
+    private CancellationFinalAction finalAction(List<CancellationDecision> decisions, int unchangedScopes) {
+        if (decisions.isEmpty()) return CancellationFinalAction.NO_CHANGE;
+        boolean hasCanceled = decisions.stream()
+                .anyMatch(decision -> decision.getStage() != CancellationStage.AFTER_PICKUP);
+        boolean hasReturning = decisions.stream()
+                .anyMatch(decision -> decision.getStage() == CancellationStage.AFTER_PICKUP);
+        if (unchangedScopes > 0 || (hasCanceled && hasReturning)) return CancellationFinalAction.MIXED;
+        return hasReturning ? CancellationFinalAction.RETURNING : CancellationFinalAction.CANCELED;
+    }
+
+    private void writeTypedCancellationHistory(
+            CancellationRequest request,
+            List<CancellationDecision> decisions,
+            OrderStatus status) {
+        CancellationDecision representative = decisions.stream()
+                .max(Comparator.comparing(decision -> decision.getStage().ordinal()))
+                .orElseThrow();
+        orderHistoryRepository.save(OrderHistory.builder()
+                .orderId(request.getOrderId())
+                .status(status)
+                .updatedByUserId(request.getInitiatorUserId())
+                .description("Cancellation policy: requestId=" + request.getId()
+                        + ", stage=" + representative.getStage()
+                        + ", stageSource=" + representative.getStageSource()
+                        + ", reasonCode=" + request.getReasonCode()
+                        + ", faultParty=" + representative.getFaultParty()
+                        + ", policyVersion=" + request.getPolicyVersion())
+                .build());
+    }
+
+    private CancellationResultResponse cancellationResult(CancellationRequest request, boolean replayed) {
+        return cancellationResult(request, replayed, getOrderById(request.getOrderId()));
+    }
+
+    private CancellationResultResponse cancellationResult(
+            CancellationRequest request,
+            boolean replayed,
+            OrderResponse order) {
+        List<CancellationDecision> decisions = cancellationDecisionRepository
+                .findByRequestIdOrderByCreatedAtAsc(request.getId());
+        CancellationDecision representative = decisions.stream()
+                .max(Comparator.comparing(decision -> decision.getStage().ordinal()))
+                .orElse(null);
+        BigDecimal totalFee = decisions.stream()
+                .map(CancellationDecision::getFeeAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalCompensation = decisions.stream()
+                .map(CancellationDecision::getDriverCompensationAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        return CancellationResultResponse.builder()
+                .requestId(request.getId())
+                .operationKey(request.getOperationKey())
+                .orderId(request.getOrderId())
+                .stage(representative == null ? null : representative.getStage())
+                .reasonCode(request.getReasonCode())
+                .reasonNote(request.getReasonNote())
+                .faultParty(representative == null ? FaultParty.UNDETERMINED : representative.getFaultParty())
+                .feeAmount(totalFee)
+                .driverCompensationAmount(totalCompensation)
+                .currency(CancellationPolicyService.CURRENCY)
+                .policyVersion(request.getPolicyVersion())
+                .finalAction(request.getFinalAction())
+                .replayed(replayed)
+                .createdAt(request.getCreatedAt())
+                .decisions(decisions.stream().map(this::toDecisionResponse).toList())
+                .order(order)
+                .build();
+    }
+
+    private CancellationDecisionResponse toDecisionResponse(CancellationDecision decision) {
+        return CancellationDecisionResponse.builder()
+                .decisionId(decision.getId())
+                .shipmentUnitId(decision.getShipmentUnitId())
+                .stage(decision.getStage())
+                .stageSource(decision.getStageSource())
+                .reasonCode(decision.getReasonCode())
+                .reasonNote(decision.getReasonNote())
+                .faultParty(decision.getFaultParty())
+                .feeAmount(decision.getFeeAmount())
+                .driverCompensationAmount(decision.getDriverCompensationAmount())
+                .currency(decision.getCurrency())
+                .policyVersion(decision.getPolicyVersion())
+                .status(decision.getStatus())
+                .paymentOperationId(decision.getPaymentOperationId())
+                .createdAt(decision.getCreatedAt())
+                .resolvedAt(decision.getResolvedAt())
+                .build();
+    }
+
+    private String normalizeReasonNote(String reasonNote) {
+        if (reasonNote == null || reasonNote.isBlank()) return null;
+        return reasonNote.trim().replaceAll("\\s+", " ");
+    }
+
+    private String cancellationFingerprint(
+            UUID orderId,
+            UUID actorId,
+            CancellationReason reasonCode,
+            String normalizedNote) {
+        String canonical = String.join("\n", "CANCEL_ORDER", orderId.toString(), actorId.toString(),
+                reasonCode.name(), normalizedNote == null ? "" : normalizedNote);
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
         }
     }
 
@@ -633,7 +888,7 @@ private void cancelLegacyOrder(
         return code;
     }
 
-    private void publishOrderCreatedEvent(Order order) {
+    public void publishOrderCreatedEvent(Order order) {
         try {
             fit.iuh.se.orderservice.entities.OrderContact contact = order.getContact();
             Double totalWeight = 0.0;

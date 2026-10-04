@@ -13,6 +13,7 @@ import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ReturnCause;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
+import fit.iuh.se.orderservice.enums.PickupProgress;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
@@ -85,6 +86,7 @@ public class FleetEventListener {
         }
 
         Order order = orderOpt.get();
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) return;
         // Kết quả từng điểm giao theo tài xế — nguồn xét hạng. Ghi trước khi
         // xử lý trạng thái vì một stop giao thất bại chỉ còn là DELAYED ở đơn.
         try {
@@ -123,7 +125,7 @@ public class FleetEventListener {
     }
 
     private void handleShipmentUnitTransition(Order order, TaskStatusChangedEvent event, OrderStatus taskStatus) {
-        ShipmentUnitStatus targetUnitStatus = ShipmentUnitStatus.valueOf(taskStatus.name());
+        ShipmentUnitStatus targetUnitStatus = targetShipmentUnitStatus(event, taskStatus);
         List<ShipmentUnit> units = shipmentUnitRepository.findByIdIn(event.getShipmentUnitIds()).stream()
                 .filter(unit -> unit.getOrder().getId().equals(order.getId()))
                 .toList();
@@ -151,6 +153,8 @@ public class FleetEventListener {
                 continue;
             }
 
+            PickupProgress nextPickupProgress = nextPickupProgress(unit.getPickupProgress(), event);
+            boolean pickupProgressAdvances = nextPickupProgress != unit.getPickupProgress();
             boolean statusAdvances = unit.getStatus() != unitTarget
                     && !unit.getStatus().isTerminal()
                     && !unitTarget.isLifecycleRegressionFrom(unit.getStatus());
@@ -169,7 +173,7 @@ public class FleetEventListener {
             // trùng và timeline không bao giờ có mốc "tài xế đã đến điểm giao".
             // Vẫn ghi một dòng DRIVER_ARRIVED; id theo eventId nên gửi lại không nhân đôi.
             boolean arrivalOnly = !statusAdvances && !driverChanges && "ARRIVED".equals(event.getNewStatus());
-            if (!statusAdvances && !driverChanges && !arrivalOnly) {
+            if (!statusAdvances && !driverChanges && !arrivalOnly && !pickupProgressAdvances) {
                 continue;
             }
 
@@ -185,6 +189,9 @@ public class FleetEventListener {
             // (chỉ còn giữ được tài xế nhận sau cùng khi đơn bị chia).
             if (driverChanges) {
                 unit.setDriverId(event.getDriverId());
+            }
+            if (pickupProgressAdvances) {
+                unit.setPickupProgress(nextPickupProgress);
             }
             if (arrivalOnly) {
                 arrivalRecorded = true;
@@ -202,6 +209,12 @@ public class FleetEventListener {
                     .shipmentUnitId(unit.getId())
                     .driverId(event.getDriverId())
                     .eventType(historyEventType(event))
+                    .sourceEventId(event.getEventId())
+                    .sourceEventType(event.getEventType())
+                    .taskId(event.getTaskId())
+                    .taskType(event.getTaskType())
+                    .taskStatus(event.getNewStatus())
+                    .previousTaskStatus(event.getPreviousStatus())
                     .description(deliveryFailure
                             ? describeDeliveryFailure(event)
                             : event.getNotes() != null && !event.getNotes().isBlank()
@@ -277,6 +290,12 @@ public class FleetEventListener {
                 .status(targetStatus)
                 .driverId(event.getDriverId())
                 .eventType(historyEventType(event))
+                .sourceEventId(event.getEventId())
+                .sourceEventType(event.getEventType())
+                .taskId(event.getTaskId())
+                .taskType(event.getTaskType())
+                .taskStatus(event.getNewStatus())
+                .previousTaskStatus(event.getPreviousStatus())
                 .description(deliveryFailure
                         ? describeDeliveryFailure(event)
                         : event.getNotes() != null && !event.getNotes().isBlank()
@@ -382,6 +401,8 @@ public class FleetEventListener {
         if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED)) return OrderStatus.CANCELED;
         if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.DELIVERED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.PARTIALLY_DELIVERED;
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED)
+                && units.stream().allMatch(unit -> unit.getStatus().isTerminal())) return OrderStatus.RETURNED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELAYED)) return OrderStatus.DELAYED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.IN_TRANSIT)) {
             return allAtLeast(units, ShipmentUnitStatus.IN_TRANSIT) ? OrderStatus.IN_TRANSIT : OrderStatus.PARTIALLY_IN_TRANSIT;
@@ -862,6 +883,7 @@ public class FleetEventListener {
         }
 
         Order order = orderOpt.get();
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) return;
         order.setStatus(OrderStatus.DELAYED);
 
         String historyDesc = String.format("[INCIDENT] Severity: %s, Type: %s - %s",
@@ -927,6 +949,7 @@ public class FleetEventListener {
         }
 
         Order order = orderOpt.get();
+        if (order.getStatus() == OrderStatus.PAYMENT_PENDING) return;
         if (order.getStatus().isTerminal()) {
             log.info("Order {} is already terminal ({}); accident has no impact.", order.getId(), order.getStatus());
             return;
@@ -998,7 +1021,8 @@ public class FleetEventListener {
         if ("RETURN".equalsIgnoreCase(taskType)) {
             return switch (taskStatus.toUpperCase()) {
                 case "EN_ROUTE", "IN_PROGRESS", "ARRIVED" -> OrderStatus.RETURNING;
-                case "SUCCESS", "COMPLETED", "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
+                case "SUCCESS", "COMPLETED" -> OrderStatus.RETURNED;
+                case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
                 case "FAILED" -> OrderStatus.DELAYED;
                 default -> null;
             };
@@ -1013,6 +1037,39 @@ public class FleetEventListener {
             case "FAILED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.DELAYED : OrderStatus.RETURNING;
             case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
             default -> null;
+        };
+    }
+
+    private ShipmentUnitStatus targetShipmentUnitStatus(TaskStatusChangedEvent event, OrderStatus taskStatus) {
+        return ShipmentUnitStatus.valueOf(taskStatus.name());
+    }
+
+    /**
+     * Projects only authoritative PICKUP stop events and never moves a known
+     * pickup state backwards. UNKNOWN is lower than NOT_STARTED, but no event
+     * maps to UNKNOWN, so a late ambiguous signal can never erase known state.
+     */
+    static PickupProgress nextPickupProgress(PickupProgress current, TaskStatusChangedEvent event) {
+        PickupProgress safeCurrent = current == null ? PickupProgress.UNKNOWN : current;
+        if (event == null || !"PICKUP".equalsIgnoreCase(event.getTaskType()) || event.getNewStatus() == null) {
+            return safeCurrent;
+        }
+        PickupProgress candidate = switch (event.getNewStatus().toUpperCase()) {
+            case "EN_ROUTE", "IN_PROGRESS" -> PickupProgress.EN_ROUTE;
+            case "ARRIVED" -> PickupProgress.ARRIVED;
+            case "SUCCESS", "COMPLETED" -> PickupProgress.COMPLETED;
+            default -> safeCurrent;
+        };
+        return pickupProgressRank(candidate) > pickupProgressRank(safeCurrent) ? candidate : safeCurrent;
+    }
+
+    private static int pickupProgressRank(PickupProgress progress) {
+        return switch (progress) {
+            case UNKNOWN -> 0;
+            case NOT_STARTED -> 1;
+            case EN_ROUTE -> 2;
+            case ARRIVED -> 3;
+            case COMPLETED -> 4;
         };
     }
 }

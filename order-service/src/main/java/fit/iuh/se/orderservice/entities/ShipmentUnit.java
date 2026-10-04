@@ -1,6 +1,7 @@
 package fit.iuh.se.orderservice.entities;
 
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
+import fit.iuh.se.orderservice.enums.PickupProgress;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
@@ -55,6 +56,15 @@ public class ShipmentUnit {
     @Column(name = "status", nullable = false)
     @Builder.Default
     private ShipmentUnitStatus status = ShipmentUnitStatus.CREATED;
+
+    /**
+     * Monotonic pickup-stop projection. Business flow updates are introduced
+     * in C1 Step 3; UNKNOWN prevents false ARRIVED precision for legacy rows.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "pickup_progress", nullable = false)
+    @Builder.Default
+    private PickupProgress pickupProgress = PickupProgress.NOT_STARTED;
 
     /**
      * Tài xế đang/đã xử lý kiện này — ghi lại mỗi lần có task chạm tới kiện

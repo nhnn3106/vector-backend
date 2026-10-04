@@ -250,7 +250,7 @@ export class ProxyMiddleware implements NestMiddleware {
     // Đánh giá tài xế, hạng thành viên và ranh giới hành chính (geo) do
     // order-service quản lý. Phải khớp trước nhánh fleet mặc định —
     // /api/v1/ratings/drivers/me không được rơi vào fleet chỉ vì chứa "/drivers".
-    if (/^\/api\/v1\/(?:ratings|tiers|geo)(?:\/|$)/.test(pathname)) {
+    if (/^\/api\/v1\/(?:ratings|tiers|geo|enterprise-loyalty)(?:\/|$)/.test(pathname)) {
       console.log(`[API Gateway] Routing ratings/tiers/geo to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
     }

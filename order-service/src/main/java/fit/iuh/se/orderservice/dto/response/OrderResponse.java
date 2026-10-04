@@ -31,6 +31,9 @@ public class OrderResponse {
     private BigDecimal tierDiscountRate;
     private BigDecimal tierDiscountAmount;
     private java.util.UUID pricingQuoteId;
+    private UUID loyaltyVoucherId;
+    private String loyaltyVoucherCode;
+    private BigDecimal loyaltyVoucherAmount;
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime deliveredAt;
     private String paymentMethod;

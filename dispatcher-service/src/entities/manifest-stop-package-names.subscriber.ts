@@ -1,4 +1,8 @@
-import { EntitySubscriberInterface, EventSubscriber, InsertEvent } from 'typeorm';
+import {
+  EntitySubscriberInterface,
+  EventSubscriber,
+  InsertEvent,
+} from 'typeorm';
 import { DispatcherOrder } from './dispatcher-order.entity';
 import { ManifestStop } from './manifest-stop.entity';
 
@@ -8,9 +12,7 @@ import { ManifestStop } from './manifest-stop.entity';
  * chỗ này thay vì truyền tên kiện qua từng snapshot.
  */
 @EventSubscriber()
-export class ManifestStopPackageNamesSubscriber
-  implements EntitySubscriberInterface<ManifestStop>
-{
+export class ManifestStopPackageNamesSubscriber implements EntitySubscriberInterface<ManifestStop> {
   listenTo() {
     return ManifestStop;
   }

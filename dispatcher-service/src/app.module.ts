@@ -9,6 +9,7 @@ import { Zone } from './entities/zone.entity';
 import { Manifest } from './entities/manifest.entity';
 import { ManifestStop } from './entities/manifest-stop.entity';
 import { ManifestAddonOffer } from './entities/manifest-addon-offer.entity';
+import { ArrivalExceptionRequest } from './entities/arrival-exception-request.entity';
 import { ManifestStopPackageNamesSubscriber } from './entities/manifest-stop-package-names.subscriber';
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
@@ -20,6 +21,7 @@ import { ArrivalGeofenceService } from './dispatch/arrival-geofence.service';
 import { StopStatusEventOutboxService } from './dispatch/stop-status-event-outbox.service';
 import { StopStatusEventPublisher } from './dispatch/stop-status-event-publisher.service';
 import { StopStatusEventOutbox1760000000000 } from './migrations/1760000000000-StopStatusEventOutbox';
+import { ArrivalExceptionRequest1760000000001 } from './migrations/1760000000001-ArrivalExceptionRequest';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
 import * as dotenv from 'dotenv';
@@ -31,7 +33,9 @@ const dbUser = process.env.DB_USER;
 const dbPassword = process.env.DB_PASSWORD;
 const dbName = process.env.DB_NAME;
 if (!dbHost || !dbUser || !dbPassword || !dbName) {
-  throw new Error('DB_HOST, DB_USER, DB_PASSWORD and DB_NAME are required for dispatcher-service.');
+  throw new Error(
+    'DB_HOST, DB_USER, DB_PASSWORD and DB_NAME are required for dispatcher-service.',
+  );
 }
 const isSsl = process.env.DB_SSL === 'true' || dbHost.includes('neon.tech');
 const synchronizeSchema = process.env.TYPEORM_SYNCHRONIZE !== 'false';
@@ -39,7 +43,10 @@ const readPositiveIntegerEnv = (name: string, fallback: number): number => {
   const value = Number.parseInt(process.env[name] || '', 10);
   return Number.isInteger(value) && value > 0 ? value : fallback;
 };
-const dbConnectTimeoutMs = readPositiveIntegerEnv('DB_CONNECT_TIMEOUT_MS', 10_000);
+const dbConnectTimeoutMs = readPositiveIntegerEnv(
+  'DB_CONNECT_TIMEOUT_MS',
+  10_000,
+);
 const dbPoolSize = readPositiveIntegerEnv('DB_POOL_SIZE', 10);
 const dbIdleTimeoutMs = readPositiveIntegerEnv('DB_IDLE_TIMEOUT_MS', 30_000);
 const dbRetryAttempts = readPositiveIntegerEnv('DB_RETRY_ATTEMPTS', 20);
@@ -58,10 +65,22 @@ import { ScheduleModule } from '@nestjs/schedule';
       password: dbPassword,
       database: dbName,
       ssl: isSsl ? { rejectUnauthorized: false } : false,
-      entities: [Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer],
+      entities: [
+        Merchant,
+        DispatcherOrder,
+        ExternalHub,
+        Zone,
+        Manifest,
+        ManifestStop,
+        ManifestAddonOffer,
+        ArrivalExceptionRequest,
+      ],
       subscribers: [ManifestStopPackageNamesSubscriber],
       synchronize: synchronizeSchema,
-      migrations: [StopStatusEventOutbox1760000000000],
+      migrations: [
+        StopStatusEventOutbox1760000000000,
+        ArrivalExceptionRequest1760000000001,
+      ],
       migrationsRun: true,
       // Neon can briefly fail DNS/TLS or terminate an idle pooled socket. Bound
       // each attempt, reuse healthy connections and let Nest retry startup long
@@ -79,7 +98,16 @@ import { ScheduleModule } from '@nestjs/schedule';
         maxUses: 7_500,
       },
     }),
-    TypeOrmModule.forFeature([Merchant, DispatcherOrder, ExternalHub, Zone, Manifest, ManifestStop, ManifestAddonOffer]),
+    TypeOrmModule.forFeature([
+      Merchant,
+      DispatcherOrder,
+      ExternalHub,
+      Zone,
+      Manifest,
+      ManifestStop,
+      ManifestAddonOffer,
+      ArrivalExceptionRequest,
+    ]),
     RedisModule,
     DemandModule,
   ],

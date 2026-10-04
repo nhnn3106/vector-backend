@@ -16,6 +16,7 @@ import java.util.List;
 @AllArgsConstructor
 public class TaskStatusChangedEvent implements Serializable {
     private UUID eventId;
+    private String eventType;
     private UUID taskId;
     private UUID orderId;
     private List<UUID> shipmentUnitIds;

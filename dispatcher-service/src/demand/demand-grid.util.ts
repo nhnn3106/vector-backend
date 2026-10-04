@@ -29,7 +29,12 @@ export const levelOf = (score: number): DemandLevel =>
   score >= 0.66 ? 'HIGH' : score >= 0.33 ? 'MEDIUM' : 'LOW';
 
 /** Aggregated demand per cell: raw order count and weighted demand. */
-export type DemandBucket = { iLat: number; iLng: number; orders: number; weighted: number };
+export type DemandBucket = {
+  iLat: number;
+  iLng: number;
+  orders: number;
+  weighted: number;
+};
 
 export function bucketDemand(points: DemandPoint[]): DemandBucket[] {
   const buckets = new Map<string, DemandBucket>();

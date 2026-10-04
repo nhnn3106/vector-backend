@@ -59,15 +59,33 @@ export class ArrivalGeofenceService {
   );
   private readonly radiiByStopType: Record<string, number> = {
     PICKUP: this.readPositiveNumberEnv('ARRIVAL_GEOFENCE_PICKUP_METERS', 150),
-    DELIVERY: this.readPositiveNumberEnv('ARRIVAL_GEOFENCE_DELIVERY_METERS', 100),
+    DELIVERY: this.readPositiveNumberEnv(
+      'ARRIVAL_GEOFENCE_DELIVERY_METERS',
+      100,
+    ),
     RETURN: this.readPositiveNumberEnv('ARRIVAL_GEOFENCE_RETURN_METERS', 100),
   };
+  private readonly exceptionMaxDistanceMeters = this.readPositiveNumberEnv(
+    'ARRIVAL_EXCEPTION_MAX_DISTANCE_METERS',
+    300,
+  );
 
-  async verifyArrival(stop: ManifestStop, driverId: string): Promise<void> {
+  async verifyArrival(
+    stop: ManifestStop,
+    driverId: string,
+    useExceptionMaxDistance = false,
+  ): Promise<void> {
     const stopLatitude = this.toCoordinate(stop.lat);
     const stopLongitude = this.toCoordinate(stop.lng);
     const stopType = stop.stopType.toUpperCase();
-    const allowedRadiusMeters = this.radiiByStopType[stopType];
+    let allowedRadiusMeters = this.radiiByStopType[stopType];
+
+    if (useExceptionMaxDistance && allowedRadiusMeters !== undefined) {
+      allowedRadiusMeters = Math.max(
+        allowedRadiusMeters,
+        this.exceptionMaxDistanceMeters,
+      );
+    }
 
     if (
       stopLatitude === null ||
@@ -75,7 +93,15 @@ export class ArrivalGeofenceService {
       !this.hasValidCoordinatePair(stopLatitude, stopLongitude) ||
       !allowedRadiusMeters
     ) {
-      this.logDecision(stop, driverId, stopType, null, allowedRadiusMeters, null, false);
+      this.logDecision(
+        stop,
+        driverId,
+        stopType,
+        null,
+        allowedRadiusMeters,
+        null,
+        false,
+      );
       throw new ArrivalGeofenceException(
         'ARRIVAL_STOP_LOCATION_UNAVAILABLE',
         'Không xác định được tọa độ điểm dừng để xác nhận đã đến.',
@@ -84,7 +110,15 @@ export class ArrivalGeofenceService {
 
     const location = await this.fetchDriverLocation(driverId);
     if (!location || location.driverId !== driverId) {
-      this.logDecision(stop, driverId, stopType, null, allowedRadiusMeters, null, false);
+      this.logDecision(
+        stop,
+        driverId,
+        stopType,
+        null,
+        allowedRadiusMeters,
+        null,
+        false,
+      );
       throw new ArrivalGeofenceException(
         'DRIVER_LOCATION_UNAVAILABLE',
         'Không tìm thấy vị trí hiện tại của tài xế.',
@@ -100,7 +134,15 @@ export class ArrivalGeofenceService {
       !this.hasValidCoordinatePair(latitude, longitude) ||
       lastSeenAt === null
     ) {
-      this.logDecision(stop, driverId, stopType, null, allowedRadiusMeters, null, false);
+      this.logDecision(
+        stop,
+        driverId,
+        stopType,
+        null,
+        allowedRadiusMeters,
+        null,
+        false,
+      );
       throw new ArrivalGeofenceException(
         'DRIVER_LOCATION_UNAVAILABLE',
         'Không tìm thấy vị trí hiện tại của tài xế.',
@@ -108,8 +150,19 @@ export class ArrivalGeofenceService {
     }
 
     const ageMilliseconds = Date.now() - lastSeenAt.getTime();
-    if (ageMilliseconds < 0 || ageMilliseconds > this.maxGpsAgeSeconds * 1_000) {
-      this.logDecision(stop, driverId, stopType, null, allowedRadiusMeters, lastSeenAt, false);
+    if (
+      ageMilliseconds < 0 ||
+      ageMilliseconds > this.maxGpsAgeSeconds * 1_000
+    ) {
+      this.logDecision(
+        stop,
+        driverId,
+        stopType,
+        null,
+        allowedRadiusMeters,
+        lastSeenAt,
+        false,
+      );
       throw new ArrivalGeofenceException(
         'DRIVER_LOCATION_STALE',
         'Vị trí đã cũ, vui lòng bật định vị và thử lại.',
@@ -127,7 +180,15 @@ export class ArrivalGeofenceService {
       stopLongitude,
     );
     if (!Number.isFinite(distanceMeters)) {
-      this.logDecision(stop, driverId, stopType, null, allowedRadiusMeters, lastSeenAt, false);
+      this.logDecision(
+        stop,
+        driverId,
+        stopType,
+        null,
+        allowedRadiusMeters,
+        lastSeenAt,
+        false,
+      );
       throw new ArrivalGeofenceException(
         'DRIVER_LOCATION_UNAVAILABLE',
         'Không tìm thấy vị trí hiện tại của tài xế.',
@@ -154,6 +215,93 @@ export class ArrivalGeofenceService {
         },
       );
     }
+  }
+
+  async getCurrentDistanceInfo(
+    stop: ManifestStop,
+    driverId: string,
+  ): Promise<{
+    latitude: number;
+    longitude: number;
+    distanceMeters: number;
+    lastSeenAt: Date;
+    allowedRadiusMeters: number;
+  }> {
+    const stopLatitude = this.toCoordinate(stop.lat);
+    const stopLongitude = this.toCoordinate(stop.lng);
+    const stopType = stop.stopType.toUpperCase();
+    const allowedRadiusMeters = this.radiiByStopType[stopType];
+
+    if (
+      stopLatitude === null ||
+      stopLongitude === null ||
+      !this.hasValidCoordinatePair(stopLatitude, stopLongitude) ||
+      !allowedRadiusMeters
+    ) {
+      throw new ArrivalGeofenceException(
+        'ARRIVAL_STOP_LOCATION_UNAVAILABLE',
+        'Không xác định được tọa độ điểm dừng.',
+      );
+    }
+
+    const location = await this.fetchDriverLocation(driverId);
+    if (!location || location.driverId !== driverId) {
+      throw new ArrivalGeofenceException(
+        'DRIVER_LOCATION_UNAVAILABLE',
+        'Không tìm thấy vị trí hiện tại của tài xế.',
+      );
+    }
+
+    const latitude = this.toCoordinate(location.latitude);
+    const longitude = this.toCoordinate(location.longitude);
+    const lastSeenAt = this.parseLastSeenAt(location.lastSeenAt);
+    if (
+      latitude === null ||
+      longitude === null ||
+      !this.hasValidCoordinatePair(latitude, longitude) ||
+      lastSeenAt === null
+    ) {
+      throw new ArrivalGeofenceException(
+        'DRIVER_LOCATION_UNAVAILABLE',
+        'Không tìm thấy vị trí hiện tại của tài xế.',
+      );
+    }
+
+    const ageMilliseconds = Date.now() - lastSeenAt.getTime();
+    if (
+      ageMilliseconds < 0 ||
+      ageMilliseconds > this.maxGpsAgeSeconds * 1_000
+    ) {
+      throw new ArrivalGeofenceException(
+        'DRIVER_LOCATION_STALE',
+        'Vị trí đã cũ, vui lòng bật định vị và thử lại.',
+      );
+    }
+
+    const distanceMeters = calculateHaversineDistanceMeters(
+      latitude,
+      longitude,
+      stopLatitude,
+      stopLongitude,
+    );
+    if (!Number.isFinite(distanceMeters)) {
+      throw new ArrivalGeofenceException(
+        'DRIVER_LOCATION_UNAVAILABLE',
+        'Không tính được khoảng cách.',
+      );
+    }
+
+    return {
+      latitude,
+      longitude,
+      distanceMeters,
+      lastSeenAt,
+      allowedRadiusMeters,
+    };
+  }
+
+  get exceptionMaxDistance(): number {
+    return this.exceptionMaxDistanceMeters;
   }
 
   private async fetchDriverLocation(
