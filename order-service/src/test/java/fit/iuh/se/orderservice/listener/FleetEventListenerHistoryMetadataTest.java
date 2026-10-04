@@ -87,7 +87,7 @@ class FleetEventListenerHistoryMetadataTest {
         assertFanOut(secondFanOut, secondEventId, taskId, "IN_PROGRESS", "ARRIVED", unitIds);
         assertEquals(Set.of(firstEventId, secondEventId),
                 histories.stream().map(OrderHistory::getSourceEventId).collect(java.util.stream.Collectors.toSet()));
-        verify(shipmentUnitRepository, times(2)).saveAll(any());
+        verify(shipmentUnitRepository, times(1)).saveAll(any());
     }
 
     private static void assertFanOut(
