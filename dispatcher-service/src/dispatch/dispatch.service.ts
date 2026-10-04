@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
+import { In, IsNull, LessThanOrEqual, MoreThan, Raw, Repository } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -54,6 +54,15 @@ type DispatchRetryContext = {
   attempt: number;
   excludedVehicleIds: string[];
   excludedDriverIds: string[];
+  /** Set once planAutoDispatch has merged each order's declined-offer history in. */
+  declinedOffersApplied?: boolean;
+};
+
+/** Lời chào bị từ chối/hết hạn gần đây cho một đơn cha. */
+type DeclinedOfferHistory = {
+  offerCount: number;
+  driverIds: Set<string>;
+  vehicleIds: Set<string>;
 };
 
 type PickupCluster = {
@@ -98,6 +107,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly aiRoutingUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
   private readonly manifestOfferTimeoutSeconds = this.readPositiveIntegerEnv('MANIFEST_OFFER_TIMEOUT_SECONDS', 60);
   private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv('MANIFEST_MAX_REDISPATCH_ATTEMPTS', 3);
+  /**
+   * Tài xế đã từ chối (hoặc để hết hạn) lời chào cho một đơn thì không được
+   * chào lại chính đơn đó trong khoảng này — áp dụng cho mọi đường dispatch
+   * (cron, chào lại, đơn mới), không chỉ lần chào lại ngay sau khi từ chối.
+   */
+  private readonly declinedOfferCooldownMinutes = this.readPositiveIntegerEnv('DISPATCH_REJECT_COOLDOWN_MINUTES', 15);
   private readonly pickupClusterRadiusKm = this.readPositiveNumberEnv('DISPATCH_PICKUP_CLUSTER_RADIUS_KM', 3);
   private readonly fleetRequestTimeoutMs = this.readPositiveIntegerEnv('FLEET_REQUEST_TIMEOUT_MS', 10_000);
   /** Busy drivers within this radius of the new pickup are tried for an add-on insertion. */
@@ -1233,6 +1248,24 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    // Tài xế đã từ chối/để hết hạn lời chào của một đơn không được chào lại
+    // chính đơn đó (dù lần dispatch này đến từ cron, chào lại hay đơn mới).
+    // Mỗi đơn có lịch sử từ chối riêng nên được dispatch riêng với danh sách
+    // loại trừ của nó; các đơn còn lại đi chung một lượt như cũ.
+    if (!retryContext?.declinedOffersApplied) {
+      const declinedByParent = await this.findRecentlyDeclinedOffers(candidateOrders);
+      if (declinedByParent.size > 0) {
+        return this.planWithDeclinedOfferExclusions(
+          request,
+          candidateOrders,
+          declinedByParent,
+          blacklistedVehicleIds,
+          retryContext,
+          skipPickupClustering,
+        );
+      }
+    }
+
     // EXPRESS: mỗi đơn hỏa tốc là một lần dispatch riêng, chạy TRƯỚC đơn thường
     // để giành tài xế rảnh gần nhất. Không bao giờ để VRP gộp đơn EXPRESS với
     // đơn khác, kể cả với một đơn EXPRESS khác. Các kiện của cùng một đơn vẫn đi
@@ -1629,6 +1662,165 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   private isExpressOrder(order: OrderInputDto): boolean {
     return order.serviceType === 'EXPRESS';
+  }
+
+  /**
+   * Lời chào (chuyến mới hoặc đơn ghép) bị tài xế từ chối hoặc để hết hạn
+   * trong DISPATCH_REJECT_COOLDOWN_MINUTES vừa qua, gom theo đơn cha. Suy ra từ
+   * manifest REJECTED / add-on offer REJECTED|EXPIRED đã lưu, nên không phụ
+   * thuộc lần dispatch nào đang chạy và vẫn đúng sau khi Dispatcher khởi động lại.
+   */
+  private async findRecentlyDeclinedOffers(
+    orders: OrderInputDto[],
+  ): Promise<Map<string, DeclinedOfferHistory>> {
+    const history = new Map<string, DeclinedOfferHistory>();
+    const parentIds = this.uniqueIds(
+      orders.map((order) => order.parentOrderId || order.orderId),
+    );
+    if (parentIds.length === 0) return history;
+
+    // So với NOW() của Postgres: updated_at là timestamp không múi giờ.
+    const declinedRecently = Raw(
+      (column) => `${column} >= NOW() - make_interval(mins => :cooldownMinutes)`,
+      { cooldownMinutes: this.declinedOfferCooldownMinutes },
+    );
+    const record = (
+      parentId: string,
+      offerKey: string,
+      driverId: string | null,
+      vehicleId: string | null,
+      seenOffers: Set<string>,
+    ) => {
+      const entry = history.get(parentId) ?? {
+        offerCount: 0,
+        driverIds: new Set<string>(),
+        vehicleIds: new Set<string>(),
+      };
+      if (!seenOffers.has(`${parentId}:${offerKey}`)) {
+        seenOffers.add(`${parentId}:${offerKey}`);
+        entry.offerCount += 1;
+      }
+      if (driverId) entry.driverIds.add(driverId);
+      if (vehicleId) entry.vehicleIds.add(vehicleId);
+      history.set(parentId, entry);
+    };
+    const seenOffers = new Set<string>();
+
+    const [rejectedStops, declinedAddons] = await Promise.all([
+      this.stopRepo.find({
+        where: {
+          orderId: In(parentIds),
+          stopType: 'PICKUP',
+          manifest: {
+            status: 'REJECTED',
+            // RETRY_EXHAUSTED ghi đè lý do của lần từ chối cuối cùng.
+            offerResolution: In(['DRIVER_REJECTED', 'OFFER_TIMEOUT', 'RETRY_EXHAUSTED']),
+            updatedAt: declinedRecently,
+          },
+        },
+        relations: { manifest: true },
+      }),
+      this.addonOfferRepo.find({
+        where: {
+          status: In(['REJECTED', 'EXPIRED']),
+          updatedAt: declinedRecently,
+        },
+      }),
+    ]);
+
+    const wanted = new Set(parentIds);
+    for (const stop of rejectedStops ?? []) {
+      if (!stop.manifest) continue;
+      record(stop.orderId, stop.manifest.id, stop.manifest.driverId, stop.manifest.vehicleId, seenOffers);
+    }
+    for (const offer of declinedAddons ?? []) {
+      const offerParents = this.uniqueIds(
+        (offer.newOrderSnapshots || []).map(
+          (order) => order.parentOrderId || order.orderId,
+        ),
+      ).filter((id) => wanted.has(id));
+      for (const parentId of offerParents) {
+        record(parentId, offer.id, offer.driverId, offer.vehicleId, seenOffers);
+      }
+    }
+    return history;
+  }
+
+  /**
+   * Dispatch lại các đơn có lịch sử từ chối, mỗi đơn một lượt với danh sách
+   * loại trừ của riêng nó; các đơn khác đi chung một lượt. Thứ tự giữ ưu tiên
+   * EXPRESS: đơn hỏa tốc bị từ chối → lượt chung (tự xếp EXPRESS trước) → đơn
+   * thường bị từ chối.
+   */
+  private async planWithDeclinedOfferExclusions(
+    request: AutoDispatchPlanRequest,
+    candidateOrders: OrderInputDto[],
+    declinedByParent: Map<string, DeclinedOfferHistory>,
+    blacklistedVehicleIds: string[],
+    retryContext: Partial<DispatchRetryContext> | undefined,
+    skipPickupClustering: boolean,
+  ) {
+    const parentOf = (order: OrderInputDto) => order.parentOrderId || order.orderId;
+    const declinedGroups = new Map<string, OrderInputDto[]>();
+    const freshOrders: OrderInputDto[] = [];
+    for (const order of candidateOrders) {
+      if (!declinedByParent.has(parentOf(order))) {
+        freshOrders.push(order);
+        continue;
+      }
+      const group = declinedGroups.get(parentOf(order)) ?? [];
+      group.push(order);
+      declinedGroups.set(parentOf(order), group);
+    }
+
+    const planDeclinedGroup = (parentId: string, group: OrderInputDto[]) => {
+      const declined = declinedByParent.get(parentId)!;
+      this.logger.log(
+        `Order ${parentId}: ${declined.offerCount} offer(s) declined in the last ${this.declinedOfferCooldownMinutes} min; excluding ${declined.driverIds.size} driver(s) from this dispatch.`,
+      );
+      return this.planAutoDispatch(
+        { ...request, orders: group },
+        blacklistedVehicleIds,
+        {
+          attempt: Math.max(retryContext?.attempt || 1, declined.offerCount + 1),
+          excludedVehicleIds: this.uniqueIds([
+            ...(retryContext?.excludedVehicleIds || []),
+            ...declined.vehicleIds,
+          ]),
+          excludedDriverIds: this.uniqueIds([
+            ...(retryContext?.excludedDriverIds || []),
+            ...declined.driverIds,
+          ]),
+          declinedOffersApplied: true,
+        },
+        skipPickupClustering,
+      );
+    };
+
+    const groups = [...declinedGroups.entries()];
+    const isExpressGroup = ([, group]: [string, OrderInputDto[]]) =>
+      group.some((order) => this.isExpressOrder(order));
+    const results: any[] = [];
+    for (const [parentId, group] of groups.filter(isExpressGroup)) {
+      results.push(await planDeclinedGroup(parentId, group));
+    }
+    if (freshOrders.length > 0) {
+      results.push(
+        await this.planAutoDispatch(
+          { ...request, orders: freshOrders },
+          blacklistedVehicleIds,
+          { ...retryContext, declinedOffersApplied: true },
+          skipPickupClustering,
+        ),
+      );
+    }
+    for (const [parentId, group] of groups.filter((entry) => !isExpressGroup(entry))) {
+      results.push(await planDeclinedGroup(parentId, group));
+    }
+    return this.mergeDispatchResults(
+      results,
+      `Planned ${declinedGroups.size} order(s) with declined-offer exclusions and ${freshOrders.length} other order unit(s).`,
+    );
   }
 
   /** EXPRESS units grouped per parent order, so each order gets its own dispatch run. */
@@ -2288,7 +2480,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             businessUserId: o.customerId,
             serviceType: o.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD',
           };
-          const itemById = new Map(
+          const itemById = new Map<string, any>(
             (o.items || []).map((item: any) => [item.id, item]),
           );
           if (Array.isArray(o.shipmentUnits) && o.shipmentUnits.length > 0) {

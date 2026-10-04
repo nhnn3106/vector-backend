@@ -13,4 +13,5 @@ public interface VehiclesRepository extends JpaRepository<Vehicles, UUID> {
     Optional<Vehicles> findByPlateNumber(String plateNumber);
     List<Vehicles> findByVehicleCategories_VehicleType(VehicleType vehicleType);
     long countByStatus(iuh.fit.se.fleetservice.enums.VehicleStatus status);
+    long countByVehicleCategories_Id(UUID categoryId);
 }

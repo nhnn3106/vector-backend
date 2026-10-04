@@ -13,6 +13,7 @@ import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
 import iuh.fit.se.fleetservice.service.DriverProjectionService;
+import iuh.fit.se.fleetservice.service.VehicleCategoryOwnership;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -38,6 +39,7 @@ public class UserEventListener {
     private final VehicleCategoryRepository vehicleCategoryRepository;
     private final ObjectProvider<DemoFleetFixture> demoFleetFixtureProvider;
     private final DriverProjectionService driverProjectionService;
+    private final VehicleCategoryOwnership vehicleCategoryOwnership;
 
     @RabbitListener(queues = RabbitMQConfig.FLEET_DRIVER_CREATED_QUEUE)
     @Transactional
@@ -149,7 +151,8 @@ public class UserEventListener {
             return;
         }
 
-        VehicleCategories category = vehicle.getVehicleCategories();
+        // Xe đang dùng chung loại (vd xe demo) thì tách loại riêng trước khi ghi thông số tự khai.
+        VehicleCategories category = vehicleCategoryOwnership.ownedCategory(vehicle, "driver-declared-");
         if (event.getVehicleType() != null) category.setVehicleType(guessVehicleType(event.getVehicleType()));
         if (event.getVehicleMaxWeightKg() != null) category.setMaxWeight(event.getVehicleMaxWeightKg());
         if (event.getVehicleBoxLengthCm() != null) category.setBoxLength(event.getVehicleBoxLengthCm());
