@@ -19,9 +19,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PaymentFlywayMigrationTest {
     /**
      * Số script trong db/migration (V1 cod_settlements, V2 CHECK loại giao dịch hoàn ký quỹ,
-     * V3 drop wallets.deposit_balance, V4 CHECK loại giao dịch phí hoàn hàng, V5 sổ ký quỹ driver_escrows, V6 cod_settlements.kind).
+     * V3 drop wallets.deposit_balance, V4 CHECK loại giao dịch phí hoàn hàng, V5 sổ ký quỹ driver_escrows, V6 cod_settlements.kind,
+     * V7 prepaid_hold_operations).
      */
-    private static final int MIGRATION_COUNT = 6;
+    private static final int MIGRATION_COUNT = 7;
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
