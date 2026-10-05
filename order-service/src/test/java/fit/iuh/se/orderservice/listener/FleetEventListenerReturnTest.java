@@ -393,6 +393,23 @@ class FleetEventListenerReturnTest {
         verify(orderRepository, never()).save(any(Order.class));
     }
 
+    @Test
+    void arrivalWithoutNotesSaysTheDriverArrivedNotThatTheUnitChangedHands() {
+        UUID orderId = UUID.randomUUID();
+        UUID unitId = UUID.randomUUID();
+        Order order = order(orderId, OrderStatus.RETURNING, unitId, ShipmentUnitStatus.RETURNING);
+        TaskStatusChangedEvent event = event(orderId, unitId, "RETURN", "ARRIVED");
+        order.getShipmentUnits().getFirst().setDriverId(event.getDriverId());
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(shipmentUnitRepository.findByIdIn(List.of(unitId))).thenReturn(order.getShipmentUnits());
+
+        listener.handleTaskStatusChanged(event);
+
+        ArgumentCaptor<OrderHistory> history = ArgumentCaptor.forClass(OrderHistory.class);
+        verify(orderHistoryRepository).save(history.capture());
+        assertEquals("Tài xế đã đến điểm trả hàng.", history.getValue().getDescription());
+    }
+
     private Order order(UUID orderId, OrderStatus orderStatus, UUID unitId, ShipmentUnitStatus unitStatus) {
         Order order = Order.builder().id(orderId).status(orderStatus).shipmentUnits(new java.util.ArrayList<>()).build();
         ShipmentUnit unit = ShipmentUnit.builder().id(unitId).unitCode("UNIT-001").status(unitStatus).build();

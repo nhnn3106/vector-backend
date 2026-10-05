@@ -221,7 +221,11 @@ public class FleetEventListener {
                             ? event.getNotes()
                             : statusAdvances
                                     ? "Shipment unit " + unit.getUnitCode() + " status changed to " + event.getNewStatus()
-                                    : "Kiện " + unit.getUnitCode() + " được bàn giao cho tài xế khác.")
+                                    : arrivalOnly
+                                    ? describeArrival(event.getTaskType())
+                                    : driverChanges
+                                    ? "Kiện " + unit.getUnitCode() + " được bàn giao cho tài xế khác."
+                                    : "Kiện " + unit.getUnitCode() + " cập nhật tiến trình lấy hàng.")
                     .evidenceImageUrl(event.getEvidenceImageUrl())
                     .updatedByUserId(event.getDriverId())
                     .build());
@@ -334,6 +338,17 @@ public class FleetEventListener {
 
     private static String historyEventType(TaskStatusChangedEvent event) {
         return isDeliveryFailure(event) ? OrderHistory.DELIVERY_FAILED : arrivalEventType(event);
+    }
+
+    /** Mốc "đã đến" khi sự kiện không kèm ghi chú (app thường gửi kèm, simulator/API thì không). */
+    private static String describeArrival(String taskType) {
+        if ("PICKUP".equalsIgnoreCase(taskType)) {
+            return "Tài xế đã đến điểm lấy hàng.";
+        }
+        if ("RETURN".equalsIgnoreCase(taskType)) {
+            return "Tài xế đã đến điểm trả hàng.";
+        }
+        return "Tài xế đã đến điểm giao hàng.";
     }
 
     private static String describeDeliveryFailure(TaskStatusChangedEvent event) {

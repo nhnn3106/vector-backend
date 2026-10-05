@@ -619,7 +619,9 @@ public class WalletService {
         BigDecimal base = event.getBaseShippingFee();
         BigDecimal grossFare = (base != null && base.compareTo(shippingFee) > 0 ? base : shippingFee).add(returnFee);
         BigDecimal feeRate = resolvePlatformFeeRate(event.getPlatformFeeRate());
-        cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(),
+        // Phía tài xế, đơn hoàn COD và PREPAID có cùng bộ bút toán (giữ/hoàn ký quỹ +
+        // NET_PAYOUT) — ghi rõ "hoàn hàng" để app không đoán nhầm phương thức thanh toán.
+        cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, orderRef + " (hoàn hàng)",
                 grossFare, feeRate != null ? feeRate : DEFAULT_PLATFORM_FEE_RATE, paidFare);
     }
 

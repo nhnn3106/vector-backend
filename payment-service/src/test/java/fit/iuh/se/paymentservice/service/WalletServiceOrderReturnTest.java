@@ -90,7 +90,7 @@ class WalletServiceOrderReturnTest {
         assertEquals(0, new BigDecimal("20000").compareTo(charges.get(TransactionType.RETURN_FEE_CHARGE)));
 
         verify(codSettlementService).cancelForReturn(any());
-        verify(cashflowAllocationService).processTripGrossEarnings(eq("driver-1"), eq("order-1"), eq("ORD-1"),
+        verify(cashflowAllocationService).processTripGrossEarnings(eq("driver-1"), eq("order-1"), eq("ORD-1 (hoàn hàng)"),
                 eq(new BigDecimal("60000")), eq(new BigDecimal("0.10")), eq(new BigDecimal("60000")));
         verify(cashflowAllocationService, never()).settleCodCashFare(anyString(), anyString(), anyString(), any(), any(), any());
     }
@@ -106,7 +106,7 @@ class WalletServiceOrderReturnTest {
         // Ký quỹ tiền hàng 300.000 của đúng đơn này trả lại ví tài xế.
         verify(driverEscrowLedger).release("driver-1", "order-1", "ORD-1", new BigDecimal("300000"));
         verify(codSettlementService, never()).cancelForReturn(any());
-        verify(cashflowAllocationService).processTripGrossEarnings(eq("driver-1"), eq("order-1"), eq("ORD-1"),
+        verify(cashflowAllocationService).processTripGrossEarnings(eq("driver-1"), eq("order-1"), eq("ORD-1 (hoàn hàng)"),
                 eq(new BigDecimal("60000")), eq(new BigDecimal("0.10")), eq(new BigDecimal("60000")));
     }
 
@@ -117,7 +117,7 @@ class WalletServiceOrderReturnTest {
 
         walletService.settleOrderReturn(event);
 
-        verify(cashflowAllocationService).processTripGrossEarnings(eq("driver-1"), eq("order-1"), eq("ORD-1"),
+        verify(cashflowAllocationService).processTripGrossEarnings(eq("driver-1"), eq("order-1"), eq("ORD-1 (hoàn hàng)"),
                 eq(new BigDecimal("62000")), eq(new BigDecimal("0.10")), eq(new BigDecimal("60000")));
     }
 
