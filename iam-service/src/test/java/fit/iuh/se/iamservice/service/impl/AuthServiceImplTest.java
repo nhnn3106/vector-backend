@@ -479,4 +479,91 @@ class AuthServiceImplTest {
         verify(otpService).deletePhoneRegistrationToken("token-1");
     }
 
+
+    // ---- Admin khoá tài khoản (/admin/users) ----
+
+    private User adminLockedUser(UUID userId) {
+        return User.builder()
+                .id(userId)
+                .email("locked@vector.local")
+                .passwordHash("hash")
+                .loginType(LoginType.LOCAL)
+                .status(UserStatus.LOCKED)
+                .adminLockedAt(Instant.now())
+                .adminLockReason("Gian lận COD.")
+                .build();
+    }
+
+    @Test
+    void loginToAnAdminLockedAccountIsRefusedWithTheReasonInVietnamese() {
+        User user = adminLockedUser(UUID.randomUUID());
+        when(userRepository.findByUsername("locked@vector.local")).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("right", "hash")).thenReturn(true);
+        fit.iuh.se.iamservice.dto.request.LoginRequest request = new fit.iuh.se.iamservice.dto.request.LoginRequest();
+        request.setUsername("locked@vector.local");
+        request.setPassword("right");
+
+        AuthResponse response = authService.login(request);
+
+        assertEquals(403, response.getStatus());
+        assertEquals("Tài khoản của bạn đã bị quản trị viên khoá. Lý do: Gian lận COD. "
+                + "Vui lòng liên hệ bộ phận hỗ trợ Vector để được giải quyết.", response.getMessage());
+        assertEquals(UserStatus.LOCKED, user.getStatus());
+        verify(sessionRepository, never()).save(org.mockito.ArgumentMatchers.any(Session.class));
+    }
+
+    @Test
+    void wrongPasswordOnAnAdminLockedAccountDoesNotRevealTheLockNorUnlockIt() {
+        User user = adminLockedUser(UUID.randomUUID());
+        user.setLockedUntil(Instant.now().minusSeconds(60));
+        when(userRepository.findByUsername("locked@vector.local")).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("wrong", "hash")).thenReturn(false);
+        fit.iuh.se.iamservice.dto.request.LoginRequest request = new fit.iuh.se.iamservice.dto.request.LoginRequest();
+        request.setUsername("locked@vector.local");
+        request.setPassword("wrong");
+
+        AuthResponse response = authService.login(request);
+
+        assertEquals(401, response.getStatus());
+        assertEquals(UserStatus.LOCKED, user.getStatus());
+        assertNotNull(user.getAdminLockedAt());
+        assertEquals(0, user.getFailedLoginAttempts());
+        verify(userRepository, never()).save(user);
+    }
+
+    @Test
+    void refreshForAnAdminLockedAccountIsRefusedAndTheSessionDropped() {
+        User user = adminLockedUser(UUID.randomUUID());
+        Session session = Session.builder().id(UUID.randomUUID()).user(user)
+                .refreshToken("refresh-1").expiresAt(Instant.now().plusSeconds(3600)).build();
+        when(sessionRepository.findByRefreshToken("refresh-1")).thenReturn(Optional.of(session));
+        fit.iuh.se.iamservice.dto.request.RefreshRequest request = new fit.iuh.se.iamservice.dto.request.RefreshRequest();
+        request.setRefreshToken("refresh-1");
+
+        AuthResponse response = authService.refresh(request);
+
+        assertEquals(403, response.getStatus());
+        verify(sessionRepository).delete(session);
+        verify(tokenProvider, never()).generateTokenFromUser(org.mockito.ArgumentMatchers.any(User.class),
+                org.mockito.ArgumentMatchers.any(UUID.class));
+    }
+
+    @Test
+    void resetPasswordDoesNotLiftAnAdminLock() {
+        UUID userId = UUID.randomUUID();
+        User user = adminLockedUser(userId);
+        ResetPasswordRequest request = new ResetPasswordRequest();
+        request.setUsername("locked@vector.local");
+        request.setOtp("123456");
+        request.setNewPassword("VectorDemo123!");
+        when(userRepository.findByUsername("locked@vector.local")).thenReturn(Optional.of(user));
+        when(otpService.validatePasswordResetOtp(userId, "123456")).thenReturn(true);
+        when(passwordEncoder.encode("VectorDemo123!")).thenReturn("new-hash");
+        when(sessionRepository.findByUser_Id(userId)).thenReturn(List.of());
+
+        authService.resetPassword(request);
+
+        assertEquals(UserStatus.LOCKED, user.getStatus());
+        assertNotNull(user.getAdminLockedAt());
+    }
 }

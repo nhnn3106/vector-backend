@@ -29,6 +29,8 @@ public class RabbitMQConfig {
     public static final String DRIVER_VERIFIED_ROUTING_KEY = "user.driver.verified";
     public static final String BUSINESS_CREATED_ROUTING_KEY = "user.business.created";
     public static final String DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY = "user.driver.document_submitted";
+    /** Admin khoá/mở khoá tài khoản (UserAccountLockChangedEvent) - fleet-service nghe để chặn nhận chuyến. */
+    public static final String USER_ACCOUNT_LOCK_CHANGED_ROUTING_KEY = "user.account.lock_changed";
 
     public static final String DRIVER_EXCHANGE = "driver.exchange";
     public static final String DRIVER_SETUP_QUEUE = "driver.setup.queue";

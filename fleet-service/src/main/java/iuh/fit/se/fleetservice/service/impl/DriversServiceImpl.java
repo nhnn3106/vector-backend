@@ -112,6 +112,17 @@ public class DriversServiceImpl implements DriversService {
             driver.setStatus(DriverStatus.OFFLINE);
             return toResponse(driversRepository.save(driver));
         }
+        // Tài khoản bị admin khoá (iam-service): giống KYC bị thu hồi - xong chuyến
+        // dở thì về OFFLINE, không được tự bật AVAILABLE. BUSY vẫn cho đặt để khớp
+        // với chuyến đã nhận trước lúc bị khoá (không huỷ chuyến tự động).
+        if (driver.getAccountLockedAt() != null && request.getStatus() == DriverStatus.AVAILABLE) {
+            if (driver.getStatus() == DriverStatus.BUSY) {
+                driver.setStatus(DriverStatus.OFFLINE);
+                return toResponse(driversRepository.save(driver));
+            }
+            throw new BusinessRuleViolationException(
+                    "Tài khoản tài xế đang bị khoá — không thể bật nhận chuyến");
+        }
         if (request.getStatus() != DriverStatus.OFFLINE
                 && driver.getVerifyStatus() != DriverVerifyStatus.APPROVED) {
             throw new BusinessRuleViolationException(
@@ -160,6 +171,8 @@ public class DriversServiceImpl implements DriversService {
                 .currentVehicleId(driver.getCurrentVehicleId())
                 .status(driver.getStatus())
                 .verifyStatus(driver.getVerifyStatus())
+                .accountLocked(driver.getAccountLockedAt() != null)
+                .accountLockedAt(driver.getAccountLockedAt())
                 .build();
     }
 }

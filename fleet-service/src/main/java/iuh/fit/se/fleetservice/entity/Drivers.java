@@ -1,6 +1,7 @@
 package iuh.fit.se.fleetservice.entity;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.DriverStatus;
@@ -76,4 +77,12 @@ public class Drivers {
     @Enumerated(EnumType.STRING)
     @Builder.Default
     private DriverVerifyStatus verifyStatus = DriverVerifyStatus.PENDING;
+
+    /**
+     * Admin khoá tài khoản bên iam-service (event user.account.lock_changed). Khác
+     * null = không được bật AVAILABLE / nhận chuyến mới; chuyến đang chạy dở vẫn
+     * giữ BUSY cho tới khi xong (không tự huỷ). Nullable để ddl-auto=update thêm được.
+     */
+    @Column(name = "account_locked_at")
+    private LocalDateTime accountLockedAt;
 }

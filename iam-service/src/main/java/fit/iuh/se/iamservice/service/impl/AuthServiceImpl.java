@@ -114,7 +114,8 @@ public class AuthServiceImpl implements AuthService {
      * JWT) + bao qua pub/sub de gateway dang giu socket mo cua session do ngat
      * ket noi tuc thi thay vi cho request REST tiep theo moi phat hien ra.
      */
-    private void revokeAllSessions(java.util.UUID userId) {
+    @Override
+    public void revokeAllSessions(java.util.UUID userId) {
         java.util.List<Session> existingSessions = sessionRepository.findByUser_Id(userId);
         if (existingSessions.isEmpty()) {
             return;
@@ -142,6 +143,17 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = userOpt.get();
+        // Admin khoá (khác khoá tạm 15' do sai mật khẩu): phải chặn trước nhánh
+        // LOCKED bên dưới - nhánh đó tự mở khoá khi lockedUntil trống/đã qua. Chỉ
+        // báo lý do khi mật khẩu đúng, và không tính vào số lần sai mật khẩu.
+        if (user.getAdminLockedAt() != null) {
+            if (user.getPasswordHash() == null || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+                log.warn("Login failed: admin-locked user {} supplied wrong credentials", user.getId());
+                return AuthResponse.builder().status(401).message("Invalid credentials").build();
+            }
+            log.warn("Login refused: user {} is locked by an administrator", user.getId());
+            return adminLockedResponse(user);
+        }
         if (user.getStatus() == UserStatus.LOCKED) {
             if (user.getLockedUntil() != null && Instant.now().isBefore(user.getLockedUntil())) {
                 log.warn("Login failed: User {} account is currently locked until {}", user.getId(), user.getLockedUntil());
@@ -223,7 +235,10 @@ public class AuthServiceImpl implements AuthService {
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
-        user.setStatus(UserStatus.ACTIVE);
+        // Đặt lại mật khẩu chỉ gỡ khoá tạm do sai mật khẩu, không gỡ khoá của admin.
+        if (user.getAdminLockedAt() == null) {
+            user.setStatus(UserStatus.ACTIVE);
+        }
         userRepository.save(user);
         revokeAllSessions(user.getId());
 
@@ -465,6 +480,12 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = session.getUser();
+        if (user.getAdminLockedAt() != null) {
+            // Lúc khoá đã xoá session; chốt chặn này cho refresh chạy đua với lệnh khoá.
+            log.warn("Refresh refused: user {} is locked by an administrator", user.getId());
+            sessionRepository.delete(session);
+            return adminLockedResponse(user);
+        }
         String newAccessToken = tokenProvider.generateTokenFromUser(user, session.getId());
         String newRefreshToken = UUID.randomUUID().toString();
 
@@ -531,6 +552,10 @@ public class AuthServiceImpl implements AuthService {
                     log.info("Existing user logged in via social login: {}", email);
                 }
 
+                if (user.getAdminLockedAt() != null) {
+                    log.warn("Social login refused: user {} is locked by an administrator", user.getId());
+                    return adminLockedResponse(user);
+                }
                 return createTokensForUser(user);
             } else {
                 log.warn("Invalid ID token.");
@@ -555,6 +580,23 @@ public class AuthServiceImpl implements AuthService {
             return AuthResponse.builder().status(400).message("Số CCCD đã được đăng ký").build();
         }
         return AuthResponse.builder().status(200).message("Tài khoản chưa tồn tại").build();
+    }
+
+    /**
+     * 403 cho tài khoản bị admin khoá - message tiếng Việt kèm lý do để app/web
+     * hiện thẳng cho người dùng; data.code để client phân biệt với lỗi khác.
+     */
+    private AuthResponse adminLockedResponse(User user) {
+        String reason = user.getAdminLockReason() != null
+                ? user.getAdminLockReason().trim().replaceAll("[.\\s]+$", "") : "";
+        String message = "Tài khoản của bạn đã bị quản trị viên khoá"
+                + (reason.isEmpty() ? "" : ". Lý do: " + reason)
+                + ". Vui lòng liên hệ bộ phận hỗ trợ Vector để được giải quyết.";
+        return AuthResponse.builder()
+                .status(403)
+                .message(message)
+                .data(java.util.Map.of("code", "ACCOUNT_LOCKED"))
+                .build();
     }
 
     private AuthResponse createTokensForUser(User user) {
@@ -944,6 +986,9 @@ public class AuthServiceImpl implements AuthService {
         boolean isDriver = user.getRoles().stream().anyMatch(role -> role.getName() == RoleType.DRIVER);
         if (!isDriver) {
             return AuthResponse.builder().status(403).message("Chỉ cấp token giả lập cho tài khoản tài xế").build();
+        }
+        if (user.getAdminLockedAt() != null) {
+            return adminLockedResponse(user);
         }
 
         String accessToken = tokenProvider.generateTokenFromUser(user);

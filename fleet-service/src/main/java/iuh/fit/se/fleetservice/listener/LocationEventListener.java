@@ -82,7 +82,10 @@ public class LocationEventListener {
                 incident.setIncidentType(IncidentType.NETWORK_ISSUE);
                 incident.setSeverity(Severity.HIGH);
                 incident.setStatus(IncidentStatus.REPORTED);
-                incident.setDescription("Tài xế mất kết nối mạng quá thời gian cho phép trong lúc đang giao hàng.");
+                incident.setDescription(driver.getAccountLockedAt() != null
+                        // Bị admin khoá giữa chuyến => đã bị đăng xuất; báo rõ để điều phối xử lý chuyến dở.
+                        ? "Tài khoản tài xế đã bị quản trị viên khoá khi đang chạy chuyến (tài xế đã bị đăng xuất). Điều phối cần liên hệ tài xế để xử lý chuyến dở."
+                        : "Tài xế mất kết nối mạng quá thời gian cho phép trong lúc đang giao hàng.");
                 
                 Incidents savedIncident = incidentsRepository.save(incident);
                 

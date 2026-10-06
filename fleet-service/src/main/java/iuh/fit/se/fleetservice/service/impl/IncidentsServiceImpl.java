@@ -194,6 +194,13 @@ public class IncidentsServiceImpl implements IncidentsService {
             log.info("Driver {} is no longer BUSY (status: {}); skipping accident suspicion.", driverId, driver.getStatus());
             return;
         }
+        // Tài xế bị admin khoá đã bị đăng xuất nên mất GPS là đương nhiên, không
+        // phải tai nạn - nghi vấn tai nạn sẽ tự xác nhận rồi huỷ tuyến dở, trái với
+        // chủ trương không tự huỷ chuyến khi khoá tài khoản.
+        if (driver.getAccountLockedAt() != null) {
+            log.info("Driver {} is locked by an administrator; skipping accident suspicion.", driverId);
+            return;
+        }
 
         Vehicles vehicle = driver.getCurrentVehicleId() != null
                 ? vehiclesRepository.findById(driver.getCurrentVehicleId()).orElse(null)
