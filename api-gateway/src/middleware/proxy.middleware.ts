@@ -23,7 +23,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly notificationServiceUrl = process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:8090';
 
   /**
-   * IAM khai báo `/v1/auth`, `/v1/admin/kyc` và `/v1/enterprises`, không có tiền tố `/api`.
+   * IAM khai báo `/v1/auth`, `/v1/admin/kyc`, `/v1/admin/users` và `/v1/enterprises`, không có tiền tố `/api`.
    * Client dùng `/api/...` cho mọi lời gọi cùng gốc, nên cửa ngõ phải cắt
    * tiền tố đó đúng như `storageProxy` đang làm — nếu không `/api/v1/auth/*`
    * và `/api/v1/admin/kyc/*` đều rơi vào 404 của IAM.
@@ -202,6 +202,14 @@ export class ProxyMiddleware implements NestMiddleware {
     // requests must reach IAM, including malformed IDs that IAM will reject.
     if (/^\/(?:api\/)?v1\/enterprises(?:\/|$)/.test(pathname)) {
       console.log(`[API Gateway] Routing enterprise lookup to IAM Service: ${this.iamServiceUrl}`);
+      return this.iamProxy(req, res, next);
+    }
+
+    // Quản lý tài khoản của web admin (/admin/users) do IAM phục vụ. Không có nhánh
+    // này thì /api/v1/admin/users rơi xuống fallback fleet, còn path con chứa
+    // "/orders", "/upload"... sẽ bị các nhánh `includes` bên dưới bắt nhầm.
+    if (/^\/(?:api\/)?v1\/admin\/users(?:\/|$)/.test(pathname)) {
+      console.log(`[API Gateway] Routing admin user management to IAM Service: ${this.iamServiceUrl}`);
       return this.iamProxy(req, res, next);
     }
 

@@ -411,6 +411,13 @@ services:
       # Phu phi mua theo cuong do mua (mm/h) tu Open-Meteo; de rong = tat.
       - PRICING_RAIN_TIERS=${PRICING_RAIN_TIERS:-0.5:0.05,2.5:0.1,7.6:0.2}
       - OPEN_METEO_URL=${OPEN_METEO_URL:-https://api.open-meteo.com/v1/forecast}
+      # Admin sua bang gia tren web (/admin/pricing): chi SUPER_ADMIN, service tu
+      # kiem chu ky JWT. Bang gia admin luu o volume ai_routing_data, de len cac
+      # PRICING_* o tren (PRICING_* van la mac dinh khi admin bam "khoi phuc").
+      - JWT_SECRET=${JWT_SECRET}
+      - PRICING_OVERRIDE_FILE=/app/data/pricing_admin.json
+    volumes:
+      - ai_routing_data:/app/data
     depends_on:
       osrm:
         condition: service_healthy
@@ -557,3 +564,4 @@ services:
 volumes:
   redis_data:
   rabbitmq_data:
+  ai_routing_data:

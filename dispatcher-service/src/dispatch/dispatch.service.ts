@@ -2894,12 +2894,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         : rawVehicles.value || rawVehicles.data || [];
       // Chỉ tài xế đã được duyệt KYC mới được mời nhận chuyến hoặc đơn ghép.
       // Tài xế bị thu hồi khi đang chạy chuyến vẫn BUSY cho tới hết chuyến dở,
-      // nhưng không được nhận thêm đơn ghép.
+      // nhưng không được nhận thêm đơn ghép. Tài khoản bị admin khoá
+      // (accountLocked, đồng bộ từ iam qua fleet) cũng vậy.
       const drivers = (
         Array.isArray(rawDrivers)
           ? rawDrivers
           : rawDrivers.value || rawDrivers.data || []
-      ).filter((driver: any) => driver.verifyStatus === 'APPROVED');
+      ).filter(
+        (driver: any) =>
+          driver.verifyStatus === 'APPROVED' && !driver.accountLocked,
+      );
       if (!vehicles.length || !drivers.length) {
         // No vehicle or no driver at all in the fleet — nothing to match
         // regardless of status, so 0 busy-with-manifest here is accurate.

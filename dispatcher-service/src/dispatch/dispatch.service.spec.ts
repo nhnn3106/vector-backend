@@ -2185,6 +2185,96 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
     expect(busy.map((v: any) => v.vehicleId)).toEqual(['veh-ok']);
   });
 
+  it('never offers work to a driver whose account an admin has locked', async () => {
+    const { service, manifestRepo } = buildService();
+    const vehicle = (id: string, driverId: string) => ({
+      id,
+      currentDriverId: driverId,
+      status: 'ACTIVE',
+      maxWeight: 100,
+      boxLength: 50,
+      boxWidth: 50,
+      boxHeight: 50,
+    });
+    global.fetch = jest.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/vehicles')) {
+        return {
+          ok: true,
+          json: async () => [
+            vehicle('veh-ok', 'drv-ok'),
+            vehicle('veh-locked', 'drv-locked'),
+          ],
+        } as any;
+      }
+      if (u.includes('/drivers')) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 'drv-ok',
+              status: 'BUSY',
+              verifyStatus: 'APPROVED',
+              accountLocked: false,
+              currentVehicleId: 'veh-ok',
+            },
+            // Bị khoá tài khoản khi đang chạy chuyến: vẫn BUSY tới hết chuyến dở
+            // nhưng không được mời nhận thêm đơn ghép.
+            {
+              id: 'drv-locked',
+              status: 'BUSY',
+              verifyStatus: 'APPROVED',
+              accountLocked: true,
+              currentVehicleId: 'veh-locked',
+            },
+          ],
+        } as any;
+      }
+      if (u.includes('/locations/nearest')) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: [
+              { driverId: 'drv-ok', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+              { driverId: 'drv-locked', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+            ],
+          }),
+        } as any;
+      }
+      return { ok: false, status: 500, json: async () => ({}) } as any;
+    }) as any;
+    manifestRepo.find.mockResolvedValue([
+      {
+        id: 'm-ok',
+        status: 'IN_PROGRESS',
+        driverId: 'drv-ok',
+        vehicleId: 'veh-ok',
+        serviceType: 'STANDARD',
+        stops: [],
+      },
+      {
+        id: 'm-locked',
+        status: 'IN_PROGRESS',
+        driverId: 'drv-locked',
+        vehicleId: 'veh-locked',
+        serviceType: 'STANDARD',
+        stops: [],
+      },
+    ]);
+
+    const busy = await (service as any).gatherAvailableVehicles(
+      {},
+      106.7,
+      10.8,
+      15,
+      [],
+      [],
+      'BUSY',
+    );
+
+    expect(busy.map((v: any) => v.vehicleId)).toEqual(['veh-ok']);
+  });
+
   it('refuses to manually append anything onto an EXPRESS route', async () => {
     const { service, manifestRepo } = buildService();
     manifestRepo.findOne.mockResolvedValue({

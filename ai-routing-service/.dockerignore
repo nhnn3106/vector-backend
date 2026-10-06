@@ -17,3 +17,5 @@ Dockerfile
 .dockerignore
 *.md
 *.log
+# Bang gia admin luu luc chay (volume rieng), khong dong goi vao image
+data

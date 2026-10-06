@@ -70,6 +70,16 @@ public class UserEventPublisherServiceImpl implements UserEventPublisherService 
     }
 
     @Override
+    public void publishAccountLockChanged(fit.iuh.se.iamservice.dto.event.UserAccountLockChangedEvent event) {
+        log.info("Publishing UserAccountLockChangedEvent (locked={}) for userId: {}", event.isLocked(), event.getUserId());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.USER_EXCHANGE,
+                RabbitMQConfig.USER_ACCOUNT_LOCK_CHANGED_ROUTING_KEY,
+                event
+        );
+    }
+
+    @Override
     public void publishDriverDocumentSubmitted(DriverDocumentSubmittedEvent event) {
         log.info("Publishing DriverDocumentSubmittedEvent for userId: {}", event.getUserId());
         rabbitTemplate.convertAndSend(

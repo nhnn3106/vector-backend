@@ -33,8 +33,16 @@ public class PaymentController {
     private final OrderCodContractClient orderCodContractClient;
     private final CodSettlementService codSettlementService;
 
+    // ── Trừ / giữ / nhả tiền ví theo userId truyền vào — chỉ dịch vụ nội bộ ──
+    // Trước đây chỉ cần đăng nhập: doanh nghiệp tự gọi /release?action=REFUND
+    // là lấy lại phí ship đang giữ của đơn đã giao, hoặc giữ/trừ ví người khác.
+    // Lời gọi hợp lệ duy nhất là order-service (RestTemplate gắn khoá nội bộ).
+
     @PostMapping("/order")
-    public ResponseEntity<String> processOrderPayment(@RequestBody PaymentRequestDto requestDto) {
+    public ResponseEntity<String> processOrderPayment(
+            @RequestBody PaymentRequestDto requestDto,
+            Authentication authentication) {
+        assertInternal(authentication);
         boolean success = paymentService.processOrderPayment(requestDto);
         if (success) {
             return ResponseEntity.ok("Payment processed successfully");
@@ -48,7 +56,9 @@ public class PaymentController {
             @RequestParam String userId,
             @RequestParam BigDecimal amount,
             @RequestParam(required = false) String orderId,
-            @RequestParam(required = false) String orderCode) {
+            @RequestParam(required = false) String orderCode,
+            Authentication authentication) {
+        assertInternal(authentication);
         try {
             walletService.holdFunds(userId, amount, orderId, orderCode);
             return ResponseEntity.ok("Funds held successfully");
@@ -63,7 +73,9 @@ public class PaymentController {
             @RequestParam BigDecimal amount,
             @RequestParam String action, // "SETTLE" or "REFUND"
             @RequestParam(required = false) String orderId,
-            @RequestParam(required = false) String orderCode) {
+            @RequestParam(required = false) String orderCode,
+            Authentication authentication) {
+        assertInternal(authentication);
         try {
             walletService.releaseFunds(userId, amount, action, orderId, orderCode);
             return ResponseEntity.ok("Funds released successfully");

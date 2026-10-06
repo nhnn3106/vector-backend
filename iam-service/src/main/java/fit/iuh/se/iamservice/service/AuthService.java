@@ -28,4 +28,11 @@ public interface AuthService {
     AuthResponse confirmPhoneVerification(java.util.UUID userId, FirebasePhoneTokenRequest request);
     AuthResponse resubmitEnterprise(java.util.UUID userId, EnterpriseResubmitRequest request);
     AuthResponse updateEnterpriseAddress(java.util.UUID userId, UpdateEnterpriseAddressRequest request);
+
+    /**
+     * Đăng xuất cứng mọi thiết bị của user (cùng cơ chế single-session: xoá
+     * session + đánh dấu revoked:sid:* trong Redis + phát session:revoked). Admin
+     * khoá tài khoản dùng hàm này để đá người dùng ra ngay lập tức.
+     */
+    void revokeAllSessions(java.util.UUID userId);
 }

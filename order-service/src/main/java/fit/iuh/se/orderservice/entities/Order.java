@@ -101,6 +101,14 @@ public class Order {
     @Column(name = "notes", columnDefinition = "TEXT")
     private String notes;
 
+    /**
+     * Khoá ngẫu nhiên của link theo dõi công khai cho người nhận (V6). Cố ý
+     * KHÔNG có trong OrderResponse — chỉ chủ đơn lấy được qua
+     * GET /api/v1/orders/{id}/tracking-link.
+     */
+    @Column(name = "tracking_token", length = 64, updatable = false)
+    private String trackingToken;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;
@@ -134,6 +142,14 @@ public class Order {
         }
         shipmentUnits.add(shipmentUnit);
         shipmentUnit.setOrder(this);
+    }
+
+    /** Mọi đường tạo đơn đều đi qua persist, nên gán ở đây thay vì sửa từng luồng tạo đơn. */
+    @PrePersist
+    void assignTrackingToken() {
+        if (trackingToken == null) {
+            trackingToken = TrackingTokens.newToken();
+        }
     }
 
     public void setContact(OrderContact contact) {

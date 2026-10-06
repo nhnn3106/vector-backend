@@ -53,6 +53,20 @@ public class User {
 
     private Instant lockedUntil;
 
+    /**
+     * Khoá bởi quản trị viên (trang /admin/users) - khác hẳn khoá tạm 15 phút do
+     * sai mật khẩu 5 lần (status LOCKED + lockedUntil). Khác null = đang bị khoá:
+     * không đăng nhập/refresh được cho tới khi admin mở khoá, kể cả khi
+     * lockedUntil đã qua. Cột nullable để ddl-auto=update thêm được vào bảng có sẵn.
+     */
+    private Instant adminLockedAt;
+
+    @Column(length = 500)
+    private String adminLockReason;
+
+    /** Id tài khoản admin đã khoá (lịch sử đầy đủ nằm ở audit_logs). */
+    private UUID adminLockedBy;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     @Builder.Default
