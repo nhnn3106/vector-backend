@@ -14,6 +14,7 @@ from app.models.vrp_schemas import (
 )
 from app.services.mapbox_service import MapboxService
 from app.services.osrm_service import OsrmService
+from app.services.pricing_override_store import get_pricing_provider
 from app.services.pricing_service import PricingService
 from app.services.route_insertion import RouteInsertionService
 from app.services.vrp_service import VrpOptimizationService
@@ -22,7 +23,9 @@ from app.services.weather_service import WeatherService
 router = APIRouter()
 osrm_service = OsrmService()
 mapbox_service = MapboxService()
-pricing_service = PricingService()
+# Bảng giá = bảng giá admin đã lưu (nếu có) chồng lên biến môi trường; đọc lại
+# ở mỗi lần tính nên admin lưu là báo giá mới theo giá mới ngay.
+pricing_service = PricingService(provider=get_pricing_provider())
 vrp_service = VrpOptimizationService()
 route_insertion_service = RouteInsertionService()
 weather_service = WeatherService()
@@ -137,8 +140,9 @@ async def rain_window(
 async def get_pricing_config():
     """Bảng giá đang áp dụng.
 
-    Chỉ đọc — sửa giá là sửa biến môi trường rồi khởi động lại service. Endpoint
-    này để xác nhận cấu hình đã ăn, khỏi phải chui vào container xem biến.
+    Chỉ đọc. Admin sửa giá trên web qua ``/pricing/admin/config`` (xem
+    ``pricing_admin_routes.py``); bảng giá từ biến môi trường là mặc định khi
+    admin chưa sửa hoặc đã khôi phục.
     """
     return {"success": True, "data": pricing_service.config.to_dict()}
 
