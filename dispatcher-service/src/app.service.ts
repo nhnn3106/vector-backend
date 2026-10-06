@@ -304,8 +304,8 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       // routinely on flaky connections, and anything serious enough to matter
       // already escalates on its own via the 5-minute accident-suspicion path
       // (accident.check_required / accident.confirmed) with its own alert.
-      // Real driver-reported incidents (BREAKDOWN/WEATHER/TRAFFIC_JAM/...)
-      // still get the immediate admin alert here.
+      // Driver-reported accidents arrive via accident.confirmed instead, so
+      // anything else here still gets a plain admin alert.
       if (data.incidentType === 'NETWORK_ISSUE') {
         return;
       }
@@ -315,7 +315,6 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         title: '⚠️ Báo Cáo Sự Cố',
         message: `Tài xế ${data.driverId || 'N/A'} gặp sự cố: ${data.description || 'Không rõ'}`,
         incidentId: data.incidentId,
-        severity: data.severity,
         type: data.incidentType,
       };
 
@@ -354,7 +353,6 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         title: '🚨 TAI NẠN',
         message: `Tài xế ${data.driverId} gặp tai nạn — đang điều phối lại ${(data.orderIds || []).length} đơn cho tài xế khác.`,
         incidentId: data.incidentId,
-        severity: 'CRITICAL',
         type: 'ACCIDENT',
       });
       await this.dispatchService.abortManifestForAccident(

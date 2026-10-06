@@ -30,8 +30,8 @@ public class RabbitMQConfig {
     
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String INCIDENT_REPORTED_ROUTING_KEY = "incident.reported";
-    // Fleet -> Dispatcher: admin real-time alert for driver-reported incidents
-    // (BREAKDOWN/WEATHER/TRAFFIC_JAM/...). Was missing — dispatcher-service's
+    // Fleet -> Dispatcher: incident.reported (hiện chỉ còn NETWORK_ISSUE, tai nạn
+    // đi riêng qua accident.confirmed). Was missing — dispatcher-service's
     // @EventPattern('incident.reported') had no queue registered for it in
     // main.ts, so this event never actually reached dispatcher-service.
     public static final String DISPATCHER_INCIDENT_REPORTED_QUEUE = "dispatcher.incident_reported.queue";

@@ -36,6 +36,4 @@ public interface IncidentsRepository extends JpaRepository<Incidents, UUID> {
     List<Incidents> findByDriver_IdAndIncidentTypeAndStatusNot(UUID driverId, IncidentType incidentType, IncidentStatus status);
 
     long countByStatus(IncidentStatus status);
-
-    long countBySeverity(iuh.fit.se.fleetservice.enums.Severity severity);
 }

@@ -8,7 +8,6 @@ import org.hibernate.annotations.CreationTimestamp;
 import iuh.fit.se.fleetservice.enums.DriverConfirmationStatus;
 import iuh.fit.se.fleetservice.enums.IncidentStatus;
 import iuh.fit.se.fleetservice.enums.IncidentType;
-import iuh.fit.se.fleetservice.enums.Severity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -51,9 +50,6 @@ public class Incidents {
     @Enumerated(EnumType.STRING)
     @Column(name = "incident_type")
     private IncidentType incidentType;
-
-    @Enumerated(EnumType.STRING)
-    private Severity severity;
 
     @Column(columnDefinition = "TEXT")
     private String description;

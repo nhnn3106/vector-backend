@@ -14,8 +14,4 @@ public class IncidentMetricsDto {
     private long reportedIncidents;
     private long processingIncidents;
     private long resolvedIncidents;
-    private long lowSeverityIncidents;
-    private long mediumSeverityIncidents;
-    private long highSeverityIncidents;
-    private long criticalSeverityIncidents;
 }

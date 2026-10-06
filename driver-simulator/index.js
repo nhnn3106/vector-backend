@@ -556,7 +556,6 @@ async function reportAccident(req, res) {
     const body = {
       driverId: driver.driverId,
       incidentType: 'ACCIDENT',
-      severity: 'CRITICAL',
       description: req.body.description
         || `[Giả lập] ${driver.displayName} tự báo tai nạn từ driver-simulator lúc ${new Date().toLocaleString('vi-VN')}.`,
       // Vị trí hiện tại của icon trên bản đồ giả lập — dispatcher dùng đúng

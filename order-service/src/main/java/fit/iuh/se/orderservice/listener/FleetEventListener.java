@@ -887,8 +887,8 @@ public class FleetEventListener {
     @RabbitListener(queues = RabbitMQConfig.INCIDENT_QUEUE)
     @Transactional
     public void handleIncidentReported(IncidentReportedEvent event) {
-        log.info("Received IncidentReportedEvent for orderId: {}, type: {}, severity: {}",
-                event.getOrderId(), event.getIncidentType(), event.getSeverity());
+        log.info("Received IncidentReportedEvent for orderId: {}, type: {}",
+                event.getOrderId(), event.getIncidentType());
         if (event.getOrderId() == null) {
             return;
         }
@@ -903,8 +903,8 @@ public class FleetEventListener {
         if (order.getStatus() == OrderStatus.PAYMENT_PENDING) return;
         order.setStatus(OrderStatus.DELAYED);
 
-        String historyDesc = String.format("[INCIDENT] Severity: %s, Type: %s - %s",
-                event.getSeverity(), event.getIncidentType(), event.getDescription());
+        String historyDesc = String.format("[INCIDENT] Type: %s - %s",
+                event.getIncidentType(), event.getDescription());
 
         OrderHistory history = OrderHistory.builder()
                 .orderId(order.getId())
@@ -938,10 +938,9 @@ public class FleetEventListener {
     /**
      * A confirmed accident (self-reported ACCIDENT, or auto-confirmed after
      * the driver app's 30s "are you OK?" window went unanswered) — separate
-     * from {@link #handleIncidentReported} because that generic handler is
-     * shared with low-severity incident types (BREAKDOWN, WEATHER, ...) that
-     * don't need reassignment or an escrow refund, just the plain "delayed"
-     * notice. dispatcher-service reassigns the not-yet-picked-up units to a
+     * from {@link #handleIncidentReported}, which only carries system-logged
+     * NETWORK_ISSUE incidents (no order attached) and never needs
+     * reassignment or an escrow refund. dispatcher-service reassigns the not-yet-picked-up units to a
      * new driver off this same event; this only needs to reflect that on the
      * order and settle the accident driver's escrow for what they won't
      * deliver.

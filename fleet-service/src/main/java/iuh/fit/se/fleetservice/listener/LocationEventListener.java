@@ -9,7 +9,6 @@ import iuh.fit.se.fleetservice.entity.Incidents;
 import iuh.fit.se.fleetservice.enums.DriverStatus;
 import iuh.fit.se.fleetservice.enums.IncidentStatus;
 import iuh.fit.se.fleetservice.enums.IncidentType;
-import iuh.fit.se.fleetservice.enums.Severity;
 import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.IncidentsRepository;
 import iuh.fit.se.fleetservice.repository.TasksRepository;
@@ -80,7 +79,6 @@ public class LocationEventListener {
                         .orElse(null);
                 incident.setTask(activeTask);
                 incident.setIncidentType(IncidentType.NETWORK_ISSUE);
-                incident.setSeverity(Severity.HIGH);
                 incident.setStatus(IncidentStatus.REPORTED);
                 incident.setDescription(driver.getAccountLockedAt() != null
                         // Bị admin khoá giữa chuyến => đã bị đăng xuất; báo rõ để điều phối xử lý chuyến dở.
@@ -98,7 +96,6 @@ public class LocationEventListener {
                 incidentEvent.setTaskId(null);
                 incidentEvent.setOrderId(null);
                 incidentEvent.setIncidentType(savedIncident.getIncidentType().name());
-                incidentEvent.setSeverity(savedIncident.getSeverity().name());
                 incidentEvent.setDescription(savedIncident.getDescription());
                 incidentEvent.setTimestamp(java.time.LocalDateTime.now());
                 

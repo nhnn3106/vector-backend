@@ -19,7 +19,7 @@
     "tags": [
         {
             "name": "Incidents",
-            "description": "APIs for reporting and tracking delivery incidents, route blocks, vehicle breakdowns, or accidents."
+            "description": "APIs for reporting and tracking driver accidents (va chạm / tai nạn)."
         },
         {
             "name": "Vehicle Categories",
@@ -1019,10 +1019,7 @@
                         "schema": {
                             "type": "string",
                             "enum": [
-                                "BREAKDOWN",
-                                "ACCIDENT",
-                                "WEATHER",
-                                "TRAFFIC_JAM"
+                                "ACCIDENT"
                             ]
                         }
                     },
@@ -2029,15 +2026,6 @@
 "IncidentUpdateDetailsRequest": {
     "type": "object",
     "properties": {
-        "severity": {
-            "type": "string",
-            "enum": [
-                "LOW",
-                "MEDIUM",
-                "HIGH",
-                "CRITICAL"
-            ]
-        },
         "description": {
             "type": "string"
         },
@@ -2068,19 +2056,7 @@
         "incidentType": {
             "type": "string",
             "enum": [
-                "BREAKDOWN",
-                "ACCIDENT",
-                "WEATHER",
-                "TRAFFIC_JAM"
-            ]
-        },
-        "severity": {
-            "type": "string",
-            "enum": [
-                "LOW",
-                "MEDIUM",
-                "HIGH",
-                "CRITICAL"
+                "ACCIDENT"
             ]
         },
         "description": {
@@ -2328,19 +2304,7 @@
         "incidentType": {
             "type": "string",
             "enum": [
-                "BREAKDOWN",
-                "ACCIDENT",
-                "WEATHER",
-                "TRAFFIC_JAM"
-            ]
-        },
-        "severity": {
-            "type": "string",
-            "enum": [
-                "LOW",
-                "MEDIUM",
-                "HIGH",
-                "CRITICAL"
+                "ACCIDENT"
             ]
         },
         "description": {
@@ -2362,10 +2326,8 @@
         "description",
         "driverId",
         "evidenceImages",
-        "incidentType",
         "lat",
         "lng",
-        "severity",
         "taskId"
     ]
 },

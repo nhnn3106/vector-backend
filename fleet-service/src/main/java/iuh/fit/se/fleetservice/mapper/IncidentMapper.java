@@ -18,7 +18,6 @@ public class IncidentMapper {
                 .task(task)
                 .vehicle(vehicle)
                 .incidentType(request.getIncidentType())
-                .severity(request.getSeverity())
                 .description(request.getDescription())
                 .lat(request.getLat())
                 .lng(request.getLng())
@@ -44,7 +43,6 @@ public class IncidentMapper {
                 .taskId(task != null ? task.getId() : null)
                 .orderId(task != null ? task.getOrderId() : null)
                 .incidentType(incident.getIncidentType())
-                .severity(incident.getSeverity())
                 .description(incident.getDescription())
                 .lat(incident.getLat())
                 .lng(incident.getLng())
@@ -58,9 +56,6 @@ public class IncidentMapper {
     }
 
     public void updateDetails(Incidents incident, IncidentUpdateDetailsRequest request) {
-        if (request.getSeverity() != null) {
-            incident.setSeverity(request.getSeverity());
-        }
         if (request.getDescription() != null) {
             incident.setDescription(request.getDescription());
         }
