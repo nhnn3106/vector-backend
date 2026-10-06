@@ -223,6 +223,7 @@ public class FleetEventListener {
                                     ? "Shipment unit " + unit.getUnitCode() + " status changed to " + event.getNewStatus()
                                     : "Kiện " + unit.getUnitCode() + " được bàn giao cho tài xế khác.")
                     .evidenceImageUrl(event.getEvidenceImageUrl())
+                    .plannedEtaAt(event.getPlannedEtaAt())
                     .updatedByUserId(event.getDriverId())
                     .build());
         }
@@ -302,6 +303,7 @@ public class FleetEventListener {
                         ? event.getNotes()
                         : "Task " + event.getTaskId() + " status changed to " + event.getNewStatus())
                 .evidenceImageUrl(event.getEvidenceImageUrl())
+                .plannedEtaAt(event.getPlannedEtaAt())
                 .updatedByUserId(event.getDriverId())
                 .build());
         orderRepository.save(order);

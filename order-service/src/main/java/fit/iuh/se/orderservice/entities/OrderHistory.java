@@ -67,6 +67,13 @@ public class OrderHistory {
     private String eventType;
 
     /**
+     * ETA đã hứa (UTC) của điểm dừng sinh ra dòng này — chép từ
+     * TaskStatusChangedEvent#plannedEtaAt. Trang theo dõi công khai lấy giờ
+     * dự kiến giao từ dòng DELIVERY mới nhất; null với dữ liệu cũ.
+     */
+    private LocalDateTime plannedEtaAt;
+
+    /**
      * KHÔNG dùng @CreatedDate/Mongo auditing ở đây: entity này tự gán sẵn
      * @Id (Builder.Default) trước khi save, nên cơ chế "isNew()" mà Spring
      * Data auditing dựa vào để quyết định có điền @CreatedDate hay không

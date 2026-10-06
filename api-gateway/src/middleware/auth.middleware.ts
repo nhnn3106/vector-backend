@@ -71,6 +71,17 @@ export class AuthMiddleware implements NestMiddleware {
   ];
 
   /**
+   * Đường dẫn công khai phải khớp NGUYÊN VĂN (không phải tiền tố).
+   *
+   * Link theo dõi đơn cho người nhận (order-service OrderTrackingController):
+   * đúng một đoạn token base64url sau `/api/v1/orders/track/`. Không dùng
+   * PUBLIC_PREFIXES vì tiền tố sẽ mở luôn `/api/v1/orders/track/x/../...` —
+   * gateway không chuẩn hoá `..`, nên chặn ở dạng chặt nhất có thể; phần còn
+   * lại của `/api/v1/orders` vẫn bắt buộc có token.
+   */
+  private static readonly PUBLIC_PATTERNS = [/^\/api\/v1\/orders\/track\/[A-Za-z0-9_-]{16,64}$/];
+
+  /**
    * Các socket tự xác thực trong gateway riêng của chúng (xem
    * `location.gateway.ts`, `dispatch.gateway.ts`). Chặn ở đây sẽ làm hỏng
    * bước handshake polling của socket.io.
@@ -181,6 +192,9 @@ export class AuthMiddleware implements NestMiddleware {
     if (process.env.SWAGGER_ENABLED === 'true' &&
       (pathname === '/swagger' || pathname.startsWith('/swagger/') ||
         pathname === '/swagger-json' || pathname.startsWith('/dev/storage/v3/api-docs'))) {
+      return true;
+    }
+    if (AuthMiddleware.PUBLIC_PATTERNS.some((pattern) => pattern.test(pathname))) {
       return true;
     }
     return [...AuthMiddleware.PUBLIC_PREFIXES, ...AuthMiddleware.SELF_AUTH_PREFIXES].some(
