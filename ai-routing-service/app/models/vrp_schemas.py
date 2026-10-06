@@ -116,6 +116,11 @@ class InsertOrdersRequest(BaseModel):
     )
 
 
+class PackingCheckRequest(BaseModel):
+    vehicle: VehicleDispatchInput = Field(..., description="Vehicle whose cargo box the parcels must fit into together")
+    orders: List[OrderDispatchInput] = Field(..., min_length=1, description="One entry per physical parcel")
+
+
 class RejectedOrder(BaseModel):
     orderId: str
     reason: Literal["CAPACITY", "PRECEDENCE", "DELAY_TOLERANCE", "EXTRA_TIME"]

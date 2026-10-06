@@ -11,7 +11,9 @@ from app.models.vrp_schemas import (
     InsertOrdersResponse,
     OptimizeVrpRequest,
     OptimizeVrpResponse,
+    PackingCheckRequest,
 )
+from app.services.bin_packing_service import BinPackingService
 from app.services.mapbox_service import MapboxService
 from app.services.osrm_service import OsrmService
 from app.services.pricing_override_store import get_pricing_provider
@@ -230,6 +232,15 @@ async def optimize_vrp(request: OptimizeVrpRequest):
         return await vrp_service.optimize_routes(request)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"VRP optimization failed: {str(e)}")
+
+
+@router.post("/routing/check-packing")
+async def check_packing(request: PackingCheckRequest):
+    """
+    Can these parcels be arranged together in the vehicle's cargo box? Same
+    3D packing VRP applies to a planned manifest — used by manual dispatch.
+    """
+    return BinPackingService().evaluate_packing(request.orders, request.vehicle)
 
 
 @router.post("/routing/insert-orders", response_model=InsertOrdersResponse)

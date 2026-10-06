@@ -4818,6 +4818,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         `Vehicle ${vehicle.plateNumber} is not ACTIVE (current status: ${vehicle.status}).`,
       );
     }
+    // Cùng điều kiện với gatherAvailableVehicles: xe thiếu tải trọng hoặc kích
+    // thước thùng thì luồng tự động không bao giờ dùng, gán tay cũng vậy —
+    // trước đây coi là "không giới hạn" nên thả bao nhiêu kg cũng lọt.
+    const maxWeightKg = Number(vehicle.maxWeight);
+    const boxLengthCm = Number(vehicle.boxLength);
+    const boxWidthCm = Number(vehicle.boxWidth);
+    const boxHeightCm = Number(vehicle.boxHeight);
+    if (
+      ![maxWeightKg, boxLengthCm, boxWidthCm, boxHeightCm].every(
+        (value) => Number.isFinite(value) && value > 0,
+      )
+    ) {
+      throw new BadRequestException(
+        `Xe ${vehicle.plateNumber} chưa khai báo đủ tải trọng và kích thước thùng nên không thể điều phối.`,
+      );
+    }
 
     const conflictingManifest = await this.manifestRepo.findOne({
       where: [
@@ -4866,36 +4882,52 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           payload.unitIds.length,
         )
       : order.shippingFee ?? null;
-    const maxWeightKg = vehicle.maxWeight || 0;
-    const maxVolumeCbm =
-      ((vehicle.boxLength || 0) *
-        (vehicle.boxWidth || 0) *
-        (vehicle.boxHeight || 0)) /
-      1_000_000;
+    const maxVolumeCbm = (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000;
 
-    if (maxWeightKg > 0 && totalWeightKg > maxWeightKg) {
+    if (totalWeightKg > maxWeightKg) {
       throw new BadRequestException(
         `Đơn hàng (${totalWeightKg.toFixed(1)}kg) vượt tải trọng xe ${vehicle.plateNumber} (${maxWeightKg}kg).`,
       );
     }
-    if (maxVolumeCbm > 0 && totalVolumeCbm > maxVolumeCbm) {
+    if (totalVolumeCbm > maxVolumeCbm) {
       throw new BadRequestException(
         `Đơn hàng (${totalVolumeCbm.toFixed(2)}m³) vượt thể tích thùng xe ${vehicle.plateNumber} (${maxVolumeCbm.toFixed(2)}m³).`,
       );
     }
-    if (vehicle.boxLength && vehicle.boxWidth && vehicle.boxHeight) {
-      const oversizedItem = payload.dimItems.find(
-        (item: any) =>
-          !this.itemFitsBox(
-            item,
-            vehicle.boxLength,
-            vehicle.boxWidth,
-            vehicle.boxHeight,
-          ),
+    const oversizedItem = payload.parcels.find(
+      (item: any) =>
+        !this.itemFitsBox(item, boxLengthCm, boxWidthCm, boxHeightCm),
+    );
+    if (oversizedItem) {
+      throw new BadRequestException(
+        `Kiện "${oversizedItem.itemName || ''}" không vừa kích thước thùng xe ${vehicle.plateNumber}.`,
       );
-      if (oversizedItem) {
+    }
+    // Tổng thể tích vừa chưa chắc xếp được: như VRP, từ 2 kiện trở lên thì
+    // xếp 3D thật trong thùng (ai-routing) trước khi chào chuyến.
+    if (payload.parcels.length > 1) {
+      const unpackable = await this.findUnpackableParcels(
+        payload.parcels,
+        {
+          vehicleId,
+          driverId,
+          plateNumber: vehicle.plateNumber,
+          maxWeightKg,
+          maxVolumeCbm,
+          boxLengthM: boxLengthCm / 100,
+          boxWidthM: boxWidthCm / 100,
+          boxHeightM: boxHeightCm / 100,
+        },
+        order,
+      );
+      if (unpackable.length > 0) {
+        const names = [
+          ...new Set(
+            unpackable.map((item: any) => item.itemName || 'không tên'),
+          ),
+        ];
         throw new BadRequestException(
-          `Kiện "${oversizedItem.itemName || ''}" không vừa kích thước thùng xe ${vehicle.plateNumber}.`,
+          `Không xếp được các kiện vào thùng xe ${vehicle.plateNumber} dù tổng thể tích vừa (vướng: ${names.join(', ')}). Hãy tách kiện sang xe khác.`,
         );
       }
     }
@@ -5021,6 +5053,73 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Xếp 3D các kiện (mỗi phần tử = một kiện vật lý) vào thùng xe bằng đúng bộ
+   * xếp hàng VRP dùng (ai-routing BinPackingService). Trả về các kiện không
+   * xếp được; ai-routing không phản hồi thì báo 503 như nhánh chèn add-on.
+   */
+  private async findUnpackableParcels(
+    parcels: any[],
+    vehicle: VehicleInputDto,
+    order: any,
+  ): Promise<any[]> {
+    const pickup = {
+      lat: order.contact.senderLat,
+      lng: order.contact.senderLng,
+      address: order.contact.senderAddress,
+    };
+    const delivery = {
+      lat: order.contact.receiverLat,
+      lng: order.contact.receiverLng,
+      address: order.contact.receiverAddress,
+    };
+    const orders = parcels.map((item: any, index: number) => {
+      const lengthCm = item.length || 0;
+      const widthCm = item.width || 0;
+      const heightCm = item.height || 0;
+      return {
+        orderId: `parcel-${index}`,
+        orderCode: order.orderCode,
+        weightKg: item.weight || 0,
+        volumeCbm: (lengthCm * widthCm * heightCm) / 1_000_000,
+        lengthCm,
+        widthCm,
+        heightCm,
+        pickup,
+        delivery,
+      };
+    });
+
+    let result: any;
+    try {
+      const res = await fetch(
+        `${this.aiRoutingUrl}/api/v1/routing/check-packing`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orders, vehicle }),
+          signal: AbortSignal.timeout(this.aiRoutingInsertTimeoutMs),
+        },
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      result = await res.json();
+    } catch (error: any) {
+      this.logger.warn(
+        `AI Routing check-packing failed for vehicle ${vehicle.vehicleId}: ${error.message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Dịch vụ xếp hàng (AI Routing) không phản hồi. Vui lòng thử lại.',
+      );
+    }
+    if (result?.is_feasible === true) return [];
+    const failed = new Set<string>(result?.failed_orders || []);
+    const unpackable = parcels.filter((_, index) =>
+      failed.has(`parcel-${index}`),
+    );
+    // Không khả thi mà không chỉ ra kiện nào (vd vượt tổng thể tích) — coi cả lô là vướng.
+    return unpackable.length > 0 ? unpackable : parcels;
+  }
+
+  /**
    * Resolve tải trọng/thể tích/giá trị khai báo + danh sách kiện cho một lần gán
    * thủ công. Kéo cả đơn (không truyền shipmentUnitIds) giữ hành vi cũ: tổng theo
    * item × quantity, stop cấp đơn (`unitIds = null`). Kéo một tập kiện thì chỉ
@@ -5101,7 +5200,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     weightKg: number;
     volumeCbm: number;
     declaredValue: number;
-    dimItems: any[];
+    /** Mỗi phần tử là một kiện vật lý (item lặp theo quantity) — đầu vào xếp thùng. */
+    parcels: any[];
   } {
     if (order.status === 'PAYMENT_PENDING') {
       throw new ConflictException('ORDER_PAYMENT_PENDING');
@@ -5134,7 +5234,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       let weightKg = 0;
       let volumeCbm = 0;
       let declaredValue = 0;
-      const dimItems: any[] = [];
+      const parcels: any[] = [];
       for (const unit of selected) {
         const item = itemById.get(unit.orderItemId) || {};
         weightKg += item.weight || 0;
@@ -5142,14 +5242,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           ((item.length || 0) * (item.width || 0) * (item.height || 0)) /
           1_000_000;
         declaredValue += item.declaredValue || 0;
-        dimItems.push(item);
+        parcels.push(item);
       }
       return {
         unitIds: selected.map((unit) => unit.id),
         weightKg,
         volumeCbm,
         declaredValue,
-        dimItems,
+        parcels,
       };
     }
 
@@ -5176,7 +5276,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       weightKg,
       volumeCbm,
       declaredValue,
-      dimItems: items,
+      parcels: items.flatMap((item: any) =>
+        Array.from({ length: Math.max(1, item.quantity || 1) }, () => item),
+      ),
     };
   }
 

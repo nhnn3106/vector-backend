@@ -199,6 +199,8 @@ describe('DispatchService — manual dispatch helpers', () => {
       expect(result.weightKg).toBe(30);
       expect(result.declaredValue).toBe(300000);
       expect(result.volumeCbm).toBeCloseTo(0.024, 6);
+      // quantity 3 = 3 kiện vật lý phải xếp vào thùng.
+      expect(result.parcels).toHaveLength(3);
     });
 
     it('only counts the selected shipment units and carries their ids', () => {
@@ -399,15 +401,23 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
     shipmentUnits: [UNIT()],
   };
 
-  function mockFetchSequence(order: any, vehicle: any) {
+  function mockFetchSequence(order: any, vehicle: any, packing?: any) {
     global.fetch = jest.fn(async (url: any) => {
       const u = String(url);
       if (u.includes('/orders/'))
         return { ok: true, json: async () => order } as any;
       if (u.includes('/vehicles/'))
         return { ok: true, json: async () => vehicle } as any;
+      if (u.includes('/routing/check-packing') && packing)
+        return { ok: true, json: async () => packing } as any;
       return { ok: false, status: 500, json: async () => ({}) } as any;
     }) as any;
+  }
+
+  function packingCalls() {
+    return (global.fetch as jest.Mock).mock.calls.filter(([url]: any[]) =>
+      String(url).includes('/routing/check-packing'),
+    );
   }
 
   afterEach(() => {
@@ -451,6 +461,83 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
     await expect(
       service.manualAssignOrder('order-uuid', 'veh-1'),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('refuses a vehicle without declared payload/cargo box, like auto-dispatch skips it', async () => {
+    const { service, manifestRepo } = buildService();
+    mockFetchSequence(ORDER, { ...OK_VEHICLE, maxWeight: null });
+    manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([]);
+
+    await expect(
+      service.manualAssignOrder('order-uuid', 'veh-1'),
+    ).rejects.toThrow(/chưa khai báo đủ tải trọng/);
+    expect(manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('does not ask AI Routing to pack a single parcel', async () => {
+    const { service, manifestRepo } = buildService();
+    mockFetchSequence(ORDER, OK_VEHICLE);
+    manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([]);
+    manifestRepo.save.mockImplementation(async (m: any) => ({ ...m, id: 'mnf-1' }));
+
+    await service.manualAssignOrder('order-uuid', 'veh-1');
+
+    expect(packingCalls()).toHaveLength(0);
+  });
+
+  it('blocks parcels whose volume fits but that cannot be arranged together in the box', async () => {
+    const { service, manifestRepo } = buildService();
+    // 4 khối 120cm: 6.9 m³ < 8 m³ của thùng 200³, nhưng không xếp chung được.
+    const cubes = {
+      ...ORDER,
+      items: [ITEM({ length: 120, width: 120, height: 120, quantity: 4, itemName: 'Tủ' })],
+      shipmentUnits: [],
+    };
+    mockFetchSequence(cubes, OK_VEHICLE, {
+      is_feasible: false,
+      failed_orders: ['parcel-2', 'parcel-3'],
+    });
+    manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([]);
+
+    await expect(
+      service.manualAssignOrder('order-uuid', 'veh-1'),
+    ).rejects.toThrow(/Không xếp được.*Tủ/);
+    expect(manifestRepo.save).not.toHaveBeenCalled();
+
+    const body = JSON.parse(packingCalls()[0][1].body);
+    expect(body.orders).toHaveLength(4);
+    expect(body.orders[0]).toMatchObject({ lengthCm: 120, widthCm: 120, heightCm: 120 });
+    expect(body.vehicle).toMatchObject({ boxLengthM: 2, boxWidthM: 2, boxHeightM: 2, maxWeightKg: 1000 });
+  });
+
+  it('offers the vehicle when AI Routing can pack all parcels together', async () => {
+    const { service, manifestRepo } = buildService();
+    const twoBoxes = { ...ORDER, items: [ITEM({ quantity: 2 })], shipmentUnits: [] };
+    mockFetchSequence(twoBoxes, OK_VEHICLE, { is_feasible: true, failed_orders: [] });
+    manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([]);
+    manifestRepo.save.mockImplementation(async (m: any) => ({ ...m, id: 'mnf-1' }));
+
+    const manifest = await service.manualAssignOrder('order-uuid', 'veh-1');
+
+    expect(manifest.status).toBe('OFFERED');
+    expect(packingCalls()).toHaveLength(1);
+  });
+
+  it('answers 503 instead of guessing when AI Routing cannot check the packing', async () => {
+    const { service, manifestRepo } = buildService();
+    const twoBoxes = { ...ORDER, items: [ITEM({ quantity: 2 })], shipmentUnits: [] };
+    mockFetchSequence(twoBoxes, OK_VEHICLE); // check-packing → HTTP 500
+    manifestRepo.findOne.mockResolvedValue(null);
+    manifestRepo.find.mockResolvedValue([]);
+
+    await expect(
+      service.manualAssignOrder('order-uuid', 'veh-1'),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(manifestRepo.save).not.toHaveBeenCalled();
   });
 
   it('rejects with 409 when the vehicle is already on an active manifest', async () => {
