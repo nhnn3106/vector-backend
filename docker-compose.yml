@@ -499,6 +499,11 @@ services:
       - RABBITMQ_URL=amqp://${RABBITMQ_USERNAME:-admin}:${RABBITMQ_PASSWORD:-rabbit123}@rabbitmq:${RABBITMQ_PORT:-5672}
       - ORDER_SERVICE_URL=http://order-service:8083
       - FLEET_SERVICE_URL=http://fleet-service:8082
+      # Trợ lý AI (web doanh nghiệp + admin): gọi payment-service bằng token của người hỏi.
+      - PAYMENT_SERVICE_URL=http://payment-service:8084
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      - ASSISTANT_GEMINI_MODEL=${ASSISTANT_GEMINI_MODEL:-}
     depends_on:
       rabbitmq:
         condition: service_healthy
