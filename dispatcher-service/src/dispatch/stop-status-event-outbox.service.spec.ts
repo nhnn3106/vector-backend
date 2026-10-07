@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { StopStatusEventOutboxService } from './stop-status-event-outbox.service';
@@ -49,6 +49,8 @@ const deliveryStop = (over: Partial<ManifestStop> = {}) => ({
   stopType: 'DELIVERY', sequenceOrder: 2, status: 'ARRIVED', shipmentUnitIds: ['u1', 'u2'],
   address: '99 Lê Lợi', lat: 10.78, lng: 106.69, weightKg: 4, volumeCbm: 0.02,
   customerName: 'Khách B', customerPhone: '0902', packageNames: ['Áo'],
+  // Đã chờ đủ lâu theo mặc định; test thời gian chờ ghi đè mốc này.
+  actualArrivalAt: new Date(Date.now() - 10 * 60_000),
   ...over,
 });
 
@@ -117,5 +119,65 @@ describe('StopStatusEventOutboxService — failed delivery', () => {
 
     expect(result.returnStop).toBeUndefined();
     expect(stops).toHaveLength(1);
+  });
+
+  describe('minimum wait at the delivery point', () => {
+    const originalEnv = process.env.FAILED_DELIVERY_MIN_WAIT_SECONDS;
+    afterEach(() => {
+      if (originalEnv === undefined) delete process.env.FAILED_DELIVERY_MIN_WAIT_SECONDS;
+      else process.env.FAILED_DELIVERY_MIN_WAIT_SECONDS = originalEnv;
+    });
+
+    it('rejects with 422 FAILED_DELIVERY_TOO_EARLY before 5 minutes, leaving the stop untouched', async () => {
+      delete process.env.FAILED_DELIVERY_MIN_WAIT_SECONDS;
+      const stop = deliveryStop({ actualArrivalAt: new Date(Date.now() - 60_000) });
+      const { service, events, stops } = fakeDatabase([{ ...PICKUP }, stop]);
+
+      const error = await service
+        .transition({ stopId: 'delivery-1', status: 'FAILED', failureReason: 'RECIPIENT_UNREACHABLE' })
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(UnprocessableEntityException);
+      expect(error.getResponse()).toMatchObject({
+        code: 'FAILED_DELIVERY_TOO_EARLY',
+        details: { minWaitSeconds: 300 },
+      });
+      expect(error.getResponse().details.remainingSeconds).toBeGreaterThanOrEqual(238);
+      expect(error.getResponse().details.remainingSeconds).toBeLessThanOrEqual(240);
+      expect(error.getResponse().message).toMatch(/^Cần chờ người nhận tại điểm giao thêm \d phút \d+ giây nữa/);
+      expect(stop.status).toBe('ARRIVED');
+      expect(stop.failureReason).toBeUndefined();
+      expect(stops.filter((s) => s.stopType === 'RETURN')).toHaveLength(0);
+      expect(events).toHaveLength(0);
+    });
+
+    it('accepts the failure once the wait has elapsed', async () => {
+      delete process.env.FAILED_DELIVERY_MIN_WAIT_SECONDS;
+      const { service } = fakeDatabase([{ ...PICKUP }, deliveryStop({ actualArrivalAt: new Date(Date.now() - 300_000) })]);
+
+      const result = await service.transition({ stopId: 'delivery-1', status: 'FAILED', failureReason: 'RECIPIENT_UNREACHABLE' });
+
+      expect(result.changed).toBe(true);
+    });
+
+    it('honours FAILED_DELIVERY_MIN_WAIT_SECONDS, and 0 disables the check', async () => {
+      process.env.FAILED_DELIVERY_MIN_WAIT_SECONDS = '30';
+      const short = fakeDatabase([{ ...PICKUP }, deliveryStop({ actualArrivalAt: new Date(Date.now() - 10_000) })]);
+      await expect(short.service.transition({ stopId: 'delivery-1', status: 'FAILED', failureReason: 'WRONG_ADDRESS' }))
+        .rejects.toBeInstanceOf(UnprocessableEntityException);
+
+      process.env.FAILED_DELIVERY_MIN_WAIT_SECONDS = '0';
+      const off = fakeDatabase([{ ...PICKUP }, deliveryStop({ actualArrivalAt: new Date() })]);
+      await expect(off.service.transition({ stopId: 'delivery-1', status: 'FAILED', failureReason: 'WRONG_ADDRESS' }))
+        .resolves.toMatchObject({ changed: true });
+    });
+
+    it('does not apply the wait to a delivery that is completed normally', async () => {
+      delete process.env.FAILED_DELIVERY_MIN_WAIT_SECONDS;
+      const { service } = fakeDatabase([{ ...PICKUP }, deliveryStop({ actualArrivalAt: new Date() })]);
+
+      await expect(service.transition({ stopId: 'delivery-1', status: 'COMPLETED', evidenceImageUrl: 'https://example.test/pod.jpg' }))
+        .resolves.toMatchObject({ changed: true });
+    });
   });
 });

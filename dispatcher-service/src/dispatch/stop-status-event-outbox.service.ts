@@ -2,6 +2,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import { DataSource, EntityManager } from 'typeorm';
@@ -19,6 +20,14 @@ export type StopTransitionInput = {
 
 @Injectable()
 export class StopStatusEventOutboxService {
+  /** 0 = tắt kiểm tra thời gian chờ trước khi báo giao không thành công. */
+  private readonly failedDeliveryMinWaitSeconds = (() => {
+    const value = Number.parseFloat(
+      process.env.FAILED_DELIVERY_MIN_WAIT_SECONDS ?? '',
+    );
+    return Number.isFinite(value) && value >= 0 ? value : 300;
+  })();
+
   constructor(private readonly dataSource: DataSource) {}
 
   async transition(
@@ -116,6 +125,7 @@ export class StopStatusEventOutboxService {
             'Chỉ báo giao không thành công sau khi đã xác nhận tới điểm giao.',
           );
         }
+        if (deliveryFailure) this.assertMinimumWaitElapsed(stop);
         const manifest = await manager.findOne(Manifest, {
           where: { id: stop.manifestId },
         });
@@ -181,6 +191,34 @@ export class StopStatusEventOutboxService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Chống báo "không có người nhận" cho có: tài xế phải chờ tại điểm giao ít
+   * nhất FAILED_DELIVERY_MIN_WAIT_SECONDS kể từ lúc xác nhận ARRIVED (mốc giờ
+   * của server). Trả 422 chứ không phải 409 để outbox của app không tự gửi lại
+   * khi hết giờ chờ trong lúc tài xế đã rời đi.
+   */
+  private assertMinimumWaitElapsed(stop: ManifestStop): void {
+    if (this.failedDeliveryMinWaitSeconds <= 0 || !stop.actualArrivalAt) return;
+    const arrivedAt = new Date(stop.actualArrivalAt);
+    const elapsedSeconds = (Date.now() - arrivedAt.getTime()) / 1000;
+    if (elapsedSeconds >= this.failedDeliveryMinWaitSeconds) return;
+    const remainingSeconds = Math.ceil(
+      this.failedDeliveryMinWaitSeconds - elapsedSeconds,
+    );
+    const minutes = Math.floor(remainingSeconds / 60);
+    const seconds = remainingSeconds % 60;
+    throw new UnprocessableEntityException({
+      statusCode: 422,
+      code: 'FAILED_DELIVERY_TOO_EARLY',
+      message: `Cần chờ người nhận tại điểm giao thêm ${minutes > 0 ? `${minutes} phút ` : ''}${seconds} giây nữa mới được báo không giao được.`,
+      details: {
+        arrivedAt: arrivedAt.toISOString(),
+        minWaitSeconds: this.failedDeliveryMinWaitSeconds,
+        remainingSeconds,
+      },
+    });
   }
 
   /**
