@@ -4506,6 +4506,40 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * Dispatcher là nơi duy nhất biết một chuyến đã hoàn thành hay chưa, nên
    * payment-service hỏi ở đây thay vì tự đoán.
    */
+  /**
+   * location-service hỏi trước khi mở cảnh báo nghi tai nạn (im lặng GPS lâu):
+   * tài xế đang ARRIVED ở một điểm dừng thì đang chờ/giao hàng chứ không gặp
+   * nạn; lastStopActionAt là lần cuối tài xế tự cập nhật một điểm dừng (bằng
+   * chứng còn hoạt động), tính trên chuyến đang chạy.
+   */
+  async getDriverStopActivity(driverId: string): Promise<{
+    driverId: string;
+    atStop: boolean;
+    arrivedStopId: string | null;
+    lastStopActionAt: string | null;
+  }> {
+    const [row] = await this.stopRepo.query(
+      `SELECT
+         (SELECT s.id FROM manifest_stops s
+            WHERE s.manifest_id = ANY(active.ids) AND s.status = 'ARRIVED'
+            ORDER BY s.sequence_order LIMIT 1) AS arrived_stop_id,
+         (SELECT MAX(o.created_at) FROM stop_status_event_outbox o
+            WHERE o.aggregate_id IN (
+              SELECT s.id FROM manifest_stops s WHERE s.manifest_id = ANY(active.ids))) AS last_stop_action_at
+       FROM (SELECT COALESCE(array_agg(m.id), '{}') AS ids FROM manifests m
+               WHERE m.driver_id = $1 AND m.status IN ('ASSIGNED', 'IN_PROGRESS')) active`,
+      [driverId],
+    );
+    return {
+      driverId,
+      atStop: !!row?.arrived_stop_id,
+      arrivedStopId: row?.arrived_stop_id ?? null,
+      lastStopActionAt: row?.last_stop_action_at
+        ? new Date(row.last_stop_action_at).toISOString()
+        : null,
+    };
+  }
+
   async getDriverStats(driverId: string): Promise<{
     driverId: string;
     completedManifests: number;
