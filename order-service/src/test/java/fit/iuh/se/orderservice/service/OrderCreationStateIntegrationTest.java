@@ -162,18 +162,26 @@ class OrderCreationStateIntegrationTest {
     }
 
     @Test void terminalFailureStaysNonDispatchableAndSnapshotReplays() {
-        UUID key = UUID.randomUUID(); Order order = order("PREPAID");
+        UUID key = UUID.randomUUID();
+        UUID voucherId = UUID.randomUUID();
+        Order order = orderWithVoucher("PREPAID", voucherId);
         state.initialize(key, order.getCustomerId(), "1".repeat(64), order);
+        assertEquals("USED", voucherStatus(voucherId));
         var claim = state.claim(intents.findByOrderId(order.getId()).orElseThrow().getOperationId());
         state.failed(claim, "INSUFFICIENT_FUNDS", "Insufficient wallet balance", false, 409);
         var result = state.result(key, order.getCustomerId(), "1".repeat(64));
         assertEquals(409, result.httpStatus()); assertEquals(result, state.result(key, order.getCustomerId(), "1".repeat(64)));
         assertEquals(OrderStatus.PAYMENT_PENDING, orders.findById(order.getId()).orElseThrow().getStatus());
+        assertEquals("AVAILABLE", voucherStatus(voucherId));
+        assertNull(jdbc.queryForObject("SELECT used_order_id FROM enterprise_loyalty_vouchers WHERE id = ?",
+                UUID.class, voucherId));
         assertNull(state.claim(claim.getOperationId())); verifyNoInteractions(orderService);
     }
 
     @Test void retryableErrorAndExhaustedLeaseRemainAuditable() {
-        UUID key = UUID.randomUUID(); Order order = order("PREPAID");
+        UUID key = UUID.randomUUID();
+        UUID voucherId = UUID.randomUUID();
+        Order order = orderWithVoucher("PREPAID", voucherId);
         state.initialize(key, order.getCustomerId(), "2".repeat(64), order);
         var id = intents.findByOrderId(order.getId()).orElseThrow().getOperationId();
         var claim = state.claim(id); state.failed(claim, "PAYMENT_UNAVAILABLE", "Timed out", true, 503);
@@ -183,6 +191,8 @@ class OrderCreationStateIntegrationTest {
         jdbc.update("UPDATE prepaid_hold_intents SET attempt_count = max_attempts, next_attempt_at = CURRENT_TIMESTAMP WHERE operation_id = ?", id);
         assertNull(state.claim(id));
         assertEquals(503, state.result(key, order.getCustomerId(), "2".repeat(64)).httpStatus());
+        assertEquals("USED", voucherStatus(voucherId),
+                "An unknown payment outcome must keep the voucher reserved for operator reconciliation");
         verifyNoInteractions(orderService);
     }
 
@@ -321,5 +331,28 @@ class OrderCreationStateIntegrationTest {
         return Order.builder().orderCode("ORD-" + UUID.randomUUID()).customerId(UUID.randomUUID())
                 .enterpriseId(UUID.randomUUID()).paymentMethod(payment).finalAmount(new BigDecimal("100.00"))
                 .shippingFee(new BigDecimal("100.00")).build();
+    }
+
+    private Order orderWithVoucher(String payment, UUID voucherId) {
+        Order order = order(payment);
+        order.setLoyaltyVoucherId(voucherId);
+        order.setBaseShippingFee(new BigDecimal("50000"));
+        order.setShippingFee(new BigDecimal("50000"));
+        order.setFinalAmount(new BigDecimal("50000"));
+        jdbc.update("""
+                INSERT INTO enterprise_loyalty_vouchers
+                (id, code, enterprise_id, owner_user_id, source_period_start, source_period_end,
+                 delivered_order_count, historical_average_base_shipping_fee, milestone_order_count, milestone_rate,
+                 voucher_amount, minimum_eligible_base_shipping_fee, status, issued_at, expires_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP - INTERVAL '1 day', CURRENT_TIMESTAMP,
+                        20, 50000, 20, 0.20, 10000, 40000, 'AVAILABLE', CURRENT_TIMESTAMP,
+                        CURRENT_TIMESTAMP + INTERVAL '30 days')
+                """, voucherId, "EV-FAIL-" + voucherId, order.getEnterpriseId(), order.getCustomerId());
+        return order;
+    }
+
+    private String voucherStatus(UUID voucherId) {
+        return jdbc.queryForObject("SELECT status FROM enterprise_loyalty_vouchers WHERE id = ?",
+                String.class, voucherId);
     }
 }
