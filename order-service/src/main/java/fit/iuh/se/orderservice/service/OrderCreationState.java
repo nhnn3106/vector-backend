@@ -93,7 +93,8 @@ public class OrderCreationState {
         if (intent == null || terminal(intent) || (intent.getNextAttemptAt() != null
                 && intent.getNextAttemptAt().isAfter(now))) return null;
         if (intent.getAttemptCount() >= intent.getMaxAttempts()) {
-            fail(intent, "PAYMENT_OUTCOME_UNKNOWN_RETRY_EXHAUSTED", "Payment outcome requires operator review", 503);
+            fail(intent, "PAYMENT_OUTCOME_UNKNOWN_RETRY_EXHAUSTED",
+                    "Payment outcome requires operator review", 503, false);
             return null;
         }
         intent.setAttemptCount(intent.getAttemptCount() + 1);
@@ -140,7 +141,8 @@ public class OrderCreationState {
             intent.setLastErrorMessage(message);
             intent.setNextAttemptAt(LocalDateTime.now().plusNanos(properties.getRetryIntervalMs() * 1_000_000));
         } else {
-            fail(intent, retryable ? "PAYMENT_OUTCOME_UNKNOWN_RETRY_EXHAUSTED" : code, message, status);
+            fail(intent, retryable ? "PAYMENT_OUTCOME_UNKNOWN_RETRY_EXHAUSTED" : code,
+                    message, status, !retryable);
         }
     }
 
@@ -170,7 +172,8 @@ public class OrderCreationState {
         operation.setResponseSnapshot(json.tree(ApiResponse.success("Order created successfully", mapper.toResponse(order))));
     }
 
-    private void fail(PrepaidHoldIntent intent, String code, String message, int status) {
+    private void fail(PrepaidHoldIntent intent, String code, String message, int status,
+                      boolean releaseVoucher) {
         intent.setStatus(PrepaidHoldIntentStatus.FAILED_TERMINAL);
         intent.setCompletedAt(LocalDateTime.now());
         intent.setNextAttemptAt(null);
@@ -184,6 +187,10 @@ public class OrderCreationState {
                 "data", Map.of("orderId", intent.getOrderId(), "orderCode", intent.getOrderCode(),
                         "orderStatus", "PAYMENT_PENDING", "paymentStatus", OrderPaymentStatuses.PENDING,
                         "operationStatus", "FAILED_TERMINAL", "holdIntentStatus", "FAILED_TERMINAL"))));
+        if (releaseVoucher) {
+            Order order = orders.findById(intent.getOrderId()).orElseThrow();
+            loyalty.releaseReservation(order);
+        }
     }
 
     private void afterCommit(Order order) {

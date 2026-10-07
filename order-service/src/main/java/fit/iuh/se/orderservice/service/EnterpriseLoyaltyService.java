@@ -123,6 +123,22 @@ public class EnterpriseLoyaltyService {
         if (updated != 1) throw unavailable();
     }
 
+    /**
+     * Releases a voucher reserved by an order whose prepaid hold was
+     * definitively rejected. The order identity guard makes retries safe and
+     * prevents one failed order from releasing another order's voucher.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void releaseReservation(Order order) {
+        if (order.getLoyaltyVoucherId() == null) return;
+        jdbc.update("""
+                UPDATE enterprise_loyalty_vouchers
+                SET status = 'AVAILABLE', used_at = NULL, used_order_id = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = 'USED' AND used_order_id = ?
+                """, order.getLoyaltyVoucherId(), order.getId());
+    }
+
     private ConflictException unavailable() { return new ConflictException("LOYALTY_VOUCHER_NOT_AVAILABLE"); }
 
     private static final RowMapper<LoyaltyVoucherResponse> MAPPER = (rs, number) -> new LoyaltyVoucherResponse(
