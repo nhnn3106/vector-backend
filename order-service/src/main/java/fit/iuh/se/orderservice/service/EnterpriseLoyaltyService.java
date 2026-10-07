@@ -17,6 +17,7 @@ import java.math.BigDecimal;
 import java.time.*;
 import java.util.List;
 import java.util.UUID;
+import java.util.Locale;
 
 @Slf4j
 @Service
@@ -33,6 +34,7 @@ public class EnterpriseLoyaltyService {
         issue(YearMonth.now(EVALUATION_ZONE).minusMonths(1));
     }
 
+    @Transactional
     public int issue(YearMonth month) {
         if (!properties.isEnabled()) return 0;
         LocalDateTime start = month.atDay(1).atStartOfDay();
@@ -61,7 +63,7 @@ public class EnterpriseLoyaltyService {
             var value = award.get();
             UUID id = UUID.randomUUID();
             LocalDateTime now = LocalDateTime.now();
-            issued += jdbc.update("""
+            int inserted = jdbc.update("""
                     INSERT INTO enterprise_loyalty_vouchers
                     (id, code, enterprise_id, owner_user_id, source_period_start, source_period_end,
                      delivered_order_count, historical_average_base_shipping_fee, milestone_order_count, milestone_rate,
@@ -71,25 +73,59 @@ public class EnterpriseLoyaltyService {
                     """, id, "EV-" + month.toString().replace("-", "") + "-" + id.toString().replace("-", "").toUpperCase(),
                     row.get("enterprise_id"), UUID.fromString((String) row.get("owner_id")), start, end, count,
                     value.average(), value.milestone(), value.rate(), value.amount(), value.minimum(), now, now.plusDays(properties.getExpiryDays()));
+            issued += inserted;
+            if (inserted == 1) {
+                UUID eventId = UUID.randomUUID();
+                jdbc.update("""
+                        INSERT INTO enterprise_loyalty_notification_outbox
+                        (event_id, voucher_id, event_type, payload)
+                        VALUES (?, ?, 'enterprise.loyalty.voucher.issued', jsonb_build_object(
+                            'eventId', ?::text, 'occurredAt', ?::text,
+                            'voucherId', ?::text, 'voucherCode', ?,
+                            'enterpriseId', ?::text, 'ownerUserId', ?::text,
+                            'voucherAmount', ?, 'minimumEligibleBaseShippingFee', ?, 'expiresAt', ?::text))
+                        """, eventId, id, eventId, now, id,
+                        "EV-" + month.toString().replace("-", "") + "-" + id.toString().replace("-", "").toUpperCase(),
+                        row.get("enterprise_id"), row.get("owner_id"), value.amount(), value.minimum(),
+                        now.plusDays(properties.getExpiryDays()));
+            }
         }
         return issued;
     }
 
+    public List<LoyaltyVoucherResponse> list(UUID owner, UUID enterprise, String requestedStatus, int page, int size) {
+        String status = requestedStatus == null ? "ALL" : requestedStatus.toUpperCase(Locale.ROOT);
+        if (!List.of("ALL", "AVAILABLE", "USED", "EXPIRED").contains(status)) {
+            throw new fit.iuh.se.orderservice.exception.BadRequestException("Invalid voucher status filter");
+        }
+        StringBuilder sql = new StringBuilder(BASE_SELECT + " WHERE v.owner_user_id = ?");
+        List<Object> parameters = new java.util.ArrayList<>();
+        parameters.add(owner);
+        if (enterprise != null) { sql.append(" AND v.enterprise_id = ?"); parameters.add(enterprise); }
+        switch (status) {
+            case "AVAILABLE" -> sql.append(" AND v.status = 'AVAILABLE' AND v.expires_at > CURRENT_TIMESTAMP");
+            case "USED" -> sql.append(" AND v.status = 'USED'");
+            case "EXPIRED" -> sql.append(" AND v.status = 'AVAILABLE' AND v.expires_at <= CURRENT_TIMESTAMP");
+            default -> { }
+        }
+        sql.append(" ORDER BY v.issued_at DESC, v.id LIMIT ? OFFSET ?");
+        parameters.add(size); parameters.add((long) page * size);
+        return jdbc.query(sql.toString(), MAPPER, parameters.toArray());
+    }
+
+    /** Backward-compatible internal contract used by existing integration tests/callers. */
     public List<LoyaltyVoucherResponse> list(UUID owner, UUID enterprise, boolean available, int page, int size) {
-        return jdbc.query("SELECT * FROM enterprise_loyalty_vouchers WHERE owner_user_id = ?"
-                        + (enterprise == null ? "" : " AND enterprise_id = '" + enterprise + "'")
-                        + (available ? " AND status = 'AVAILABLE' AND expires_at > CURRENT_TIMESTAMP" : "")
-                        + " ORDER BY issued_at DESC, id LIMIT ? OFFSET ?", MAPPER, owner, size, (long) page * size);
+        return list(owner, enterprise, available ? "AVAILABLE" : "ALL", page, size);
     }
 
     public List<LoyaltyVoucherResponse> adminList(int page, int size) {
-        return jdbc.query("SELECT * FROM enterprise_loyalty_vouchers ORDER BY issued_at DESC, id LIMIT ? OFFSET ?",
+        return jdbc.query(BASE_SELECT + " ORDER BY v.issued_at DESC, v.id LIMIT ? OFFSET ?",
                 MAPPER, size, (long) page * size);
     }
 
     public LoyaltyVoucherResponse eligible(UUID id, UUID enterprise, UUID owner, BigDecimal base) {
         if (!properties.isEnabled()) throw unavailable();
-        var rows = jdbc.query("SELECT * FROM enterprise_loyalty_vouchers WHERE id = ? AND owner_user_id = ?", MAPPER, id, owner);
+        var rows = jdbc.query(BASE_SELECT + " WHERE v.id = ? AND v.owner_user_id = ?", MAPPER, id, owner);
         if (rows.size() != 1) throw unavailable();
         var voucher = rows.getFirst();
         if ((enterprise != null && !enterprise.equals(voucher.enterpriseId())) || !"AVAILABLE".equals(voucher.status())
@@ -141,6 +177,13 @@ public class EnterpriseLoyaltyService {
 
     private ConflictException unavailable() { return new ConflictException("LOYALTY_VOUCHER_NOT_AVAILABLE"); }
 
+    private static final String BASE_SELECT = """
+            SELECT v.*, o.order_code AS used_order_code,
+                   CASE WHEN v.status = 'USED' THEN o.loyalty_voucher_amount END AS applied_amount
+            FROM enterprise_loyalty_vouchers v
+            LEFT JOIN orders o ON o.id = v.used_order_id
+            """;
+
     private static final RowMapper<LoyaltyVoucherResponse> MAPPER = (rs, number) -> new LoyaltyVoucherResponse(
             rs.getObject("id", UUID.class), rs.getString("code"), rs.getObject("enterprise_id", UUID.class),
             rs.getObject("owner_user_id", UUID.class), rs.getObject("source_period_start", LocalDateTime.class),
@@ -150,5 +193,6 @@ public class EnterpriseLoyaltyService {
             "AVAILABLE".equals(rs.getString("status")) && !rs.getObject("expires_at", LocalDateTime.class).isAfter(LocalDateTime.now())
                     ? "EXPIRED" : rs.getString("status"),
             rs.getObject("issued_at", LocalDateTime.class), rs.getObject("expires_at", LocalDateTime.class),
-            rs.getObject("used_at", LocalDateTime.class), rs.getObject("used_order_id", UUID.class));
+            rs.getObject("used_at", LocalDateTime.class), rs.getObject("used_order_id", UUID.class),
+            rs.getString("used_order_code"), rs.getBigDecimal("applied_amount"));
 }

@@ -84,11 +84,15 @@ class EnterpriseLoyaltyIssuanceIntegrationTest {
                 new ClassPathResource("db/migration/V4__allow_payment_pending_order_status.sql")
         ).execute(dataSource);
         jdbc.execute("ALTER TABLE orders DROP COLUMN IF EXISTS loyalty_voucher_id, DROP COLUMN IF EXISTS loyalty_voucher_code, DROP COLUMN IF EXISTS loyalty_voucher_amount");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V5__enterprise_loyalty_vouchers.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V5__enterprise_loyalty_vouchers.sql"),
+                new ClassPathResource("db/migration/V7__enterprise_loyalty_notification_outbox.sql"))
+                .execute(dataSource);
     }
 
     @BeforeEach
     void cleanData() {
+        jdbc.execute("DELETE FROM enterprise_loyalty_notification_outbox");
         jdbc.execute("DELETE FROM enterprise_loyalty_vouchers");
         jdbc.execute("DELETE FROM orders");
     }

@@ -6,10 +6,13 @@ import { DeviceToken } from './schemas/device-token.schema';
 import { ExpoPushService, PushOptions } from '../push/expo-push.service';
 
 export type CreateNotificationInput = {
+  eventId?: string;
   userId: string;
   title: string;
   body: string;
   type: string;
+  messageKey?: string;
+  messageParams?: Record<string, string | number>;
   data?: Record<string, unknown>;
   push?: PushOptions;
 };
@@ -43,13 +46,25 @@ export class NotificationService {
 
   /** Luu thong bao va gui push toi moi thiet bi da dang ky cua nguoi dung. */
   async createAndNotify(input: CreateNotificationInput): Promise<Notification> {
-    const notification = await this.notificationModel.create({
-      userId: input.userId,
-      title: input.title,
-      body: input.body,
-      type: input.type,
-      data: input.data ?? {},
-    });
+    let notification: Notification;
+    try {
+      notification = await this.notificationModel.create({
+        eventId: input.eventId,
+        userId: input.userId,
+        title: input.title,
+        body: input.body,
+        type: input.type,
+        messageKey: input.messageKey,
+        messageParams: input.messageParams ?? {},
+        data: input.data ?? {},
+      });
+    } catch (error: any) {
+      if (input.eventId && error?.code === 11000) {
+        const existing = await this.notificationModel.findOne({ eventId: input.eventId }).exec();
+        if (existing) return existing;
+      }
+      throw error;
+    }
 
     const tokens = await this.deviceTokenModel.find({ userId: input.userId }).exec();
     await Promise.all(

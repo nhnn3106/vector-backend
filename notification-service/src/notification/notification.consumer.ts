@@ -6,6 +6,8 @@ import type { PushOptions } from '../push/expo-push.service';
 
 const EXCHANGE = 'vector.events';
 const QUEUE = 'notification.events.queue';
+const DEAD_LETTER_EXCHANGE = 'notification.events.dlx';
+const DEAD_LETTER_QUEUE = 'notification.events.dlq';
 const ROUTING_KEYS = [
   'dispatch.offer.created',
   'driver.assigned',
@@ -15,6 +17,7 @@ const ROUTING_KEYS = [
   'order.status.changed',
   'wallet.transaction.recorded',
   'user.kyc.reviewed',
+  'enterprise.loyalty.voucher.issued',
 ];
 
 /**
@@ -43,6 +46,11 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
       const connection = await connect(url);
       const channel = await connection.createChannel();
       await channel.assertExchange(EXCHANGE, 'topic', { durable: true });
+      await channel.assertExchange(DEAD_LETTER_EXCHANGE, 'direct', { durable: true });
+      await channel.assertQueue(DEAD_LETTER_QUEUE, { durable: true });
+      await channel.bindQueue(DEAD_LETTER_QUEUE, DEAD_LETTER_EXCHANGE, DEAD_LETTER_QUEUE);
+      // Keep the existing durable queue declaration compatible with deployed
+      // environments. Failed messages are republished to the DLQ explicitly.
       await channel.assertQueue(QUEUE, { durable: true });
       await Promise.all(ROUTING_KEYS.map((key) => channel.bindQueue(QUEUE, EXCHANGE, key)));
 
@@ -76,7 +84,16 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
       channel.ack(message);
     } catch (error: any) {
       this.logger.warn(`Failed to process event: ${error.message}`);
-      channel.nack(message, false, false);
+      channel.publish(DEAD_LETTER_EXCHANGE, DEAD_LETTER_QUEUE, message.content, {
+        persistent: true,
+        contentType: message.properties.contentType || 'application/json',
+        headers: {
+          ...message.properties.headers,
+          'x-original-routing-key': message.fields.routingKey,
+          'x-error-message': error.message,
+        },
+      });
+      channel.ack(message);
     }
   }
 
@@ -146,9 +163,34 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
       case 'user.kyc.reviewed':
         await this.notifyKycReviewed(payload);
         return;
+      case 'enterprise.loyalty.voucher.issued':
+        await this.notifyLoyaltyVoucherIssued(payload);
+        return;
       default:
         this.logger.warn(`No handler for routing key "${routingKey}".`);
     }
+  }
+
+  private async notifyLoyaltyVoucherIssued(payload: any): Promise<void> {
+    if (!payload?.eventId || !payload?.ownerUserId || !payload?.voucherId) return;
+    const amount = Number(payload.voucherAmount ?? 0);
+    const minimum = Number(payload.minimumEligibleBaseShippingFee ?? 0);
+    const notification = await this.notificationService.createAndNotify({
+      eventId: payload.eventId,
+      userId: payload.ownerUserId,
+      title: 'Bạn có voucher mới',
+      body: `Voucher ${payload.voucherCode} trị giá ${amount.toLocaleString('vi-VN')}đ đã được cấp.`,
+      type: 'LOYALTY_VOUCHER_ISSUED',
+      messageKey: 'notifications.loyaltyVoucherIssued',
+      messageParams: {
+        code: payload.voucherCode,
+        amount,
+        minimum,
+        expiresAt: payload.expiresAt,
+      },
+      data: { voucherId: payload.voucherId, href: '/dashboard/vouchers' },
+    });
+    this.notificationGateway.notifyUser(payload.ownerUserId, notification);
   }
 
   /**

@@ -8,4 +8,5 @@ public record LoyaltyVoucherResponse(UUID id, String code, UUID enterpriseId, UU
         LocalDateTime sourcePeriodStart, LocalDateTime sourcePeriodEnd, int deliveredOrderCount,
         BigDecimal historicalAverageBaseShippingFee, int milestoneOrderCount, BigDecimal milestoneRate,
         BigDecimal voucherAmount, BigDecimal minimumEligibleBaseShippingFee, String status,
-        LocalDateTime issuedAt, LocalDateTime expiresAt, LocalDateTime usedAt, UUID usedOrderId) { }
+        LocalDateTime issuedAt, LocalDateTime expiresAt, LocalDateTime usedAt, UUID usedOrderId,
+        String usedOrderCode, BigDecimal appliedAmount) { }

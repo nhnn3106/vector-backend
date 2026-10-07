@@ -19,15 +19,16 @@ public class EnterpriseLoyaltyController {
     @GetMapping
     public ApiResponse<List<LoyaltyVoucherResponse>> list(Authentication authentication,
             @RequestParam(required = false) UUID enterpriseId,
+            @RequestParam(defaultValue = "ALL") String status,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
-        return ApiResponse.success(loyalty.list(CallerIdentity.userId(authentication), enterpriseId, false,
+        return ApiResponse.success(loyalty.list(CallerIdentity.userId(authentication), enterpriseId, status,
                 Math.max(0, page), boundedSize(size)));
     }
 
     @GetMapping("/available")
     public ApiResponse<List<LoyaltyVoucherResponse>> available(Authentication authentication,
             @RequestParam(required = false) UUID enterpriseId) {
-        return ApiResponse.success(loyalty.list(CallerIdentity.userId(authentication), enterpriseId, true, 0, 100));
+        return ApiResponse.success(loyalty.list(CallerIdentity.userId(authentication), enterpriseId, "AVAILABLE", 0, 100));
     }
 
     @GetMapping("/admin")
