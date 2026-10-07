@@ -26,6 +26,7 @@ export class LocationCron implements OnModuleDestroy {
   // reuse drivers:last_seen past the 60s mark. Overridable via
   // DRIVER_CRITICAL_TIMEOUT_MS for local testing, same caveat as above.
   private readonly CRITICAL_TIMEOUT_MS = readMsEnv('DRIVER_CRITICAL_TIMEOUT_MS', 5 * 60 * 1000);
+  private readonly dispatcherUrl = process.env.DISPATCHER_SERVICE_URL || 'http://localhost:8086';
 
   private connection: ChannelModel | null = null;
   private channel: Channel | null = null;
@@ -93,10 +94,54 @@ export class LocationCron implements OnModuleDestroy {
         continue;
       }
 
+      // Đang ARRIVED ở điểm dừng = đang chờ/giao hàng (vd. chờ người nhận đủ
+      // 5 phút trước khi báo giao thất bại), máy đứng yên nên GPS nền không
+      // gửi — không phải tai nạn. Tài xế tự cập nhật điểm dừng sau lúc mất
+      // GPS cũng là bằng chứng còn hoạt động: tính im lặng lại từ mốc đó.
+      const activity = await this.fetchStopActivity(driverId);
+      if (activity?.atStop) {
+        this.logger.log(`Driver ${driverId} im lặng GPS nhưng đang ở điểm dừng — bỏ qua cảnh báo nghi tai nạn.`);
+        continue;
+      }
+      const lastStopActionAt = activity?.lastStopActionAt ? Date.parse(activity.lastStopActionAt) : NaN;
+      if (Number.isFinite(lastStopActionAt) && lastStopActionAt > silentSince) {
+        await this.locationService.markSilenceStarted(driverId, lastStopActionAt);
+        if (now - lastStopActionAt <= this.CRITICAL_TIMEOUT_MS) {
+          continue;
+        }
+      }
+
       this.logger.warn(`Driver ${driverId} silent for over 5 minutes. Raising suspected-accident check.`);
       const lastKnown = await this.locationService.getSilenceLocation(driverId);
       await this.publishDriverConnectionLostCritical(driverId, lastKnown);
       await this.locationService.markAccidentSuspicionReported(driverId);
+    }
+  }
+
+  /**
+   * Hỏi dispatcher tài xế có đang ở điểm dừng không. Lỗi/không trả lời thì
+   * trả null để vẫn mở cảnh báo nghi tai nạn như cũ (an toàn hơn bỏ sót).
+   */
+  private async fetchStopActivity(
+    driverId: string,
+  ): Promise<{ atStop: boolean; lastStopActionAt: string | null } | null> {
+    try {
+      const internalApiKey = process.env.INTERNAL_API_KEY;
+      const response = await fetch(
+        `${this.dispatcherUrl}/api/v1/internal/drivers/${encodeURIComponent(driverId)}/stop-activity`,
+        {
+          headers: internalApiKey ? { 'X-Internal-Api-Key': internalApiKey } : {},
+          signal: AbortSignal.timeout(3_000),
+        },
+      );
+      if (!response.ok) {
+        this.logger.warn(`Không lấy được trạng thái điểm dừng của ${driverId} (HTTP ${response.status}).`);
+        return null;
+      }
+      return (await response.json()) as { atStop: boolean; lastStopActionAt: string | null };
+    } catch (error: any) {
+      this.logger.warn(`Không lấy được trạng thái điểm dừng của ${driverId}: ${error.message}`);
+      return null;
     }
   }
 

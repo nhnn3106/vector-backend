@@ -1016,6 +1016,33 @@ describe('DispatchService — add-on insertion (route re-sequencing)', () => {
         expect(stop).toMatchObject({ orderId: 'o1', shipmentUnitIds: ['u1', 'u2'], declaredValue: 600_000, shippingFee: 15_000 });
       }
     });
+
+    it('stores the destination of a return leg as a RETURN stop that collects no money', () => {
+      const { service } = buildService();
+      const orders = [{
+        orderId: 'u1', parentOrderId: 'o1', shipmentUnitId: 'u1', orderCode: 'ORD-1-P001',
+        pickup: { lat: 1, lng: 1, address: 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ' },
+        delivery: { lat: 2, lng: 2, address: 'Merchant', contactName: 'Shop A', contactPhone: '0901' },
+        weightKg: 5, volumeCbm: 0.02, paymentMethod: 'COD', declaredValue: 300_000, shippingFee: 31_000,
+        returnLeg: true,
+      }];
+      const plan = {
+        vehicleId: 'veh-1',
+        stops: [
+          { sequence: 1, orderId: 'u1', type: 'PICKUP', lat: 1, lng: 1 },
+          { sequence: 2, orderId: 'u1', type: 'DELIVERY', lat: 2, lng: 2 },
+        ],
+      };
+
+      const [pickup, destination] = (service as any).buildStopSnapshots(plan, orders, [{ vehicleId: 'veh-1', pendingStops: [] }]);
+
+      // Lấy ở chỗ tai nạn vẫn là PICKUP (giữ ký quỹ giá trị hàng như thường).
+      expect(pickup).toMatchObject({ type: 'PICKUP', declaredValue: 300_000 });
+      expect(destination).toMatchObject({ type: 'RETURN', customerName: 'Shop A', customerPhone: '0901' });
+      expect(destination.paymentMethod).toBeUndefined();
+      expect(destination.shippingFee).toBeUndefined();
+      expect(destination.declaredValue).toBeUndefined();
+    });
   });
 
   describe('offerAddonInsertions', () => {
@@ -1257,6 +1284,7 @@ describe('DispatchService — accident re-dispatch (where the replacement driver
       stop('p', 'PICKUP', 'SUCCESS', MERCHANT),
       stop('d', 'DELIVERY', 'IN_PROGRESS', CUSTOMER),
     ]);
+    expect(redispatchable[0].returnLeg).toBeUndefined();
 
     expect(redispatchable[0].pickup).toMatchObject({
       lat: CRASH.lat,
@@ -1284,6 +1312,9 @@ describe('DispatchService — accident re-dispatch (where the replacement driver
       lat: RETURN_POINT.lat,
       lng: RETURN_POINT.lng,
     });
+    // Không đánh dấu thì chặng này thành DELIVERY và order-service bỏ qua
+    // việc "giao" cho một kiện đang RETURNING — đơn kẹt RETURNING mãi.
+    expect(redispatchable[0].returnLeg).toBe(true);
   });
 
   it('goods already picked up but no GPS in the report: needs manual handoff', () => {
@@ -1613,6 +1644,69 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
       contactName: 'Tài xế cũ: Nguyễn Văn A — Xe 51D-DEMO-01',
       contactPhone: '0900111222',
     });
+  });
+});
+
+describe('DispatchService — gatherCandidateOrders: cancelled while goods wait at a crash site', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const returningOrder = (unitStatus = 'RETURNING') => ({
+    id: 'order-5',
+    status: 'RETURNING',
+    orderCode: 'ORD-5',
+    customerId: 'cust-1',
+    paymentMethod: 'COD',
+    shippingFee: 31000,
+    contact: {
+      senderLat: 10.7725, senderLng: 106.698, senderAddress: 'Bến Thành', senderName: 'Kho test', senderPhone: '0900000101',
+      receiverLat: 10.795, receiverLng: 106.7218, receiverAddress: 'Landmark 81',
+    },
+    items: [{ id: 'item-5', weight: 5, length: 40, width: 30, height: 30, quantity: 1, declaredValue: 300000 }],
+    shipmentUnits: [{ id: 'unit-5', orderItemId: 'item-5', status: unitStatus, unitCode: 'ORD-5-P001' }],
+  });
+
+  const mockOrderService = (order: any) =>
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=RETURNING') ? [order] : [] } }),
+      })) as any);
+
+  it('redispatches a RETURNING unit with a crash-site handoff as a return leg back to the merchant', async () => {
+    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]); // old manifest is ABORTED_INCIDENT, not active
+    addonOfferRepo.find.mockResolvedValue([]);
+    orderRepo.find.mockResolvedValue([{
+      orderId: 'order-5', handoffLat: 10.795, handoffLng: 106.7218,
+      handoffContactName: 'Tài xế cũ: Vector Driver 02 — Xe 51D-DEMO-02', handoffContactPhone: '0900000202',
+    }]);
+    mockOrderService(returningOrder());
+
+    const [unit] = await (service as any).gatherCandidateOrders({});
+
+    expect(unit).toMatchObject({ shipmentUnitId: 'unit-5', parentOrderId: 'order-5', returnLeg: true });
+    expect(unit.pickup).toMatchObject({ lat: 10.795, lng: 106.7218, contactPhone: '0900000202' });
+    expect(unit.delivery).toMatchObject({ lat: 10.7725, lng: 106.698, address: 'Bến Thành', contactName: 'Kho test' });
+  });
+
+  it('leaves a RETURNING order alone when there is no handoff (its RETURN stop is on a live route)', async () => {
+    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    orderRepo.find.mockResolvedValue([]);
+    mockOrderService(returningOrder());
+
+    expect(await (service as any).gatherCandidateOrders({})).toEqual([]);
+  });
+
+  it('does not send a not-yet-returning unit of a RETURNING order to the customer', async () => {
+    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    manifestRepo.find.mockResolvedValue([]);
+    addonOfferRepo.find.mockResolvedValue([]);
+    orderRepo.find.mockResolvedValue([{ orderId: 'order-5', handoffLat: 10.795, handoffLng: 106.7218 }]);
+    mockOrderService(returningOrder('PICKED_UP'));
+
+    expect(await (service as any).gatherCandidateOrders({})).toEqual([]);
   });
 });
 

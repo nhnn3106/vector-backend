@@ -33,7 +33,7 @@ export class StopStatusUpdateDto {
 
   @ApiPropertyOptional({
     enum: DELIVERY_FAILURE_REASONS,
-    description: 'Required with status FAILED on a DELIVERY stop (together with evidenceImageUrl). The stop must be ARRIVED; a RETURN stop back to the pickup address is appended automatically.',
+    description: 'Required with status FAILED on a DELIVERY stop (together with evidenceImageUrl). The stop must have been ARRIVED for at least FAILED_DELIVERY_MIN_WAIT_SECONDS (default 300, otherwise 422 FAILED_DELIVERY_TOO_EARLY); a RETURN stop back to the pickup address is appended automatically.',
   })
   failureReason?: DeliveryFailureReason;
 }

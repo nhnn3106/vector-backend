@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException, Headers } from '@nestjs/common';
+import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException, Headers, ParseUUIDPipe } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth, ApiBody, ApiHeader } from '@nestjs/swagger';
 import { DELIVERY_FAILURE_REASONS, StopStatusUpdateDto } from './dto/stop-status.dto';
 import { DispatchService } from './dispatch.service';
@@ -10,6 +10,7 @@ import {
 import { DriverAuthGuard } from './driver-auth.guard';
 import type { AuthenticatedDriverRequest } from './driver-auth.guard';
 import { DispatcherAuthGuard } from './dispatcher-auth.guard';
+import { InternalApiKeyGuard } from '../demand/internal-api-key.guard';
 import { ManifestEtaService } from './manifest-eta.service';
 import {
   ManifestViewerAuthGuard,
@@ -250,6 +251,18 @@ export class DispatchController {
     await this.dispatchService.assertManifestOwner(id, request.driver.id);
     const manifest = await this.dispatchService.rejectManifest(id);
     return { success: true, data: manifest };
+  }
+
+  @Get('internal/drivers/:driverId/stop-activity')
+  @UseGuards(InternalApiKeyGuard)
+  @ApiOperation({
+    summary: 'Driver stop activity (internal, for accident detection)',
+    description:
+      'location-service gọi trước khi mở cảnh báo nghi tai nạn do im lặng GPS: atStop = tài xế đang ARRIVED ở một điểm dừng của chuyến đang chạy; lastStopActionAt = lần cuối tài xế tự cập nhật điểm dừng.',
+  })
+  @ApiParam({ name: 'driverId', description: 'Fleet driver UUID' })
+  async getDriverStopActivity(@Param('driverId', ParseUUIDPipe) driverId: string) {
+    return this.dispatchService.getDriverStopActivity(driverId);
   }
 
   @Get('drivers/:driverId/stats')

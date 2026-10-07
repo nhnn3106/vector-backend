@@ -613,6 +613,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       },
       relations: { stops: true },
     });
+    // Hàng cần hoàn mà không còn chuyến nào đang chở (vd. chuyến cũ đã
+    // ABORTED_INCIDENT, hàng nằm ở chỗ tai nạn): không có chỗ chèn RETURN.
+    // Vòng recovery sẽ điều chặng hoàn hàng từ chỗ tai nạn — gọi ngay thay vì
+    // chờ tới 20s.
+    if (
+      manifests.length === 0 &&
+      (instruction.returnWholeOrder || returnUnitIds.size > 0)
+    ) {
+      this.triggerFastRecoveryCheck(
+        `return requested for ${instruction.orderId} with no live manifest`,
+      );
+    }
 
     for (const manifest of manifests) {
       const manifestStatusBeforeUpdate = manifest.status;
@@ -2282,6 +2294,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         : vehicle?.pendingStops?.find((item) => item.orderId === stop.orderId);
       const contactPoint =
         stop.type === 'PICKUP' ? order?.pickup : order?.delivery;
+      // Stop mới của chặng hoàn hàng: AI Routing coi là DELIVERY, nhưng thực
+      // chất là trả hàng về điểm lấy gốc — không thu tiền ở điểm này.
+      const isReturnStop =
+        !stop.stopId && order?.returnLeg === true && stop.type === 'DELIVERY';
 
       return {
         stopId: stop.stopId || undefined,
@@ -2298,15 +2314,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           : pendingStop?.shipmentUnitIds || [],
         orderCode: order?.orderCode || pendingStop?.orderCode || stop.orderCode,
         sequence: stop.sequence,
-        type: stop.type,
+        type: isReturnStop ? 'RETURN' : stop.type,
         address: stop.address,
         lat: stop.lat,
         lng: stop.lng,
         weightKg: order?.weightKg || pendingStop?.weightKg || 0,
         volumeCbm: order?.volumeCbm || pendingStop?.volumeCbm || 0,
-        shippingFee: order?.shippingFee,
-        paymentMethod: order?.paymentMethod,
-        declaredValue: order?.declaredValue,
+        shippingFee: isReturnStop ? undefined : order?.shippingFee,
+        paymentMethod: isReturnStop ? undefined : order?.paymentMethod,
+        declaredValue: isReturnStop ? undefined : order?.declaredValue,
         businessUserId: order?.businessUserId,
         customerName: contactPoint?.contactName,
         customerPhone: contactPoint?.contactPhone,
@@ -2645,6 +2661,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // khác vào ca. Chỉ lấy đúng các kiện CREATED của những đơn này.
       const partialOrders = await this.fetchOrdersWithStatuses(PARTIALLY_DISPATCHED_ORDER_STATUSES);
       const partialOrderIds = new Set(partialOrders.map((o: any) => o.id));
+      // Đơn bị huỷ sau khi đã lấy hàng trong lúc hàng còn nằm ở chỗ tai nạn
+      // (chuyến cũ ABORTED_INCIDENT, chưa ai tới nhận) chuyển sang RETURNING
+      // nhưng không còn chuyến nào để chèn điểm RETURN: phải điều một tài xế
+      // tới chỗ tai nạn lấy hàng rồi trả về điểm lấy gốc (chặng hoàn hàng).
+      const returningOrders = await this.fetchOrdersWithStatuses(['RETURNING']);
       const extractOrders = (data: any): any[] => {
         if (Array.isArray(data)) return data;
         if (data?.data && Array.isArray(data.data.content))
@@ -2669,13 +2690,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             `Could not fetch DELAYED orders from order-service: HTTP ${delayedRes.status}`,
           );
         }
-        const rawOrders = [...createdOrders, ...delayedOrders, ...partialOrders];
+        const rawOrders = [...createdOrders, ...delayedOrders, ...partialOrders, ...returningOrders];
 
         // DELAYED orders may carry a crash-site handoff recorded by
         // abortManifestForAccident (see DispatcherOrder.handoffLat/handoffLng
         // above) — one query for the whole batch rather than per order.
         const delayedParentIds = this.uniqueIds(
-          delayedOrders.map((o: any) => o.id),
+          [...delayedOrders, ...returningOrders].map((o: any) => o.id),
         );
         const handoffByOrderId = new Map<string, DispatcherOrder>();
         if (delayedParentIds.length > 0) {
@@ -2690,6 +2711,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         }
 
         const mappedOrders = rawOrders.flatMap((o: any) => {
+          const handoffForReturn = handoffByOrderId.get(o.id);
+          // Đơn RETURNING chỉ được điều lại khi biết hàng đang ở đâu (chỗ tai
+          // nạn); RETURNING bình thường đang nằm trên một chuyến có điểm RETURN.
+          if (o.status === 'RETURNING' && !handoffForReturn) return [];
           const totalDeclaredValue = (o.items || []).reduce(
             (sum: number, item: any) =>
               sum + (item.declaredValue || 0) * (item.quantity || 0),
@@ -2734,7 +2759,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               // offered twice.
               .filter(
                 (unit: any) =>
-                  !['DELIVERED', 'CANCELED', 'RETURNED', 'RETURNING'].includes(unit.status)
+                  !['DELIVERED', 'CANCELED', 'RETURNED'].includes(unit.status)
+                  // Kiện đang hoàn chỉ điều lại khi đang chờ bàn giao ở chỗ tai nạn.
+                  && (unit.status !== 'RETURNING' || !!handoffForReturn)
+                  && (o.status !== 'RETURNING' || unit.status === 'RETURNING')
                   && (!partialOrderIds.has(o.id) || unit.status === 'CREATED'),
               )
               .map((unit: any) => {
@@ -2743,8 +2771,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                 const widthCm = item.width || 0;
                 const heightCm = item.height || 0;
                 const handoff = unit.status !== 'CREATED' ? handoffByOrderId.get(o.id) : undefined;
+                const returnLeg = unit.status === 'RETURNING' && !!handoff;
                 return {
                   ...base,
+                  // Chặng hoàn hàng: lấy ở chỗ tai nạn, trả về điểm lấy gốc.
+                  ...(returnLeg ? { delivery: { ...base.pickup }, returnLeg: true } : {}),
                   // A unit that was already picked up before its driver's accident
                   // must be collected from the crash site, not the merchant this
                   // order's `base.pickup` still points to.
@@ -2781,9 +2812,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               });
           }
           const legacyHandoff = handoffByOrderId.get(o.id);
+          const legacyReturnLeg = o.status === 'RETURNING' && !!legacyHandoff;
           return [
             {
               ...base,
+              ...(legacyReturnLeg ? { delivery: { ...base.pickup }, returnLeg: true } : {}),
               pickup: legacyHandoff
                 ? {
                     lat: legacyHandoff.handoffLat!,
@@ -3797,6 +3830,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           paymentMethod: deliveryStop.paymentMethod || undefined,
           declaredValue: (deliveryStop.declaredValue || 0) / unitCount,
           businessUserId: deliveryStop.businessUserId || undefined,
+          returnLeg: returnStop ? true : undefined,
         };
 
         if (pickupAlreadyDone && !incidentLocation) {
@@ -4506,6 +4540,40 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * Dispatcher là nơi duy nhất biết một chuyến đã hoàn thành hay chưa, nên
    * payment-service hỏi ở đây thay vì tự đoán.
    */
+  /**
+   * location-service hỏi trước khi mở cảnh báo nghi tai nạn (im lặng GPS lâu):
+   * tài xế đang ARRIVED ở một điểm dừng thì đang chờ/giao hàng chứ không gặp
+   * nạn; lastStopActionAt là lần cuối tài xế tự cập nhật một điểm dừng (bằng
+   * chứng còn hoạt động), tính trên chuyến đang chạy.
+   */
+  async getDriverStopActivity(driverId: string): Promise<{
+    driverId: string;
+    atStop: boolean;
+    arrivedStopId: string | null;
+    lastStopActionAt: string | null;
+  }> {
+    const [row] = await this.stopRepo.query(
+      `SELECT
+         (SELECT s.id FROM manifest_stops s
+            WHERE s.manifest_id = ANY(active.ids) AND s.status = 'ARRIVED'
+            ORDER BY s.sequence_order LIMIT 1) AS arrived_stop_id,
+         (SELECT MAX(o.created_at) FROM stop_status_event_outbox o
+            WHERE o.aggregate_id IN (
+              SELECT s.id FROM manifest_stops s WHERE s.manifest_id = ANY(active.ids))) AS last_stop_action_at
+       FROM (SELECT COALESCE(array_agg(m.id), '{}') AS ids FROM manifests m
+               WHERE m.driver_id = $1 AND m.status IN ('ASSIGNED', 'IN_PROGRESS')) active`,
+      [driverId],
+    );
+    return {
+      driverId,
+      atStop: !!row?.arrived_stop_id,
+      arrivedStopId: row?.arrived_stop_id ?? null,
+      lastStopActionAt: row?.last_stop_action_at
+        ? new Date(row.last_stop_action_at).toISOString()
+        : null,
+    };
+  }
+
   async getDriverStats(driverId: string): Promise<{
     driverId: string;
     completedManifests: number;

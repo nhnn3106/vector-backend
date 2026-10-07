@@ -46,6 +46,12 @@ export interface OrderInputDto {
   businessUserId?: string;
   /** EXPRESS được dispatch trước, chỉ cho tài xế rảnh, và đi một chuyến riêng. */
   serviceType?: 'STANDARD' | 'EXPRESS';
+  /**
+   * Chặng hoàn hàng (hàng đang về lại điểm lấy gốc, vd. sau tai nạn khi đang
+   * hoàn): điểm "giao" của chặng này được lưu thành stop RETURN để
+   * order-service đóng đơn là RETURNED và tài xế không thu COD ở đó.
+   */
+  returnLeg?: boolean;
 }
 
 export interface ManifestStopInputDto {
