@@ -23,7 +23,8 @@ export interface AddonOfferStopSnapshot {
   shipmentUnitIds?: string[];
   orderCode?: string;
   sequence: number;
-  type: 'PICKUP' | 'DELIVERY';
+  /** RETURN chỉ có ở stop mới của chặng hoàn hàng (OrderInputDto.returnLeg). */
+  type: 'PICKUP' | 'DELIVERY' | 'RETURN';
   address?: string;
   lat: number;
   lng: number;
