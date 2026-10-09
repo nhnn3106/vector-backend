@@ -18,12 +18,15 @@ import {
   AssistantScope,
 } from './schemas/assistant-conversation.schema';
 import { ToolContext, toolsForScope } from './tools/assistant-tools';
+import { AssistantFilesService } from './files/assistant-files.service';
+import { ActionView, AssistantActionsService } from './actions/assistant-actions.service';
 
 const MAX_MESSAGE_LENGTH = 2000;
 /** Số lượt gần nhất đưa lại cho model làm ngữ cảnh. */
 const HISTORY_WINDOW = 20;
 /** Giới hạn số vòng gọi tool trong một câu hỏi, tránh lặp vô hạn. */
-const MAX_TOOL_ROUNDS = 5;
+const MAX_TOOL_ROUNDS = 6;
+const MAX_ATTACHMENTS = 3;
 const RATE_LIMIT_PER_MINUTE = 15;
 
 const ADMIN_ROLES = new Set(['SUPER_ADMIN', 'DISPATCHER']);
@@ -35,7 +38,17 @@ export function resolveAssistantScope(roles: string[]): AssistantScope | null {
   return null;
 }
 
-type AssistantReply = { conversationId: string; message: AssistantMessage & { _id?: unknown } };
+type AssistantReply = {
+  conversationId: string;
+  message: AssistantMessage & { _id?: unknown };
+  /** Thẻ thao tác soạn trong lượt này, để giao diện vẽ ngay không cần tải lại. */
+  actions: ActionView[];
+};
+
+const attachmentNote = (attachments: { id: string; fileName: string }[]) =>
+  attachments.length
+    ? `\n\n[Người dùng đính kèm: ${attachments.map((file) => `"${file.fileName}" (fileId: ${file.id})`).join(', ')}]`
+    : '';
 
 @Injectable()
 export class AssistantService {
@@ -47,6 +60,8 @@ export class AssistantService {
     @InjectModel(AssistantConversation.name)
     private readonly conversations: Model<AssistantConversation>,
     private readonly gemini: GeminiClient,
+    private readonly files: AssistantFilesService,
+    private readonly actions: AssistantActionsService,
   ) {}
 
   requireScope(user: AuthenticatedUser): AssistantScope {
@@ -68,13 +83,23 @@ export class AssistantService {
     return items.map((item) => ({ id: String(item._id), title: item.title, updatedAt: item.updatedAt }));
   }
 
-  async getConversation(user: AuthenticatedUser, conversationId: string) {
+  async getConversation(user: AuthenticatedUser, authorization: string, conversationId: string) {
     const conversation = await this.findOwned(user, conversationId);
+    const actionIds = conversation.messages.flatMap((message) => message.actionIds ?? []).slice(-20);
     return {
       id: String(conversation._id),
       title: conversation.title,
       messages: conversation.messages,
+      actions: await this.actionViews(user.id, authorization, actionIds),
     };
+  }
+
+  private async actionViews(userId: string, authorization: string, actionIds: string[]): Promise<ActionView[]> {
+    const caller = { userId, authorization };
+    const views = await Promise.all(
+      actionIds.map((id) => this.actions.get(caller, id).catch(() => null)),
+    );
+    return views.filter((view): view is ActionView => !!view);
   }
 
   async deleteConversation(user: AuthenticatedUser, conversationId: string) {
@@ -85,10 +110,13 @@ export class AssistantService {
   async sendMessage(
     user: AuthenticatedUser,
     authorization: string,
-    input: { conversationId?: string; content?: string },
+    input: { conversationId?: string; content?: string; attachmentIds?: string[] },
   ): Promise<AssistantReply> {
     const scope = this.requireScope(user);
-    const content = (input.content ?? '').trim();
+    const attachmentIds = Array.isArray(input.attachmentIds) ? input.attachmentIds.slice(0, MAX_ATTACHMENTS) : [];
+    const attachedFiles = await this.files.findOwnedMany(user.id, attachmentIds);
+    const attachments = attachedFiles.map((file) => ({ id: String(file._id), fileName: file.fileName }));
+    const content = (input.content ?? '').trim() || (attachments.length ? 'Tôi gửi file này.' : '');
     if (!content) throw new BadRequestException('Nội dung tin nhắn không được để trống.');
     if (content.length > MAX_MESSAGE_LENGTH) {
       throw new BadRequestException(`Tin nhắn tối đa ${MAX_MESSAGE_LENGTH} ký tự.`);
@@ -100,19 +128,31 @@ export class AssistantService {
       : new this.conversations({ userId: user.id, scope, title: content.slice(0, 60), messages: [] });
 
     const history = conversation.messages.slice(-HISTORY_WINDOW);
-    const { text, toolsUsed } = await this.runAgent(scope, history, content, {
+    const context: ToolContext = {
       userId: user.id,
       scope,
       authorization,
-    });
+      conversationId: String(conversation._id),
+      services: { files: this.files, actions: this.actions },
+      createdActionIds: [],
+      generatedFiles: [],
+    };
+    const { text, toolsUsed } = await this.runAgent(scope, history, content + attachmentNote(attachments), context);
 
-    conversation.messages.push({ role: 'user', content, toolsUsed: [] } as AssistantMessage);
-    conversation.messages.push({ role: 'assistant', content: text, toolsUsed } as AssistantMessage);
+    conversation.messages.push({ role: 'user', content, toolsUsed: [], attachments } as AssistantMessage);
+    conversation.messages.push({
+      role: 'assistant',
+      content: text,
+      toolsUsed,
+      actionIds: context.createdActionIds,
+      files: context.generatedFiles,
+    } as AssistantMessage);
     await conversation.save();
 
     return {
       conversationId: String(conversation._id),
       message: conversation.messages[conversation.messages.length - 1],
+      actions: await this.actionViews(user.id, authorization, context.createdActionIds ?? []),
     };
   }
 
@@ -132,11 +172,18 @@ export class AssistantService {
 
     const tools = toolsForScope(scope);
     const toolsByName = new Map(tools.map((tool) => [tool.declaration.name, tool]));
+    // Trạng thái hiện tại của các thẻ đã soạn: AI cần biết người dùng đã bấm tạo/huỷ hay chưa.
+    const statusLines = await this.actions.statusLines(
+      context.userId,
+      history.flatMap((message) => message.actionIds ?? []),
+    );
     const contents: GeminiContent[] = [
-      ...history.map<GeminiContent>((message) => ({
-        role: message.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: message.content }],
-      })),
+      ...history.map<GeminiContent>((message) => {
+        let text = message.content + attachmentNote(message.attachments ?? []);
+        const cards = (message.actionIds ?? []).map((id) => statusLines.get(id)).filter(Boolean);
+        if (cards.length) text += `\n${cards.join('\n')}`;
+        return { role: message.role === 'assistant' ? 'model' : 'user', parts: [{ text }] };
+      }),
       { role: 'user', parts: [{ text: question }] },
     ];
     const toolsUsed = new Set<string>();

@@ -1,6 +1,10 @@
 import { Logger } from '@nestjs/common';
 import { GeminiFunctionDeclaration } from '../llm/gemini.client';
 import { AssistantScope } from '../schemas/assistant-conversation.schema';
+import type { AssistantFilesService } from '../files/assistant-files.service';
+import type { AssistantActionsService } from '../actions/assistant-actions.service';
+import { FILE_TOOLS } from './file-tools';
+import { ORDER_WRITE_TOOLS } from './order-tools';
 
 /** Ngữ cảnh của một lượt gọi tool: tool luôn chạy với chính token của người hỏi. */
 export type ToolContext = {
@@ -8,6 +12,11 @@ export type ToolContext = {
   scope: AssistantScope;
   /** Header Authorization nguyên vẹn; quyền truy cập do service đích tự kiểm tra. */
   authorization: string;
+  conversationId?: string;
+  services?: { files: AssistantFilesService; actions: AssistantActionsService };
+  /** Thẻ thao tác / file tải về sinh ra trong lượt này — gắn vào tin trả lời để giao diện hiển thị. */
+  createdActionIds?: string[];
+  generatedFiles?: { id: string; fileName: string }[];
 };
 
 export type AssistantTool = {
@@ -68,7 +77,11 @@ const summarizeOrder = (order: any, withTimeline = false) => ({
   paymentStatus: order.paymentStatus,
   shippingFee: order.shippingFee,
   finalAmount: order.finalAmount,
-  codAmount: order.totalAmount,
+  // totalAmount của order-service là phí ship; tiền thu hộ = giá trị khai báo × số kiện (đơn COD).
+  codAmount:
+    order.paymentMethod === 'COD'
+      ? (order.items ?? []).reduce((sum: number, item: any) => sum + Number(item.declaredValue ?? 0) * Number(item.quantity ?? 1), 0)
+      : 0,
   createdAt: order.createdAt,
   deliveredAt: order.deliveredAt,
   from: order.contact ? [order.contact.senderDistrict, order.contact.senderProvince].filter(Boolean).join(', ') : undefined,
@@ -215,9 +228,9 @@ const pendingWithdrawalsTool: AssistantTool = {
 };
 
 /**
- * Danh sách tool của agent. Thêm khả năng mới = thêm một phần tử ở đây; chỉ
- * nên thêm tool đọc dữ liệu — thao tác ghi (huỷ đơn, duyệt rút...) cần thêm
- * bước xác nhận trên giao diện trước khi cho agent tự gọi.
+ * Danh sách tool của agent. Thêm khả năng mới = thêm một phần tử ở đây. Tool
+ * ghi (tạo đơn...) chỉ được soạn thẻ nháp qua AssistantActionsService — việc
+ * thật chỉ chạy khi người dùng bấm xác nhận trên giao diện.
  */
 export const ASSISTANT_TOOLS: AssistantTool[] = [
   searchOrdersTool(
@@ -234,6 +247,8 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
   orderStatsTool,
   walletTool,
   pendingWithdrawalsTool,
+  ...FILE_TOOLS,
+  ...ORDER_WRITE_TOOLS,
 ];
 
 export const toolsForScope = (scope: AssistantScope) =>
