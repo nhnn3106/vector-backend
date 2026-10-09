@@ -16,6 +16,18 @@ export class AssistantMessage {
   @Prop({ type: [String], default: [] })
   toolsUsed: string[];
 
+  /** File người dùng đính kèm vào lượt hỏi (id trong assistant_files). */
+  @Prop({ type: [{ id: String, fileName: String, _id: false }], default: [] })
+  attachments: { id: string; fileName: string }[];
+
+  /** Thẻ thao tác (assistant_actions) AI soạn trong lượt trả lời này. */
+  @Prop({ type: [String], default: [] })
+  actionIds: string[];
+
+  /** File trợ lý tạo ra để tải về trong lượt trả lời này. */
+  @Prop({ type: [{ id: String, fileName: String, _id: false }], default: [] })
+  files: { id: string; fileName: string }[];
+
   createdAt?: Date;
 }
 

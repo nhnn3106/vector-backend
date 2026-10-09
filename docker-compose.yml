@@ -502,8 +502,11 @@ services:
       - RABBITMQ_URL=amqp://${RABBITMQ_USERNAME:-admin}:${RABBITMQ_PASSWORD:-rabbit123}@rabbitmq:${RABBITMQ_PORT:-5672}
       - ORDER_SERVICE_URL=http://order-service:8083
       - FLEET_SERVICE_URL=http://fleet-service:8082
-      # Trợ lý AI (web doanh nghiệp + admin): gọi payment-service bằng token của người hỏi.
+      # Trợ lý AI (web doanh nghiệp + admin): gọi payment/iam-service bằng token của người hỏi.
       - PAYMENT_SERVICE_URL=http://payment-service:8084
+      - IAM_SERVICE_URL=http://iam-service:8081
+      # Trợ lý soạn đơn: tìm toạ độ địa chỉ giao ở server (Mapbox Geocoding).
+      - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
       - ASSISTANT_GEMINI_MODEL=${ASSISTANT_GEMINI_MODEL:-}
