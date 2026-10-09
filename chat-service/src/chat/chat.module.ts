@@ -6,10 +6,11 @@ import { ChatService } from './chat.service';
 import { ChatController } from './chat.controller';
 import { OrderParticipantsService } from './order-participants.service';
 import { RabbitmqPublisherService } from './rabbitmq-publisher.service';
+import { CallService } from './call.service';
 
 @Module({
   imports: [MongooseModule.forFeature([{ name: ChatMessage.name, schema: ChatMessageSchema }])],
   controllers: [ChatController],
-  providers: [ChatGateway, ChatService, OrderParticipantsService, RabbitmqPublisherService],
+  providers: [ChatGateway, ChatService, OrderParticipantsService, RabbitmqPublisherService, CallService],
 })
 export class ChatModule {}
