@@ -14,6 +14,7 @@ const ROUTING_KEYS = [
   'manifest.created',
   'manifest.completed',
   'chat.message.created',
+  'chat.call.missed',
   'order.status.changed',
   'wallet.transaction.recorded',
   'user.kyc.reviewed',
@@ -140,6 +141,22 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
           data: { orderId: payload.orderId, senderId: payload.senderId },
         }).then((notification) => this.notificationGateway.notifyUser(payload.recipientId, notification));
         return;
+      case 'chat.call.missed': {
+        // Cuộc gọi thoại trong app không đổ chuông được khi app/trang đã đóng
+        // (chỉ có socket), nên báo nhỡ qua push để người nhận gọi lại.
+        const caller =
+          payload.callerName ||
+          (String(payload.callerRole ?? '').replace(/^ROLE_/, '') === 'DRIVER' ? 'Tài xế' : 'Doanh nghiệp');
+        const orderLabel = payload.orderCode || payload.orderId;
+        await this.notificationService.createAndNotify({
+          userId: payload.recipientId,
+          title: 'Cuộc gọi nhỡ',
+          body: `${caller} đã gọi cho bạn về đơn ${orderLabel}.`,
+          type: 'MISSED_CALL',
+          data: { kind: 'MISSED_CALL', orderId: payload.orderId, orderCode: payload.orderCode, callerId: payload.callerId },
+        }).then((notification) => this.notificationGateway.notifyUser(payload.recipientId, notification));
+        return;
+      }
       case 'wallet.transaction.recorded':
         // payment-service da tu tinh san title/body (biet ro y nghia tung loai
         // but toan), o day chi truyen thang xuong, giong cach order-service lam

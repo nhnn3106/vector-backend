@@ -2,7 +2,10 @@ import { Injectable, Logger, NotFoundException, ServiceUnavailableException } fr
 
 export type OrderParticipants = {
   orderId: string;
+  orderCode?: string;
   customerId: string;
+  /** Tên người gửi trên đơn — tên hiển thị khi doanh nghiệp gọi thoại cho tài xế (không dùng senderLabel: alias sổ địa chỉ là dữ liệu riêng của doanh nghiệp). */
+  senderName?: string;
   /** Fleet driverId của mọi tài xế đang giữ kiện của đơn (một đơn có thể tách kiện cho nhiều tài xế). */
   driverIds: string[];
 };
@@ -37,7 +40,9 @@ export class OrderParticipantsService {
     const payload = (await response.json()) as {
       data?: {
         id?: string;
+        orderCode?: string;
         customerId?: string;
+        contact?: { senderName?: string };
         shipmentUnits?: Array<{ driverId?: string }>;
         histories?: Array<{ driverId?: string; createdAt?: string }>;
       };
@@ -54,7 +59,13 @@ export class OrderParticipantsService {
     ];
     const latestDriverId = this.latestAssignedDriverId(order.histories ?? []);
     const driverIds = unitDriverIds.length ? unitDriverIds : latestDriverId ? [latestDriverId] : [];
-    return { orderId, customerId: order.customerId, driverIds };
+    return {
+      orderId,
+      orderCode: order.orderCode,
+      customerId: order.customerId,
+      senderName: order.contact?.senderName,
+      driverIds,
+    };
   }
 
   /** Tai xe hien tai la nguoi co driverId khong rong gan nhat theo thoi gian tao history. */
@@ -69,6 +80,11 @@ export class OrderParticipantsService {
 
   /** Tai khoan DRIVER chi duoc xac nhan neu Fleet xac nhan ho dung la tai xe cua don (chinh minh). */
   async resolveDriverIdForUser(userId: string): Promise<string | undefined> {
+    return (await this.resolveDriverForUser(userId))?.id;
+  }
+
+  /** Ho so fleet cua tai khoan DRIVER: driverId de doi chieu voi don, fullName de hien khi tai xe goi thoai. */
+  async resolveDriverForUser(userId: string): Promise<{ id: string; fullName?: string } | undefined> {
     const fleetUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
     try {
       const response = await fetch(`${fleetUrl}/api/v1/drivers/user/${encodeURIComponent(userId)}`, {
@@ -78,9 +94,10 @@ export class OrderParticipantsService {
       if (!response.ok) {
         return undefined;
       }
-      const payload = (await response.json()) as { id?: string; userId?: string; data?: { id?: string; userId?: string } };
+      type DriverPayload = { id?: string; userId?: string; fullName?: string };
+      const payload = (await response.json()) as DriverPayload & { data?: DriverPayload };
       const driver = payload.data ?? payload;
-      return driver.userId === userId ? driver.id : undefined;
+      return driver.userId === userId && driver.id ? { id: driver.id, fullName: driver.fullName } : undefined;
     } catch (error: any) {
       this.logger.warn(`Could not resolve driver for user ${userId}: ${error.message}`);
       return undefined;
@@ -112,10 +129,15 @@ export class OrderParticipantsService {
    */
   async otherParticipants(participants: OrderParticipants, senderId: string): Promise<string[]> {
     if (senderId === participants.customerId) {
-      const userIds = await Promise.all(participants.driverIds.map((id) => this.resolveUserIdForDriver(id)));
-      return userIds.filter((id): id is string => !!id);
+      return this.driverUserIds(participants);
     }
     return [participants.customerId];
+  }
+
+  /** userId IAM cua moi tai xe dang giu kien cua don. */
+  async driverUserIds(participants: OrderParticipants): Promise<string[]> {
+    const userIds = await Promise.all(participants.driverIds.map((id) => this.resolveUserIdForDriver(id)));
+    return [...new Set(userIds.filter((id): id is string => !!id))];
   }
 
   private async resolveUserIdForDriver(driverId: string): Promise<string | undefined> {

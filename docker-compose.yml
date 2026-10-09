@@ -507,6 +507,11 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
       - ASSISTANT_GEMINI_MODEL=${ASSISTANT_GEMINI_MODEL:-}
+      # Gọi thoại WebRTC: STUN đủ khi hai máy cùng Wi-Fi/NAT thường; gọi qua 4G cần TURN.
+      - CALL_STUN_URLS=${CALL_STUN_URLS:-stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}
+      - CALL_TURN_URLS=${CALL_TURN_URLS:-}
+      - CALL_TURN_USERNAME=${CALL_TURN_USERNAME:-}
+      - CALL_TURN_CREDENTIAL=${CALL_TURN_CREDENTIAL:-}
     depends_on:
       rabbitmq:
         condition: service_healthy
