@@ -90,7 +90,11 @@ export type OrderActionDraft = {
   sender: SenderInfo;
   pickup: PickupState;
   orders: OrderState[];
-  source?: { fileId: string; fileName: string; sheet: string; mapping?: ColumnMapping };
+  /**
+   * Nguồn dữ liệu: bảng Excel/CSV (server tự đọc) hoặc ảnh/PDF (AI đọc — luôn
+   * phải đối chiếu với file gốc trước khi tạo).
+   */
+  source?: { kind?: 'TABLE' | 'DOCUMENT'; fileId: string; fileName: string; sheet?: string; mapping?: ColumnMapping };
   fileErrors: string[];
   notices: string[];
 };
@@ -208,15 +212,23 @@ export type PickupInput = {
   mentioned?: string;
 };
 
+/** Cụm chỉ địa chỉ mặc định ("địa chỉ mặc định", "kho mặc định của mình"...) — không chứa số nhà/tên riêng. */
+export const isDefaultPickupPhrase = (value: string) => {
+  const folded = foldVietnamese(value);
+  return folded.includes('mac dinh') && !/\d/.test(folded) && folded.length <= 40;
+};
+
 /**
  * Điểm lấy từ tham số tool. `mentioned` là nguyên văn điểm lấy người dùng nói:
  * có nhắc thì không bao giờ dùng địa chỉ mặc định — thử khớp sổ địa chỉ trước,
  * không khớp thì tìm theo chữ đó (người dùng sẽ phải ghim lại).
  */
 export function pickupInputOf(args: { pickupSavedAddressLabel?: string; pickupAddress?: string; pickupMentioned?: string }): PickupInput | undefined {
-  const label = args.pickupSavedAddressLabel?.trim();
-  const address = args.pickupAddress?.trim();
-  const mentioned = args.pickupMentioned?.trim();
+  // "lấy ở địa chỉ mặc định" = chính địa chỉ lấy mặc định, không phải một tên gợi nhớ cần tìm trong sổ.
+  const meaningful = (value?: string) => (value?.trim() && !isDefaultPickupPhrase(value) ? value.trim() : undefined);
+  const label = meaningful(args.pickupSavedAddressLabel);
+  const address = meaningful(args.pickupAddress);
+  const mentioned = meaningful(args.pickupMentioned);
   if (!label && !address && !mentioned) return undefined;
   return { savedAddressLabel: label || mentioned, address: address || mentioned, mentioned };
 }
@@ -469,7 +481,7 @@ export async function draftFileOrders(
     sender: { name: profile.companyName, phone: profile.phone },
     pickup: await resolvePickup(profile, saved, pickupInput),
     orders: parsed.orders.map(newState),
-    source: { fileId: source.fileId, fileName: source.fileName, sheet: source.sheet, mapping: source.mapping },
+    source: { kind: 'TABLE', fileId: source.fileId, fileName: source.fileName, sheet: source.sheet, mapping: source.mapping },
     fileErrors: parsed.fileErrors,
     notices: [...source.notices, ...parsed.notices],
   };
@@ -713,6 +725,8 @@ export function orderPreview(draft: OrderActionDraft, walletAvailable: number | 
     sender: draft.sender,
     source: draft.source
       ? {
+          kind: draft.source.kind ?? 'TABLE',
+          fileId: draft.source.fileId,
           fileName: draft.source.fileName,
           sheet: draft.source.sheet,
           // Phép ghép cột AI đề xuất cho file khác mẫu — hiện để người dùng soát lại.

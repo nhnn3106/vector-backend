@@ -1,12 +1,13 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Schema as MongooseSchema } from 'mongoose';
 
-export type AssistantActionType = 'CREATE_ORDER' | 'CREATE_ORDERS_BATCH';
+export type AssistantActionType = 'CREATE_ORDER' | 'CREATE_ORDERS_BATCH' | 'CREATE_WITHDRAWAL';
 
 /**
  * PENDING  — chờ người dùng bấm xác nhận (sửa được trên thẻ).
  * EXECUTING — đang thực hiện (chỉ một lượt nhờ chuyển trạng thái nguyên tử).
  * PARTIAL  — đợt nhiều đơn mới tạo được một phần; xác nhận lại để làm tiếp phần còn lại.
+ * (Lệnh rút tiền chưa rõ kết quả thì quay về PENDING; xác nhận lại sẽ đối chiếu trước khi gửi.)
  * DONE / FAILED / CANCELED / EXPIRED — kết thúc.
  */
 export type AssistantActionStatus = 'PENDING' | 'EXECUTING' | 'PARTIAL' | 'DONE' | 'FAILED' | 'CANCELED' | 'EXPIRED';
@@ -27,7 +28,7 @@ export class AssistantAction extends Document {
   @Prop({ required: true, index: true })
   conversationId: string;
 
-  @Prop({ required: true, enum: ['CREATE_ORDER', 'CREATE_ORDERS_BATCH'] })
+  @Prop({ required: true, enum: ['CREATE_ORDER', 'CREATE_ORDERS_BATCH', 'CREATE_WITHDRAWAL'] })
   type: AssistantActionType;
 
   @Prop({ required: true, enum: ['PENDING', 'EXECUTING', 'PARTIAL', 'DONE', 'FAILED', 'CANCELED', 'EXPIRED'] })

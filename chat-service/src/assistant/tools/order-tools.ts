@@ -65,7 +65,26 @@ const PICKUP_PROPERTIES = {
   pickupAddress: { type: 'string', description: 'Địa chỉ lấy hàng gõ tự do (chỉ khi không có trong sổ địa chỉ).' },
 };
 
+const SOURCE_DOCUMENT_PROPERTY = {
+  sourceDocumentId: {
+    type: 'string',
+    description:
+      'fileId của ảnh/PDF (phiếu gửi hàng, hoá đơn, ảnh chụp danh sách...) mà bạn đã đọc ra thông tin đơn. BẮT BUỘC điền khi dữ liệu lấy từ ảnh/PDF — thẻ sẽ bắt người dùng đối chiếu với file gốc.',
+  },
+};
+
 const pickupOf = (args: Record<string, any>): PickupInput | undefined => pickupInputOf(args);
+
+/** Đánh dấu nháp đọc từ ảnh/PDF: người dùng phải tick "đã đối chiếu" trên thẻ mới tạo được. */
+async function markDocumentSource(context: ToolContext, draft: OrderActionDraft, fileId: unknown) {
+  if (typeof fileId !== 'string' || !fileId.trim()) return;
+  const file = await context.services!.files.findOwned(context.userId, fileId.trim());
+  if (file.kind !== 'DOCUMENT') return;
+  draft.source = { kind: 'DOCUMENT', fileId: String(file._id), fileName: file.fileName };
+  draft.notices.unshift(
+    `Thông tin đơn do AI đọc từ "${file.fileName}" — đối chiếu kỹ tên, SĐT, địa chỉ, cân nặng, kích thước với file gốc trước khi tạo.`,
+  );
+}
 
 const caller = (context: ToolContext) => ({ userId: context.userId, authorization: context.authorization });
 
@@ -125,13 +144,14 @@ const draftOrderTool: AssistantTool = {
       'Thiếu thì HỎI người dùng, không tự đoán số liệu.',
     parameters: {
       type: 'object',
-      properties: { ...ORDER_PROPERTIES, ...PICKUP_PROPERTIES },
+      properties: { ...ORDER_PROPERTIES, ...PICKUP_PROPERTIES, ...SOURCE_DOCUMENT_PROPERTY },
       required: ['items', 'paymentMethod', 'pickupMentioned'],
     },
   },
   async execute(context, args) {
     return guarded(async () => {
       const draft = await draftChatOrders(caller(context), [args as ChatOrderInput], pickupOf(args), 'SINGLE');
+      await markDocumentSource(context, draft, args.sourceDocumentId);
       return saveDraft(context, 'CREATE_ORDER', draft);
     });
   },
@@ -143,7 +163,7 @@ const draftOrdersTool: AssistantTool = {
   declaration: {
     name: 'draft_orders',
     description:
-      `Soạn nháp NHIỀU đơn cùng lúc từ danh sách người dùng dán/gõ trong chat (tối đa ${MAX_BATCH_ORDERS} đơn, chung một điểm lấy). ` +
+      `Soạn nháp NHIỀU đơn cùng lúc từ danh sách người dùng dán/gõ trong chat hoặc đọc từ ảnh/PDF đính kèm (tối đa ${MAX_BATCH_ORDERS} đơn, chung một điểm lấy). ` +
       'Thẻ nháp hiện bảng các đơn, đơn thiếu/sai thông tin bị đánh dấu để người dùng xử lý; đơn cùng người nhận có thể gộp thành một đơn nhiều kiện ngay trên thẻ. ' +
       'Với file Excel/CSV dùng draft_orders_from_file.',
     parameters: {
@@ -151,6 +171,7 @@ const draftOrdersTool: AssistantTool = {
       properties: {
         orders: { type: 'array', items: { type: 'object', properties: ORDER_PROPERTIES } },
         ...PICKUP_PROPERTIES,
+        ...SOURCE_DOCUMENT_PROPERTY,
       },
       required: ['orders', 'pickupMentioned'],
     },
@@ -159,6 +180,7 @@ const draftOrdersTool: AssistantTool = {
     return guarded(async () => {
       const orders = Array.isArray(args.orders) ? (args.orders as ChatOrderInput[]) : [];
       const draft = await draftChatOrders(caller(context), orders, pickupOf(args), 'BATCH');
+      await markDocumentSource(context, draft, args.sourceDocumentId);
       return saveDraft(context, 'CREATE_ORDERS_BATCH', draft);
     });
   },
@@ -202,6 +224,9 @@ const draftOrdersFromFileTool: AssistantTool = {
     return guarded(async () => {
       const { files } = context.services!;
       const file = await files.findOwned(context.userId, String(args.fileId ?? ''));
+      if (file.kind === 'DOCUMENT') {
+        return { error: 'File này là ảnh/PDF. Tự đọc nội dung rồi dùng draft_order / draft_orders kèm sourceDocumentId.' };
+      }
       const sheet = files.pickSheet(file, args.sheet ? String(args.sheet) : undefined);
       let mapping: ColumnMapping | undefined;
       if (args.columnMapping && typeof args.columnMapping === 'object') {

@@ -158,7 +158,7 @@ export async function readTableFile(
     }
     sheets = [normalizeSheet('CSV', parseCsv(text))];
   } else {
-    throw new TableFileError('Chỉ nhận file .xlsx hoặc .csv.');
+    throw new TableFileError('Chỉ nhận Excel (.xlsx), CSV, ảnh JPG/PNG/WEBP hoặc PDF.');
   }
 
   for (const sheet of sheets) {

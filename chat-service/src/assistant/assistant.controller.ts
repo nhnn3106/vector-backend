@@ -17,9 +17,9 @@ import { ApiConsumes, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { AuthenticatedRequest, JwtAuthGuard } from '../chat/jwt-auth.guard';
 import { AssistantService } from './assistant.service';
-import { AssistantActionsService } from './actions/assistant-actions.service';
+import { AssistantActionsService, ConfirmInput } from './actions/assistant-actions.service';
 import { AssistantFilesService } from './files/assistant-files.service';
-import { MAX_TABLE_FILE_BYTES } from './files/table-file';
+import { MAX_DOCUMENT_BYTES } from './files/document-file';
 import { OrderPatch } from './orders/order-action';
 
 class SendAssistantMessageDto {
@@ -78,16 +78,18 @@ export class AssistantController {
     return { success: true, data };
   }
 
-  @ApiOperation({ summary: 'Tai len file Excel/CSV (toi da 2MB) de dinh kem vao cau hoi; file tu xoa sau 24 gio' })
+  @ApiOperation({
+    summary: 'Tai len file dinh kem cau hoi: Excel/CSV (toi da 2MB) hoac anh JPG/PNG/WEBP, PDF (toi da 5MB); file tu xoa sau 24 gio',
+  })
   @ApiConsumes('multipart/form-data')
   @Post('attachments')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_TABLE_FILE_BYTES, files: 1 } }))
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_DOCUMENT_BYTES, files: 1 } }))
   async upload(@Req() request: AuthenticatedRequest, @UploadedFile() file: UploadedTableFile) {
     const caller = this.caller(request);
     return { success: true, data: await this.files.upload(caller.userId, file) };
   }
 
-  @ApiOperation({ summary: 'Tai ve file do tro ly tao (CSV)' })
+  @ApiOperation({ summary: 'Tai ve file do tro ly tao (CSV) hoac file anh/PDF da dinh kem' })
   @ApiParam({ name: 'id' })
   @Get('files/:id/download')
   async download(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Res() response: Response) {
@@ -109,11 +111,14 @@ export class AssistantController {
     return { success: true, data: await this.actions.get(this.caller(request), id) };
   }
 
-  @ApiOperation({ summary: 'Nguoi dung bam xac nhan: thuc hien thao tac tren the (chi mot lan)' })
+  @ApiOperation({
+    summary: 'Nguoi dung bam xac nhan: thuc hien thao tac tren the (chi mot lan)',
+    description: 'The rut tien can confirmAmount = so tien go lai; don doc tu anh/PDF can reviewed = true.',
+  })
   @ApiParam({ name: 'id' })
   @Post('actions/:id/confirm')
-  async confirm(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
-    return { success: true, data: await this.actions.confirm(this.caller(request), id) };
+  async confirm(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Body() body: ConfirmInput) {
+    return { success: true, data: await this.actions.confirm(this.caller(request), id, body ?? {}) };
   }
 
   @ApiOperation({ summary: 'Bo the thao tac' })

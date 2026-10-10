@@ -16,9 +16,9 @@ export class AssistantMessage {
   @Prop({ type: [String], default: [] })
   toolsUsed: string[];
 
-  /** File người dùng đính kèm vào lượt hỏi (id trong assistant_files). */
-  @Prop({ type: [{ id: String, fileName: String, _id: false }], default: [] })
-  attachments: { id: string; fileName: string }[];
+  /** File người dùng đính kèm vào lượt hỏi (id trong assistant_files); kind DOCUMENT = ảnh/PDF. */
+  @Prop({ type: [{ id: String, fileName: String, kind: String, _id: false }], default: [] })
+  attachments: { id: string; fileName: string; kind?: 'TABLE' | 'DOCUMENT' }[];
 
   /** Thẻ thao tác (assistant_actions) AI soạn trong lượt trả lời này. */
   @Prop({ type: [String], default: [] })
@@ -27,6 +27,10 @@ export class AssistantMessage {
   /** File trợ lý tạo ra để tải về trong lượt trả lời này. */
   @Prop({ type: [{ id: String, fileName: String, _id: false }], default: [] })
   files: { id: string; fileName: string }[];
+
+  /** Thẻ báo cáo tài chính (bảng kê theo kỳ) trong lượt trả lời này. */
+  @Prop({ type: [{ kind: String, fromDate: String, toDate: String, _id: false }], default: [] })
+  reports: { kind: 'STATEMENT'; fromDate: string; toDate: string }[];
 
   createdAt?: Date;
 }

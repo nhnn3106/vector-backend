@@ -5,6 +5,8 @@ import type { AssistantFilesService } from '../files/assistant-files.service';
 import type { AssistantActionsService } from '../actions/assistant-actions.service';
 import { FILE_TOOLS } from './file-tools';
 import { ORDER_WRITE_TOOLS } from './order-tools';
+import { FINANCE_TOOLS } from './finance-tools';
+import { WALLET_WRITE_TOOLS } from './wallet-tools';
 
 /** Ngữ cảnh của một lượt gọi tool: tool luôn chạy với chính token của người hỏi. */
 export type ToolContext = {
@@ -17,7 +19,11 @@ export type ToolContext = {
   /** Thẻ thao tác / file tải về sinh ra trong lượt này — gắn vào tin trả lời để giao diện hiển thị. */
   createdActionIds?: string[];
   generatedFiles?: { id: string; fileName: string }[];
+  /** Thẻ báo cáo tài chính (bảng kê theo kỳ) gắn vào tin trả lời — giao diện tự tải bảng kê và cho xuất Excel. */
+  reports?: AssistantReport[];
 };
+
+export type AssistantReport = { kind: 'STATEMENT'; fromDate: string; toDate: string };
 
 export type AssistantTool = {
   declaration: GeminiFunctionDeclaration;
@@ -182,7 +188,8 @@ const walletTool: AssistantTool = {
   scopes: ['BUSINESS'],
   declaration: {
     name: 'get_my_wallet',
-    description: 'Xem số dư ví của doanh nghiệp đang đăng nhập (số dư, tiền đang giữ cho đơn).',
+    description:
+      'Xem số dư ví của doanh nghiệp đang đăng nhập: số dư khả dụng (dùng được để trả phí đơn / rút tiền) và tiền đang giữ (phí đơn trả trước chưa xong, lệnh rút chờ duyệt).',
     parameters: { type: 'object', properties: {} },
   },
   async execute(context) {
@@ -192,10 +199,11 @@ const walletTool: AssistantTool = {
     );
     if (!result.ok) return { error: result.error };
     const wallet = result.data ?? {};
+    // payment-service đã chuyển tiền giữ sang holdBalance: balance chính là số dư khả dụng.
     return {
-      balance: wallet.balance,
-      holdBalance: wallet.holdBalance,
-      available: Number(wallet.balance ?? 0) - Number(wallet.holdBalance ?? 0),
+      available: Number(wallet.balance ?? 0),
+      held: Number(wallet.holdBalance ?? 0),
+      total: Number(wallet.balance ?? 0) + Number(wallet.holdBalance ?? 0),
       currency: wallet.currency,
     };
   },
@@ -249,6 +257,8 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
   pendingWithdrawalsTool,
   ...FILE_TOOLS,
   ...ORDER_WRITE_TOOLS,
+  ...FINANCE_TOOLS,
+  ...WALLET_WRITE_TOOLS,
 ];
 
 export const toolsForScope = (scope: AssistantScope) =>
