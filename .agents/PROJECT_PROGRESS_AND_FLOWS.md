@@ -973,3 +973,240 @@ regression tests plus 111 C1 tests. The excluded integration suite was not run. 
 Jest force-exit and RabbitMQ connection-refused logs remain; these results do not establish
 broker availability or PostgreSQL concurrency safety. npm reports existing Node-engine
 warnings for TypeORM/ESLint on host Node 22.12.0; their versions were not changed.
+
+## Proactive Dispatcher Agent — C2 component 1 (10/10/2026)
+
+C1 is preserved in checkpoint commit `54876b6`; nothing was pushed. C2 has started
+with `AgentCase` only, plus offline entity metadata tests. Mapping includes named
+identity/source uniqueness, null-safe lifecycle checks, string bigint cursor and
+compact tombstone fields; it contains no payload/evidence and no business-table FK.
+The entity is not registered in AppModule. There is no migration, PostgreSQL
+connection, repository, worker or inference implementation. Metadata tests do not
+prove PostgreSQL CHECK execution or concurrent generation allocation.
+
+Component verification: 12 new metadata tests plus 111 C1 and 181 existing regression
+tests pass (304 tests, 17 suites; outbox integration excluded). TypeScript, targeted
+ESLint/Prettier and git diff checks pass. Existing unit suites still emit broker
+connection-refused and Jest force-exit warnings; no infrastructure availability is claimed.
+The next entity requires component review under the incremental-delivery workflow.
+
+## Proactive Dispatcher Agent — C2 component 2 (10/10/2026)
+
+AgentRun metadata and a pure run persistence mapper are implemented after AgentCase
+approval. AgentCase and C1 public contracts are unchanged. Run mapping declares a named
+RESTRICT case FK, case/generation uniqueness, active-case uniqueness including RETRY_WAIT,
+string bigint generation/fences, 18 named checks and bounded config/history persistence.
+The mapper validates hydrated state against C1, validates explicitly loaded configuration,
+rejects timestamp precision loss and does not expose persistence-only fields as contracts.
+No AppModule registration, migration, PostgreSQL connection or runtime business change
+was introduced. Other C2 entities are not implemented. PostgreSQL execution/races and
+transactional deadline/counter/fencing invariants remain gates for C3/C4, not unit claims.
+Review of AgentRun precedes AgentEvidence.
+
+AgentRun verification: 74 new metadata/mapper tests pass. Full non-integration unit
+discovery passes 19 suites / 378 tests (74 AgentRun, 12 AgentCase, 111 C1, 181 existing
+regressions); TypeScript --noEmit, targeted ESLint/Prettier and diff checks pass.
+The outbox integration suite remains excluded. Existing Jest force-exit/broker logs
+do not prove infrastructure availability. AgentRun changes remain uncommitted.
+
+## Proactive Dispatcher Agent — C2 component 3 (10/10/2026)
+
+AgentEvidence entity and a separate pure evidence mapper are implemented after AgentRun
+review. Named FK/unique/index/check declarations cover identity, UTF-8 envelope size and
+retention/purge shape. Business evidence columns are ORM-immutable; a pure purge validator
+rejects identity/fingerprint changes, early purge, resurrection and marker rewrites.
+Full content and purged metadata are distinct mapper variants, with explicitly loaded
+projection required. Persistence created_at anchors eligibility; active holds/receipts
+must be checked by future transactional cleanup. No migration, PostgreSQL connection,
+repository/worker, application registration or other C2 entity was added. C1, AgentCase
+and AgentRun source are unchanged. Metadata/unit tests do not prove SQL immutability,
+fencing or safe concurrent cleanup. Live inference remains BLOCKED_LIVE_INFERENCE.
+
+AgentEvidence verification: 42 new tests pass, including all ToolResult variants,
+exact 8192-byte / rejected 8193-byte envelopes, UTF-8 limits, content/tombstone mapping
+and immutable purge transitions. Full non-integration discovery passes 21 suites /
+420 tests (42 Evidence, 74 Run, 12 Case, 111 C1, 181 existing regressions). TypeScript,
+targeted ESLint/Prettier and tracked/untracked diff checks pass. No integration test ran.
+Evidence mapper is kept in its own file; created_at is explicit to anchor retention.
+The next component remains gated on review. AgentEvidence changes are uncommitted.
+
+## Proactive Dispatcher Agent — C2 component 4 (10/10/2026)
+
+AgentBudgetDay, AgentBudgetReservation and AgentModelAttempt are mapped in one entity
+file with named PK/FK/unique/index/CHECK declarations. A five-column reservation FK
+binds each attempt to the same reservation/run/pool/day/lease. Daily quota snapshots
+are immutable in ORM metadata; attempts retain consumed admission identity for all
+outcomes including timeout, HTTP 429 and unknown. Pure mappers validate UTC dates,
+accounting, strict provider/usage/cost metadata and sanitized input retention. Nonzero
+observed cost is a policy error, not permission to use paid models. No C1 contract or
+previous entity/mapper source changed. No database, migration, service, worker, provider
+integration or startup registration was added. AgentWorkerControl awaits review.
+
+PostgreSQL enforcement, cross-row sums, atomic reservation/consumption/release, request
+idempotency, live fencing, UTC rollover and multi-connection races remain C3/C4 gates.
+Unit metadata and pure transition checks do not establish these guarantees.
+
+AgentBudget verification: 99 new tests pass (offline metadata and pure mappings).
+Full non-integration discovery passes 23 suites / 519 tests: 99 Budget, 42 Evidence,
+74 Run, 12 Case, 111 C1 and 181 existing regressions. TypeScript --noEmit, targeted
+ESLint/Prettier and tracked/untracked diff checks pass. Integration remains excluded;
+existing Jest force-exit/broker logs do not establish infrastructure availability.
+Four Budget source/test files are new and uncommitted; only the two required Agent
+documentation files were modified. No commit/push was made; HEAD remains C1 54876b6.
+
+## Proactive Dispatcher Agent — C2 component 5 (2026-10-10)
+
+AgentWorkerControl maps one model-worker-v1 singleton slot, an explicit string-bigint
+fence, nullable UUID owner/RESTRICT run FK and complete-or-empty ownership. Seven named
+CHECKs constrain singleton identity, fence, ownership, persisted clocks, lease <=120s
+and bounded admission pacing. A partial unique active-run index is declared. UTC
+timestamps use millisecond precision. Current control state has no history expiry;
+cleanup must exclude this table and release its active-run FK transactionally before
+deleting run history. Entity metadata alone cannot prevent privileged SQL deletion.
+
+Pure mappers validate strict internal snapshots without changing C1 public contracts.
+Pacing fields are attempts_per_minute (1..10), last_model_admitted_at and
+next_model_admission_at; minimum spacing is ceil(60000/rate) milliseconds. This is
+conservative persisted pacing state, not a scheduler, rolling counter or quota service.
+Future atomic admission must check server time, retain pacing across worker release,
+and coordinate both worker/run fences with the model-attempt ledger and daily quota.
+Worker heartbeat has no run-deadline field; repositories must preserve the original
+90-second execution deadline and reject late writes even with a valid 120-second lease.
+
+Offline tests recheck the Budget five-column FK against its exact referenced UNIQUE.
+62 new tests and all 581 non-integration tests in 25 suites pass. TypeScript, targeted
+ESLint/Prettier and tracked/untracked diff checks pass. Real PostgreSQL CHECK/FK/index
+execution, atomic singleton claim, monotonic fencing, retention cleanup and races remain
+C3/C4 verification gates. No migration, database connection, registration, worker,
+provider or business-flow changes. Live inference remains BLOCKED_LIVE_INFERENCE.
+Four WorkerControl files were added; earlier approved source was preserved. No commit
+or push. AdmissionReceipt and remaining C2 components are not implemented in this step.
+
+## Proactive Dispatcher Agent — C2 component 6 (2026-10-10)
+
+AgentAdmissionReceipt declares a named UUID PK, immutable compact identity, strict
+ADMIT_RUN operation, schema/hash versions, SHA-256 digests and admitted generation as
+a decimal-string bigint within C1's safe-generation range. Unique lookup is
+(operation, scope_hash, key_hash), deliberately excluding request fingerprint so a
+changed request cannot silently create another receipt. Case FK and composite case/run
+FK both use RESTRICT, non-null columns and no cascade. The composite FK targets existing
+AgentRun UNIQUE(case_id,id); TypeORM normalizes its join-column order. Metadata tests
+verify positional source/target pairs. Five named CHECKs and two indexes are declared.
+
+Guarantee is at least 90 absolute UTC days after receipt creation (2160 hours in SQL),
+not a fresh deadline on replay. Run references must remain replayable inside that
+window, including terminal runs. Pure replay classification returns original identity,
+fingerprint conflict, expired or nonmatching lookup; it never allocates a generation.
+An expired receipt does not itself authorize new admission or cleanup. Existing-key
+conflict persists while the receipt is retained. Cleanup must check active workflows,
+holds and recovery protections, delete eligible receipts before referenced run history,
+and preserve the case tombstone/cursor. No deletion or admission repository exists here.
+
+Hash construction uses fixed-order JSON string tuples, UTF-8 SHA-256 and distinct
+versioned scope/key/request domains. Scope contains trusted case/principal UUIDs;
+UUID spelling is canonicalized to lowercase for hashing. Opaque keys are 1..256 UTF-8
+bytes, well-formed, nonblank and without ASCII control characters, never trimmed or
+Unicode-normalized. Fingerprint contains trigger, INITIAL/REANALYSIS intent, policy
+version and config fingerprint. Helpers return only digests and operation, not raw
+scope/key/request input. Hashing is not authorization; caller must enforce server scope
+and must not log raw arguments. Hash/version evolution needs coordinated compatibility
+and lookup strategy; changing domains silently would break replay guarantees.
+
+C1 public contracts and earlier components are unchanged. Internal ADMIT_RUN naming
+and hash input representation concretize persistence details absent from C1; no API
+endpoint or event admission contract is introduced. P2 inbox/outbox dedup remains separate.
+Generation equality with referenced run, scope-to-case authorization, atomic cursor/run/
+receipt insertion, unique-race replay and SQL retention protection remain C3/C4 gates.
+No migration, DB connection, AppModule registration, worker, provider, business changes,
+RetentionHold or AuditLog implementation. Live inference is BLOCKED_LIVE_INFERENCE.
+
+Verification: 77 AdmissionReceipt tests and all 658 non-integration tests in 27 suites
+pass, including 111 C1 and 181 existing Dispatcher regressions. TypeScript --noEmit,
+targeted ESLint/Prettier and tracked/untracked whitespace checks pass. Offline metadata
+does not replace disposable PostgreSQL FK/CHECK/index/concurrency tests. Four source/test
+files added and the two required docs updated; no commit/push. Stop before RetentionHold.
+
+## Proactive Dispatcher Agent — C2 component 7 (2026-10-10)
+
+AgentRetentionHold maps a named UUID PK, required RESTRICT AgentRun FK, owner UUID,
+strict internal holder allowlist WORKFLOW/ADMISSION_RECEIPT/RECOVERY, and ACTIVE/RELEASED
+lifecycle. Named unconditional UNIQUE(run_id,holder_type,holder_id), five CHECKs and
+three partial indexes cover active protection, review signals and released-history
+eligibility. Nullable released/history fields are explicitly guarded against SQL UNKNOWN.
+UTC timestamps use millisecond precision; identity/creation/review deadline are immutable
+ORM metadata. Controlled lifecycle fields alone are updateable; direct-SQL transition
+authorization remains a repository/security concern.
+
+One holder tuple has one irreversible lifecycle. Repeated acquisition while ACTIVE must
+replay the existing row; RELEASED cannot become ACTIVE or change its release timestamp.
+A new workflow lifecycle requires a new server-issued holder UUID, not a resurrected
+owner. A workflow needing continued protection across retries must retain its ACTIVE
+hold instead of release/reacquire. UNIQUE protects retained rows, not deleted history;
+server owner lifecycle/UUID nonreuse after cleanup is an explicit C3/C4 invariant and
+cannot be proven by this metadata. No existing workflow implementation proves a need to
+reacquire the same owner; any future requirement must be reviewed before changing UNIQUE.
+
+Review_deadline is optional initial review scheduling metadata, >= created_at; it is
+not lease/TTL and may precede or follow explicit release. Passing it never releases a
+hold. ACTIVE rows have no history expiry. RELEASED rows anchor history_expires_at to
+released_at + 2160 hours (90 absolute UTC days); replay cannot refresh that clock.
+Cleanup must delete eligible released holds before referenced run history, after checking
+remaining active workflow, receipt guarantee and recovery dependencies. ACTIVE holds
+must block evidence/projection purge and dependent metadata cleanup, not only run deletion.
+No cleanup/acquisition/release worker or transaction is implemented in this component.
+
+Pure strict discriminated mapping validates owner identity, lifecycle and clocks. A
+release-candidate helper returns a new row without mutating/persisting the input; pure
+transition validation forbids identity mutation, reactivation and history extension.
+Holder UUID is an owner resource identity, not proof of principal authorization or owner
+existence. Repository must validate holder ownership/source lifecycle and serialize
+cleanup/acquire/release using run-scoped locking; FK alone cannot protect evidence purge.
+
+85 focused tests and 743 total non-integration tests in 29 suites pass, including 111 C1
+and 181 existing Dispatcher regressions. TypeScript, targeted ESLint/Prettier and all
+tracked/untracked whitespace checks pass. Actual PostgreSQL CHECK/FK/index execution,
+concurrent cleanup/acquire/release and AdmissionReceipt admitted_generation consistency
+remain disposable PostgreSQL C3/C4 gates. Four new files and two required docs only;
+prior components/public contracts unchanged. No migration, connection, registration,
+business changes, provider calls, background jobs, proposal/approval or AuditLog. Live
+inference remains BLOCKED_LIVE_INFERENCE. No commit/push; stop before AgentAuditLog.
+
+## Proactive Dispatcher Agent — C2 component 8 / final review (2026-10-10)
+
+AgentAuditLog is the final C2 table: named UUID PK, required Case FK, optional composite
+case/run RESTRICT FK, seven CHECKs and three indexes. Seven internal foundation event
+codes use strict per-event details; no public C1 event or execution contract changed.
+Actor pseudonyms are domain-separated hashes of trusted actor kind/UUID, never raw
+principal data. Model metadata distinguishes configured and actual provider, requires
+complete usage, and records nonzero cost only as COST_POLICY_VIOLATION. Timeout/unknown
+cannot claim actual usage/provider. No free text, arbitrary JSONB, sensitive payloads,
+raw prompts/responses or hidden reasoning. Entire serialized audit snapshot is bounded
+to 8192 UTF-8 bytes; SQL independently bounds JSONB text and exact required/allowed keys.
+SQL shape checks do not replace backend scalar/refinement validation.
+
+Audit history expires exactly 90 absolute days from occurred_at, not creation/read/replay.
+Immutable ORM flags and pure semantic comparison are NOT proof of PostgreSQL append-only
+permissions. Case-only admission replay avoids a new run FK. Explicit server run binding
+is required by mapper when present; PostgreSQL optional MATCH SIMPLE plus independent
+required Case FK must still be verified. No audit repository or cleanup implementation.
+
+Final C2 joint offline review verifies all ten tables, ten named PKs, twelve RESTRICT
+FKs, nine UNIQUE constraints, seventy-three CHECKs and twenty-seven indexes. Composite
+FKs have complete referenced keys; identifiers fit PostgreSQL limits without collisions.
+Static AppModule AST confirms business-only explicit registration, no autoLoadEntities,
+no Agent imports. Existing synchronize default-on/migrationsRun=true remain a pre-C6
+startup safety gate; no application or database startup was attempted.
+
+Detailed final assessment: `.agents/C2_AGENT_PERSISTENCE_FINAL_REVIEW_2026-10-10.md`.
+It records all ten mappings, audit taxonomy/privacy, cleanup dependencies, transactional
+gates and C3 prerequisites. C2 is ready for user review only. Disposable PostgreSQL is
+UNVERIFIED; migration/integration execution remains gated. AdmissionReceipt generation
+equality, quota races, worker/run fencing, hold ownership/nonreuse, concurrent purge and
+SQL immutability are not established by unit tests. No prior component was modified.
+
+98 AuditLog tests plus nine final-readiness tests pass; all 850 non-integration tests
+in 32 suites pass (111 C1, 558 C2, 181 Dispatcher regressions). TypeScript and Agent
+ESLint/Prettier plus tracked/untracked checks pass. Legacy broker/force-exit diagnostics
+do not establish infrastructure availability. Five source/test files and one final-review
+document added; two required docs updated. No commit/push, migration, connection,
+registration, dependency/runtime/business change or C3 work. Live inference stays blocked.
