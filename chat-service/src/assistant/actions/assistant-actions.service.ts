@@ -1,4 +1,11 @@
-import { ConflictException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { isValidObjectId, Model } from 'mongoose';
 import { AssistantFilesService } from '../files/assistant-files.service';
@@ -13,6 +20,13 @@ import {
   orderSummaryForModel,
   reviseOrderDraft,
 } from '../orders/order-action';
+import {
+  executeWithdrawal,
+  WithdrawalDraft,
+  withdrawalPreview,
+  WithdrawalResult,
+  withdrawalSummaryForModel,
+} from '../wallet/withdrawal-action';
 import {
   ACTION_TTL_MS,
   AssistantAction,
@@ -30,13 +44,18 @@ export type ActionView = {
   result?: any;
   expiresAt: Date;
   updatedAt?: Date;
-  preview: ReturnType<typeof orderPreview>;
+  preview: ReturnType<typeof orderPreview> | Awaited<ReturnType<typeof withdrawalPreview>>;
 };
+
+/** Người dùng gửi kèm khi bấm xác nhận: gõ lại số tiền (rút tiền), đã đối chiếu với ảnh gốc (đơn đọc từ ảnh/PDF). */
+export type ConfirmInput = { confirmAmount?: unknown; reviewed?: unknown };
+
+const isWithdrawal = (action: { type: AssistantActionType }) => action.type === 'CREATE_WITHDRAWAL';
 
 /**
  * Khung "AI soạn nháp — người dùng bấm mới làm" dùng chung cho mọi thao tác
- * ghi của trợ lý. Hiện có các loại tạo đơn; thêm loại mới (rút tiền...) =
- * thêm nhánh preview/revise/execute theo `type`.
+ * ghi của trợ lý: tạo đơn (một / nhiều) và lệnh rút tiền. Thêm loại mới =
+ * thêm nhánh preview/execute theo `type`.
  */
 @Injectable()
 export class AssistantActionsService implements OnModuleInit {
@@ -47,10 +66,26 @@ export class AssistantActionsService implements OnModuleInit {
     private readonly files: AssistantFilesService,
   ) {}
 
-  /** chat-service khởi động lại giữa lúc đang tạo đơn: mở lại thẻ để người dùng xác nhận tiếp (gửi lại đúng key cũ). */
+  /** chat-service khởi động lại giữa lúc đang thực hiện: mở lại thẻ để người dùng xác nhận tiếp (đối chiếu, không tạo trùng). */
   async onModuleInit(): Promise<void> {
     const stuck = await this.actions.find({ status: 'EXECUTING' });
     for (const action of stuck) {
+      if (isWithdrawal(action)) {
+        const draft = action.draft as WithdrawalDraft;
+        if (draft.attempt) draft.attempt = { ...draft.attempt, status: 'UNKNOWN' };
+        await this.actions.updateOne(
+          { _id: action._id, status: 'EXECUTING' },
+          {
+            $set: {
+              draft,
+              status: 'PENDING',
+              error: 'Việc gửi lệnh rút bị gián đoạn do máy chủ khởi động lại — bấm xác nhận để kiểm tra (không tạo trùng).',
+              expiresAt: new Date(Date.now() + ACTION_TTL_MS),
+            },
+          },
+        );
+        continue;
+      }
       const draft = action.draft as OrderActionDraft;
       for (const state of draft.orders ?? []) {
         if (state.create?.status === 'SENDING') {
@@ -81,7 +116,7 @@ export class AssistantActionsService implements OnModuleInit {
     userId: string,
     conversationId: string,
     type: AssistantActionType,
-    draft: OrderActionDraft,
+    draft: OrderActionDraft | WithdrawalDraft,
   ): Promise<AssistantAction> {
     return this.actions.create({
       userId,
@@ -94,9 +129,10 @@ export class AssistantActionsService implements OnModuleInit {
   }
 
   async view(action: AssistantAction, caller: ApiCaller): Promise<ActionView> {
-    const draft = action.draft as OrderActionDraft;
     const open = OPEN_STATUSES.includes(action.status) || action.status === 'EXECUTING';
-    const walletAvailable = open ? await getAvailableBalance(caller) : null;
+    const preview = isWithdrawal(action)
+      ? await withdrawalPreview(caller, action.draft as WithdrawalDraft, OPEN_STATUSES.includes(action.status))
+      : orderPreview(action.draft as OrderActionDraft, open ? await getAvailableBalance(caller) : null);
     return {
       id: String(action._id),
       type: action.type,
@@ -105,7 +141,7 @@ export class AssistantActionsService implements OnModuleInit {
       result: action.result,
       expiresAt: action.expiresAt,
       updatedAt: action.updatedAt,
-      preview: orderPreview(draft, walletAvailable),
+      preview,
     };
   }
 
@@ -114,7 +150,9 @@ export class AssistantActionsService implements OnModuleInit {
     return {
       actionId: String(action._id),
       cardStatus: action.status,
-      ...orderSummaryForModel(action.draft as OrderActionDraft, walletAvailable),
+      ...(isWithdrawal(action)
+        ? withdrawalSummaryForModel(action.draft as WithdrawalDraft, walletAvailable)
+        : orderSummaryForModel(action.draft as OrderActionDraft, walletAvailable)),
     };
   }
 
@@ -129,15 +167,22 @@ export class AssistantActionsService implements OnModuleInit {
     if (!ids.length) return lines;
     const docs = await this.actions.find({ _id: { $in: ids }, userId });
     for (const doc of docs) {
-      const draft = doc.draft as OrderActionDraft;
-      const created = (draft.orders ?? []).filter((state) => state.create?.status === 'CREATED');
-      const codes = created.map((state) => state.create.orderCode).filter(Boolean).slice(0, 10);
+      let detail = '';
+      if (isWithdrawal(doc)) {
+        const draft = doc.draft as WithdrawalDraft;
+        const result = doc.result as WithdrawalResult | undefined;
+        detail = `, rút ${draft.amount} ₫` + (result?.requestCode ? `, đã gửi lệnh ${result.requestCode} (chờ duyệt)` : '');
+      } else {
+        const draft = doc.draft as OrderActionDraft;
+        const created = (draft.orders ?? []).filter((state) => state.create?.status === 'CREATED');
+        const codes = created.map((state) => state.create.orderCode).filter(Boolean).slice(0, 10);
+        if (created.length) {
+          detail = `, đã tạo ${created.length}/${draft.orders.length} đơn${codes.length ? ` (${codes.join(', ')})` : ''}`;
+        }
+      }
       lines.set(
         String(doc._id),
-        `[Thẻ ${doc.type} id=${doc._id}: ${doc.status}` +
-          (created.length ? `, đã tạo ${created.length}/${draft.orders.length} đơn${codes.length ? ` (${codes.join(', ')})` : ''}` : '') +
-          (doc.error ? `, ghi chú: ${doc.error}` : '') +
-          ']',
+        `[Thẻ ${doc.type} id=${doc._id}: ${doc.status}${detail}${doc.error ? `, ghi chú: ${doc.error}` : ''}]`,
       );
     }
     return lines;
@@ -150,14 +195,16 @@ export class AssistantActionsService implements OnModuleInit {
     return this.expireIfStale(action);
   }
 
-  /** Nháp bỏ quá hạn mà chưa gửi đơn nào thì hết hiệu lực (đơn đã gửi đi dở thì giữ để còn kiểm tra lại). */
+  /** Nháp bỏ quá hạn mà chưa gửi đi lần nào thì hết hiệu lực (đã gửi dở thì giữ để còn kiểm tra lại). */
   private async expireIfStale(action: AssistantAction): Promise<AssistantAction> {
     if (action.status !== 'PENDING' || action.expiresAt.getTime() > Date.now()) return action;
-    const draft = action.draft as OrderActionDraft;
-    if ((draft.orders ?? []).some((state) => state.create?.attempt)) return action;
+    const sentBefore = isWithdrawal(action)
+      ? !!(action.draft as WithdrawalDraft).attempt
+      : ((action.draft as OrderActionDraft).orders ?? []).some((state) => state.create?.attempt);
+    if (sentBefore) return action;
     const updated = await this.actions.findOneAndUpdate(
       { _id: action._id, status: 'PENDING' },
-      { $set: { status: 'EXPIRED', error: 'Bản nháp đã hết hạn — nhờ trợ lý soạn lại để có báo giá mới.' } },
+      { $set: { status: 'EXPIRED', error: 'Bản nháp đã hết hạn — nhờ trợ lý soạn lại.' } },
       { new: true },
     );
     return updated ?? action;
@@ -177,6 +224,9 @@ export class AssistantActionsService implements OnModuleInit {
   async revise(caller: ApiCaller, actionId: string, patch: OrderPatch): Promise<ActionView> {
     const action = await this.findOwned(caller.userId, actionId);
     if (!OPEN_STATUSES.includes(action.status)) throw new ConflictException('Thẻ này không còn sửa được.');
+    if (isWithdrawal(action)) {
+      throw new ConflictException('Thẻ rút tiền không sửa được — nhờ trợ lý soạn lại với số tiền/tài khoản mới.');
+    }
     let draft: OrderActionDraft;
     try {
       draft = await reviseOrderDraft(caller, action.draft as OrderActionDraft, patch);
@@ -194,14 +244,30 @@ export class AssistantActionsService implements OnModuleInit {
     return this.view(updated, caller);
   }
 
+  /** Bước xác nhận thêm do chính người dùng làm trên thẻ — kiểm ở server, không chỉ ở giao diện. */
+  private assertConfirmInput(action: AssistantAction, input: ConfirmInput) {
+    if (isWithdrawal(action)) {
+      const typed = Number(String(input.confirmAmount ?? '').replace(/[^\d]/g, ''));
+      if (typed !== (action.draft as WithdrawalDraft).amount) {
+        throw new BadRequestException('Số tiền gõ lại không khớp với số tiền rút trên thẻ.');
+      }
+      return;
+    }
+    const draft = action.draft as OrderActionDraft;
+    if (draft.source?.kind === 'DOCUMENT' && input.reviewed !== true) {
+      throw new BadRequestException('Đơn đọc từ ảnh/PDF: hãy đối chiếu với file gốc và tick "Đã kiểm tra" trước khi tạo.');
+    }
+  }
+
   /**
    * Người dùng bấm xác nhận. Chuyển PENDING/PARTIAL → EXECUTING nguyên tử nên
-   * bấm hai lần (hai tab, mạng chập chờn) cũng chỉ một lượt chạy. Đơn lẻ chạy
-   * xong mới trả về; đợt nhiều đơn chạy nền, thẻ tự hỏi lại tiến độ.
+   * bấm hai lần (hai tab, mạng chập chờn) cũng chỉ một lượt chạy. Đơn lẻ và
+   * lệnh rút chạy xong mới trả về; đợt nhiều đơn chạy nền, thẻ tự hỏi lại tiến độ.
    */
-  async confirm(caller: ApiCaller, actionId: string): Promise<ActionView> {
+  async confirm(caller: ApiCaller, actionId: string, input: ConfirmInput = {}): Promise<ActionView> {
     const current = await this.findOwned(caller.userId, actionId);
     if (current.status === 'EXPIRED') throw new ConflictException(current.error ?? 'Bản nháp đã hết hạn.');
+    this.assertConfirmInput(current, input ?? {});
     const action = await this.actions.findOneAndUpdate(
       { _id: actionId, userId: caller.userId, status: { $in: OPEN_STATUSES } },
       { $set: { status: 'EXECUTING', error: undefined } },
@@ -209,12 +275,37 @@ export class AssistantActionsService implements OnModuleInit {
     );
     if (!action) throw new ConflictException('Thẻ này đang được xử lý hoặc đã xong.');
 
-    const run = this.execute(action, caller);
+    const run = isWithdrawal(action) ? this.executeWithdrawalAction(action, caller) : this.execute(action, caller);
     if (action.type === 'CREATE_ORDERS_BATCH') {
       void run;
       return this.view(action, caller);
     }
     return this.view(await run, caller);
+  }
+
+  private async executeWithdrawalAction(action: AssistantAction, caller: ApiCaller): Promise<AssistantAction> {
+    const draft = action.draft as WithdrawalDraft;
+    const saveProgress = async () => {
+      await this.actions.updateOne({ _id: action._id }, { $set: { draft } });
+    };
+    let update: Record<string, unknown>;
+    try {
+      const outcome = await executeWithdrawal(caller, draft, saveProgress);
+      update =
+        outcome.status === 'DONE'
+          ? { status: 'DONE', result: outcome.result, error: undefined }
+          : { status: outcome.status, error: outcome.error };
+    } catch (failure: any) {
+      this.logger.warn(`Assistant withdrawal ${action._id} failed: ${failure.message}`);
+      if (draft.attempt) draft.attempt = { ...draft.attempt, status: 'UNKNOWN' };
+      update = { status: 'PENDING', error: 'Có lỗi khi gửi lệnh rút — bấm xác nhận lại để kiểm tra (không tạo trùng).' };
+    }
+    const updated = await this.actions.findOneAndUpdate(
+      { _id: action._id },
+      { $set: { draft, ...update, expiresAt: new Date(Date.now() + ACTION_TTL_MS) } },
+      { new: true },
+    );
+    return updated ?? action;
   }
 
   private async execute(action: AssistantAction, caller: ApiCaller): Promise<AssistantAction> {

@@ -8,6 +8,8 @@ export type GeminiPart = {
   functionResponse?: { id?: string; name: string; response: Record<string, unknown> };
   /** Gemini 3 trả kèm chữ ký suy luận; phải gửi lại nguyên vẹn ở lượt kế tiếp. */
   thoughtSignature?: string;
+  /** Ảnh / PDF gửi kèm (base64) — model đọc trực tiếp. */
+  inlineData?: { mimeType: string; data: string };
 };
 
 export type GeminiContent = { role: 'user' | 'model'; parts: GeminiPart[] };

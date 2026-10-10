@@ -16,7 +16,7 @@ export type ApiCaller = { userId: string; authorization: string };
 
 export type HttpResult = { status: number | null; body: any };
 
-async function call(url: string, caller: ApiCaller, init: RequestInit = {}, timeoutMs = 10_000): Promise<HttpResult> {
+export async function call(url: string, caller: ApiCaller, init: RequestInit = {}, timeoutMs = 10_000): Promise<HttpResult> {
   try {
     const response = await fetch(url, {
       ...init,
@@ -37,8 +37,8 @@ async function call(url: string, caller: ApiCaller, init: RequestInit = {}, time
   }
 }
 
-const dataOf = (body: any) => (body?.data !== undefined ? body.data : body);
-const messageOf = (result: HttpResult, fallback: string) =>
+export const dataOf = (body: any) => (body?.data !== undefined ? body.data : body);
+export const messageOf = (result: HttpResult, fallback: string) =>
   (typeof result.body?.message === 'string' && result.body.message) || fallback;
 
 export class OrderApiError extends Error {}
@@ -89,12 +89,16 @@ export async function getSavedAddresses(caller: ApiCaller): Promise<SavedAddress
   }));
 }
 
-/** Số dư khả dụng = số dư − tiền đang giữ cho các đơn. */
+/**
+ * Số dư khả dụng. payment-service chuyển tiền giữ (phí đơn trả trước, lệnh rút
+ * chờ duyệt) từ `balance` sang `holdBalance`, nên `balance` đã là phần dùng được
+ * — không trừ `holdBalance` thêm lần nữa.
+ */
 export async function getAvailableBalance(caller: ApiCaller): Promise<number | null> {
   const result = await call(`${paymentServiceUrl()}/api/v1/wallets/user/${encodeURIComponent(caller.userId)}`, caller);
   if (result.status !== 200) return null;
   const wallet = dataOf(result.body) ?? {};
-  return Number(wallet.balance ?? 0) - Number(wallet.holdBalance ?? 0);
+  return Number(wallet.balance ?? 0);
 }
 
 export type Quote = {

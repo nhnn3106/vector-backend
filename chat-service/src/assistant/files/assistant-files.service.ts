@@ -3,11 +3,14 @@ import { InjectModel } from '@nestjs/mongoose';
 import { createHash } from 'node:crypto';
 import { isValidObjectId, Model } from 'mongoose';
 import { ASSISTANT_FILE_TTL_MS, AssistantFile } from './assistant-file.schema';
-import { readTableFile, TableFileError, TableSheet, toCsv } from './table-file';
+import { checkDocument, DocumentFileError, isDocumentName } from './document-file';
+import { MAX_TABLE_FILE_BYTES, readTableFile, TableFileError, TableSheet, toCsv } from './table-file';
 
 export type AttachmentSummary = {
   id: string;
   fileName: string;
+  kind: 'TABLE' | 'DOCUMENT';
+  mimeType: string;
   size: number;
   sheets: { name: string; rowCount: number }[];
   notices: string[];
@@ -24,6 +27,8 @@ export class AssistantFilesService {
     if (!file?.buffer) throw new BadRequestException('Chưa chọn file.');
     // multer giải mã tên file theo latin1; trình duyệt gửi UTF-8.
     const fileName = Buffer.from(file.originalname, 'latin1').toString('utf8').normalize('NFC');
+    if (isDocumentName(fileName)) return this.uploadDocument(userId, fileName, file.buffer);
+    if (file.buffer.length > MAX_TABLE_FILE_BYTES) throw new BadRequestException('File Excel/CSV vượt quá 2 MB.');
     let parsed: { sheets: TableSheet[]; notices: string[] };
     try {
       parsed = await readTableFile(file.buffer, fileName);
@@ -45,10 +50,35 @@ export class AssistantFilesService {
     return this.summarize(doc);
   }
 
+  private async uploadDocument(userId: string, fileName: string, buffer: Buffer): Promise<AttachmentSummary> {
+    let checked: { mimeType: string; notices: string[] };
+    try {
+      checked = checkDocument(buffer, fileName);
+    } catch (error) {
+      if (error instanceof DocumentFileError) throw new BadRequestException(error.message);
+      throw error;
+    }
+    const doc = await this.files.create({
+      userId,
+      origin: 'UPLOAD',
+      kind: 'DOCUMENT',
+      fileName,
+      mimeType: checked.mimeType,
+      size: buffer.length,
+      sha256: createHash('sha256').update(buffer).digest('hex'),
+      data: buffer,
+      notices: checked.notices,
+      expiresAt: new Date(Date.now() + ASSISTANT_FILE_TTL_MS),
+    });
+    return this.summarize(doc);
+  }
+
   summarize(doc: AssistantFile): AttachmentSummary {
     return {
       id: String(doc._id),
       fileName: doc.fileName,
+      kind: doc.kind ?? 'TABLE',
+      mimeType: doc.mimeType,
       size: doc.size,
       sheets: (doc.sheets ?? []).map((sheet) => ({ name: sheet.name, rowCount: sheet.rows.length })),
       notices: doc.notices ?? [],
@@ -71,7 +101,9 @@ export class AssistantFilesService {
   /** Lấy một sheet theo tên (không phân biệt hoa thường) hoặc sheet có dữ liệu đầu tiên. */
   pickSheet(doc: AssistantFile, sheetName?: string): TableSheet {
     const sheets = doc.sheets ?? [];
-    if (!sheets.length) throw new BadRequestException('File này không phải bảng dữ liệu.');
+    if (doc.kind === 'DOCUMENT' || !sheets.length) {
+      throw new BadRequestException(`"${doc.fileName}" là ảnh/PDF, không phải bảng Excel/CSV.`);
+    }
     if (sheetName) {
       const found = sheets.find((sheet) => sheet.name.toLowerCase() === sheetName.toLowerCase());
       if (!found) {
@@ -108,7 +140,10 @@ export class AssistantFilesService {
     if (doc.origin === 'GENERATED') {
       return { fileName: doc.fileName, mimeType: doc.mimeType, body: Buffer.from(doc.content ?? '', 'utf8') };
     }
-    // File tải lên chỉ còn bảng đã đọc: trả lại dưới dạng CSV của sheet đầu.
+    if (doc.kind === 'DOCUMENT') {
+      return { fileName: doc.fileName, mimeType: doc.mimeType, body: Buffer.from(doc.data ?? Buffer.alloc(0)) };
+    }
+    // Excel/CSV tải lên chỉ còn bảng đã đọc: trả lại dưới dạng CSV của sheet đầu.
     const sheet = this.pickSheet(doc);
     return {
       fileName: doc.fileName.replace(/\.[^.]+$/, '') + '.csv',
