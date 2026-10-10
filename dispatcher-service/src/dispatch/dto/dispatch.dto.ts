@@ -88,6 +88,12 @@ export interface VehicleInputDto {
   currentWeightKg?: number;
   currentVolumeCbm?: number;
   pendingStops?: ManifestStopInputDto[];
+  /**
+   * Số dư khả dụng của tài xế (VND) — tổng declaredValue của các đơn MỚI giao
+   * cho xe không được vượt, vì tài xế phải ký quỹ hết lúc bấm nhận. Bỏ trống =
+   * không giới hạn (payment-service không trả lời; bước giữ lúc nhận vẫn chặn).
+   */
+  escrowCapacity?: number;
 }
 
 export class AutoDispatchPlanRequest {

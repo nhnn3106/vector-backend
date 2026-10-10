@@ -1105,6 +1105,60 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Gắn số dư khả dụng của từng tài xế ứng viên vào xe (escrowCapacity) để
+   * VRP / bộ chèn đơn ghép không chào cho ai tổng tiền hàng vượt số họ ký quỹ
+   * được — trước đây chào xong mới biết thiếu tiền lúc bấm nhận (409), và mỗi
+   * lần như vậy đốt một trong số ít lượt chào lại của đơn.
+   *
+   * Hỏi theo id người dùng IAM (khoá ví chuẩn). payment-service lỗi thì để
+   * trống (không giới hạn) — điều phối vẫn chạy, bước giữ ký quỹ lúc nhận
+   * chuyến vẫn chặn như cũ.
+   */
+  private async attachEscrowCapacities(
+    vehicles: VehicleInputDto[],
+    driverById: Map<string, any>,
+  ): Promise<void> {
+    const userIdByDriverId = new Map<string, string>();
+    for (const vehicle of vehicles) {
+      const userId = driverById.get(vehicle.driverId)?.userId;
+      if (userId) userIdByDriverId.set(vehicle.driverId, String(userId));
+    }
+    if (userIdByDriverId.size === 0) return;
+    let balances: Record<string, number | string>;
+    try {
+      const response = await fetch(
+        `${this.paymentServiceUrl}/api/v1/payments/internal/driver-balances`,
+        {
+          method: 'POST',
+          headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ driverIds: [...new Set(userIdByDriverId.values())] }),
+          signal: AbortSignal.timeout(3_000),
+        },
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      balances = await response.json();
+    } catch (error: any) {
+      this.logger.warn(
+        `Could not read driver balances for escrow-aware dispatch (${error.message}); offering without a balance filter.`,
+      );
+      return;
+    }
+    let shortOfEscrow = 0;
+    for (const vehicle of vehicles) {
+      const userId = userIdByDriverId.get(vehicle.driverId);
+      const balance = userId != null ? Number(balances[userId]) : NaN;
+      if (!Number.isFinite(balance)) continue;
+      vehicle.escrowCapacity = balance;
+      if (balance <= 0) shortOfEscrow++;
+    }
+    if (shortOfEscrow > 0) {
+      this.logger.log(
+        `${shortOfEscrow}/${vehicles.length} candidate driver(s) have no available balance; they only get orders with no declared value.`,
+      );
+    }
+  }
+
+  /**
    * Phòng hờ trước khi tài xế xác nhận LẤY HÀNG: gọi lại đúng lần giữ của
    * chuyến (idempotent theo holdKey). Đã giữ lúc nhận chuyến thì qua ngay;
    * chưa giữ (chuyến tạo trước khi có bước giữ đồng bộ, lỗi lạ) thì giữ bây
@@ -3136,6 +3190,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.logger.log(
         `Eligible Fleet + fresh Redis GEO candidates: ${sortedCandidates.length}/${vehicles.length} within ${radius}km.`,
       );
+      await this.attachEscrowCapacities(
+        sortedCandidates.map((candidate) => candidate.vehicle),
+        driverById,
+      );
       return sortedCandidates.map((candidate) => candidate.vehicle);
     } catch (e: any) {
       this.logger.warn(
@@ -3207,6 +3265,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // cannot be overloaded by orders added on top of its current load.
       let totalW = v.currentWeightKg || 0;
       let totalV = v.currentVolumeCbm || 0;
+      // Tiền hàng tài xế còn ký quỹ được (xem attachEscrowCapacities).
+      let escrowLeft = v.escrowCapacity ?? Infinity;
 
       const remainingOrders: OrderInputDto[] = [];
       for (const ord of pendingOrders) {
@@ -3214,11 +3274,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         const vol = ord.volumeCbm || 0.05;
         const maxW = v.maxWeightKg || 1500;
         const maxV = v.maxVolumeCbm || 6;
+        const escrow = Math.max(0, Number(ord.declaredValue) || 0);
 
-        if (totalW + w <= maxW && totalV + vol <= maxV) {
+        if (totalW + w <= maxW && totalV + vol <= maxV && escrow <= escrowLeft) {
           assignedForVehicle.push(ord);
           totalW += w;
           totalV += vol;
+          escrowLeft -= escrow;
         } else {
           remainingOrders.push(ord);
         }

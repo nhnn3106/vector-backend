@@ -263,6 +263,27 @@ public class WalletService {
                 companyBankId, companyAccountNo, amount.longValue(), encodedContent, encodedAccountName);
     }
 
+    /**
+     * Số dư khả dụng của nhiều tài xế một lượt, theo đúng id phía gọi đưa vào
+     * — dispatcher dùng để không chào chuyến cho người không đủ tiền ký quỹ.
+     * Tra thẳng theo id IAM trước (khoá ví chuẩn, không tốn lời gọi Fleet);
+     * chỉ id lạ mới đi qua WalletKeyResolver. Chưa có ví = 0; không tạo ví mới.
+     */
+    public Map<String, BigDecimal> getAvailableBalances(List<String> rawIds) {
+        Map<String, BigDecimal> balances = new LinkedHashMap<>();
+        for (String rawId : rawIds) {
+            if (rawId == null || rawId.isBlank() || balances.containsKey(rawId)) {
+                continue;
+            }
+            BigDecimal balance = walletRepository.findByUserId(rawId)
+                    .or(() -> walletRepository.findByUserId(walletKeyResolver.canonical(rawId)))
+                    .map(Wallet::getBalance)
+                    .orElse(BigDecimal.ZERO);
+            balances.put(rawId, balance);
+        }
+        return balances;
+    }
+
     public List<DriverAdvanceT0> getAdvancesByDriverId(String driverId) {
         return driverAdvanceT0Repository.findByDriverIdOrderByDisbursedAtDesc(
                 walletKeyResolver.canonical(driverId));

@@ -2269,6 +2269,101 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
     expect(busy.map((v: any) => v.vehicleId)).toEqual(['veh-std']);
   });
 
+  describe('escrow-aware candidates', () => {
+    const mockFleet = (paymentResponse: () => any) => {
+      const vehicle = (id: string, driverId: string) => ({
+        id,
+        currentDriverId: driverId,
+        status: 'ACTIVE',
+        maxWeight: 100,
+        boxLength: 50,
+        boxWidth: 50,
+        boxHeight: 50,
+      });
+      const fetchMock = jest.fn(async (url: any, init?: any) => {
+        const u = String(url);
+        if (u.includes('/payments/internal/driver-balances')) return paymentResponse();
+        if (u.includes('/vehicles')) {
+          return { ok: true, json: async () => [vehicle('veh-rich', 'drv-rich'), vehicle('veh-poor', 'drv-poor')] } as any;
+        }
+        if (u.includes('/drivers')) {
+          return {
+            ok: true,
+            json: async () => [
+              { id: 'drv-rich', userId: 'iam-rich', status: 'AVAILABLE', verifyStatus: 'APPROVED', currentVehicleId: 'veh-rich' },
+              { id: 'drv-poor', userId: 'iam-poor', status: 'AVAILABLE', verifyStatus: 'APPROVED', currentVehicleId: 'veh-poor' },
+            ],
+          } as any;
+        }
+        if (u.includes('/locations/nearest')) {
+          return {
+            ok: true,
+            json: async () => ({
+              data: [
+                { driverId: 'drv-rich', latitude: 10.8, longitude: 106.7, distanceKm: 2 },
+                { driverId: 'drv-poor', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+              ],
+            }),
+          } as any;
+        }
+        return { ok: false, status: 500, json: async () => ({}) } as any;
+      });
+      global.fetch = fetchMock as any;
+      return fetchMock;
+    };
+
+    it('attaches each driver available balance so routing never offers more than they can hold', async () => {
+      const { service, manifestRepo } = buildService();
+      manifestRepo.find.mockResolvedValue([]);
+      const fetchMock = mockFleet(() => ({
+        ok: true,
+        json: async () => ({ 'iam-rich': 3000000, 'iam-poor': '-20000.00' }),
+      }));
+
+      const vehicles = await (service as any).gatherAvailableVehicles({}, 106.7, 10.8, 15);
+
+      expect(vehicles.map((v: any) => [v.vehicleId, v.escrowCapacity])).toEqual([
+        ['veh-poor', -20000],
+        ['veh-rich', 3000000],
+      ]);
+      const balanceCall = fetchMock.mock.calls.find(([url]) => String(url).includes('/driver-balances'))!;
+      // Hỏi theo id người dùng IAM (khoá ví chuẩn), không phải id hồ sơ Fleet.
+      expect(JSON.parse(balanceCall[1].body).driverIds.sort()).toEqual(['iam-poor', 'iam-rich']);
+    });
+
+    it('still dispatches without a balance cap when payment-service is down', async () => {
+      const { service, manifestRepo } = buildService();
+      manifestRepo.find.mockResolvedValue([]);
+      mockFleet(() => ({ ok: false, status: 503, json: async () => ({}) }));
+
+      const vehicles = await (service as any).gatherAvailableVehicles({}, 106.7, 10.8, 15);
+
+      expect(vehicles).toHaveLength(2);
+      expect(vehicles.every((v: any) => v.escrowCapacity === undefined)).toBe(true);
+    });
+
+    it('the local fallback solver also keeps each route within the driver balance', () => {
+      const { service } = buildService();
+      const order = (orderId: string, declaredValue: number) => ({
+        orderId,
+        weightKg: 1,
+        volumeCbm: 0.01,
+        declaredValue,
+        pickup: { lat: 10.8, lng: 106.7 },
+        delivery: { lat: 10.81, lng: 106.71 },
+      });
+      const result = (service as any).solveLocalVrpFallback(
+        [order('a', 600000), order('b', 600000)],
+        [{ vehicleId: 'veh-1', driverId: 'drv-1', maxWeightKg: 100, maxVolumeCbm: 1, escrowCapacity: 1000000,
+          currentLocation: { lat: 10.8, lng: 106.7 } }],
+      );
+
+      expect(result.manifests).toHaveLength(1);
+      expect(result.manifests[0].orderIds).toEqual(['a']);
+      expect(result.unassignedOrders).toEqual(['b']);
+    });
+  });
+
   it('never offers work to a driver whose KYC is not approved', async () => {
     const { service, manifestRepo } = buildService();
     const vehicle = (id: string, driverId: string) => ({
