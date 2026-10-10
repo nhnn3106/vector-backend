@@ -5,12 +5,12 @@ import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionSessionDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionStatusDto;
 import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
-import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.dto.event.OrderDeliveredEvent;
 import fit.iuh.se.paymentservice.dto.event.OrderReturnedEvent;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
+import fit.iuh.se.paymentservice.entity.PlatformRevenueKind;
 import fit.iuh.se.paymentservice.entity.TransactionStatus;
 import fit.iuh.se.paymentservice.entity.TransactionType;
 import fit.iuh.se.paymentservice.entity.Wallet;
@@ -19,17 +19,16 @@ import fit.iuh.se.paymentservice.repository.PaymentTransactionRepository;
 import fit.iuh.se.paymentservice.repository.WalletRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.HashSet;
 import java.util.List;
@@ -46,15 +45,13 @@ public class WalletService {
     private final WalletRepository walletRepository;
     private final PaymentTransactionRepository transactionRepository;
     private final DriverAdvanceT0Repository driverAdvanceT0Repository;
-    private final RabbitTemplate rabbitTemplate;
     private final StringRedisTemplate stringRedisTemplate;
     private final WalletKeyResolver walletKeyResolver;
     private final ObjectMapper objectMapper;
     private final CashflowAllocationService cashflowAllocationService;
     private final CodSettlementService codSettlementService;
     private final DriverEscrowLedger driverEscrowLedger;
-
-    private static final BigDecimal DEFAULT_ADVANCE_FEE_RATE = BigDecimal.valueOf(0.015); // 1.5% instant T+0 fee
+    private final PlatformRevenueLedger platformRevenueLedger;
 
     // Tài khoản/VA nhận tiền của công ty, dùng chung cho các loại QR nạp/thu tiền.
     // Không đặt mặc định thật ở đây: một số tài khoản giả lộ ra trong source là
@@ -266,83 +263,6 @@ public class WalletService {
                 companyBankId, companyAccountNo, amount.longValue(), encodedContent, encodedAccountName);
     }
 
-    /**
-     * Driver requests instant T+0 Freight Advance payout upon trip completion (Protected by Redis Distributed Lock)
-     */
-    @Transactional
-    public DriverAdvanceT0 requestAdvanceT0(DriverAdvanceRequestDto requestDto) {
-        log.info("Processing T+0 Advance for driver {} manifest {}", requestDto.getDriverId(), requestDto.getManifestId());
-
-        String lockKey = "lock:advance:" + requestDto.getManifestId();
-        Boolean acquired = stringRedisTemplate.opsForValue().setIfAbsent(lockKey, "LOCKED", Duration.ofSeconds(10));
-        if (Boolean.FALSE.equals(acquired)) {
-            throw new IllegalStateException("Yêu cầu ứng cước cho chuyến này đang được xử lý, vui lòng không bấm liên tục!");
-        }
-
-        try {
-            Optional<DriverAdvanceT0> existing = driverAdvanceT0Repository.findByManifestId(requestDto.getManifestId());
-            if (existing.isPresent()) {
-                throw new IllegalStateException("Chuyến hàng này đã được ứng tiền T+0!");
-            }
-
-            BigDecimal gross = requestDto.getTripEarnings() != null ? requestDto.getTripEarnings() : BigDecimal.valueOf(500000);
-            BigDecimal fee = gross.multiply(DEFAULT_ADVANCE_FEE_RATE).setScale(2, RoundingMode.HALF_UP);
-            BigDecimal net = gross.subtract(fee);
-
-            String advanceCode = "ADV-" + System.currentTimeMillis() % 100000000;
-
-            DriverAdvanceT0 advance = DriverAdvanceT0.builder()
-                    .advanceCode(advanceCode)
-                    .driverId(walletKeyResolver.canonical(requestDto.getDriverId()))
-                    .manifestId(requestDto.getManifestId())
-                    .manifestCode(requestDto.getManifestCode() != null ? requestDto.getManifestCode() : "MNF-" + requestDto.getManifestId())
-                    .tripEarnings(gross)
-                    .feeRate(DEFAULT_ADVANCE_FEE_RATE)
-                    .feeAmount(fee)
-                    .netDisbursed(net)
-                    .status("DISBURSED")
-                    .build();
-
-            driverAdvanceT0Repository.save(advance);
-
-            // 1. Credit net earnings directly to driver's wallet immediately (T+0)
-            Wallet wallet = getOrCreateWallet(requestDto.getDriverId());
-            wallet.setBalance(wallet.getBalance().add(net));
-            walletRepository.save(wallet);
-
-            // 2. Record transaction
-            PaymentTransaction transaction = PaymentTransaction.builder()
-                    .wallet(wallet)
-                    .amount(net)
-                    .orderId(requestDto.getManifestId())
-                    .transactionType(TransactionType.ADVANCE_T0_DISBURSEMENT)
-                    .status(TransactionStatus.SUCCESS)
-                    .referenceCode(advanceCode)
-                    .description("Nhận tiền cước T+0 chuyến " + advance.getManifestCode() + " (Đã trừ phí 1.5%)")
-                    .build();
-
-            transactionRepository.save(transaction);
-            log.info("Driver {} received T+0 advance: {} VND. New wallet balance: {}", requestDto.getDriverId(), net, wallet.getBalance());
-
-            // 3. Publish RMQ event
-            try {
-                rabbitTemplate.convertAndSend("vector.events", "driver.advance_t0_disbursed", Map.of(
-                        "advanceCode", advanceCode,
-                        "driverId", requestDto.getDriverId(),
-                        "manifestId", requestDto.getManifestId(),
-                        "netAmount", net,
-                        "timestamp", LocalDateTime.now().toString()
-                ));
-            } catch (Exception e) {
-                log.warn("Could not publish advance_t0 event to RMQ: {}", e.getMessage());
-            }
-
-            return advance;
-        } finally {
-            stringRedisTemplate.delete(lockKey);
-        }
-    }
-
     public List<DriverAdvanceT0> getAdvancesByDriverId(String driverId) {
         return driverAdvanceT0Repository.findByDriverIdOrderByDisbursedAtDesc(
                 walletKeyResolver.canonical(driverId));
@@ -532,23 +452,30 @@ public class WalletService {
                 boolean feePaidByQr = isCod
                         && (declaredValue == null || declaredValue.signum() <= 0)
                         && codSettlementService.settleShippingFeeOnDelivery(orderId, event.getDriverId());
+                CashflowAllocationService.TripFareSplit split;
                 if (isCod && !feePaidByQr) {
                     // Đơn COD: tài xế đã thu tiền mặt TOÀN BỘ phí ship từ khách và
                     // doanh nghiệp không bị trừ ví, nên không cộng cước vào ví nữa
                     // (trước đây cộng NET_PAYOUT -> tài xế nhận 2 lần, nền tảng trả
                     // khoản chưa từng thu). Thay vào đó trừ phần của nền tảng.
-                    cashflowAllocationService.settleCodCashFare(event.getDriverId(), orderId, event.getOrderCode(),
+                    split = cashflowAllocationService.settleCodCashFare(event.getDriverId(), orderId, event.getOrderCode(),
                             discounted ? base : shippingFee,
                             feeRate != null ? feeRate : DEFAULT_PLATFORM_FEE_RATE,
                             shippingFee);
                 } else if (discounted) {
-                    cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(),
+                    split = cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(),
                             base, feeRate != null ? feeRate : DEFAULT_PLATFORM_FEE_RATE, shippingFee);
                 } else if (feeRate != null) {
-                    cashflowAllocationService.processTripGrossEarnings(
+                    split = cashflowAllocationService.processTripGrossEarnings(
                             event.getDriverId(), orderId, event.getOrderCode(), shippingFee, feeRate);
                 } else {
-                    cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(), shippingFee);
+                    split = cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(), shippingFee);
+                }
+                if (split != null) {
+                    platformRevenueLedger.recordTrip(PlatformRevenueKind.TRIP_FEE,
+                            new PlatformRevenueLedger.TripContext(orderId, event.getOrderCode(), driverWallet.getUserId(),
+                                    event.getBusinessUserId(), event.getPaymentMethod(), event.getServiceType()),
+                            split, Instant.now());
                 }
             }
         }
@@ -621,8 +548,15 @@ public class WalletService {
         BigDecimal feeRate = resolvePlatformFeeRate(event.getPlatformFeeRate());
         // Phía tài xế, đơn hoàn COD và PREPAID có cùng bộ bút toán (giữ/hoàn ký quỹ +
         // NET_PAYOUT) — ghi rõ "hoàn hàng" để app không đoán nhầm phương thức thanh toán.
-        cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, orderRef + " (hoàn hàng)",
+        CashflowAllocationService.TripFareSplit split = cashflowAllocationService.processTripGrossEarnings(
+                event.getDriverId(), orderId, orderRef + " (hoàn hàng)",
                 grossFare, feeRate != null ? feeRate : DEFAULT_PLATFORM_FEE_RATE, paidFare);
+        if (split != null) {
+            platformRevenueLedger.recordTrip(PlatformRevenueKind.RETURN_TRIP_FEE,
+                    new PlatformRevenueLedger.TripContext(orderId, event.getOrderCode(), driverWallet.getUserId(),
+                            event.getBusinessUserId(), event.getPaymentMethod(), event.getServiceType()),
+                    split, Instant.now());
+        }
     }
 
     /** Trừ ví doanh nghiệp, cho phép xuống âm. Khoá trùng theo (orderId, tài xế, loại bút toán). */

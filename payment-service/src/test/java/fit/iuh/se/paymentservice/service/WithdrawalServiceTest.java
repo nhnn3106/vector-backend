@@ -58,6 +58,7 @@ class WithdrawalServiceTest {
     @Mock private StringRedisTemplate stringRedisTemplate;
     @Mock private WalletKeyResolver walletKeyResolver;
     @Mock private ValueOperations<String, String> valueOperations;
+    @Mock private PlatformRevenueLedger platformRevenueLedger;
 
     @InjectMocks private WithdrawalService withdrawalService;
 
@@ -213,6 +214,8 @@ class WithdrawalServiceTest {
         assertThat(result.getStatus()).isEqualTo(WithdrawalStatus.APPROVED);
         assertThat(result.getProcessedBy()).isEqualTo("admin-1");
         assertThat(tx.getStatus()).isEqualTo(TransactionStatus.SUCCESS);
+        // Phí rút thành doanh thu nền tảng đúng lúc lệnh được duyệt.
+        verify(platformRevenueLedger).recordWithdrawalFee(result);
     }
 
     @Test
@@ -236,6 +239,8 @@ class WithdrawalServiceTest {
         assertThat(result.getStatus()).isEqualTo(WithdrawalStatus.REJECTED);
         assertThat(result.getRejectReason()).isEqualTo("Sai tên chủ tài khoản");
         assertThat(tx.getStatus()).isEqualTo(TransactionStatus.CANCELLED);
+        // Lệnh bị từ chối được hoàn đủ, phí không thành doanh thu.
+        verify(platformRevenueLedger, never()).recordWithdrawalFee(any());
     }
 
     @Test

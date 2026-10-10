@@ -34,7 +34,26 @@ class WalletServiceTierFeeTest {
     @Mock private WalletKeyResolver walletKeyResolver;
     @Mock private CashflowAllocationService cashflowAllocationService;
     @Mock private CodSettlementService codSettlementService;
+    @Mock private PlatformRevenueLedger platformRevenueLedger;
     @InjectMocks private WalletService walletService;
+
+    @Test
+    void theTripSplitIsRecordedInThePlatformRevenueLedger() {
+        CashflowAllocationService.TripFareSplit split = new CashflowAllocationService.TripFareSplit(
+                new BigDecimal("50000"), new BigDecimal("50000"), new BigDecimal("0.10"),
+                new BigDecimal("45000"), BigDecimal.ZERO, new BigDecimal("5000"));
+        when(cashflowAllocationService.processTripGrossEarnings(anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(split);
+        OrderDeliveredEvent delivered = event(new BigDecimal("0.10"));
+        delivered.setBusinessUserId("biz-1");
+        delivered.setServiceType("EXPRESS");
+
+        walletService.settleOrderDelivery(delivered);
+
+        verify(platformRevenueLedger).recordTrip(eq(fit.iuh.se.paymentservice.entity.PlatformRevenueKind.TRIP_FEE),
+                eq(new PlatformRevenueLedger.TripContext("order-1", "ORD-1", "driver-1", "biz-1", "PREPAID", "EXPRESS")),
+                eq(split), any());
+    }
 
     @BeforeEach
     void setUp() {

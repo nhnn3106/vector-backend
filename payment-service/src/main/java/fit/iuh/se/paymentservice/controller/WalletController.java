@@ -3,7 +3,6 @@ package fit.iuh.se.paymentservice.controller;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionStatusDto;
 import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
-import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.dto.PaymentReviewRequest;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
@@ -17,6 +16,7 @@ import fit.iuh.se.paymentservice.service.WalletService;
 import fit.iuh.se.paymentservice.service.PaymentReviewService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
@@ -91,12 +91,21 @@ public class WalletController {
         return ResponseEntity.ok(walletService.getDeliveryCollectionStatus(orderId, contract.getDriverUserId()));
     }
 
+    /**
+     * Ứng tiền cước T+0 đã tắt hẳn (2026-10-10): số tiền ứng do client tự khai,
+     * không kiểm chuyến có thật / của ai / cước bao nhiêu, và khoản ứng không
+     * bao giờ được trừ lại lúc tất toán — tài xế được trả hai lần. Tài xế đã nhận
+     * cước vào ví ngay khi giao xong nên không cần ứng trước. Giữ đường dẫn để
+     * app cũ nhận lỗi rõ ràng thay vì 404.
+     */
     @PostMapping("/advance-t0")
-    public ResponseEntity<DriverAdvanceT0> requestAdvanceT0(@RequestBody DriverAdvanceRequestDto requestDto) {
-        walletAccessGuard.assertCanAccessWallet(requestDto.getDriverId());
-        return ResponseEntity.ok(walletService.requestAdvanceT0(requestDto));
+    public ResponseEntity<Map<String, Object>> requestAdvanceT0() {
+        return ResponseEntity.status(HttpStatus.GONE).body(Map.of(
+                "status", HttpStatus.GONE.value(),
+                "message", "Chức năng ứng tiền cước T+0 đã ngừng. Cước được cộng vào ví ngay khi giao hàng thành công."));
     }
 
+    /** Chỉ đọc — xem lại các lần ứng cũ (nếu có) trước khi chức năng bị tắt. */
     @GetMapping("/advance-t0/history/{driverId}")
     public ResponseEntity<List<DriverAdvanceT0>> getAdvancesByDriverId(@PathVariable String driverId) {
         walletAccessGuard.assertCanAccessWallet(driverId);

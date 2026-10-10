@@ -57,4 +57,8 @@ public interface DriverEscrowRepository extends JpaRepository<DriverEscrow, Long
 
     @Query("select e from DriverEscrow e where e.heldAmount > e.releasedAmount and e.updatedAt < :before order by e.updatedAt")
     List<DriverEscrow> findOpenSince(@Param("before") LocalDateTime before);
+
+    /** Tổng ký quỹ tiền hàng tài xế đang bị giữ (chưa hoàn/chuyển). */
+    @Query("select coalesce(sum(e.heldAmount - e.releasedAmount), 0) from DriverEscrow e")
+    java.math.BigDecimal sumOutstanding();
 }
