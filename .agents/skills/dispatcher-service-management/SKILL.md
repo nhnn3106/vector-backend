@@ -5,6 +5,45 @@ description: Contracts and operational rules for Dispatcher manifests, route ver
 
 # Dispatcher Service Management
 
+## Agent C1 contracts (2026-10-10)
+
+`dispatcher-service/src/agent/` contains pure Zod 4.6.5 contracts and configuration only.
+It is not imported into AppModule. There are no Agent entities, migrations, publishers,
+consumers, execution endpoints, workers or provider requests in C1. Existing dispatch
+writers, route ordering and driver acceptance remain the sources of business behavior.
+
+- `agent.schemas.ts` validates strict tool results, sanitized evidence/projections, run
+  snapshots and transitions. `OK` cannot hide known missing mandatory information;
+  `PARTIAL` declares missing facts, and `ERROR` cannot carry success data.
+- `agent-events.ts` declares, but does not publish, the exhausted event. Source arithmetic
+  is `nextAttempt=(offerAttempt||1)+1`, `maxOfferAttempt=maxRedispatchAttempts+1`, and
+  exhaustion is `nextAttempt > maxOfferAttempt`. With default three retries it follows
+  the fourth closed offer. New events require a positive persisted attempt; historical
+  unknown dates/reasons use a separate reconciliation observation.
+- `agent-context.ts` separates structural validation from authorization. Only its server
+  factory mints frozen contexts; parsing or copying JSON does not grant authority.
+  Factory callers must use trusted repository state and server-issued aliases, never
+  client/model data. Snapshot lease checks do not replace atomic PostgreSQL fencing.
+- Configuration is parsed from an explicitly supplied environment object, without loading
+  `.env`, reading API keys or initializing infrastructure. All flags default off and live
+  inference remains `BLOCKED_LIVE_INFERENCE`. Hard caps are tools 8, projection/tool 8192
+  bytes, input projection 49152 bytes, infrastructure attempts 3, model attempts 4, run
+  90 seconds, lease 120 seconds, and UTC quota 30 (proactive 20, reactive 10).
+- Byte checks include the serialized UTF-8 projection envelope. JSON Schema exports
+  describe provider structure; backend refinements, scope checks and byte limits are
+  mandatory and are not guaranteed by provider schema validation. Structural parity tests
+  cover the emitted contract subset, not live provider capability.
+- Evidence retention is 30 days; history/audit and admission guarantee are 90 days, with
+  active-workflow protection. C1 declares policy, not persistence or cleanup.
+
+Before C6, prove disabled Agent entities/migrations cannot enter startup configuration.
+AppModule currently has explicit entity/migration arrays, no autoLoadEntities, default-on
+synchronization and migrationsRun=true for existing migrations. Never add Agent migrations
+to that automatic list. PostgreSQL concurrency, schema and retention integration tests
+require a verified disposable database; mock/unit tests do not satisfy those gates.
+RabbitMQ Event Registry: no-op in C1; event schema declaration adds no runtime publisher,
+consumer, exchange, queue or binding.
+
 ## Manifest route sources of truth
 
 - The official stop order is `ManifestStop.sequenceOrder`. ETA must never reorder it.

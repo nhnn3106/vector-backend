@@ -942,3 +942,34 @@ Verification status: Dispatcher unit tests and TypeScript compile pass; targeted
   First acceptance remains blocked by the missing Android SDK, ADB and emulator on this workstation.
 - Admin and Business now have separate build/runtime surfaces and origins from one shared source package;
   both production builds pass and middleware prevents cross-surface page access.
+
+## Proactive Dispatcher Agent — C1 contracts (10/10/2026)
+
+The approved P0/P1 design has reached C1 only. Dispatcher now has pure strict Zod contracts
+for run states, read-tool arguments/results, sanitized projections, exhausted-event
+declarations and server-bound reference authorization, plus validated configuration hard
+caps. Zod is pinned to 4.6.5. The contracts are not imported into AppModule and introduce
+no business-flow changes, TypeORM entities/migrations, RabbitMQ wiring, worker or live
+inference. The source exhausted condition is preserved: `(offerAttempt||1)+1` exceeds
+`maxRedispatchAttempts+1`; RETRY_EXHAUSTED remains offerResolution on a REJECTED manifest.
+
+Execution deadlines and model counters cannot reset on retry. Trusted context construction
+and snapshot checks are separate from the future PostgreSQL fencing/atomic quota checks.
+Evidence policy is 30 days and history/audit policy is 90 days, protecting active workflows
+and admission guarantees. C1 does not implement cleanup. The OpenRouter pair remains
+BLOCKED_LIVE_INFERENCE and configuration cannot enable live calls while that gate is closed.
+
+The disposable PostgreSQL environment is not verified. No migration, integration test,
+seed or application startup was run for C1. Existing TypeORM startup still uses explicit
+entity/migration lists, no autoLoadEntities, default-on synchronization and migrationsRun
+for existing migrations; disabled Agent schema safety must be demonstrated before C6.
+RabbitMQ registry update is a no-op because C1 declares schemas without adding a publisher
+or consumer. C2–C6 await review and are not implemented by this change.
+
+Current C1 verification on 10/10/2026: Dispatcher TypeScript (`--noEmit --incremental false`)
+passes; targeted Agent ESLint and Prettier checks pass. Full unit discovery excluding
+`stop-status-event-outbox.integration.spec.ts` passes 16 suites and 292 tests: 181 existing
+regression tests plus 111 C1 tests. The excluded integration suite was not run. Existing
+Jest force-exit and RabbitMQ connection-refused logs remain; these results do not establish
+broker availability or PostgreSQL concurrency safety. npm reports existing Node-engine
+warnings for TypeORM/ESLint on host Node 22.12.0; their versions were not changed.
