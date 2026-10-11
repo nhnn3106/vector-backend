@@ -6063,10 +6063,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    if (transition.returnStop && manifest) {
-      this.logger.log(
-        `Delivery stop ${stop.id} failed (${stop.failureReason ?? 'no reason'}); RETURN stop ${transition.returnStop.id} appended to manifest ${manifest.manifestCode}.`,
-      );
+    // Báo lại manifest mới cho tài xế mỗi khi một điểm dừng kết thúc. Trước đây
+    // chỉ phát khi giao thất bại (chèn RETURN), nên điểm dừng được hoàn tất từ
+    // nơi khác (thiết bị khác, driver-simulator) không tới được app: màn bằng
+    // chứng cứ đứng chờ một thao tác đã vô tác dụng (OBS-11).
+    const stopFinished =
+      nextStatus === 'SUCCESS' ||
+      nextStatus === 'COMPLETED' ||
+      nextStatus === 'FAILED';
+    if (manifest && (transition.returnStop || stopFinished)) {
+      if (transition.returnStop) {
+        this.logger.log(
+          `Delivery stop ${stop.id} failed (${stop.failureReason ?? 'no reason'}); RETURN stop ${transition.returnStop.id} appended to manifest ${manifest.manifestCode}.`,
+        );
+      }
       const updatedManifest = await this.getManifestById(manifest.id);
       if (updatedManifest?.driverId) {
         this.dispatchGateway.emitManifestUpdated(updatedManifest.driverId, updatedManifest);
