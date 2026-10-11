@@ -3025,6 +3025,26 @@ describe('DispatchService — failed delivery (no recipient) keeps the route mov
       stopId: 'ret-1', status: 'IN_PROGRESS',
     }));
   });
+
+  it('tells the driver app when a stop is completed elsewhere (e.g. driver-simulator), so a stale POD screen can leave', async () => {
+    const { service, manifestRepo, stopRepo, gateway, stopStatusEventOutbox } = buildService();
+    const completed = { id: 'stop-1', manifestId: 'manifest-1', stopType: 'PICKUP', sequenceOrder: 1, status: 'COMPLETED' };
+    const manifest = manifestWith([
+      completed,
+      { id: 'stop-2', stopType: 'DELIVERY', sequenceOrder: 2, status: 'PENDING' },
+    ]);
+    stopStatusEventOutbox.transition
+      .mockResolvedValueOnce({ stop: completed, changed: true, previousStatus: 'ARRIVED' })
+      .mockResolvedValueOnce({ stop: { id: 'stop-2', status: 'IN_PROGRESS' }, changed: false, previousStatus: 'IN_PROGRESS' });
+    stopRepo.findOne.mockResolvedValueOnce({ ...completed, status: 'ARRIVED' });
+    stopRepo.find.mockResolvedValue([]);
+    manifestRepo.findOne.mockResolvedValue(manifest);
+    jest.spyOn(service as any, 'getManifestById').mockResolvedValue(manifest);
+
+    await service.updateStopStatus('stop-1', 'COMPLETED', { evidenceImageUrl: 'https://example.test/pickup.jpg' }, 'driver-1');
+
+    expect(gateway.emitManifestUpdated).toHaveBeenCalledWith('driver-1', manifest);
+  });
 });
 
 describe('acceptManifest holds escrow synchronously', () => {
