@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
+import { In, IsNull, LessThanOrEqual, MoreThan, Raw, Repository } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -21,6 +21,7 @@ import {
   AddonOfferStopSnapshot,
   ManifestAddonOffer,
 } from '../entities/manifest-addon-offer.entity';
+import { ArrivalExceptionRequest } from '../entities/arrival-exception-request.entity';
 import {
   AutoDispatchPlanRequest,
   OrderInputDto,
@@ -32,13 +33,37 @@ import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway } from './dispatch.gateway';
 import { ArrivalGeofenceService } from './arrival-geofence.service';
 import { ManifestEtaService } from './manifest-eta.service';
-import { haversineKm } from './geo.util';
+import { haversineKm, isValidCoordinate } from './geo.util';
 import { readServiceDurationSeconds } from './service-time';
+import { StopStatusEventOutboxService } from './stop-status-event-outbox.service';
+import { shippingFeeShare } from './shipping-fee-share';
+
+/**
+ * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
+ * order-service FleetEventListener#deriveOrderStatus: một kiện PICKING_UP là
+ * cả đơn PICKING_UP, không có biến thể PARTIALLY_).
+ */
+const PARTIALLY_DISPATCHED_ORDER_STATUSES = [
+  'PARTIALLY_ASSIGNED',
+  'PICKING_UP',
+  'PARTIALLY_PICKED_UP',
+  'PARTIALLY_IN_TRANSIT',
+  'PARTIALLY_DELIVERED',
+] as const;
 
 type DispatchRetryContext = {
   attempt: number;
   excludedVehicleIds: string[];
   excludedDriverIds: string[];
+  /** Set once planAutoDispatch has merged each order's declined-offer history in. */
+  declinedOffersApplied?: boolean;
+};
+
+/** Lời chào bị từ chối/hết hạn gần đây cho một đơn cha. */
+type DeclinedOfferHistory = {
+  offerCount: number;
+  driverIds: Set<string>;
+  vehicleIds: Set<string>;
 };
 
 type PickupCluster = {
@@ -77,32 +102,81 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     freshLocationDrivers: number;
   } | null = null;
 
-  private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
-  private readonly fleetServiceUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
-  private readonly paymentServiceUrl = process.env.PAYMENT_SERVICE_URL || 'http://localhost:8084';
-  private readonly aiRoutingUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
-  private readonly manifestOfferTimeoutSeconds = this.readPositiveIntegerEnv('MANIFEST_OFFER_TIMEOUT_SECONDS', 60);
-  private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv('MANIFEST_MAX_REDISPATCH_ATTEMPTS', 3);
-  private readonly pickupClusterRadiusKm = this.readPositiveNumberEnv('DISPATCH_PICKUP_CLUSTER_RADIUS_KM', 3);
-  private readonly fleetRequestTimeoutMs = this.readPositiveIntegerEnv('FLEET_REQUEST_TIMEOUT_MS', 10_000);
+  private readonly orderServiceUrl =
+    process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
+  private readonly fleetServiceUrl =
+    process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
+  private readonly paymentServiceUrl =
+    process.env.PAYMENT_SERVICE_URL || 'http://localhost:8084';
+  private readonly aiRoutingUrl =
+    process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
+  private readonly manifestOfferTimeoutSeconds = this.readPositiveIntegerEnv(
+    'MANIFEST_OFFER_TIMEOUT_SECONDS',
+    60,
+  );
+  private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv(
+    'MANIFEST_MAX_REDISPATCH_ATTEMPTS',
+    3,
+  );
+  /** Drivers who recently rejected or expired an offer are excluded during this cooldown. */
+  private readonly declinedOfferCooldownMinutes = this.readPositiveIntegerEnv(
+    'DISPATCH_REJECT_COOLDOWN_MINUTES',
+    15,
+  );
+  private readonly pickupClusterRadiusKm = this.readPositiveNumberEnv(
+    'DISPATCH_PICKUP_CLUSTER_RADIUS_KM',
+    3,
+  );
+  private readonly fleetRequestTimeoutMs = this.readPositiveIntegerEnv(
+    'FLEET_REQUEST_TIMEOUT_MS',
+    10_000,
+  );
   /** Busy drivers within this radius of the new pickup are tried for an add-on insertion. */
-  private readonly addonSearchRadiusKm = this.readPositiveNumberEnv('ADDON_SEARCH_RADIUS_KM', 15);
-  private readonly addonMaxCandidates = this.readPositiveIntegerEnv('ADDON_MAX_CANDIDATES', 5);
+  private readonly addonSearchRadiusKm = this.readPositiveNumberEnv(
+    'ADDON_SEARCH_RADIUS_KM',
+    15,
+  );
+  private readonly addonMaxCandidates = this.readPositiveIntegerEnv(
+    'ADDON_MAX_CANDIDATES',
+    5,
+  );
   /**
    * Đơn EXPRESS chỉ tìm tài xế rảnh trong bán kính này. Xa hơn thì riêng quãng
    * chạy tới điểm lấy đã mất hết lợi thế hỏa tốc — báo điều phối viên thay vì
    * nới tiếp đến 50km như đơn thường.
    */
-  private readonly expressMaxSearchRadiusKm = this.readPositiveNumberEnv('EXPRESS_MAX_SEARCH_RADIUS_KM', 10);
+  private readonly expressMaxSearchRadiusKm = this.readPositiveNumberEnv(
+    'EXPRESS_MAX_SEARCH_RADIUS_KM',
+    10,
+  );
   /**
    * Detour tolerance: an existing delivery stop may arrive at most this many
    * minutes later than before, on top of one pickup service time (see
    * callAiRoutingInsert).
    */
-  private readonly addonMaxDelayMinutes = this.readPositiveNumberEnv('ADDON_MAX_DELAY_MINUTES', 2);
+  private readonly addonMaxDelayMinutes = this.readPositiveNumberEnv(
+    'ADDON_MAX_DELAY_MINUTES',
+    2,
+  );
   /** Reject an insertion that adds more than this many minutes to the running route. */
-  private readonly addonMaxExtraMinutes = this.readPositiveNumberEnv('ADDON_MAX_EXTRA_MINUTES', 30);
-  private readonly aiRoutingInsertTimeoutMs = this.readPositiveIntegerEnv('AI_ROUTING_INSERT_TIMEOUT_MS', 8_000);
+  private readonly addonMaxExtraMinutes = this.readPositiveNumberEnv(
+    'ADDON_MAX_EXTRA_MINUTES',
+    30,
+  );
+
+  private readonly standardMaxSearchRadiusKm: number = (() => {
+    const raw = process.env.STANDARD_MAX_SEARCH_RADIUS_KM;
+    if (raw === undefined || raw === '') return 50;
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed) || parsed < 3) {
+      throw new Error(`Invalid STANDARD_MAX_SEARCH_RADIUS_KM: ${raw}`);
+    }
+    return parsed;
+  })();
+  private readonly aiRoutingInsertTimeoutMs = this.readPositiveIntegerEnv(
+    'AI_ROUTING_INSERT_TIMEOUT_MS',
+    8_000,
+  );
 
   constructor(
     @InjectRepository(Manifest)
@@ -113,8 +187,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly orderRepo: Repository<DispatcherOrder>,
     @InjectRepository(ManifestAddonOffer)
     private readonly addonOfferRepo: Repository<ManifestAddonOffer>,
+    @InjectRepository(ArrivalExceptionRequest)
+    private readonly arrivalExceptionRepo: Repository<ArrivalExceptionRequest>,
     private readonly dispatchGateway: DispatchGateway,
     private readonly arrivalGeofenceService: ArrivalGeofenceService,
+    private readonly stopStatusEventOutbox: StopStatusEventOutboxService,
     @Optional()
     private readonly manifestEtaService?: ManifestEtaService,
   ) {}
@@ -238,43 +315,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Tai xe chua ky quy (deposit) thi khong duoc nhan chuyen moi.
-   *
-   * Neu payment-service khong tra loi duoc thi tra ve tap rong: chan nham ca
-   * doi xe vi mot service phu khong phan hoi con te hon la bo sot mot tai xe.
-   */
-  private async fetchDepositInsufficientDriverIds(
-    driverIds: string[],
-  ): Promise<Set<string>> {
-    if (!driverIds.length) {
-      return new Set();
-    }
-    try {
-      const response = await fetch(
-        `${this.paymentServiceUrl}/api/v1/wallets/deposit-insufficient`,
-        {
-          method: 'POST',
-          headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ driverIds }),
-        },
-      );
-      if (!response.ok) {
-        this.logger.warn(
-          `Khong kiem tra duoc trang thai ky quy (HTTP ${response.status}).`,
-        );
-        return new Set();
-      }
-      const payload = await response.json();
-      return new Set<string>(payload?.insufficientDriverIds ?? []);
-    } catch (error: any) {
-      this.logger.warn(
-        `Khong goi duoc payment-service de kiem tra ky quy: ${error.message}`,
-      );
-      return new Set();
-    }
-  }
-
-  /**
    * Khoa cho cac loi goi service-to-service. Cac service Spring coi header nay
    * la bang chung goi noi bo; api-gateway xoa no khoi moi request tu ben ngoai
    * nen client khong tu gan vao duoc.
@@ -306,7 +346,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     orders: OrderInputDto[],
   ): string[] {
     const parentByUnitId = new Map(
-      orders.map((order) => [order.orderId, order.parentOrderId || order.orderId]),
+      orders.map((order) => [
+        order.orderId,
+        order.parentOrderId || order.orderId,
+      ]),
     );
     return this.uniqueIds(
       unitOrderIds.map((id) => parentByUnitId.get(id) ?? null),
@@ -323,10 +366,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * presence must not be reported as "no driver available". An EXPRESS
    * batch (`idleOnly`) never goes to a busy driver, so for it they don't count.
    */
-  private classifyWaitingReason(idleOnly = false):
+  private classifyWaitingReason(
+    idleOnly = false,
+    dependencyError = false,
+  ):
+    | 'DEPENDENCY_UNAVAILABLE'
     | 'NO_AVAILABLE_DRIVER'
     | 'NO_FRESH_LOCATION'
     | 'NO_CAPACITY' {
+    if (dependencyError) {
+      return 'DEPENDENCY_UNAVAILABLE';
+    }
     const diagnostics = this.lastVehicleSearchDiagnostics;
     if (
       !diagnostics ||
@@ -342,9 +392,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   private describeWaitingReason(
-    reason: 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY',
+    reason:
+      | 'DEPENDENCY_UNAVAILABLE'
+      | 'NO_AVAILABLE_DRIVER'
+      | 'NO_FRESH_LOCATION'
+      | 'NO_CAPACITY',
   ): string {
     switch (reason) {
+      case 'DEPENDENCY_UNAVAILABLE':
+        return 'Lỗi kết nối đến dịch vụ phụ thuộc (Fleet/Location/AI)';
       case 'NO_AVAILABLE_DRIVER':
         return 'Chưa có tài xế nào trực tuyến/rảnh trong toàn hệ thống';
       case 'NO_FRESH_LOCATION':
@@ -361,7 +417,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    */
   private async markOrdersWaitingForDriver(
     parentOrderIds: string[],
-    reason: 'NO_AVAILABLE_DRIVER' | 'NO_FRESH_LOCATION' | 'NO_CAPACITY',
+    reason:
+      | 'DEPENDENCY_UNAVAILABLE'
+      | 'NO_AVAILABLE_DRIVER'
+      | 'NO_FRESH_LOCATION'
+      | 'NO_CAPACITY',
   ): Promise<void> {
     if (!parentOrderIds.length) return;
     await this.orderRepo
@@ -406,7 +466,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     const channel = await this.ensureRabbitPublisherChannel();
     if (!channel) {
-      this.logger.warn('Could not publish dispatch.offer.created: no RabbitMQ channel.');
+      this.logger.warn(
+        'Could not publish dispatch.offer.created: no RabbitMQ channel.',
+      );
       return;
     }
     try {
@@ -416,7 +478,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         Buffer.from(JSON.stringify(payload)),
       );
     } catch (error: any) {
-      this.logger.error(`Failed to publish dispatch.offer.created: ${error.message}`);
+      this.logger.error(
+        `Failed to publish dispatch.offer.created: ${error.message}`,
+      );
     }
   }
 
@@ -549,6 +613,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       },
       relations: { stops: true },
     });
+    // Hàng cần hoàn mà không còn chuyến nào đang chở (vd. chuyến cũ đã
+    // ABORTED_INCIDENT, hàng nằm ở chỗ tai nạn): không có chỗ chèn RETURN.
+    // Vòng recovery sẽ điều chặng hoàn hàng từ chỗ tai nạn — gọi ngay thay vì
+    // chờ tới 20s.
+    if (
+      manifests.length === 0 &&
+      (instruction.returnWholeOrder || returnUnitIds.size > 0)
+    ) {
+      this.triggerFastRecoveryCheck(
+        `return requested for ${instruction.orderId} with no live manifest`,
+      );
+    }
 
     for (const manifest of manifests) {
       const manifestStatusBeforeUpdate = manifest.status;
@@ -829,7 +905,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(status);
   }
 
-  private async assertFleetDriverCanAccept(manifest: Manifest): Promise<void> {
+  private async assertAcceptancePrerequisites(
+    manifest: Manifest,
+    isAddon = false,
+  ): Promise<void> {
     if (!manifest.driverId || !manifest.vehicleId) {
       throw new ConflictException(
         'Manifest is missing its Fleet driver or vehicle.',
@@ -839,77 +918,273 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     try {
       const response = await fetch(
         `${this.fleetServiceUrl}/api/v1/drivers/${manifest.driverId}`,
-        {
-          headers: this.internalHeaders(),
-        },
+        { headers: this.internalHeaders() },
       );
-      if (!response.ok) {
-        throw new Error(`Fleet returned HTTP ${response.status}`);
-      }
+      if (!response.ok) throw new Error('DEPENDENCY_UNAVAILABLE');
       const driver = await response.json();
-      if (
-        driver.status !== 'AVAILABLE' ||
-        driver.currentVehicleId !== manifest.vehicleId
-      ) {
-        throw new ConflictException(
-          'Driver is no longer available for this manifest.',
-        );
+
+      if (driver.verifyStatus !== 'APPROVED') {
+        throw new ConflictException({ code: 'DRIVER_NOT_ELIGIBLE', message: 'Driver KYC is not approved.' });
+      }
+      const expectedStatus = isAddon ? 'BUSY' : 'AVAILABLE';
+      if (driver.status !== expectedStatus) {
+        throw new ConflictException({ code: 'DRIVER_NOT_AVAILABLE', message: `Driver is no longer ${expectedStatus}.` });
+      }
+      if (driver.currentVehicleId !== manifest.vehicleId) {
+        throw new ConflictException({ code: 'DRIVER_VEHICLE_PAIRING_CHANGED', message: 'Driver is no longer paired with this vehicle.' });
       }
     } catch (error: any) {
       if (error instanceof ConflictException) throw error;
-      this.logger.warn(
-        `Cannot validate Fleet availability for manifest ${manifest.manifestCode}: ${error.message}`,
+      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Fleet driver validation failed.' });
+    }
+
+    try {
+      const response = await fetch(
+        `${this.fleetServiceUrl}/api/v1/vehicles/${manifest.vehicleId}`,
+        { headers: this.internalHeaders() },
       );
+      if (!response.ok) throw new Error('DEPENDENCY_UNAVAILABLE');
+      const vehicle = await response.json();
+
+      if (vehicle.status !== 'ACTIVE') {
+        throw new ConflictException({ code: 'VEHICLE_NOT_ACTIVE', message: 'Vehicle is not ACTIVE.' });
+      }
+      if (vehicle.currentDriverId !== manifest.driverId) {
+        throw new ConflictException({ code: 'DRIVER_VEHICLE_PAIRING_CHANGED', message: 'Vehicle is no longer paired with this driver.' });
+      }
+    } catch (error: any) {
+      if (error instanceof ConflictException) throw error;
+      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Fleet vehicle validation failed.' });
+    }
+
+    const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
+    try {
+      const response = await fetch(
+        `${locationUrl}/api/v1/locations/drivers/${encodeURIComponent(manifest.driverId)}`,
+        { headers: this.internalHeaders() },
+      );
+      if (!response.ok) {
+        if (response.status === 404) {
+          throw new ConflictException({ code: 'NO_FRESH_LOCATION', message: 'Driver has no fresh location.' });
+        }
+        throw new Error('DEPENDENCY_UNAVAILABLE');
+      }
+      const payload = await response.json();
+      const location = payload?.data ?? payload;
+      const lat = Number(location?.latitude);
+      const lng = Number(location?.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        throw new ConflictException({ code: 'NO_FRESH_LOCATION', message: 'Driver has no fresh location.' });
+      }
+    } catch (error: any) {
+      if (error instanceof ConflictException) throw error;
+      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Location validation failed.' });
+    }
+  }
+
+  private async assertAddonOrdersEligible(orderIds: string[]): Promise<void> {
+    const parentOrderIds = [...new Set(orderIds.map(id => id.split('_PART_')[0]))];
+
+    for (const id of parentOrderIds) {
+      try {
+        const response = await fetch(
+          `${this.orderServiceUrl}/api/v1/orders/${id}`,
+          { headers: this.internalHeaders() },
+        );
+        if (!response.ok) throw new Error('DEPENDENCY_UNAVAILABLE');
+        const payload = await response.json();
+        const order = payload?.data ?? payload;
+
+        if (!['CREATED', 'DELAYED'].includes(order.status)) {
+           throw new ConflictException({ code: 'ORDER_NOT_ELIGIBLE', message: `Order ${id} is no longer eligible (${order.status}).` });
+        }
+      } catch (error: any) {
+        if (error instanceof ConflictException) throw error;
+        throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: `Order validation failed for ${id}.` });
+      }
+    }
+  }
+
+  /**
+   * Khoá giữ ký quỹ dùng chung với order-service (DriverEscrowService#holdForAssignment
+   * dựng đúng chuỗi này sau driver.assigned) — giữ ở đây trước thì lời gọi
+   * bên đó thành no-op, không bao giờ giữ hai lần.
+   */
+  private escrowHoldKey(manifestId: string, orderId: string): string {
+    return `ESCROW-HOLD:${manifestId}:${orderId}`;
+  }
+
+  /** Tiền hàng cần ký quỹ theo từng đơn = tổng declaredValue các stop PICKUP của đơn đó. */
+  private escrowHoldsFor(
+    manifestId: string,
+    pickups: { orderId: string; orderCode?: string | null; declaredValue?: number | string | null }[],
+  ): { orderId: string; orderCode: string | null; amount: number; holdKey: string }[] {
+    const byOrder = new Map<string, { orderCode: string | null; amount: number }>();
+    for (const stop of pickups) {
+      const current = byOrder.get(stop.orderId) ?? { orderCode: stop.orderCode ?? null, amount: 0 };
+      current.amount += Number(stop.declaredValue) || 0;
+      byOrder.set(stop.orderId, current);
+    }
+    return [...byOrder.entries()]
+      .filter(([, hold]) => hold.amount > 0)
+      .map(([orderId, hold]) => ({
+        orderId,
+        orderCode: hold.orderCode,
+        amount: hold.amount,
+        holdKey: this.escrowHoldKey(manifestId, orderId),
+      }));
+  }
+
+  /**
+   * GIỮ ký quỹ tiền hàng ngay lúc tài xế nhận chuyến / đơn ghép — một giao
+   * dịch bên payment-service: đủ tiền thì giữ hết các đơn, thiếu thì không giữ
+   * gì. Trước đây chỉ KIỂM số dư ở đây còn việc giữ chạy sau qua
+   * driver.assigned, nên giữ thất bại (nhận chuyến rồi nhận ngay đơn ghép —
+   * số dư bị tính hai lần, rút tiền chen giữa, payment-service lỗi) mà chuyến
+   * vẫn chạy không có ký quỹ.
+   *
+   * Fail-closed: thiếu tiền → 409 kèm lý do; không gọi được payment-service →
+   * 409 "thử lại", không cho nhận nhầm.
+   */
+  private async holdDriverEscrow(
+    driverId: string | null,
+    holds: { orderId: string; orderCode: string | null; amount: number; holdKey: string }[],
+    context: string,
+  ): Promise<void> {
+    if (!holds.length) return;
+    if (!driverId) {
+      throw new ConflictException('Chuyến chưa có tài xế để giữ ký quỹ.');
+    }
+    let response: Response;
+    try {
+      response = await fetch(`${this.paymentServiceUrl}/api/v1/payments/driver-escrow/hold-batch`, {
+        method: 'POST',
+        headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ driverId, holds }),
+      });
+    } catch (error: any) {
+      this.logger.warn(`Cannot hold driver escrow for ${context}: ${error.message}`);
+      throw new ConflictException('Không giữ được ký quỹ tiền hàng lúc này, vui lòng thử lại.');
+    }
+    if (response.status === 409) {
+      const total = holds.reduce((sum, hold) => sum + hold.amount, 0);
       throw new ConflictException(
-        'Fleet availability cannot be confirmed; the offer remains open.',
+        `Số dư không đủ để ký quỹ tiền hàng (cần ${total.toLocaleString('vi-VN')}đ). Vui lòng nạp thêm tiền rồi thử nhận đơn lại.`,
+      );
+    }
+    if (!response.ok) {
+      this.logger.warn(`Driver escrow hold for ${context} returned HTTP ${response.status}`);
+      throw new ConflictException('Không giữ được ký quỹ tiền hàng lúc này, vui lòng thử lại.');
+    }
+  }
+
+  /**
+   * Huỷ đúng các lần giữ vừa làm khi nhận chuyến/đơn ghép không thành công
+   * sau khi đã giữ (người khác nhận trước, offer hết hạn / bị thay thế...).
+   * Lỗi chỉ ghi log: số tiền vẫn nằm đúng dòng ký quỹ của đơn và hiện ở báo
+   * cáo đối soát của payment-service.
+   */
+  private async releaseDriverEscrowHolds(
+    driverId: string | null,
+    holds: { holdKey: string }[],
+    context: string,
+  ): Promise<void> {
+    if (!holds.length || !driverId) return;
+    try {
+      const response = await fetch(`${this.paymentServiceUrl}/api/v1/payments/driver-escrow/release-holds`, {
+        method: 'POST',
+        headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ driverId, holds: holds.map((hold) => ({ holdKey: hold.holdKey })) }),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+    } catch (error: any) {
+      this.logger.error(`Could not release driver escrow holds for ${context}: ${error.message}`);
+    }
+  }
+
+  /**
+   * Gắn số dư khả dụng của từng tài xế ứng viên vào xe (escrowCapacity) để
+   * VRP / bộ chèn đơn ghép không chào cho ai tổng tiền hàng vượt số họ ký quỹ
+   * được — trước đây chào xong mới biết thiếu tiền lúc bấm nhận (409), và mỗi
+   * lần như vậy đốt một trong số ít lượt chào lại của đơn.
+   *
+   * Hỏi theo id người dùng IAM (khoá ví chuẩn). payment-service lỗi thì để
+   * trống (không giới hạn) — điều phối vẫn chạy, bước giữ ký quỹ lúc nhận
+   * chuyến vẫn chặn như cũ.
+   */
+  private async attachEscrowCapacities(
+    vehicles: VehicleInputDto[],
+    driverById: Map<string, any>,
+  ): Promise<void> {
+    const userIdByDriverId = new Map<string, string>();
+    for (const vehicle of vehicles) {
+      const userId = driverById.get(vehicle.driverId)?.userId;
+      if (userId) userIdByDriverId.set(vehicle.driverId, String(userId));
+    }
+    if (userIdByDriverId.size === 0) return;
+    let balances: Record<string, number | string>;
+    try {
+      const response = await fetch(
+        `${this.paymentServiceUrl}/api/v1/payments/internal/driver-balances`,
+        {
+          method: 'POST',
+          headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ driverIds: [...new Set(userIdByDriverId.values())] }),
+          signal: AbortSignal.timeout(3_000),
+        },
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      balances = await response.json();
+    } catch (error: any) {
+      this.logger.warn(
+        `Could not read driver balances for escrow-aware dispatch (${error.message}); offering without a balance filter.`,
+      );
+      return;
+    }
+    let shortOfEscrow = 0;
+    for (const vehicle of vehicles) {
+      const userId = userIdByDriverId.get(vehicle.driverId);
+      const balance = userId != null ? Number(balances[userId]) : NaN;
+      if (!Number.isFinite(balance)) continue;
+      vehicle.escrowCapacity = balance;
+      if (balance <= 0) shortOfEscrow++;
+    }
+    if (shortOfEscrow > 0) {
+      this.logger.log(
+        `${shortOfEscrow}/${vehicles.length} candidate driver(s) have no available balance; they only get orders with no declared value.`,
       );
     }
   }
 
   /**
-   * Tai xe phai du so du kha dung de ky quy tien hang (declaredValue) truoc
-   * khi duoc nhan don — payment-service giu escrow ngay luc don chuyen
-   * ASSIGNED (xem OrderServiceImpl#updateOrderStatus), nen phai chan tu day,
-   * khong de tai xe nhan roi escrow-hold moi that bai am tham phia sau.
-   *
-   * Fail-closed giong assertFleetDriverCanAccept: khong xac dinh duoc so du
-   * thi tu choi nhan, khong cho qua nham.
+   * Phòng hờ trước khi tài xế xác nhận LẤY HÀNG: gọi lại đúng lần giữ của
+   * chuyến (idempotent theo holdKey). Đã giữ lúc nhận chuyến thì qua ngay;
+   * chưa giữ (chuyến tạo trước khi có bước giữ đồng bộ, lỗi lạ) thì giữ bây
+   * giờ; không đủ tiền thì không cho lấy hàng — kiện nào lên xe cũng có ký
+   * quỹ đứng sau. payment-service lỗi → 503 để outbox của app tự thử lại.
    */
-  private async assertDriverEscrowAffordable(
-    manifest: Manifest,
-  ): Promise<void> {
-    const totalDeclaredValue = manifest.stops
-      .filter((stop) => stop.stopType === 'PICKUP')
-      .reduce((sum, stop) => sum + (Number(stop.declaredValue) || 0), 0);
-    if (totalDeclaredValue <= 0) {
-      return;
-    }
-
+  private async ensurePickupEscrow(stop: ManifestStop): Promise<void> {
+    const manifest = await this.manifestRepo.findOne({
+      where: { id: stop.manifestId },
+      relations: { stops: true },
+    });
+    if (!manifest) return;
+    const holds = this.escrowHoldsFor(
+      manifest.id,
+      manifest.stops.filter((item) => item.stopType === 'PICKUP' && item.orderId === stop.orderId),
+    );
+    if (!holds.length) return;
     try {
-      const response = await fetch(
-        `${this.paymentServiceUrl}/api/v1/wallets/user/${manifest.driverId}`,
-        {
-          headers: this.internalHeaders(),
-        },
-      );
-      if (!response.ok) {
-        throw new Error(`Payment service returned HTTP ${response.status}`);
-      }
-      const wallet = await response.json();
-      const balance = Number(wallet?.balance ?? 0);
-      if (balance < totalDeclaredValue) {
+      await this.holdDriverEscrow(manifest.driverId, holds, `pickup ${stop.id}`);
+    } catch (error) {
+      if (error instanceof ConflictException && /Số dư không đủ/.test(error.message)) {
         throw new ConflictException(
-          `Số dư không đủ để ký quỹ tiền hàng (cần ${totalDeclaredValue.toLocaleString('vi-VN')}đ, hiện có ${balance.toLocaleString('vi-VN')}đ). Vui lòng nạp thêm tiền rồi thử nhận đơn lại.`,
+          `${error.message.replace(' rồi thử nhận đơn lại', ' rồi xác nhận lấy hàng lại')}`,
         );
       }
-    } catch (error: any) {
-      if (error instanceof ConflictException) throw error;
-      this.logger.warn(
-        `Cannot validate driver wallet balance for manifest ${manifest.manifestCode}: ${error.message}`,
-      );
-      throw new ConflictException(
-        'Không xác định được số dư ví, vui lòng thử lại.',
-      );
+      throw new ServiceUnavailableException('Chưa xác nhận được ký quỹ tiền hàng, vui lòng thử lại.');
     }
   }
 
@@ -920,12 +1195,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     if (!driverId) return;
 
-    const response = await fetch(`${this.fleetServiceUrl}/api/v1/drivers/${driverId}/status`, {
-      method: 'PATCH',
-      headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ status }),
-      signal: AbortSignal.timeout(this.fleetRequestTimeoutMs),
-    });
+    const response = await fetch(
+      `${this.fleetServiceUrl}/api/v1/drivers/${driverId}/status`,
+      {
+        method: 'PATCH',
+        headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ status }),
+        signal: AbortSignal.timeout(this.fleetRequestTimeoutMs),
+      },
+    );
     if (!response.ok) {
       throw new Error(`Fleet status update returned HTTP ${response.status}`);
     }
@@ -940,14 +1218,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   @Cron('30 */5 * * * *')
   async reconcileTerminalManifestFleetStatus(): Promise<void> {
     if (this.fleetStatusReconciliationRunning) {
-      this.logger.warn('Skipping Fleet-status reconciliation because the previous run is still active.');
+      this.logger.warn(
+        'Skipping Fleet-status reconciliation because the previous run is still active.',
+      );
       return;
     }
     this.fleetStatusReconciliationRunning = true;
     try {
       const terminalManifests = await this.manifestRepo.find({
         where: { status: In(['COMPLETED', 'CANCELED']) },
-        select: { id: true, manifestCode: true, driverId: true, vehicleId: true, status: true },
+        select: {
+          id: true,
+          manifestCode: true,
+          driverId: true,
+          vehicleId: true,
+          status: true,
+        },
       });
       const candidates = new Map<string, Manifest>();
       for (const manifest of terminalManifests) {
@@ -976,14 +1262,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async restoreFleetAvailabilityIfSafe(terminalManifest: Manifest): Promise<void> {
+  private async restoreFleetAvailabilityIfSafe(
+    terminalManifest: Manifest,
+  ): Promise<void> {
     const { driverId, vehicleId } = terminalManifest;
     if (!driverId || !vehicleId) return;
     try {
-      const response = await fetch(`${this.fleetServiceUrl}/api/v1/drivers/${driverId}`, {
-        headers: this.internalHeaders(),
-        signal: AbortSignal.timeout(this.fleetRequestTimeoutMs),
-      });
+      const response = await fetch(
+        `${this.fleetServiceUrl}/api/v1/drivers/${driverId}`,
+        {
+          headers: this.internalHeaders(),
+          signal: AbortSignal.timeout(this.fleetRequestTimeoutMs),
+        },
+      );
       if (!response.ok) {
         throw new Error(`Fleet returned HTTP ${response.status}`);
       }
@@ -993,13 +1284,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
       // Do not overwrite a valid BUSY state associated with a changed vehicle.
       if (driver.currentVehicleId !== vehicleId) {
-        this.logger.warn(`Fleet driver ${driverId} remains BUSY on a different vehicle; skipping reconciliation.`);
+        this.logger.warn(
+          `Fleet driver ${driverId} remains BUSY on a different vehicle; skipping reconciliation.`,
+        );
         return;
       }
-      await this.synchronizeFleetDriverStatus(driverId, 'AVAILABLE',
-        `reconciled terminal ${terminalManifest.manifestCode}`);
+      await this.synchronizeFleetDriverStatus(
+        driverId,
+        'AVAILABLE',
+        `reconciled terminal ${terminalManifest.manifestCode}`,
+      );
     } catch (error: any) {
-      this.logger.error(`Fleet availability reconciliation failed for manifest ${terminalManifest.manifestCode}: ${error.message}`);
+      this.logger.error(
+        `Fleet availability reconciliation failed for manifest ${terminalManifest.manifestCode}: ${error.message}`,
+      );
     }
   }
 
@@ -1172,6 +1470,60 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    const invalidPickupOrders = candidateOrders.filter(
+      (o) => !isValidCoordinate(o.pickup.lat, o.pickup.lng),
+    );
+    if (invalidPickupOrders.length > 0) {
+      return {
+        success: false,
+        message: 'INVALID_PICKUP_COORDINATES',
+        invalidOrderIds: invalidPickupOrders.map((o) => o.orderId),
+        totalManifests: 0,
+        manifests: [],
+        failures: invalidPickupOrders.map((o) => ({
+          orderId: o.orderId,
+          code: 'INVALID_PICKUP_COORDINATES',
+          stage: 'validation',
+          retryable: false,
+        })),
+      };
+    }
+
+    const invalidDeliveryOrders = candidateOrders.filter(
+      (o) => !isValidCoordinate(o.delivery.lat, o.delivery.lng),
+    );
+    if (invalidDeliveryOrders.length > 0) {
+      return {
+        success: false,
+        message: 'INVALID_DELIVERY_COORDINATES',
+        invalidOrderIds: invalidDeliveryOrders.map((o) => o.orderId),
+        totalManifests: 0,
+        manifests: [],
+        failures: invalidDeliveryOrders.map((o) => ({
+          orderId: o.orderId,
+          code: 'INVALID_DELIVERY_COORDINATES',
+          stage: 'validation',
+          retryable: false,
+        })),
+      };
+    }
+
+    // Apply each order's declined-offer exclusions to every dispatch entry point.
+    if (!retryContext?.declinedOffersApplied) {
+      const declinedByParent =
+        await this.findRecentlyDeclinedOffers(candidateOrders);
+      if (declinedByParent.size > 0) {
+        return this.planWithDeclinedOfferExclusions(
+          request,
+          candidateOrders,
+          declinedByParent,
+          blacklistedVehicleIds,
+          retryContext,
+          skipPickupClustering,
+        );
+      }
+    }
+
     // EXPRESS: mỗi đơn hỏa tốc là một lần dispatch riêng, chạy TRƯỚC đơn thường
     // để giành tài xế rảnh gần nhất. Không bao giờ để VRP gộp đơn EXPRESS với
     // đơn khác, kể cả với một đơn EXPRESS khác. Các kiện của cùng một đơn vẫn đi
@@ -1244,18 +1596,27 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const centerLng = candidateOrders[0]?.pickup?.lng || 106.6881;
-    const centerLat = candidateOrders[0]?.pickup?.lat || 10.8225;
+    const centerLng = candidateOrders[0]?.pickup?.lng;
+    const centerLat = candidateOrders[0]?.pickup?.lat;
 
     // Busy vehicles are handled by the insertion router: it merges the new
     // orders into the running route (and may re-sequence the remaining stops)
     // as long as no existing delivery arrives more than the tolerance later.
     // Only what it cannot place continues to the VRP with idle vehicles.
     // EXPRESS never rides along on someone else's route: idle vehicles only.
-    const addon = isExpressBatch
+    // Kiện còn sót của một đơn đã có kiện khác trên chuyến đang chạy (đơn quá
+    // tải một xe, bị chia): không ghép vào xe đang chạy — ghép vào đúng xe đó
+    // nghĩa là bắt tài xế giao xong rồi quay lại lấy lượt hai trong khi có thể
+    // đang có xe rảnh. Để VRP chia cho xe rảnh; không có xe rảnh thì chờ vòng
+    // sau (tài xế kia xong chuyến sẽ thành xe rảnh).
+    const splitParentIds = await this.parentOrdersOnLiveManifests(candidateOrders);
+    const insertableOrders = candidateOrders.filter(
+      (order) => !order.parentOrderId || !splitParentIds.has(order.parentOrderId),
+    );
+    const addon = isExpressBatch || insertableOrders.length === 0
       ? { offers: [] as ManifestAddonOffer[], acceptedOrderIds: new Set<string>() }
       : await this.offerAddonInsertions(
-          candidateOrders,
+          insertableOrders,
           centerLng,
           centerLat,
           resolvedRetryContext,
@@ -1283,26 +1644,45 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     let currentRadius = 3;
     const maxRadius = isExpressBatch
       ? Math.max(currentRadius, this.expressMaxSearchRadiusKm)
-      : 50;
+      : this.standardMaxSearchRadiusKm;
     const step = 2;
     let vrpResult = null;
     let vehicles: VehicleInputDto[] = [];
+    // Kết quả tốt nhất (xếp được nhiều kiện nhất) qua các bán kính. Xếp được
+    // một phần thì vẫn mở rộng tiếp: đơn quá tải một xe cần thêm xe ở xa hơn,
+    // dừng ở xe gần nhất là bỏ sót tài xế rảnh cách vài km.
+    let bestResult: any = null;
+    let bestAssigned = 0;
+    let lastVehicleCount = -1;
+
+    let dependencyError = false;
 
     // 2 & 3. Auto-expanding radius loop
     while (currentRadius <= maxRadius) {
       this.logger.log(
         `Searching for vehicles within ${currentRadius}km radius...`,
       );
-      vehicles = await this.gatherAvailableVehicles(
-        request,
-        centerLng,
-        centerLat,
-        currentRadius,
-        resolvedRetryContext.excludedVehicleIds,
-        resolvedRetryContext.excludedDriverIds,
-      );
+      try {
+        vehicles = await this.gatherAvailableVehicles(
+          request,
+          centerLng,
+          centerLat,
+          currentRadius,
+          resolvedRetryContext.excludedVehicleIds,
+          resolvedRetryContext.excludedDriverIds,
+        );
+      } catch (err: any) {
+        if (err.message === 'DEPENDENCY_UNAVAILABLE') {
+          dependencyError = true;
+          break;
+        }
+        throw err;
+      }
 
-      if (vehicles && vehicles.length > 0) {
+      if (vehicles && vehicles.length > 0 && vehicles.length === lastVehicleCount) {
+        // Bán kính rộng hơn nhưng không thêm xe nào: VRP sẽ trả đúng kết quả cũ.
+      } else if (vehicles && vehicles.length > 0) {
+        lastVehicleCount = vehicles.length;
         try {
           // Preprocess and automatically split oversized orders if needed
           const effectiveOrders = this.preprocessOrdersForSplitting(
@@ -1315,16 +1695,38 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             vrpResult.manifests &&
             vrpResult.manifests.length > 0
           ) {
+            const assigned = this.countPlannedOrders(vrpResult, effectiveOrders);
+            if (assigned > bestAssigned) {
+              bestResult = vrpResult;
+              bestAssigned = assigned;
+            }
+            if (assigned >= effectiveOrders.length) {
+              this.logger.log(
+                `AI Routing successfully assigned orders within ${currentRadius}km (Orders evaluated: ${effectiveOrders.length}).`,
+              );
+              break; // Found valid assignment
+            }
+            const availableInFleet = this.lastVehicleSearchDiagnostics?.availableDrivers;
+            if (availableInFleet != null && vehicles.length >= availableInFleet) {
+              // Mọi tài xế rảnh của cả đội đã nằm trong lần xét này.
+              this.logger.log(
+                `AI Routing assigned ${assigned}/${effectiveOrders.length} order unit(s); every available driver was already considered.`,
+              );
+              break;
+            }
             this.logger.log(
-              `AI Routing successfully assigned orders within ${currentRadius}km (Orders evaluated: ${effectiveOrders.length}).`,
+              `AI Routing assigned ${assigned}/${effectiveOrders.length} order unit(s) within ${currentRadius}km. Expanding radius for the rest...`,
             );
-            break; // Found valid assignment
           } else {
             this.logger.log(
               `Vehicles found in ${currentRadius}km, but AI Routing could not assign (capacity/route issues). Expanding radius...`,
             );
           }
         } catch (err: any) {
+          if (err.message === 'DEPENDENCY_UNAVAILABLE' || err.code === 'ECONNREFUSED' || err.status === 502 || err.status === 503 || err.status === 504) {
+            dependencyError = true;
+            break;
+          }
           this.logger.warn(
             `AI Routing failed at radius ${currentRadius}km: ${err.message}`,
           );
@@ -1348,6 +1750,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
       currentRadius += step;
     }
+    vrpResult = bestResult;
 
     if (
       !vrpResult ||
@@ -1359,7 +1762,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         pendingOrderIds,
         orders,
       );
-      const waitingReason = this.classifyWaitingReason(isExpressBatch);
+      const waitingReason = this.classifyWaitingReason(
+        isExpressBatch,
+        dependencyError,
+      );
       await this.markOrdersWaitingForDriver(
         pendingParentOrderIds,
         waitingReason,
@@ -1369,16 +1775,35 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         reason: `${isExpressBatch ? 'Đơn HỎA TỐC chưa có tài xế rảnh: ' : ''}${this.describeWaitingReason(waitingReason)} (đã mở rộng bán kính quét đến ${maxRadius}km, loại trừ ${blacklistedVehicleIds.length} xe từ chối).`,
         zoneId: request.zoneId || 'HCM-ALL',
       });
+
+      let finalCode = 'NO_CAPACITY';
+      if (dependencyError) {
+        finalCode = 'DEPENDENCY_UNAVAILABLE';
+      } else if (this.lastVehicleSearchDiagnostics?.availableDrivers === 0) {
+        finalCode = 'NO_AVAILABLE_DRIVER';
+      } else if (this.lastVehicleSearchDiagnostics?.freshLocationDrivers === 0) {
+        finalCode = 'NO_FRESH_LOCATION';
+      } else if (vehicles.length === 0) {
+        finalCode = 'NO_DRIVER_IN_RADIUS';
+      }
+
       return {
-        success: false,
+        success: addon.acceptedOrderIds.size > 0,
         message:
           'No vehicles could be assigned after expanding search radius to maximum limit.',
         totalManifests: 0,
-        totalOrdersDispatched: 0,
+        totalOrdersDispatched: addon.acceptedOrderIds.size,
         unassignedOrderIds: pendingOrderIds,
         waitingReason,
         manifests: [],
         addonOffers: addon.offers,
+        failures: pendingOrderIds.map((orderId) => ({
+          orderId,
+          code: finalCode,
+          stage: 'dispatch',
+          retryable: true,
+          radiusReachedKm: Math.min(currentRadius, maxRadius),
+        })),
       };
     }
 
@@ -1533,6 +1958,165 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return order.serviceType === 'EXPRESS';
   }
 
+  /**
+   * Lời chào (chuyến mới hoặc đơn ghép) bị tài xế từ chối hoặc để hết hạn
+   * trong DISPATCH_REJECT_COOLDOWN_MINUTES vừa qua, gom theo đơn cha. Suy ra từ
+   * manifest REJECTED / add-on offer REJECTED|EXPIRED đã lưu, nên không phụ
+   * thuộc lần dispatch nào đang chạy và vẫn đúng sau khi Dispatcher khởi động lại.
+   */
+  private async findRecentlyDeclinedOffers(
+    orders: OrderInputDto[],
+  ): Promise<Map<string, DeclinedOfferHistory>> {
+    const history = new Map<string, DeclinedOfferHistory>();
+    const parentIds = this.uniqueIds(
+      orders.map((order) => order.parentOrderId || order.orderId),
+    );
+    if (parentIds.length === 0) return history;
+
+    // So với NOW() của Postgres: updated_at là timestamp không múi giờ.
+    const declinedRecently = Raw(
+      (column) => `${column} >= NOW() - make_interval(mins => :cooldownMinutes)`,
+      { cooldownMinutes: this.declinedOfferCooldownMinutes },
+    );
+    const record = (
+      parentId: string,
+      offerKey: string,
+      driverId: string | null,
+      vehicleId: string | null,
+      seenOffers: Set<string>,
+    ) => {
+      const entry = history.get(parentId) ?? {
+        offerCount: 0,
+        driverIds: new Set<string>(),
+        vehicleIds: new Set<string>(),
+      };
+      if (!seenOffers.has(`${parentId}:${offerKey}`)) {
+        seenOffers.add(`${parentId}:${offerKey}`);
+        entry.offerCount += 1;
+      }
+      if (driverId) entry.driverIds.add(driverId);
+      if (vehicleId) entry.vehicleIds.add(vehicleId);
+      history.set(parentId, entry);
+    };
+    const seenOffers = new Set<string>();
+
+    const [rejectedStops, declinedAddons] = await Promise.all([
+      this.stopRepo.find({
+        where: {
+          orderId: In(parentIds),
+          stopType: 'PICKUP',
+          manifest: {
+            status: 'REJECTED',
+            // RETRY_EXHAUSTED ghi đè lý do của lần từ chối cuối cùng.
+            offerResolution: In(['DRIVER_REJECTED', 'OFFER_TIMEOUT', 'RETRY_EXHAUSTED']),
+            updatedAt: declinedRecently,
+          },
+        },
+        relations: { manifest: true },
+      }),
+      this.addonOfferRepo.find({
+        where: {
+          status: In(['REJECTED', 'EXPIRED']),
+          updatedAt: declinedRecently,
+        },
+      }),
+    ]);
+
+    const wanted = new Set(parentIds);
+    for (const stop of rejectedStops ?? []) {
+      if (!stop.manifest) continue;
+      record(stop.orderId, stop.manifest.id, stop.manifest.driverId, stop.manifest.vehicleId, seenOffers);
+    }
+    for (const offer of declinedAddons ?? []) {
+      const offerParents = this.uniqueIds(
+        (offer.newOrderSnapshots || []).map(
+          (order) => order.parentOrderId || order.orderId,
+        ),
+      ).filter((id) => wanted.has(id));
+      for (const parentId of offerParents) {
+        record(parentId, offer.id, offer.driverId, offer.vehicleId, seenOffers);
+      }
+    }
+    return history;
+  }
+
+  /**
+   * Dispatch lại các đơn có lịch sử từ chối, mỗi đơn một lượt với danh sách
+   * loại trừ của riêng nó; các đơn khác đi chung một lượt. Thứ tự giữ ưu tiên
+   * EXPRESS: đơn hỏa tốc bị từ chối → lượt chung (tự xếp EXPRESS trước) → đơn
+   * thường bị từ chối.
+   */
+  private async planWithDeclinedOfferExclusions(
+    request: AutoDispatchPlanRequest,
+    candidateOrders: OrderInputDto[],
+    declinedByParent: Map<string, DeclinedOfferHistory>,
+    blacklistedVehicleIds: string[],
+    retryContext: Partial<DispatchRetryContext> | undefined,
+    skipPickupClustering: boolean,
+  ) {
+    const parentOf = (order: OrderInputDto) => order.parentOrderId || order.orderId;
+    const declinedGroups = new Map<string, OrderInputDto[]>();
+    const freshOrders: OrderInputDto[] = [];
+    for (const order of candidateOrders) {
+      if (!declinedByParent.has(parentOf(order))) {
+        freshOrders.push(order);
+        continue;
+      }
+      const group = declinedGroups.get(parentOf(order)) ?? [];
+      group.push(order);
+      declinedGroups.set(parentOf(order), group);
+    }
+
+    const planDeclinedGroup = (parentId: string, group: OrderInputDto[]) => {
+      const declined = declinedByParent.get(parentId)!;
+      this.logger.log(
+        `Order ${parentId}: ${declined.offerCount} offer(s) declined in the last ${this.declinedOfferCooldownMinutes} min; excluding ${declined.driverIds.size} driver(s) from this dispatch.`,
+      );
+      return this.planAutoDispatch(
+        { ...request, orders: group },
+        blacklistedVehicleIds,
+        {
+          attempt: Math.max(retryContext?.attempt || 1, declined.offerCount + 1),
+          excludedVehicleIds: this.uniqueIds([
+            ...(retryContext?.excludedVehicleIds || []),
+            ...declined.vehicleIds,
+          ]),
+          excludedDriverIds: this.uniqueIds([
+            ...(retryContext?.excludedDriverIds || []),
+            ...declined.driverIds,
+          ]),
+          declinedOffersApplied: true,
+        },
+        skipPickupClustering,
+      );
+    };
+
+    const groups = [...declinedGroups.entries()];
+    const isExpressGroup = ([, group]: [string, OrderInputDto[]]) =>
+      group.some((order) => this.isExpressOrder(order));
+    const results: any[] = [];
+    for (const [parentId, group] of groups.filter(isExpressGroup)) {
+      results.push(await planDeclinedGroup(parentId, group));
+    }
+    if (freshOrders.length > 0) {
+      results.push(
+        await this.planAutoDispatch(
+          { ...request, orders: freshOrders },
+          blacklistedVehicleIds,
+          { ...retryContext, declinedOffersApplied: true },
+          skipPickupClustering,
+        ),
+      );
+    }
+    for (const [parentId, group] of groups.filter((entry) => !isExpressGroup(entry))) {
+      results.push(await planDeclinedGroup(parentId, group));
+    }
+    return this.mergeDispatchResults(
+      results,
+      `Planned ${declinedGroups.size} order(s) with declined-offer exclusions and ${freshOrders.length} other order unit(s).`,
+    );
+  }
+
   /** EXPRESS units grouped per parent order, so each order gets its own dispatch run. */
   private groupExpressOrdersByParent(
     orders: OrderInputDto[],
@@ -1557,7 +2141,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         0,
       ),
       unassignedOrderIds: [
-        ...new Set(results.flatMap((result) => result.unassignedOrderIds || [])),
+        ...new Set(
+          results.flatMap((result) => result.unassignedOrderIds || []),
+        ),
       ],
       manifests: results.flatMap((result) => result.manifests || []),
       addonOffers: results.flatMap((result) => result.addonOffers || []),
@@ -1762,6 +2348,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         : vehicle?.pendingStops?.find((item) => item.orderId === stop.orderId);
       const contactPoint =
         stop.type === 'PICKUP' ? order?.pickup : order?.delivery;
+      // Stop mới của chặng hoàn hàng: AI Routing coi là DELIVERY, nhưng thực
+      // chất là trả hàng về điểm lấy gốc — không thu tiền ở điểm này.
+      const isReturnStop =
+        !stop.stopId && order?.returnLeg === true && stop.type === 'DELIVERY';
 
       return {
         stopId: stop.stopId || undefined,
@@ -1778,15 +2368,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           : pendingStop?.shipmentUnitIds || [],
         orderCode: order?.orderCode || pendingStop?.orderCode || stop.orderCode,
         sequence: stop.sequence,
-        type: stop.type,
+        type: isReturnStop ? 'RETURN' : stop.type,
         address: stop.address,
         lat: stop.lat,
         lng: stop.lng,
         weightKg: order?.weightKg || pendingStop?.weightKg || 0,
         volumeCbm: order?.volumeCbm || pendingStop?.volumeCbm || 0,
-        shippingFee: order?.shippingFee,
-        paymentMethod: order?.paymentMethod,
-        declaredValue: order?.declaredValue,
+        shippingFee: isReturnStop ? undefined : order?.shippingFee,
+        paymentMethod: isReturnStop ? undefined : order?.paymentMethod,
+        declaredValue: isReturnStop ? undefined : order?.declaredValue,
         businessUserId: order?.businessUserId,
         customerName: contactPoint?.contactName,
         customerPhone: contactPoint?.contactPhone,
@@ -1813,6 +2403,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       if (last && lastKey === key && !last.stopId && !snapshot.stopId) {
         last.weightKg = (last.weightKg || 0) + (snapshot.weightKg || 0);
         last.volumeCbm = (last.volumeCbm || 0) + (snapshot.volumeCbm || 0);
+        // Mỗi kiện mang tiền của riêng nó, nên gộp kiện là cộng tiền.
+        last.declaredValue = (Number(last.declaredValue) || 0) + (Number(snapshot.declaredValue) || 0);
+        last.shippingFee =
+          Math.round(((Number(last.shippingFee) || 0) + (Number(snapshot.shippingFee) || 0)) * 100) / 100;
         last.shipmentUnitIds = Array.from(
           new Set([
             ...(last.shipmentUnitIds || []),
@@ -2067,6 +2661,29 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   /**
    * Fetch orders from order-service or fallback
    */
+  /** Đơn ở các trạng thái cho trước; lỗi mạng/HTTP thì trả rỗng (vòng sau thử lại). */
+  private async fetchOrdersWithStatuses(statuses: readonly string[]): Promise<any[]> {
+    const pages = await Promise.all(
+      statuses.map(async (status) => {
+        try {
+          const res = await fetch(`${this.orderServiceUrl}/api/v1/orders?status=${status}&size=100`, {
+            headers: this.internalHeaders(),
+          });
+          if (!res.ok) {
+            this.logger.warn(`Could not fetch ${status} orders from order-service: HTTP ${res.status}`);
+            return [];
+          }
+          const data: any = await res.json();
+          return data?.data?.content ?? data?.content ?? (Array.isArray(data?.data) ? data.data : []);
+        } catch (error: any) {
+          this.logger.warn(`Could not fetch ${status} orders from order-service: ${error.message}`);
+          return [];
+        }
+      }),
+    );
+    return pages.flat();
+  }
+
   private async gatherCandidateOrders(
     request: AutoDispatchPlanRequest,
   ): Promise<OrderInputDto[]> {
@@ -2092,9 +2709,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           headers: this.internalHeaders(),
         }),
       ]);
+      // Đơn nhiều kiện mà lúc tạo chỉ đủ xe cho một phần: phần đã có xe kéo
+      // trạng thái đơn sang PARTIALLY_* / PICKING_UP, nên nếu chỉ tra đơn
+      // CREATED thì các kiện còn CREATED bị bỏ quên mãi dù sau đó có tài xế
+      // khác vào ca. Chỉ lấy đúng các kiện CREATED của những đơn này.
+      const partialOrders = await this.fetchOrdersWithStatuses(PARTIALLY_DISPATCHED_ORDER_STATUSES);
+      const partialOrderIds = new Set(partialOrders.map((o: any) => o.id));
+      // Đơn bị huỷ sau khi đã lấy hàng trong lúc hàng còn nằm ở chỗ tai nạn
+      // (chuyến cũ ABORTED_INCIDENT, chưa ai tới nhận) chuyển sang RETURNING
+      // nhưng không còn chuyến nào để chèn điểm RETURN: phải điều một tài xế
+      // tới chỗ tai nạn lấy hàng rồi trả về điểm lấy gốc (chặng hoàn hàng).
+      const returningOrders = await this.fetchOrdersWithStatuses(['RETURNING']);
       const extractOrders = (data: any): any[] => {
         if (Array.isArray(data)) return data;
-        if (data?.data && Array.isArray(data.data.content)) return data.data.content;
+        if (data?.data && Array.isArray(data.data.content))
+          return data.data.content;
         if (data?.data && Array.isArray(data.data)) return data.data;
         if (Array.isArray(data?.content)) return data.content;
         if (Array.isArray(data?.value)) return data.value;
@@ -2106,17 +2735,23 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           delayedRes.ok ? delayedRes.json().then(extractOrders) : [],
         ]);
         if (!createdRes.ok) {
-          this.logger.warn(`Could not fetch CREATED orders from order-service: HTTP ${createdRes.status}`);
+          this.logger.warn(
+            `Could not fetch CREATED orders from order-service: HTTP ${createdRes.status}`,
+          );
         }
         if (!delayedRes.ok) {
-          this.logger.warn(`Could not fetch DELAYED orders from order-service: HTTP ${delayedRes.status}`);
+          this.logger.warn(
+            `Could not fetch DELAYED orders from order-service: HTTP ${delayedRes.status}`,
+          );
         }
-        const rawOrders = [...createdOrders, ...delayedOrders];
+        const rawOrders = [...createdOrders, ...delayedOrders, ...partialOrders, ...returningOrders];
 
         // DELAYED orders may carry a crash-site handoff recorded by
         // abortManifestForAccident (see DispatcherOrder.handoffLat/handoffLng
         // above) — one query for the whole batch rather than per order.
-        const delayedParentIds = this.uniqueIds(delayedOrders.map((o: any) => o.id));
+        const delayedParentIds = this.uniqueIds(
+          [...delayedOrders, ...returningOrders].map((o: any) => o.id),
+        );
         const handoffByOrderId = new Map<string, DispatcherOrder>();
         if (delayedParentIds.length > 0) {
           const handoffRows = await this.orderRepo.find({
@@ -2130,6 +2765,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         }
 
         const mappedOrders = rawOrders.flatMap((o: any) => {
+          const handoffForReturn = handoffByOrderId.get(o.id);
+          // Đơn RETURNING chỉ được điều lại khi biết hàng đang ở đâu (chỗ tai
+          // nạn); RETURNING bình thường đang nằm trên một chuyến có điểm RETURN.
+          if (o.status === 'RETURNING' && !handoffForReturn) return [];
           const totalDeclaredValue = (o.items || []).reduce(
             (sum: number, item: any) =>
               sum + (item.declaredValue || 0) * (item.quantity || 0),
@@ -2138,15 +2777,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           const base = {
             orderCode: o.orderCode,
             pickup: {
-              lat: o.contact?.senderLat || 10.8225,
-              lng: o.contact?.senderLng || 106.6881,
+              lat: o.contact?.senderLat,
+              lng: o.contact?.senderLng,
               address: o.contact?.senderAddress || 'Pickup Address',
               contactName: o.contact?.senderName,
               contactPhone: o.contact?.senderPhone,
             },
             delivery: {
-              lat: o.contact?.receiverLat || 10.7769,
-              lng: o.contact?.receiverLng || 106.6953,
+              lat: o.contact?.receiverLat,
+              lng: o.contact?.receiverLng,
               address: o.contact?.receiverAddress || 'Delivery Address',
               contactName: o.contact?.receiverName,
               contactPhone: o.contact?.receiverPhone,
@@ -2157,10 +2796,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             businessUserId: o.customerId,
             serviceType: o.serviceType === 'EXPRESS' ? 'EXPRESS' : 'STANDARD',
           };
-          const itemById = new Map(
+          const itemById = new Map<string, any>(
             (o.items || []).map((item: any) => [item.id, item]),
           );
           if (Array.isArray(o.shipmentUnits) && o.shipmentUnits.length > 0) {
+            const orderUnitCount = o.shipmentUnits.length;
             return o.shipmentUnits
               // A never-touched unit is CREATED. A unit stuck after a failed
               // accident redispatch is whatever order-service's own lifecycle
@@ -2173,7 +2813,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               // offered twice.
               .filter(
                 (unit: any) =>
-                  !['DELIVERED', 'CANCELED', 'RETURNED', 'RETURNING'].includes(unit.status),
+                  !['DELIVERED', 'CANCELED', 'RETURNED'].includes(unit.status)
+                  // Kiện đang hoàn chỉ điều lại khi đang chờ bàn giao ở chỗ tai nạn.
+                  && (unit.status !== 'RETURNING' || !!handoffForReturn)
+                  && (o.status !== 'RETURNING' || unit.status === 'RETURNING')
+                  && (!partialOrderIds.has(o.id) || unit.status === 'CREATED'),
               )
               .map((unit: any) => {
                 const item: any = itemById.get(unit.orderItemId) || {};
@@ -2181,8 +2825,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                 const widthCm = item.width || 0;
                 const heightCm = item.height || 0;
                 const handoff = unit.status !== 'CREATED' ? handoffByOrderId.get(o.id) : undefined;
+                const returnLeg = unit.status === 'RETURNING' && !!handoff;
                 return {
                   ...base,
+                  // Chặng hoàn hàng: lấy ở chỗ tai nạn, trả về điểm lấy gốc.
+                  ...(returnLeg ? { delivery: { ...base.pickup }, returnLeg: true } : {}),
                   // A unit that was already picked up before its driver's accident
                   // must be collected from the crash site, not the merchant this
                   // order's `base.pickup` still points to.
@@ -2206,20 +2853,32 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                   lengthCm,
                   widthCm,
                   heightCm,
+                  // Tiền của riêng kiện này, không phải cả đơn (xem shippingFeeShare).
+                  declaredValue: item.declaredValue || 0,
+                  shippingFee: shippingFeeShare(
+                    o.shippingFee,
+                    totalDeclaredValue,
+                    orderUnitCount,
+                    item.declaredValue || 0,
+                    1,
+                  ),
                 };
               });
           }
           const legacyHandoff = handoffByOrderId.get(o.id);
+          const legacyReturnLeg = o.status === 'RETURNING' && !!legacyHandoff;
           return [
             {
               ...base,
+              ...(legacyReturnLeg ? { delivery: { ...base.pickup }, returnLeg: true } : {}),
               pickup: legacyHandoff
                 ? {
                     lat: legacyHandoff.handoffLat!,
                     lng: legacyHandoff.handoffLng!,
                     address: 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ',
                     contactName: legacyHandoff.handoffContactName || undefined,
-                    contactPhone: legacyHandoff.handoffContactPhone || undefined,
+                    contactPhone:
+                      legacyHandoff.handoffContactPhone || undefined,
                   }
                 : base.pickup,
               orderId: o.id,
@@ -2291,8 +2950,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    */
   private async gatherAvailableVehicles(
     request: AutoDispatchPlanRequest,
-    centerLng: number = 106.68,
-    centerLat: number = 10.8,
+    centerLng?: number,
+    centerLat?: number,
     radius: number = 1000,
     blacklistedVehicleIds: string[] = [],
     blacklistedDriverIds: string[] = [],
@@ -2312,7 +2971,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(
           `Could not fetch Fleet dispatch snapshot (vehicles=${vehicleResponse.status}, drivers=${driverResponse.status}).`,
         );
-        return [];
+        throw new Error('DEPENDENCY_UNAVAILABLE');
       }
 
       const rawVehicles = await vehicleResponse.json();
@@ -2320,9 +2979,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const vehicles = Array.isArray(rawVehicles)
         ? rawVehicles
         : rawVehicles.value || rawVehicles.data || [];
-      const drivers = Array.isArray(rawDrivers)
-        ? rawDrivers
-        : rawDrivers.value || rawDrivers.data || [];
+      // Chỉ tài xế đã được duyệt KYC mới được mời nhận chuyến hoặc đơn ghép.
+      // Tài xế bị thu hồi khi đang chạy chuyến vẫn BUSY cho tới hết chuyến dở,
+      // nhưng không được nhận thêm đơn ghép. Tài khoản bị admin khoá
+      // (accountLocked, đồng bộ từ iam qua fleet) cũng vậy.
+      const drivers = (
+        Array.isArray(rawDrivers)
+          ? rawDrivers
+          : rawDrivers.value || rawDrivers.data || []
+      ).filter(
+        (driver: any) =>
+          driver.verifyStatus === 'APPROVED' && !driver.accountLocked,
+      );
       if (!vehicles.length || !drivers.length) {
         // No vehicle or no driver at all in the fleet — nothing to match
         // regardless of status, so 0 busy-with-manifest here is accurate.
@@ -2346,16 +3014,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(
           `Could not fetch fresh Redis GEO candidates (HTTP ${locationResponse.status}).`,
         );
-        // Redis GEO lookup itself failed — no location data reachable at any
-        // radius on this attempt, available or busy-with-manifest alike.
-        this.lastVehicleSearchDiagnostics = {
-          availableDrivers: drivers.filter(
-            (driver: any) => driver.status === 'AVAILABLE',
-          ).length,
-          busyDriversWithActiveManifest: 0,
-          freshLocationDrivers: 0,
-        };
-        return [];
+        throw new Error('DEPENDENCY_UNAVAILABLE');
       }
       const locationPayload = await locationResponse.json();
       const locationMap = new Map<string, any>(
@@ -2366,21 +3025,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             ])
           : [],
       );
-      const activeDriverIds = drivers
-        .map((driver: any) => driver.id)
-        .filter(Boolean);
-      const depositInsufficientDriverIds =
-        await this.fetchDepositInsufficientDriverIds(activeDriverIds);
-      if (depositInsufficientDriverIds.size) {
-        this.logger.log(
-          `Bo qua ${depositInsufficientDriverIds.size} tai xe chua ky quy.`,
-        );
-      }
-
+      // Khong loc theo tien ky quy (depositBalance) nua: dieu kien tien duy
+      // nhat la so du kha dung du ky quy tien hang, giu that (holdDriverEscrow)
+      // luc tai xe bam nhan chuyen/don ghep.
       const driverById = new Map<string, any>(
-        drivers
-          .filter((driver: any) => !depositInsufficientDriverIds.has(driver.id))
-          .map((driver: any) => [driver.id, driver]),
+        drivers.map((driver: any) => [driver.id, driver]),
       );
 
       const eligibleDrivers = [...driverById.values()];
@@ -2435,9 +3084,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         availableDrivers: eligibleDrivers.filter(
           (driver: any) => driver.status === 'AVAILABLE',
         ).length,
-        busyDriversWithActiveManifest: eligibleDrivers.filter(
-          isAddonCandidate,
-        ).length,
+        busyDriversWithActiveManifest:
+          eligibleDrivers.filter(isAddonCandidate).length,
         freshLocationDrivers: eligibleDrivers.filter(
           (driver: any) =>
             (driver.status === 'AVAILABLE' || isAddonCandidate(driver)) &&
@@ -2542,6 +3190,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.logger.log(
         `Eligible Fleet + fresh Redis GEO candidates: ${sortedCandidates.length}/${vehicles.length} within ${radius}km.`,
       );
+      await this.attachEscrowCapacities(
+        sortedCandidates.map((candidate) => candidate.vehicle),
+        driverById,
+      );
       return sortedCandidates.map((candidate) => candidate.vehicle);
     } catch (e: any) {
       this.logger.warn(
@@ -2569,7 +3221,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         `${this.aiRoutingUrl}/api/v1/routing/optimize-vrp`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...this.internalHeaders() },
+          headers: {
+            'Content-Type': 'application/json',
+            ...this.internalHeaders(),
+          },
           body: JSON.stringify(payload),
         },
       );
@@ -2610,6 +3265,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // cannot be overloaded by orders added on top of its current load.
       let totalW = v.currentWeightKg || 0;
       let totalV = v.currentVolumeCbm || 0;
+      // Tiền hàng tài xế còn ký quỹ được (xem attachEscrowCapacities).
+      let escrowLeft = v.escrowCapacity ?? Infinity;
 
       const remainingOrders: OrderInputDto[] = [];
       for (const ord of pendingOrders) {
@@ -2617,11 +3274,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         const vol = ord.volumeCbm || 0.05;
         const maxW = v.maxWeightKg || 1500;
         const maxV = v.maxVolumeCbm || 6;
+        const escrow = Math.max(0, Number(ord.declaredValue) || 0);
 
-        if (totalW + w <= maxW && totalV + vol <= maxV) {
+        if (totalW + w <= maxW && totalV + vol <= maxV && escrow <= escrowLeft) {
           assignedForVehicle.push(ord);
           totalW += w;
           totalV += vol;
+          escrowLeft -= escrow;
         } else {
           remainingOrders.push(ord);
         }
@@ -2634,8 +3293,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         const stops: any[] = [];
         let seq = 1;
         let totalDist = 0;
-        let prevLat = v.currentLocation?.lat || 10.8225;
-        let prevLng = v.currentLocation?.lng || 106.6881;
+        let prevLat = v.currentLocation?.lat;
+        let prevLng = v.currentLocation?.lng;
 
         // 0. Preserve existing pending stops first, in their committed order —
         // the vehicle is already en route to them and they must not be dropped
@@ -2652,12 +3311,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: pending.lat,
             lng: pending.lng,
           });
-          totalDist += haversineKm(
-            prevLat,
-            prevLng,
-            pending.lat,
-            pending.lng,
-          );
+          if (prevLat != null && prevLng != null) {
+            totalDist += haversineKm(prevLat, prevLng, pending.lat, pending.lng);
+          }
           prevLat = pending.lat;
           prevLng = pending.lng;
         }
@@ -2673,12 +3329,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: ord.pickup.lat,
             lng: ord.pickup.lng,
           });
-          totalDist += haversineKm(
-            prevLat,
-            prevLng,
-            ord.pickup.lat,
-            ord.pickup.lng,
-          );
+          if (prevLat != null && prevLng != null) {
+            totalDist += haversineKm(
+              prevLat,
+              prevLng,
+              ord.pickup.lat,
+              ord.pickup.lng,
+            );
+          }
           prevLat = ord.pickup.lat;
           prevLng = ord.pickup.lng;
         }
@@ -2694,12 +3352,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             lat: ord.delivery.lat,
             lng: ord.delivery.lng,
           });
-          totalDist += haversineKm(
-            prevLat,
-            prevLng,
-            ord.delivery.lat,
-            ord.delivery.lng,
-          );
+          if (prevLat != null && prevLng != null) {
+            totalDist += haversineKm(
+              prevLat,
+              prevLng,
+              ord.delivery.lat,
+              ord.delivery.lng,
+            );
+          }
           prevLat = ord.delivery.lat;
           prevLng = ord.delivery.lng;
         }
@@ -2751,11 +3411,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (!channel) return;
 
     try {
-      for (const orderId of plan.orderIds) {
+      // Một đơn có thể có nhiều stop PICKUP trên cùng chuyến; phát trùng
+      // driver.assigned thì order-service sẽ giữ ký quỹ tiền hàng hai lần.
+      for (const orderId of [...new Set<string>(plan.orderIds)]) {
         const orderStops = plan.stops?.filter(
           (s: any) => s.orderId === orderId,
         );
         const orderCode = orderStops?.[0]?.orderCode || 'ORD';
+        // Đúng các kiện của đơn nằm trên chuyến này — đơn bị chia cho nhiều
+        // tài xế thì mỗi tài xế chỉ bị giữ ký quỹ phần kiện của mình.
+        const shipmentUnitIds = [
+          ...new Set<string>(
+            (orderStops || [])
+              .filter((s: any) => s.stopType === 'PICKUP')
+              .flatMap((s: any) => s.shipmentUnitIds || []),
+          ),
+        ];
         // Đơn bị chia nhiều kiện thì mỗi kiện có thể có stop PICKUP riêng
         // (vd. một phần đã bàn giao tại hiện trường sau tai nạn, phần khác
         // vẫn lấy ở merchant gốc) — lấy stop theo sequenceOrder nhỏ nhất làm
@@ -2769,6 +3440,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           driverId: manifest.driverId,
           manifestId: manifest.id,
           manifestCode: manifest.manifestCode,
+          // Rỗng = đơn legacy không có kiện: order-service giữ theo cả đơn.
+          shipmentUnitIds,
           assignedAt: new Date().toISOString(),
           // Cho phép order-service đồng bộ lại "điểm lấy hàng" hiển thị cho
           // doanh nghiệp theo đúng nơi tài xế THẬT SỰ sẽ tới — bình thường
@@ -2869,16 +3542,31 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       await this.expireManifestOffer(id);
       throw new ConflictException('Manifest offer has expired');
     }
-    await this.assertFleetDriverCanAccept(manifest);
-    await this.assertDriverEscrowAffordable(manifest);
+    await this.assertAcceptancePrerequisites(manifest);
+    const escrowHolds = this.escrowHoldsFor(
+      manifest.id,
+      manifest.stops.filter((stop) => stop.stopType === 'PICKUP'),
+    );
+    await this.holdDriverEscrow(
+      manifest.driverId,
+      escrowHolds,
+      `manifest ${manifest.manifestCode}`,
+    );
 
-    const accepted = await this.manifestRepo
-      .createQueryBuilder()
-      .update(Manifest)
-      .set({ status: 'ASSIGNED' })
-      .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
-      .execute();
+    let accepted: { affected?: number | null };
+    try {
+      accepted = await this.manifestRepo
+        .createQueryBuilder()
+        .update(Manifest)
+        .set({ status: 'ASSIGNED' })
+        .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
+        .execute();
+    } catch (error) {
+      await this.releaseDriverEscrowHolds(manifest.driverId, escrowHolds, `manifest ${manifest.manifestCode}`);
+      throw error;
+    }
     if (!accepted.affected) {
+      await this.releaseDriverEscrowHolds(manifest.driverId, escrowHolds, `manifest ${manifest.manifestCode}`);
       throw new ConflictException('Manifest offer is no longer available');
     }
     manifest.status = 'ASSIGNED';
@@ -2944,7 +3632,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     orderIds: string[],
     incidentLat: number | null = null,
     incidentLng: number | null = null,
-    crashedDriver?: { driverName?: string; driverPhone?: string; vehiclePlateNumber?: string },
+    crashedDriver?: {
+      driverName?: string;
+      driverPhone?: string;
+      vehiclePlateNumber?: string;
+    },
   ): Promise<void> {
     if (!driverId) {
       this.logger.warn('abortManifestForAccident called without a driverId.');
@@ -2992,15 +3684,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     await this.manifestRepo.save(manifest);
 
     const incidentLocation =
-      incidentLat != null && incidentLng != null ? { lat: incidentLat, lng: incidentLng } : null;
+      incidentLat != null && incidentLng != null
+        ? { lat: incidentLat, lng: incidentLng }
+        : null;
 
-    const { redispatchable, needsManualIntervention } = this.splitAccidentStopsByPickupState(
-      manifest.stops,
-      incompleteStops,
-      incidentLocation,
-      originalStatusByStopId,
-      crashedDriver,
-    );
+    const { redispatchable, needsManualIntervention } =
+      this.splitAccidentStopsByPickupState(
+        manifest.stops,
+        incompleteStops,
+        incidentLocation,
+        originalStatusByStopId,
+        crashedDriver,
+      );
     // The inputs are rebuilt from stop snapshots, not from order-service, so
     // the service type has to be carried over from the aborted route or an
     // EXPRESS order would be redispatched as a standard one.
@@ -3015,7 +3710,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     if (needsManualIntervention.length > 0) {
       await this.notifyManualInterventionRequired({
-        orderIds: this.uniqueIds(needsManualIntervention.map((o) => o.parentOrderId || o.orderId)),
+        orderIds: this.uniqueIds(
+          needsManualIntervention.map((o) => o.parentOrderId || o.orderId),
+        ),
         zoneId: manifest.zoneId || 'HCM-ALL',
         reason: `Goods already picked up/being returned by driver ${driverId} before their accident on manifest ${manifest.manifestCode} — no GPS was captured for this report, needs manual handoff to a new driver.`,
       });
@@ -3031,7 +3728,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // the crashed driver actually left the goods.
     const handoffOrderIds = this.uniqueIds(
       redispatchable
-        .filter((o) => o.pickup.address === 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ')
+        .filter(
+          (o) =>
+            o.pickup.address === 'Vị trí xảy ra sự cố — bàn giao từ tài xế cũ',
+        )
         .map((o) => o.parentOrderId || o.orderId),
     );
     if (handoffOrderIds.length > 0 && incidentLocation) {
@@ -3099,8 +3799,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     canceledStops: ManifestStop[],
     incidentLocation: { lat: number; lng: number } | null,
     originalStatusByStopId?: Map<string, string>,
-    crashedDriver?: { driverName?: string; driverPhone?: string; vehiclePlateNumber?: string },
-  ): { redispatchable: OrderInputDto[]; needsManualIntervention: OrderInputDto[] } {
+    crashedDriver?: {
+      driverName?: string;
+      driverPhone?: string;
+      vehiclePlateNumber?: string;
+    },
+  ): {
+    redispatchable: OrderInputDto[];
+    needsManualIntervention: OrderInputDto[];
+  } {
     // So the replacement driver can call ahead or spot the right vehicle at the
     // handoff point, instead of a bare address with no way to reach anyone.
     const handoffContactName = crashedDriver?.driverName
@@ -3123,7 +3830,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     for (const key of canceledGroupKeys) {
       const groupStops = allStops.filter((stop) => groupKey(stop) === key);
       const pickupStop = groupStops.find((stop) => stop.stopType === 'PICKUP');
-      const deliveryStop = groupStops.find((stop) => stop.stopType === 'DELIVERY');
+      const deliveryStop = groupStops.find(
+        (stop) => stop.stopType === 'DELIVERY',
+      );
       if (!pickupStop || !deliveryStop) {
         this.logger.error(
           `Cannot rebuild order input for group ${key}: pickup or delivery stop is missing.`,
@@ -3131,7 +3840,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       const returnStop = groupStops.find(
-        (stop) => stop.stopType === 'RETURN' && !this.isStopTerminal(statusOf(stop)),
+        (stop) =>
+          stop.stopType === 'RETURN' && !this.isStopTerminal(statusOf(stop)),
       );
       // Money/weight fields always come from deliveryStop — they don't
       // change with stop status, so this stays correct even when the
@@ -3143,9 +3853,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // every unit it covers — split evenly across units of a batched stop.
       // Approximate, but this only feeds a capacity check on a fallback
       // re-dispatch path, not the original assignment.
-      const unitIds = destinationStop.shipmentUnitIds && destinationStop.shipmentUnitIds.length > 0
-        ? destinationStop.shipmentUnitIds
-        : [destinationStop.orderId];
+      const unitIds =
+        destinationStop.shipmentUnitIds &&
+        destinationStop.shipmentUnitIds.length > 0
+          ? destinationStop.shipmentUnitIds
+          : [destinationStop.orderId];
       const unitCount = unitIds.length;
       const pickupAlreadyDone = this.isStopTerminal(statusOf(pickupStop));
 
@@ -3166,7 +3878,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                   contactName: handoffContactName,
                   contactPhone: handoffContactPhone,
                 }
-              : { lat: pickupStop.lat ?? 0, lng: pickupStop.lng ?? 0, address: pickupStop.address || undefined },
+              : {
+                  lat: pickupStop.lat ?? 0,
+                  lng: pickupStop.lng ?? 0,
+                  address: pickupStop.address || undefined,
+                },
           delivery: {
             lat: destinationStop.lat ?? 0,
             lng: destinationStop.lng ?? 0,
@@ -3176,6 +3892,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           paymentMethod: deliveryStop.paymentMethod || undefined,
           declaredValue: (deliveryStop.declaredValue || 0) / unitCount,
           businessUserId: deliveryStop.businessUserId || undefined,
+          returnLeg: returnStop ? true : undefined,
         };
 
         if (pickupAlreadyDone && !incidentLocation) {
@@ -3416,7 +4133,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const proposedOldIds = new Set(
       proposed.filter((stop) => stop.stopId).map((stop) => stop.stopId!),
     );
-    const openStops = existingStops.filter((stop) => open.includes(stop.status));
+    const openStops = existingStops.filter((stop) =>
+      open.includes(stop.status),
+    );
     if (
       openStops.length !== proposedOldIds.size ||
       openStops.some((stop) => !proposedOldIds.has(stop.id))
@@ -3437,7 +4156,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const closedStops = existingStops.filter(
       (stop) => !open.includes(stop.status),
     );
-    const offset = Math.max(0, ...closedStops.map((stop) => stop.sequenceOrder));
+    const offset = Math.max(
+      0,
+      ...closedStops.map((stop) => stop.sequenceOrder),
+    );
     const updated: ManifestStop[] = [];
     const created: ManifestStop[] = [];
     proposed.forEach((snapshot, index) => {
@@ -3480,7 +4202,31 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   async acceptAddonOffer(id: string, driverId: string): Promise<Manifest> {
-    const result = await this.manifestRepo.manager.transaction(
+    // Kiem so du TRUOC transaction: goi HTTP sang payment-service trong luc
+    // dang khoa pessimistic_write offer/manifest se giu khoa qua lau. Offer
+    // khong hop le (sai tai xe, het han, da xu ly...) de transaction ben duoi
+    // bao loi nhu cu, o day chi kiem khi offer con cho nhan.
+    const pendingOffer = await this.addonOfferRepo.findOne({ where: { id } });
+    let escrowHolds: ReturnType<DispatchService['escrowHoldsFor']> = [];
+    if (
+      pendingOffer &&
+      pendingOffer.driverId === driverId &&
+      pendingOffer.status === 'PENDING' &&
+      pendingOffer.expiresAt.getTime() > Date.now()
+    ) {
+      // Chỉ các đơn MỚI: đơn sẵn có trên chuyến đã được giữ lúc nhận chuyến.
+      const newOrderIds = new Set(pendingOffer.newOrderIds || []);
+      escrowHolds = this.escrowHoldsFor(
+        pendingOffer.manifestId,
+        (pendingOffer.proposedStops || [])
+          .filter((stop) => stop.type === 'PICKUP' && newOrderIds.has(stop.orderId)),
+      );
+      await this.holdDriverEscrow(driverId, escrowHolds, `add-on offer ${pendingOffer.id}`);
+    }
+    const releaseAddonHolds = () =>
+      this.releaseDriverEscrowHolds(driverId, escrowHolds, `add-on offer ${id}`);
+
+    const runAddonAcceptance = () => this.manifestRepo.manager.transaction(
       async (manager) => {
         const offerRepository = manager.getRepository(ManifestAddonOffer);
         const stopRepository = manager.getRepository(ManifestStop);
@@ -3541,6 +4287,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           };
         }
 
+        await this.assertAcceptancePrerequisites(manifest, true);
+        await this.assertAddonOrdersEligible(offer.newOrderIds);
+
         // Offers from the insertion router carry stop ids and re-sequence the
         // existing stops in place; older offers (VRP) rebuild the pending stops.
         let finalStops: ManifestStop[] | null = null;
@@ -3561,63 +4310,71 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             };
           }
         } else {
-        const stopSnapshotKey = (
-          orderId: string,
-          stopType: string,
-          shipmentUnitIds?: string[] | null,
-        ) => {
-          const unitKey = (shipmentUnitIds || []).slice().sort().join(',');
-          return `${orderId}:${stopType}:${unitKey || 'legacy'}`;
-        };
-        const preservedStops = existingStops.filter(
-          (stop) => stop.status !== 'PENDING',
-        );
-        const preservedStopKeys = new Set(
-          preservedStops.map((stop) =>
-            stopSnapshotKey(stop.orderId, stop.stopType, stop.shipmentUnitIds),
-          ),
-        );
-        const replacementSnapshots = offer.proposedStops
-          .filter(
-            (stop) =>
-              !preservedStopKeys.has(
-                stopSnapshotKey(stop.orderId, stop.type, stop.shipmentUnitIds),
+          const stopSnapshotKey = (
+            orderId: string,
+            stopType: string,
+            shipmentUnitIds?: string[] | null,
+          ) => {
+            const unitKey = (shipmentUnitIds || []).slice().sort().join(',');
+            return `${orderId}:${stopType}:${unitKey || 'legacy'}`;
+          };
+          const preservedStops = existingStops.filter(
+            (stop) => stop.status !== 'PENDING',
+          );
+          const preservedStopKeys = new Set(
+            preservedStops.map((stop) =>
+              stopSnapshotKey(
+                stop.orderId,
+                stop.stopType,
+                stop.shipmentUnitIds,
               ),
-          )
-          .sort((left, right) => left.sequence - right.sequence);
-        const sequenceOffset = Math.max(
-          0,
-          ...preservedStops.map((stop) => stop.sequenceOrder),
-        );
+            ),
+          );
+          const replacementSnapshots = offer.proposedStops
+            .filter(
+              (stop) =>
+                !preservedStopKeys.has(
+                  stopSnapshotKey(
+                    stop.orderId,
+                    stop.type,
+                    stop.shipmentUnitIds,
+                  ),
+                ),
+            )
+            .sort((left, right) => left.sequence - right.sequence);
+          const sequenceOffset = Math.max(
+            0,
+            ...preservedStops.map((stop) => stop.sequenceOrder),
+          );
 
-        await stopRepository.delete({
-          manifestId: manifest.id,
-          status: 'PENDING',
-        });
-        const replacementStops = replacementSnapshots.map((stop, index) =>
-          stopRepository.create({
+          await stopRepository.delete({
             manifestId: manifest.id,
-            orderId: stop.orderId,
-            shipmentUnitIds: stop.shipmentUnitIds || null,
-            orderCode: stop.orderCode || null,
-            sequenceOrder: sequenceOffset + index + 1,
-            stopType: stop.type,
-            address: stop.address || null,
-            lat: stop.lat,
-            lng: stop.lng,
-            weightKg: stop.weightKg || 0,
-            volumeCbm: stop.volumeCbm || 0,
-            shippingFee: stop.shippingFee || null,
-            paymentMethod: stop.paymentMethod || null,
-            declaredValue: stop.declaredValue || null,
-            businessUserId: stop.businessUserId || null,
-            customerName: stop.customerName || null,
-            customerPhone: stop.customerPhone || null,
             status: 'PENDING',
-          }),
-        );
-        await stopRepository.save(replacementStops);
-        finalStops = [...preservedStops, ...replacementStops];
+          });
+          const replacementStops = replacementSnapshots.map((stop, index) =>
+            stopRepository.create({
+              manifestId: manifest.id,
+              orderId: stop.orderId,
+              shipmentUnitIds: stop.shipmentUnitIds || null,
+              orderCode: stop.orderCode || null,
+              sequenceOrder: sequenceOffset + index + 1,
+              stopType: stop.type,
+              address: stop.address || null,
+              lat: stop.lat,
+              lng: stop.lng,
+              weightKg: stop.weightKg || 0,
+              volumeCbm: stop.volumeCbm || 0,
+              shippingFee: stop.shippingFee || null,
+              paymentMethod: stop.paymentMethod || null,
+              declaredValue: stop.declaredValue || null,
+              businessUserId: stop.businessUserId || null,
+              customerName: stop.customerName || null,
+              customerPhone: stop.customerPhone || null,
+              status: 'PENDING',
+            }),
+          );
+          await stopRepository.save(replacementStops);
+          finalStops = [...preservedStops, ...replacementStops];
         }
 
         const metrics = offer.proposedMetrics;
@@ -3637,10 +4394,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             newPickups.reduce((sum, stop) => sum + (stop.volumeCbm || 0), 0);
           manifest.totalDistanceKm =
             Math.round(
-              ((manifest.totalDistanceKm || 0) + (metrics.additionalDistanceKm || 0)) * 10,
+              ((manifest.totalDistanceKm || 0) +
+                (metrics.additionalDistanceKm || 0)) *
+                10,
             ) / 10;
           manifest.estimatedDurationMinutes = Math.round(
-            (manifest.estimatedDurationMinutes || 0) + (metrics.additionalMinutes || 0),
+            (manifest.estimatedDurationMinutes || 0) +
+              (metrics.additionalMinutes || 0),
           );
         } else {
           manifest.totalWeight = metrics.totalWeightKg;
@@ -3669,8 +4429,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         };
       },
     );
+    let result: Awaited<ReturnType<typeof runAddonAcceptance>>;
+    try {
+      result = await runAddonAcceptance();
+    } catch (error) {
+      await releaseAddonHolds();
+      throw error;
+    }
 
     if (result.expired || result.superseded || !result.manifest) {
+      await releaseAddonHolds();
       if (result.expired) {
         this.dispatchGateway.emitManifestAddonResolved(
           result.offer.driverId,
@@ -3834,6 +4602,40 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * Dispatcher là nơi duy nhất biết một chuyến đã hoàn thành hay chưa, nên
    * payment-service hỏi ở đây thay vì tự đoán.
    */
+  /**
+   * location-service hỏi trước khi mở cảnh báo nghi tai nạn (im lặng GPS lâu):
+   * tài xế đang ARRIVED ở một điểm dừng thì đang chờ/giao hàng chứ không gặp
+   * nạn; lastStopActionAt là lần cuối tài xế tự cập nhật một điểm dừng (bằng
+   * chứng còn hoạt động), tính trên chuyến đang chạy.
+   */
+  async getDriverStopActivity(driverId: string): Promise<{
+    driverId: string;
+    atStop: boolean;
+    arrivedStopId: string | null;
+    lastStopActionAt: string | null;
+  }> {
+    const [row] = await this.stopRepo.query(
+      `SELECT
+         (SELECT s.id FROM manifest_stops s
+            WHERE s.manifest_id = ANY(active.ids) AND s.status = 'ARRIVED'
+            ORDER BY s.sequence_order LIMIT 1) AS arrived_stop_id,
+         (SELECT MAX(o.created_at) FROM stop_status_event_outbox o
+            WHERE o.aggregate_id IN (
+              SELECT s.id FROM manifest_stops s WHERE s.manifest_id = ANY(active.ids))) AS last_stop_action_at
+       FROM (SELECT COALESCE(array_agg(m.id), '{}') AS ids FROM manifests m
+               WHERE m.driver_id = $1 AND m.status IN ('ASSIGNED', 'IN_PROGRESS')) active`,
+      [driverId],
+    );
+    return {
+      driverId,
+      atStop: !!row?.arrived_stop_id,
+      arrivedStopId: row?.arrived_stop_id ?? null,
+      lastStopActionAt: row?.last_stop_action_at
+        ? new Date(row.last_stop_action_at).toISOString()
+        : null,
+    };
+  }
+
   async getDriverStats(driverId: string): Promise<{
     driverId: string;
     completedManifests: number;
@@ -4096,9 +4898,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     driverIdInput?: string,
     shipmentUnitIds?: string[],
   ): Promise<Manifest> {
-    const orderRes = await fetch(`${this.orderServiceUrl}/api/v1/orders/${orderId}`, {
-      headers: this.internalHeaders(),
-    });
+    const orderRes = await fetch(
+      `${this.orderServiceUrl}/api/v1/orders/${orderId}`,
+      {
+        headers: this.internalHeaders(),
+      },
+    );
     if (!orderRes.ok) {
       throw new NotFoundException(
         `Order ${orderId} not found (order-service HTTP ${orderRes.status}).`,
@@ -4110,6 +4915,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(
         'Order is missing pickup/delivery contact details.',
       );
+    }
+    if (!isValidCoordinate(order.contact.senderLat, order.contact.senderLng)) {
+      throw new BadRequestException('INVALID_PICKUP_COORDINATES');
+    }
+    if (
+      !isValidCoordinate(order.contact.receiverLat, order.contact.receiverLng)
+    ) {
+      throw new BadRequestException('INVALID_DELIVERY_COORDINATES');
     }
 
     const vehicleRes = await fetch(
@@ -4133,6 +4946,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (vehicle.status !== 'ACTIVE') {
       throw new ConflictException(
         `Vehicle ${vehicle.plateNumber} is not ACTIVE (current status: ${vehicle.status}).`,
+      );
+    }
+    // Cùng điều kiện với gatherAvailableVehicles: xe thiếu tải trọng hoặc kích
+    // thước thùng thì luồng tự động không bao giờ dùng, gán tay cũng vậy —
+    // trước đây coi là "không giới hạn" nên thả bao nhiêu kg cũng lọt.
+    const maxWeightKg = Number(vehicle.maxWeight);
+    const boxLengthCm = Number(vehicle.boxLength);
+    const boxWidthCm = Number(vehicle.boxWidth);
+    const boxHeightCm = Number(vehicle.boxHeight);
+    if (
+      ![maxWeightKg, boxLengthCm, boxWidthCm, boxHeightCm].every(
+        (value) => Number.isFinite(value) && value > 0,
+      )
+    ) {
+      throw new BadRequestException(
+        `Xe ${vehicle.plateNumber} chưa khai báo đủ tải trọng và kích thước thùng nên không thể điều phối.`,
       );
     }
 
@@ -4173,30 +5002,62 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const totalWeightKg = payload.weightKg;
     const totalVolumeCbm = payload.volumeCbm;
     const totalDeclaredValue = payload.declaredValue;
-    const maxWeightKg = vehicle.maxWeight || 0;
-    const maxVolumeCbm =
-      ((vehicle.boxLength || 0) *
-        (vehicle.boxWidth || 0) *
-        (vehicle.boxHeight || 0)) /
-      1_000_000;
+    // Gán thủ công một phần kiện: điểm dừng chỉ mang phần phí ship của các kiện đó.
+    const stopShippingFee = payload.unitIds
+      ? shippingFeeShare(
+          order.shippingFee,
+          this.orderDeclaredValue(order.items || []),
+          (order.shipmentUnits || []).length,
+          totalDeclaredValue,
+          payload.unitIds.length,
+        )
+      : order.shippingFee ?? null;
+    const maxVolumeCbm = (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000;
 
-    if (maxWeightKg > 0 && totalWeightKg > maxWeightKg) {
+    if (totalWeightKg > maxWeightKg) {
       throw new BadRequestException(
         `Đơn hàng (${totalWeightKg.toFixed(1)}kg) vượt tải trọng xe ${vehicle.plateNumber} (${maxWeightKg}kg).`,
       );
     }
-    if (maxVolumeCbm > 0 && totalVolumeCbm > maxVolumeCbm) {
+    if (totalVolumeCbm > maxVolumeCbm) {
       throw new BadRequestException(
         `Đơn hàng (${totalVolumeCbm.toFixed(2)}m³) vượt thể tích thùng xe ${vehicle.plateNumber} (${maxVolumeCbm.toFixed(2)}m³).`,
       );
     }
-    if (vehicle.boxLength && vehicle.boxWidth && vehicle.boxHeight) {
-      const oversizedItem = payload.dimItems.find(
-        (item: any) => !this.itemFitsBox(item, vehicle.boxLength, vehicle.boxWidth, vehicle.boxHeight),
+    const oversizedItem = payload.parcels.find(
+      (item: any) =>
+        !this.itemFitsBox(item, boxLengthCm, boxWidthCm, boxHeightCm),
+    );
+    if (oversizedItem) {
+      throw new BadRequestException(
+        `Kiện "${oversizedItem.itemName || ''}" không vừa kích thước thùng xe ${vehicle.plateNumber}.`,
       );
-      if (oversizedItem) {
+    }
+    // Tổng thể tích vừa chưa chắc xếp được: như VRP, từ 2 kiện trở lên thì
+    // xếp 3D thật trong thùng (ai-routing) trước khi chào chuyến.
+    if (payload.parcels.length > 1) {
+      const unpackable = await this.findUnpackableParcels(
+        payload.parcels,
+        {
+          vehicleId,
+          driverId,
+          plateNumber: vehicle.plateNumber,
+          maxWeightKg,
+          maxVolumeCbm,
+          boxLengthM: boxLengthCm / 100,
+          boxWidthM: boxWidthCm / 100,
+          boxHeightM: boxHeightCm / 100,
+        },
+        order,
+      );
+      if (unpackable.length > 0) {
+        const names = [
+          ...new Set(
+            unpackable.map((item: any) => item.itemName || 'không tên'),
+          ),
+        ];
         throw new BadRequestException(
-          `Kiện "${oversizedItem.itemName || ''}" không vừa kích thước thùng xe ${vehicle.plateNumber}.`,
+          `Không xếp được các kiện vào thùng xe ${vehicle.plateNumber} dù tổng thể tích vừa (vướng: ${names.join(', ')}). Hãy tách kiện sang xe khác.`,
         );
       }
     }
@@ -4267,7 +5128,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: order.contact.senderLng ?? null,
         weightKg: totalWeightKg,
         volumeCbm: totalVolumeCbm,
-        shippingFee: order.shippingFee ?? null,
+        shippingFee: stopShippingFee,
         paymentMethod: order.paymentMethod ?? null,
         declaredValue: totalDeclaredValue,
         businessUserId: order.customerId ?? null,
@@ -4287,7 +5148,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         lng: order.contact.receiverLng ?? null,
         weightKg: totalWeightKg,
         volumeCbm: totalVolumeCbm,
-        shippingFee: order.shippingFee ?? null,
+        shippingFee: stopShippingFee,
         paymentMethod: order.paymentMethod ?? null,
         declaredValue: totalDeclaredValue,
         businessUserId: order.customerId ?? null,
@@ -4322,6 +5183,73 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Xếp 3D các kiện (mỗi phần tử = một kiện vật lý) vào thùng xe bằng đúng bộ
+   * xếp hàng VRP dùng (ai-routing BinPackingService). Trả về các kiện không
+   * xếp được; ai-routing không phản hồi thì báo 503 như nhánh chèn add-on.
+   */
+  private async findUnpackableParcels(
+    parcels: any[],
+    vehicle: VehicleInputDto,
+    order: any,
+  ): Promise<any[]> {
+    const pickup = {
+      lat: order.contact.senderLat,
+      lng: order.contact.senderLng,
+      address: order.contact.senderAddress,
+    };
+    const delivery = {
+      lat: order.contact.receiverLat,
+      lng: order.contact.receiverLng,
+      address: order.contact.receiverAddress,
+    };
+    const orders = parcels.map((item: any, index: number) => {
+      const lengthCm = item.length || 0;
+      const widthCm = item.width || 0;
+      const heightCm = item.height || 0;
+      return {
+        orderId: `parcel-${index}`,
+        orderCode: order.orderCode,
+        weightKg: item.weight || 0,
+        volumeCbm: (lengthCm * widthCm * heightCm) / 1_000_000,
+        lengthCm,
+        widthCm,
+        heightCm,
+        pickup,
+        delivery,
+      };
+    });
+
+    let result: any;
+    try {
+      const res = await fetch(
+        `${this.aiRoutingUrl}/api/v1/routing/check-packing`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orders, vehicle }),
+          signal: AbortSignal.timeout(this.aiRoutingInsertTimeoutMs),
+        },
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      result = await res.json();
+    } catch (error: any) {
+      this.logger.warn(
+        `AI Routing check-packing failed for vehicle ${vehicle.vehicleId}: ${error.message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Dịch vụ xếp hàng (AI Routing) không phản hồi. Vui lòng thử lại.',
+      );
+    }
+    if (result?.is_feasible === true) return [];
+    const failed = new Set<string>(result?.failed_orders || []);
+    const unpackable = parcels.filter((_, index) =>
+      failed.has(`parcel-${index}`),
+    );
+    // Không khả thi mà không chỉ ra kiện nào (vd vượt tổng thể tích) — coi cả lô là vướng.
+    return unpackable.length > 0 ? unpackable : parcels;
+  }
+
+  /**
    * Resolve tải trọng/thể tích/giá trị khai báo + danh sách kiện cho một lần gán
    * thủ công. Kéo cả đơn (không truyền shipmentUnitIds) giữ hành vi cũ: tổng theo
    * item × quantity, stop cấp đơn (`unitIds = null`). Kéo một tập kiện thì chỉ
@@ -4338,21 +5266,52 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * is treated as covering the whole order too, so it conflicts with any
    * requested subset.
    */
+  /** Số kiện đầu vào được VRP xếp vào ít nhất một chuyến. */
+  private countPlannedOrders(vrpResult: any, orders: OrderInputDto[]): number {
+    const planned = new Set<string>(
+      (vrpResult?.manifests || []).flatMap((plan: any) => plan.orderIds || []),
+    );
+    return orders.filter((order) => planned.has(order.orderId)).length;
+  }
+
+  /** Đơn cha (của các kiện đang chờ) đã có kiện khác trên một chuyến chưa kết thúc. */
+  private async parentOrdersOnLiveManifests(orders: OrderInputDto[]): Promise<Set<string>> {
+    const parentIds = this.uniqueIds(
+      orders.map((order) => order.parentOrderId).filter((id): id is string => !!id),
+    );
+    if (parentIds.length === 0) return new Set();
+    const stops = (await this.stopRepo.find({
+      where: {
+        orderId: In(parentIds),
+        manifest: { status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
+      },
+      relations: { manifest: true },
+    })) ?? [];
+    return new Set(
+      stops
+        .filter((stop) => stop.status !== 'FAILED' && stop.status !== 'CANCELED')
+        .map((stop) => stop.orderId),
+    );
+  }
+
   private async findActiveManifestForOrderUnits(
     orderId: string,
     unitIds: string[] | null,
   ): Promise<Manifest | null> {
-    const activeManifests = (await this.manifestRepo.find({
-      where: { status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
-      relations: { stops: true },
-    })) ?? [];
+    const activeManifests =
+      (await this.manifestRepo.find({
+        where: { status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
+        relations: { stops: true },
+      })) ?? [];
 
     for (const manifest of activeManifests) {
       for (const stop of manifest.stops || []) {
         if (stop.orderId !== orderId) continue;
         if (stop.status === 'FAILED' || stop.status === 'CANCELED') continue;
 
-        const stopUnitIds = stop.shipmentUnitIds?.length ? stop.shipmentUnitIds : null;
+        const stopUnitIds = stop.shipmentUnitIds?.length
+          ? stop.shipmentUnitIds
+          : null;
         const overlaps =
           !unitIds || !stopUnitIds
             ? true
@@ -4366,9 +5325,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private resolveManualAssignUnits(
     order: any,
     shipmentUnitIds?: string[],
-  ): { unitIds: string[] | null; weightKg: number; volumeCbm: number; declaredValue: number; dimItems: any[] } {
+  ): {
+    unitIds: string[] | null;
+    weightKg: number;
+    volumeCbm: number;
+    declaredValue: number;
+    /** Mỗi phần tử là một kiện vật lý (item lặp theo quantity) — đầu vào xếp thùng. */
+    parcels: any[];
+  } {
+    if (order.status === 'PAYMENT_PENDING') {
+      throw new ConflictException('ORDER_PAYMENT_PENDING');
+    }
     const items: any[] = order.items || [];
-    const itemById = new Map<string, any>(items.map((item: any) => [item.id, item]));
+    const itemById = new Map<string, any>(
+      items.map((item: any) => [item.id, item]),
+    );
 
     if (shipmentUnitIds && shipmentUnitIds.length > 0) {
       const requested = new Set(shipmentUnitIds);
@@ -4378,7 +5349,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const foundIds = new Set(selected.map((unit) => unit.id));
       const missing = shipmentUnitIds.filter((id) => !foundIds.has(id));
       if (missing.length) {
-        throw new NotFoundException(`Không tìm thấy kiện trên đơn ${order.orderCode}: ${missing.join(', ')}.`);
+        throw new NotFoundException(
+          `Không tìm thấy kiện trên đơn ${order.orderCode}: ${missing.join(', ')}.`,
+        );
       }
 
       const notCreated = selected.filter((unit) => unit.status !== 'CREATED');
@@ -4391,24 +5364,52 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       let weightKg = 0;
       let volumeCbm = 0;
       let declaredValue = 0;
-      const dimItems: any[] = [];
+      const parcels: any[] = [];
       for (const unit of selected) {
         const item = itemById.get(unit.orderItemId) || {};
         weightKg += item.weight || 0;
-        volumeCbm += ((item.length || 0) * (item.width || 0) * (item.height || 0)) / 1_000_000;
+        volumeCbm +=
+          ((item.length || 0) * (item.width || 0) * (item.height || 0)) /
+          1_000_000;
         declaredValue += item.declaredValue || 0;
-        dimItems.push(item);
+        parcels.push(item);
       }
-      return { unitIds: selected.map((unit) => unit.id), weightKg, volumeCbm, declaredValue, dimItems };
+      return {
+        unitIds: selected.map((unit) => unit.id),
+        weightKg,
+        volumeCbm,
+        declaredValue,
+        parcels,
+      };
     }
 
-    const weightKg = items.reduce((sum: number, item: any) => sum + (item.weight || 0) * (item.quantity || 1), 0);
-    const volumeCbm = items.reduce(
-      (sum: number, item: any) => sum + (((item.length || 0) * (item.width || 0) * (item.height || 0)) / 1_000_000) * (item.quantity || 1),
+    const weightKg = items.reduce(
+      (sum: number, item: any) =>
+        sum + (item.weight || 0) * (item.quantity || 1),
       0,
     );
-    const declaredValue = items.reduce((sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0);
-    return { unitIds: null, weightKg, volumeCbm, declaredValue, dimItems: items };
+    const volumeCbm = items.reduce(
+      (sum: number, item: any) =>
+        sum +
+        (((item.length || 0) * (item.width || 0) * (item.height || 0)) /
+          1_000_000) *
+          (item.quantity || 1),
+      0,
+    );
+    const declaredValue = items.reduce(
+      (sum: number, item: any) =>
+        sum + (item.declaredValue || 0) * (item.quantity || 1),
+      0,
+    );
+    return {
+      unitIds: null,
+      weightKg,
+      volumeCbm,
+      declaredValue,
+      parcels: items.flatMap((item: any) =>
+        Array.from({ length: Math.max(1, item.quantity || 1) }, () => item),
+      ),
+    };
   }
 
   /**
@@ -4417,9 +5418,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * parentOrderId = đơn cha) — đúng khuôn `gatherCandidateOrders`, để
    * `buildStopSnapshots` gộp lại đúng đơn và giữ đủ id kiện.
    */
-  private buildUnitOrderInputs(order: any, shipmentUnitIds?: string[]): OrderInputDto[] {
+  private buildUnitOrderInputs(
+    order: any,
+    shipmentUnitIds?: string[],
+  ): OrderInputDto[] {
+    if (order.status === 'PAYMENT_PENDING') {
+      throw new ConflictException('ORDER_PAYMENT_PENDING');
+    }
     const items: any[] = order.items || [];
-    const itemById = new Map<string, any>(items.map((item: any) => [item.id, item]));
+    const itemById = new Map<string, any>(
+      items.map((item: any) => [item.id, item]),
+    );
     const base = {
       orderCode: order.orderCode,
       pickup: {
@@ -4444,21 +5453,50 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const allUnits: any[] = order.shipmentUnits || [];
     if (allUnits.length === 0) {
       // Đơn kiểu cũ không có shipment unit — route ở cấp đơn.
-      const weightKg = items.reduce((sum: number, item: any) => sum + (item.weight || 0) * (item.quantity || 1), 0);
-      const volumeCbm = items.reduce(
-        (sum: number, item: any) => sum + (((item.length || 0) * (item.width || 0) * (item.height || 0)) / 1_000_000) * (item.quantity || 1),
+      const weightKg = items.reduce(
+        (sum: number, item: any) =>
+          sum + (item.weight || 0) * (item.quantity || 1),
         0,
       );
-      const declaredValue = items.reduce((sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0);
-      return [{ ...base, orderId: order.id, weightKg, volumeCbm, declaredValue } as OrderInputDto];
+      const volumeCbm = items.reduce(
+        (sum: number, item: any) =>
+          sum +
+          (((item.length || 0) * (item.width || 0) * (item.height || 0)) /
+            1_000_000) *
+            (item.quantity || 1),
+        0,
+      );
+      const declaredValue = items.reduce(
+        (sum: number, item: any) =>
+          sum + (item.declaredValue || 0) * (item.quantity || 1),
+        0,
+      );
+      return [
+        {
+          ...base,
+          orderId: order.id,
+          weightKg,
+          volumeCbm,
+          declaredValue,
+        } as OrderInputDto,
+      ];
     }
 
-    const requested = shipmentUnitIds && shipmentUnitIds.length > 0 ? new Set(shipmentUnitIds) : null;
-    const selected = allUnits.filter((unit) => (requested ? requested.has(unit.id) : unit.status === 'CREATED'));
+    const requested =
+      shipmentUnitIds && shipmentUnitIds.length > 0
+        ? new Set(shipmentUnitIds)
+        : null;
+    const selected = allUnits.filter((unit) =>
+      requested ? requested.has(unit.id) : unit.status === 'CREATED',
+    );
     if (requested) {
-      const missing = [...requested].filter((id) => !selected.some((unit) => unit.id === id));
+      const missing = [...requested].filter(
+        (id) => !selected.some((unit) => unit.id === id),
+      );
       if (missing.length) {
-        throw new NotFoundException(`Không tìm thấy kiện trên đơn ${order.orderCode}: ${missing.join(', ')}.`);
+        throw new NotFoundException(
+          `Không tìm thấy kiện trên đơn ${order.orderCode}: ${missing.join(', ')}.`,
+        );
       }
       const notCreated = selected.filter((unit) => unit.status !== 'CREATED');
       if (notCreated.length) {
@@ -4468,7 +5506,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
     if (selected.length === 0) {
-      throw new BadRequestException(`Đơn ${order.orderCode} không còn kiện nào ở trạng thái chờ để điều phối.`);
+      throw new BadRequestException(
+        `Đơn ${order.orderCode} không còn kiện nào ở trạng thái chờ để điều phối.`,
+      );
     }
 
     return selected.map((unit) => {
@@ -4488,18 +5528,36 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         widthCm,
         heightCm,
         declaredValue: item.declaredValue || 0,
+        shippingFee: shippingFeeShare(
+          order.shippingFee,
+          this.orderDeclaredValue(items),
+          allUnits.length,
+          item.declaredValue || 0,
+          1,
+        ),
       } as OrderInputDto;
     });
   }
 
+  /** Tổng giá trị khai báo của cả đơn (mỗi món × số lượng). */
+  private orderDeclaredValue(items: any[]): number {
+    return items.reduce((sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0);
+  }
+
   /** Vị trí GPS hiện tại của một tài xế, dùng làm điểm xuất phát khi tính lại
    * tuyến add-on. Không có thì trả null để bên gọi tự chọn điểm dự phòng. */
-  private async fetchDriverCurrentLocation(driverId: string): Promise<{ lat: number; lng: number } | null> {
-    const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
+  private async fetchDriverCurrentLocation(
+    driverId: string,
+  ): Promise<{ lat: number; lng: number } | null> {
+    const locationUrl =
+      process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
     try {
-      const response = await fetch(`${locationUrl}/api/v1/locations/drivers/${encodeURIComponent(driverId)}`, {
-        headers: this.internalHeaders(),
-      });
+      const response = await fetch(
+        `${locationUrl}/api/v1/locations/drivers/${encodeURIComponent(driverId)}`,
+        {
+          headers: this.internalHeaders(),
+        },
+      );
       if (!response.ok) return null;
       const payload = await response.json();
       const location = payload?.data ?? payload;
@@ -4533,7 +5591,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         if (stop.stopType === 'PICKUP') {
           currentWeightKg += stop.weightKg;
           currentVolumeCbm += stop.volumeCbm;
-        } else if (stop.stopType === 'DELIVERY') {
+        } else if (stop.stopType === 'DELIVERY' || stop.stopType === 'RETURN') {
+          // A FAILED delivery keeps its goods on board; they only leave the
+          // vehicle when the RETURN stop back to the pickup completes.
           currentWeightKg -= stop.weightKg;
           currentVolumeCbm -= stop.volumeCbm;
         }
@@ -4564,14 +5624,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * điểm dừng chưa xong, và điểm xuất phát = GPS hiện tại. Dùng chung logic
    * với gatherAvailableVehicles (summarizeActiveManifest).
    */
-  private buildActiveVehicleInput(manifest: Manifest, vehicle: any, currentLocation: { lat: number; lng: number }): VehicleInputDto {
+  private buildActiveVehicleInput(
+    manifest: Manifest,
+    vehicle: any,
+    currentLocation: { lat: number; lng: number },
+  ): VehicleInputDto {
     const boxLengthCm = Number(vehicle.boxLength);
     const boxWidthCm = Number(vehicle.boxWidth);
     const boxHeightCm = Number(vehicle.boxHeight);
     const maxWeightKg = Number(vehicle.maxWeight);
     const maxVolumeCbm = (boxLengthCm * boxWidthCm * boxHeightCm) / 1_000_000;
 
-    const { currentWeightKg, currentVolumeCbm, pendingStops } = this.summarizeActiveManifest(manifest);
+    const { currentWeightKg, currentVolumeCbm, pendingStops } =
+      this.summarizeActiveManifest(manifest);
 
     return {
       vehicleId: manifest.vehicleId!,
@@ -4596,7 +5661,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * accept/reject/expire/redispatch của ManifestAddonOffer. Chặn cứng nếu kiện
    * không vừa năng lực còn lại của xe.
    */
-  async manualAppendToManifest(targetManifestId: string, orderId: string, shipmentUnitIds?: string[]): Promise<ManifestAddonOffer> {
+  async manualAppendToManifest(
+    targetManifestId: string,
+    orderId: string,
+    shipmentUnitIds?: string[],
+  ): Promise<ManifestAddonOffer> {
     const manifest = await this.manifestRepo.findOne({
       where: { id: targetManifestId },
       relations: { stops: true },
@@ -4610,7 +5679,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
     }
     if (!manifest.driverId || !manifest.vehicleId) {
-      throw new ConflictException(`Chuyến ${manifest.manifestCode} thiếu tài xế hoặc xe.`);
+      throw new ConflictException(
+        `Chuyến ${manifest.manifestCode} thiếu tài xế hoặc xe.`,
+      );
     }
     if (manifest.serviceType === 'EXPRESS') {
       throw new ConflictException(
@@ -4622,19 +5693,36 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       where: { manifestId: manifest.id, status: 'PENDING' },
     });
     if (existingOffer) {
-      throw new ConflictException(`Chuyến ${manifest.manifestCode} đang có một đề xuất bổ sung chờ tài xế phản hồi.`);
+      throw new ConflictException(
+        `Chuyến ${manifest.manifestCode} đang có một đề xuất bổ sung chờ tài xế phản hồi.`,
+      );
     }
 
-    const orderRes = await fetch(`${this.orderServiceUrl}/api/v1/orders/${orderId}`, {
-      headers: this.internalHeaders(),
-    });
+    const orderRes = await fetch(
+      `${this.orderServiceUrl}/api/v1/orders/${orderId}`,
+      {
+        headers: this.internalHeaders(),
+      },
+    );
     if (!orderRes.ok) {
-      throw new NotFoundException(`Order ${orderId} not found (order-service HTTP ${orderRes.status}).`);
+      throw new NotFoundException(
+        `Order ${orderId} not found (order-service HTTP ${orderRes.status}).`,
+      );
     }
     const orderPayload = await orderRes.json();
     const order = orderPayload?.data || orderPayload;
     if (!order?.contact?.senderAddress || !order?.contact?.receiverAddress) {
-      throw new BadRequestException('Order is missing pickup/delivery contact details.');
+      throw new BadRequestException(
+        'Order is missing pickup/delivery contact details.',
+      );
+    }
+    if (!isValidCoordinate(order.contact.senderLat, order.contact.senderLng)) {
+      throw new BadRequestException('INVALID_PICKUP_COORDINATES');
+    }
+    if (
+      !isValidCoordinate(order.contact.receiverLat, order.contact.receiverLng)
+    ) {
+      throw new BadRequestException('INVALID_DELIVERY_COORDINATES');
     }
     if (order.serviceType === 'EXPRESS') {
       throw new ConflictException(
@@ -4642,31 +5730,55 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    const vehicleRes = await fetch(`${this.fleetServiceUrl}/api/v1/vehicles/${manifest.vehicleId}`, {
-      headers: this.internalHeaders(),
-    });
+    const vehicleRes = await fetch(
+      `${this.fleetServiceUrl}/api/v1/vehicles/${manifest.vehicleId}`,
+      {
+        headers: this.internalHeaders(),
+      },
+    );
     if (!vehicleRes.ok) {
-      throw new NotFoundException(`Vehicle ${manifest.vehicleId} not found (fleet-service HTTP ${vehicleRes.status}).`);
+      throw new NotFoundException(
+        `Vehicle ${manifest.vehicleId} not found (fleet-service HTTP ${vehicleRes.status}).`,
+      );
     }
     const vehicle = await vehicleRes.json();
 
     const newOrderInputs = this.buildUnitOrderInputs(order, shipmentUnitIds);
-    const fallbackLocation = { lat: order.contact.senderLat ?? 10.8225, lng: order.contact.senderLng ?? 106.6881 };
-    const currentLocation = (await this.fetchDriverCurrentLocation(manifest.driverId)) || fallbackLocation;
-    const vehicleInput = this.buildActiveVehicleInput(manifest, vehicle, currentLocation);
+    const fallbackLocation = {
+      lat: order.contact.senderLat,
+      lng: order.contact.senderLng,
+    };
+    const currentLocation =
+      (await this.fetchDriverCurrentLocation(manifest.driverId)) ||
+      fallbackLocation;
+    const vehicleInput = this.buildActiveVehicleInput(
+      manifest,
+      vehicle,
+      currentLocation,
+    );
 
     // Điều phối viên chủ động chọn nên không áp trần thời gian phụ trội; dung
     // sai trễ của các đơn giao cũ vẫn được giữ.
-    const insertion = await this.callAiRoutingInsert(newOrderInputs, vehicleInput, { maxAdditionalMin: null });
+    const insertion = await this.callAiRoutingInsert(
+      newOrderInputs,
+      vehicleInput,
+      { maxAdditionalMin: null },
+    );
     if (!insertion) {
-      throw new ServiceUnavailableException('Dịch vụ tính lộ trình (AI Routing) không phản hồi. Vui lòng thử lại.');
+      throw new ServiceUnavailableException(
+        'Dịch vụ tính lộ trình (AI Routing) không phản hồi. Vui lòng thử lại.',
+      );
     }
     if (!insertion.plan || !insertion.acceptedOrderIds?.length) {
-      const reasons = (insertion.rejectedOrders || []).map((item: any) => item.reason);
+      const reasons = (insertion.rejectedOrders || []).map(
+        (item: any) => item.reason,
+      );
       const detail = reasons.includes('CAPACITY')
         ? 'vượt tải trọng, thể tích hoặc kích thước thùng còn lại của chuyến'
         : 'làm trễ quá dung sai của các đơn đang giao trên chuyến';
-      throw new BadRequestException(`Không xếp được kiện vào xe ${vehicle.plateNumber}: ${detail}.`);
+      throw new BadRequestException(
+        `Không xếp được kiện vào xe ${vehicle.plateNumber}: ${detail}.`,
+      );
     }
 
     const offer = this.buildInsertionOffer(
@@ -4684,14 +5796,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // Ràng buộc unique một add-on PENDING mỗi manifest — hai điều phối viên
       // chèn cùng lúc thì người sau nhận 409 thay vì tạo offer chồng.
       if (error?.code === '23505') {
-        throw new ConflictException(`Chuyến ${manifest.manifestCode} vừa có một đề xuất bổ sung khác. Vui lòng thử lại.`);
+        throw new ConflictException(
+          `Chuyến ${manifest.manifestCode} vừa có một đề xuất bổ sung khác. Vui lòng thử lại.`,
+        );
       }
       throw error;
     }
 
-    this.dispatchGateway.emitManifestAddonOffered(manifest.driverId, savedOffer);
+    this.dispatchGateway.emitManifestAddonOffered(
+      manifest.driverId,
+      savedOffer,
+    );
     this.announceAddonOffer(savedOffer);
-    this.logger.log(`Manual add-on: order ${order.orderCode} -> manifest ${manifest.manifestCode} (offer ${savedOffer.id}).`);
+    this.logger.log(
+      `Manual add-on: order ${order.orderCode} -> manifest ${manifest.manifestCode} (offer ${savedOffer.id}).`,
+    );
     return savedOffer;
   }
 
@@ -4704,8 +5823,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async assertManifestOwner(manifestId: string, driverId: string): Promise<void> {
-    const manifest = await this.manifestRepo.findOne({ where: { id: manifestId } });
+  async assertManifestOwner(
+    manifestId: string,
+    driverId: string,
+  ): Promise<void> {
+    const manifest = await this.manifestRepo.findOne({
+      where: { id: manifestId },
+    });
     if (!manifest) throw new NotFoundException('Manifest not found');
     if (manifest.driverId !== driverId)
       throw new ForbiddenException('This manifest belongs to another driver.');
@@ -4720,79 +5844,93 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   async updateStopStatus(
     stopId: string,
     status: string,
-    details?: { notes?: string; evidenceImageUrl?: string } | string,
+    details?:
+      | { notes?: string; evidenceImageUrl?: string; failureReason?: string }
+      | string,
     driverId?: string,
+    operationKey?: string,
   ): Promise<ManifestStop> {
-    let stop = await this.stopRepo.findOne({ where: { id: stopId } });
-    if (!stop) {
-      throw new Error(`Stop with id ${stopId} not found`);
-    }
-
-    const previousStatus = stop.status.toUpperCase();
     const nextStatus = status.toUpperCase();
-    this.assertStopStatusTransition(previousStatus, nextStatus);
-
-    // A retried request must not publish a duplicate operational event.
-    if (previousStatus === nextStatus) {
-      return stop;
-    }
-
     const notes = typeof details === 'string' ? details : details?.notes;
     const evidenceImageUrl =
       typeof details === 'string' ? undefined : details?.evidenceImageUrl;
-
+    const failureReason =
+      typeof details === 'string' ? undefined : details?.failureReason;
     if (nextStatus === 'ARRIVED') {
-      if (!driverId) {
-        throw new ForbiddenException('Only an authenticated driver can confirm arrival.');
-      }
-
-      // Do not hold a database lock across a network call. Ownership and the
-      // initial transition have already been checked by the controller; after
-      // the server-side GPS decision, this conditional update is the atomic
-      // compare-and-set that prevents two concurrent ARRIVED requests from
-      // both publishing the operational event.
-      await this.arrivalGeofenceService.verifyArrival(stop, driverId);
-      const update: Partial<ManifestStop> = {
-        status: nextStatus,
-        actualArrivalAt: new Date(),
-      };
-      if (notes !== undefined) update.completionNotes = notes.trim() || null;
-      if (evidenceImageUrl !== undefined)
-        update.evidenceImageUrl = evidenceImageUrl.trim() || null;
-
-      const result = await this.stopRepo
-        .createQueryBuilder()
-        .update(ManifestStop)
-        .set(update)
-        .where('id = :stopId AND status = :previousStatus', {
-          stopId,
-          previousStatus,
-        })
-        .execute();
-
-      if (result.affected !== 1) {
-        const currentStop = await this.stopRepo.findOne({
-          where: { id: stopId },
-        });
-        if (currentStop?.status.toUpperCase() === 'ARRIVED') {
-          return currentStop;
-        }
-        throw new ConflictException(
-          'Stop status changed while arrival was being verified. Please retry.',
+      if (!driverId)
+        throw new ForbiddenException(
+          'Only an authenticated driver can confirm arrival.',
         );
-      }
+      const candidate = await this.stopRepo.findOne({ where: { id: stopId } });
+      if (!candidate) throw new NotFoundException('Manifest stop not found.');
+      this.assertStopStatusTransition(
+        candidate.status.toUpperCase(),
+        nextStatus,
+        candidate.stopType,
+      );
 
-      stop = await this.stopRepo.findOne({ where: { id: stopId } });
-      if (!stop) {
-        throw new NotFoundException('Manifest stop not found after arrival update.');
+      try {
+        await this.arrivalGeofenceService.verifyArrival(candidate, driverId);
+      } catch (err: any) {
+        if (err.getResponse?.()?.code === 'OUTSIDE_ARRIVAL_GEOFENCE') {
+          const approvedException = await this.arrivalExceptionRepo.findOne({
+            where: { stopId: candidate.id, status: 'APPROVED' },
+          });
+          if (!approvedException) {
+            throw err;
+          }
+          await this.arrivalGeofenceService.verifyArrival(
+            candidate,
+            driverId,
+            true,
+          );
+        } else {
+          throw err;
+        }
+      }
+    } else if (nextStatus === 'COMPLETED') {
+      const candidate = await this.stopRepo.findOne({ where: { id: stopId } });
+      if (candidate) {
+        this.assertStopStatusTransition(
+          candidate.status.toUpperCase(),
+          nextStatus,
+          candidate.stopType,
+        );
+        if (candidate.stopType === 'PICKUP') {
+          if (driverId && candidate.manifestId) {
+            const manifest = await this.manifestRepo.findOne({
+              where: { id: candidate.manifestId },
+            });
+            if (manifest?.driverId !== driverId) {
+              throw new ForbiddenException('You do not own this manifest.');
+            }
+          }
+        }
       }
     } else {
-      stop.status = nextStatus;
-      if (notes !== undefined) stop.completionNotes = notes.trim() || null;
-      if (evidenceImageUrl !== undefined)
-        stop.evidenceImageUrl = evidenceImageUrl.trim() || null;
-      await this.stopRepo.save(stop);
+      const candidate = await this.stopRepo.findOne({ where: { id: stopId } });
+      if (candidate) {
+        this.assertStopStatusTransition(
+          candidate.status.toUpperCase(),
+          nextStatus,
+          candidate.stopType,
+        );
+      }
     }
+    if (
+      driverId &&
+      (nextStatus === 'SUCCESS' || nextStatus === 'COMPLETED')
+    ) {
+      const candidate = await this.stopRepo.findOne({ where: { id: stopId } });
+      if (candidate?.stopType === 'PICKUP' && !this.isStopTerminal(candidate.status)) {
+        await this.ensurePickupEscrow(candidate);
+      }
+    }
+    const transition = await this.stopStatusEventOutbox.transition({
+      stopId, status: nextStatus, notes, evidenceImageUrl, failureReason, operationKey,
+    });
+    if (!transition.changed) return transition.stop;
+    const stop = transition.stop;
 
     // Also update the manifest status if all stops are completed
     const manifest = await this.manifestRepo.findOne({
@@ -4862,47 +6000,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // Publish task.status.changed event for order-service to update order status
-    const channel = manifest ? await this.ensureRabbitPublisherChannel() : null;
-    if (channel && manifest) {
-      try {
-        const taskEvent = {
-          taskId: stop.id,
-          orderId: stop.orderId,
-          shipmentUnitIds: stop.shipmentUnitIds || [],
-          manifestId: manifest.id,
-          driverId: manifest.driverId,
-          taskType: stop.stopType, // "PICKUP" or "DELIVERY"
-          previousStatus,
-          newStatus: nextStatus,
-          evidenceImageUrl: stop.evidenceImageUrl,
-          notes: stop.completionNotes,
-          timestamp: new Date().toISOString(),
-          plannedEtaAt: stop.plannedEtaAt
-            ? new Date(stop.plannedEtaAt).toISOString()
-            : null,
-        };
-        channel.publish(
-          'vector.events',
-          'task.status.changed',
-          Buffer.from(JSON.stringify(taskEvent)),
-        );
-        this.logger.log(
-          `Published task.status.changed for order ${stop.orderId} (Status: ${nextStatus})`,
-        );
-      } catch (e: any) {
-        this.logger.error(
-          `Failed to publish task.status.changed event: ${e.message}`,
-        );
-      }
-    }
+    // task.status.changed is persisted with the stop in PostgreSQL.
+    // The dedicated publisher sends it with broker confirms after commit.
 
     // The driver app proceeds directly from a completed pickup to the next
     // actionable stop. Start that stop only once every earlier stop is
     // terminal, preserving pickup-before-delivery precedence for batched
     // manifests while keeping the mobile flow free of an extra action.
+    // A failed stop is just as finished as a completed one: without this the
+    // route stalls on the failed delivery, and the RETURN stop appended for it
+    // would never start.
     if (
-      (nextStatus === 'SUCCESS' || nextStatus === 'COMPLETED') &&
+      (nextStatus === 'SUCCESS' ||
+        nextStatus === 'COMPLETED' ||
+        nextStatus === 'FAILED') &&
       manifest?.stops
     ) {
       const nextPendingStop = this.findNextReadyStop(manifest.stops);
@@ -4910,8 +6021,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         await this.updateStopStatus(
           nextPendingStop.id,
           'IN_PROGRESS',
-          `Previous stop ${stop.sequenceOrder} completed.`,
+          `Previous stop ${stop.sequenceOrder} ${nextStatus === 'FAILED' ? 'failed' : 'completed'}.`,
         );
+      }
+    }
+
+    if (transition.returnStop && manifest) {
+      this.logger.log(
+        `Delivery stop ${stop.id} failed (${stop.failureReason ?? 'no reason'}); RETURN stop ${transition.returnStop.id} appended to manifest ${manifest.manifestCode}.`,
+      );
+      const updatedManifest = await this.getManifestById(manifest.id);
+      if (updatedManifest?.driverId) {
+        this.dispatchGateway.emitManifestUpdated(updatedManifest.driverId, updatedManifest);
       }
     }
 
@@ -4941,6 +6062,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private assertStopStatusTransition(
     previousStatus: string,
     nextStatus: string,
+    stopType?: string,
   ): void {
     const allowedTransitions: Record<string, string[]> = {
       PENDING: ['IN_PROGRESS', 'COMPLETED', 'FAILED', 'CANCELED'],
@@ -4952,6 +6074,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (previousStatus === nextStatus) {
       return;
     }
+    if (
+      stopType === 'PICKUP' &&
+      nextStatus === 'COMPLETED' &&
+      previousStatus !== 'ARRIVED'
+    ) {
+      throw new ConflictException(
+        'A PICKUP stop must be ARRIVED before it can be COMPLETED.',
+      );
+    }
     if (terminalStatuses.includes(previousStatus)) {
       throw new ConflictException(
         `Stop in ${previousStatus} status cannot be changed.`,
@@ -4962,5 +6093,120 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         `Invalid stop status transition: ${previousStatus} -> ${nextStatus}.`,
       );
     }
+  }
+
+  async createArrivalExceptionRequest(
+    stopId: string,
+    driverId: string,
+    reasonCode: string,
+    reasonNote?: string,
+  ): Promise<ArrivalExceptionRequest> {
+    const stop = await this.stopRepo.findOne({ where: { id: stopId } });
+    if (!stop) throw new NotFoundException('Stop not found.');
+    if (stop.status !== 'IN_PROGRESS' && stop.status !== 'ARRIVED') {
+      throw new ConflictException(
+        'Stop must be IN_PROGRESS or ARRIVED to request an exception.',
+      );
+    }
+    const manifest = await this.manifestRepo.findOne({
+      where: { id: stop.manifestId },
+    });
+    if (!manifest || manifest.driverId !== driverId) {
+      throw new ForbiddenException('You do not own this manifest.');
+    }
+
+    const { latitude, longitude, distanceMeters, allowedRadiusMeters } =
+      await this.arrivalGeofenceService.getCurrentDistanceInfo(stop, driverId);
+
+    if (distanceMeters <= allowedRadiusMeters) {
+      throw new ConflictException(
+        'You are already within the normal geofence radius. No exception needed.',
+      );
+    }
+    if (distanceMeters > this.arrivalGeofenceService.exceptionMaxDistance) {
+      throw new ConflictException(
+        `You are too far away even for an exception (Max: ${this.arrivalGeofenceService.exceptionMaxDistance}m).`,
+      );
+    }
+
+    const existingPending = await this.arrivalExceptionRepo.findOne({
+      where: { stopId, driverId, status: 'PENDING' },
+    });
+    if (existingPending) {
+      if (
+        existingPending.reasonCode === reasonCode &&
+        existingPending.reasonNote === reasonNote
+      ) {
+        return existingPending; // Idempotent replay
+      }
+      throw new ConflictException(
+        'An exception request is already pending for this stop.',
+      );
+    }
+
+    const request = this.arrivalExceptionRepo.create({
+      manifestId: stop.manifestId,
+      stopId: stop.id,
+      driverId,
+      reasonCode,
+      reasonNote,
+      requestLatitude: latitude,
+      requestLongitude: longitude,
+      requestDistanceMeters: distanceMeters,
+      requestedAt: new Date(),
+      status: 'PENDING',
+    });
+    return this.arrivalExceptionRepo.save(request);
+  }
+
+  async decideArrivalException(
+    requestId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    decidedBy: string,
+    decisionNote?: string,
+  ): Promise<ArrivalExceptionRequest> {
+    const request = await this.arrivalExceptionRepo.findOne({
+      where: { id: requestId },
+    });
+    if (!request) throw new NotFoundException('Exception request not found.');
+    if (request.status !== 'PENDING') {
+      if (request.status === decision) {
+        return request; // Idempotent
+      }
+      throw new ConflictException(`Request is already ${request.status}.`);
+    }
+
+    request.status = decision;
+    request.decisionBy = decidedBy;
+    request.decisionAt = new Date();
+    request.decisionNote = decisionNote ?? null;
+    return this.arrivalExceptionRepo.save(request);
+  }
+
+  async listArrivalExceptions(
+    status?: 'PENDING' | 'APPROVED' | 'REJECTED',
+  ): Promise<ArrivalExceptionRequest[]> {
+    const where: any = {};
+    if (status) {
+      where.status = status;
+    }
+    return this.arrivalExceptionRepo.find({
+      where,
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  async getActiveArrivalException(
+    stopId: string,
+    driverId: string,
+  ): Promise<ArrivalExceptionRequest | null> {
+    const request = await this.arrivalExceptionRepo.findOne({
+      where: {
+        stopId,
+        driverId,
+      },
+      order: { createdAt: 'DESC' },
+    });
+    return request;
   }
 }

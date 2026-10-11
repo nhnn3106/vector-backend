@@ -18,6 +18,7 @@ import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
 import iuh.fit.se.fleetservice.service.VehiclesService;
+import iuh.fit.se.fleetservice.service.VehicleCategoryOwnership;
 import iuh.fit.se.fleetservice.enums.VehicleType;
 import lombok.RequiredArgsConstructor;
 
@@ -29,6 +30,7 @@ public class VehiclesServiceImpl implements VehiclesService {
     private final VehiclesRepository vehiclesRepository;
     private final DriversRepository driversRepository;
     private final VehicleCategoryRepository vehicleCategoryRepository;
+    private final VehicleCategoryOwnership vehicleCategoryOwnership;
 
     @Override
     public VehicleResponse create(VehicleCreateRequest request) {
@@ -56,7 +58,8 @@ public class VehiclesServiceImpl implements VehiclesService {
             vehicle.setPlateNumber(request.getPlateNumber());
         }
 
-        VehicleCategories category = vehicle.getVehicleCategories();
+        // Sửa một xe không được đổi các xe khác dùng chung loại.
+        VehicleCategories category = vehicleCategoryOwnership.ownedCategory(vehicle, "vehicle-");
         if (category == null) {
             category = new VehicleCategories();
         }

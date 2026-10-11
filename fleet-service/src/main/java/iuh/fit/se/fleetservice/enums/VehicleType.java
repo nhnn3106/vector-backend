@@ -1,5 +1,6 @@
 package iuh.fit.se.fleetservice.enums;
 
 public enum VehicleType {
-    TRUCK, VAN, MOTORBIKE
+    // MOTORBIKE đã bỏ: nền tảng chỉ nhận xe tải/van chở hàng.
+    TRUCK, VAN
 }

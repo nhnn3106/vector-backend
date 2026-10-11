@@ -70,6 +70,23 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
+    /**
+     * Buoc 1 dang ky tai xe: kiem SDT chua duoc dung TRUOC khi app goi Firebase gui SMS
+     * (khong ton tin nhan cho so da dang ky). Public vi chua dang nhap.
+     */
+    @PostMapping("/register/phone-check")
+    public ResponseEntity<AuthResponse> checkRegistrationPhone(@Valid @RequestBody RegisterPhoneCheckRequest request) {
+        AuthResponse response = authService.checkRegistrationPhone(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
+    /** Buoc 2: doi Firebase ID token (da nhap dung ma SMS) lay phoneVerificationToken cho register-driver. */
+    @PostMapping("/register/phone-verify")
+    public ResponseEntity<AuthResponse> verifyRegistrationPhone(@Valid @RequestBody FirebasePhoneTokenRequest request) {
+        AuthResponse response = authService.verifyRegistrationPhone(request);
+        return ResponseEntity.status(response.getStatus()).body(response);
+    }
+
     @PostMapping("/register-enterprise")
     public ResponseEntity<AuthResponse> registerEnterprise(@Valid @RequestBody EnterpriseRegisterRequest request) {
         log.info("Received enterprise registration request for company: {}", request.getCompanyLegalName());

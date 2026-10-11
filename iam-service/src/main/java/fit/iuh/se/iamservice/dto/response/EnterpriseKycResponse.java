@@ -26,6 +26,7 @@ public class EnterpriseKycResponse {
     private String streetAddress;
     private VerifyStatus verifyStatus;
     private String rejectReason;
+    private Instant verifiedAt;
     private Instant createdAt;
     private Instant updatedAt;
 }

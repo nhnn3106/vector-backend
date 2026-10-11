@@ -23,4 +23,7 @@ public class DeliveryCollectionSessionDto {
     private String driverUserId;
     private String businessUserId;
     private BigDecimal declaredValue;
+    /** null với phiên tạo trước khi có phí ship qua QR = GOODS. */
+    private String collectionKind;
+    private BigDecimal shippingFee;
 }

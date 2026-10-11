@@ -208,7 +208,7 @@ Sources: `Vehicles.java`, `VehicleCategories.java`.
 | `vehicles` | `status` | implicit | `VehicleStatus`, default `ACTIVE`: `ACTIVE`, `MAINTENANCE`, `BROKEN` | Operational vehicle condition. |
 | `vehicle_categories` | `id` | `id` | UUID, generated PK | Vehicle-category ID. |
 | `vehicle_categories` | `name` | implicit | string, required, unique | Category business name. |
-| `vehicle_categories` | `vehicleType` | `vehicle_type` | `VehicleType`, nullable: `TRUCK`, `VAN`, `MOTORBIKE` | High-level vehicle kind. |
+| `vehicle_categories` | `vehicleType` | `vehicle_type` | `VehicleType`, nullable: `TRUCK`, `VAN` (`MOTORBIKE` removed 2026-10-03) | High-level vehicle kind. |
 | `vehicle_categories` | `maxWeight` | `max_weight` | double, nullable, kilograms (kg) | Maximum supported cargo weight. Dispatcher maps this to VRP `maxWeightKg`; never treat it as pounds or a package count. |
 | `vehicle_categories` | `boxLength` | `box_length` | double, nullable, centimetres (cm) | Internal cargo-box length. Dispatcher converts to `boxLengthM` exactly once before calling AI Routing. |
 | `vehicle_categories` | `boxWidth` | `box_width` | double, nullable, centimetres (cm) | Internal cargo-box width; same cm unit as length/height. |
@@ -366,7 +366,6 @@ Source: `Wallet.java`.
 | `userId` | `user_id` | string, required, unique, max 100 | Canonical IAM wallet owner ID. |
 | `balance` | `balance` | `BigDecimal(19,2)`, required | Spendable wallet balance. |
 | `holdBalance` | `hold_balance` | `BigDecimal(19,2)`, required, default `0` | Reserved/held balance, distinct from spendable balance. |
-| `depositBalance` | `deposit_balance` | `BigDecimal(19,2)`, required, default `0` | Driver collateral balance. |
 | `marginLoanBalance` | `margin_loan_balance` | `BigDecimal(19,2)`, required, default `0` | Outstanding margin-loan principal. |
 | `creditLimit` | `credit_limit` | `BigDecimal(19,2)`, required, default `0` | Maximum configured margin credit. |
 | `autoDeductRate` | `auto_deduct_rate` | double, required, default `0.5` | Fraction of eligible earnings automatically applied to debt. |

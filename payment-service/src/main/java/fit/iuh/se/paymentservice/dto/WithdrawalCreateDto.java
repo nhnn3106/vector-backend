@@ -18,4 +18,7 @@ public class WithdrawalCreateDto {
 
     /** Bỏ trống thì dùng tài khoản ngân hàng mặc định. */
     private Long bankAccountId;
+
+    /** BALANCE (mặc định) = rút tiền thường; COLLATERAL = hoàn ký quỹ. */
+    private fit.iuh.se.paymentservice.entity.WithdrawalSource source;
 }

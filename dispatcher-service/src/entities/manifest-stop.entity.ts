@@ -9,7 +9,9 @@ export class ManifestStop {
   @Column({ name: 'manifest_id', type: 'uuid' })
   manifestId: string;
 
-  @ManyToOne(() => Manifest, (manifest) => manifest.stops, { onDelete: 'CASCADE' })
+  @ManyToOne(() => Manifest, (manifest) => manifest.stops, {
+    onDelete: 'CASCADE',
+  })
   @JoinColumn({ name: 'manifest_id' })
   manifest: Manifest;
 
@@ -45,7 +47,13 @@ export class ManifestStop {
   volumeCbm: number;
 
   /** Phí ship của đơn — đơn COD thì tài xế thu tiền mặt trực tiếp từ khách cùng lúc với declaredValue. */
-  @Column({ name: 'shipping_fee', type: 'numeric', precision: 15, scale: 2, nullable: true })
+  @Column({
+    name: 'shipping_fee',
+    type: 'numeric',
+    precision: 15,
+    scale: 2,
+    nullable: true,
+  })
   shippingFee: number | null;
 
   /** "COD" hay "PREPAID" — cách doanh nghiệp trả phí ship của đơn này. */
@@ -53,7 +61,13 @@ export class ManifestStop {
   paymentMethod: string | null;
 
   /** Tổng giá trị khai báo của kiện hàng — cơ sở ký quỹ, và với đơn COD cũng chính là số tiền cần thu hộ từ người nhận. */
-  @Column({ name: 'declared_value', type: 'numeric', precision: 15, scale: 2, nullable: true })
+  @Column({
+    name: 'declared_value',
+    type: 'numeric',
+    precision: 15,
+    scale: 2,
+    nullable: true,
+  })
   declaredValue: number | null;
 
   /** Id người dùng IAM của doanh nghiệp đặt đơn. */
@@ -68,6 +82,14 @@ export class ManifestStop {
   @Column({ name: 'customer_phone', type: 'varchar', nullable: true })
   customerPhone: string | null;
 
+  /**
+   * Tên kiện hàng (mỗi phần tử ứng với một kiện trong shipmentUnitIds) để tài
+   * xế biết lấy/giao kiện nào ở điểm này. Tự điền lúc insert, xem
+   * ManifestStopPackageNamesSubscriber.
+   */
+  @Column({ name: 'package_names', type: 'jsonb', nullable: true })
+  packageNames: string[] | null;
+
   // PENDING -> IN_PROGRESS -> ARRIVED -> SUCCESS is the operational lifecycle.
   // COMPLETED remains readable for records created by older mobile clients.
   @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, ARRIVED, SUCCESS, FAILED, CANCELED
@@ -78,6 +100,10 @@ export class ManifestStop {
 
   @Column({ name: 'completion_notes', type: 'text', nullable: true })
   completionNotes: string | null;
+
+  /** Lý do giao không thành công (DELIVERY_FAILURE_REASONS) khi status = FAILED. */
+  @Column({ name: 'failure_reason', type: 'varchar', length: 40, nullable: true })
+  failureReason: string | null;
 
   @Column({ name: 'actual_arrival_at', type: 'timestamptz', nullable: true })
   actualArrivalAt: Date | null;

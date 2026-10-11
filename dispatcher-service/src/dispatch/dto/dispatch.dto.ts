@@ -46,6 +46,12 @@ export interface OrderInputDto {
   businessUserId?: string;
   /** EXPRESS được dispatch trước, chỉ cho tài xế rảnh, và đi một chuyến riêng. */
   serviceType?: 'STANDARD' | 'EXPRESS';
+  /**
+   * Chặng hoàn hàng (hàng đang về lại điểm lấy gốc, vd. sau tai nạn khi đang
+   * hoàn): điểm "giao" của chặng này được lưu thành stop RETURN để
+   * order-service đóng đơn là RETURNED và tài xế không thu COD ở đó.
+   */
+  returnLeg?: boolean;
 }
 
 export interface ManifestStopInputDto {
@@ -82,6 +88,12 @@ export interface VehicleInputDto {
   currentWeightKg?: number;
   currentVolumeCbm?: number;
   pendingStops?: ManifestStopInputDto[];
+  /**
+   * Số dư khả dụng của tài xế (VND) — tổng declaredValue của các đơn MỚI giao
+   * cho xe không được vượt, vì tài xế phải ký quỹ hết lúc bấm nhận. Bỏ trống =
+   * không giới hạn (payment-service không trả lời; bước giữ lúc nhận vẫn chặn).
+   */
+  escrowCapacity?: number;
 }
 
 export class AutoDispatchPlanRequest {

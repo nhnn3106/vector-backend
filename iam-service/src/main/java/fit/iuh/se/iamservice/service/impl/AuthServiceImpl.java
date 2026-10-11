@@ -4,6 +4,7 @@ import fit.iuh.se.iamservice.dto.request.*;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.DriverProfileResponse;
 import fit.iuh.se.iamservice.dto.response.EnterpriseProfileResponse;
+import fit.iuh.se.iamservice.dto.response.PhoneVerificationTokenResponse;
 import fit.iuh.se.iamservice.dto.response.TokenResponse;
 import fit.iuh.se.iamservice.dto.response.UserResponse;
 import fit.iuh.se.iamservice.model.Session;
@@ -22,7 +23,7 @@ import fit.iuh.se.iamservice.security.JwtTokenProvider;
 import fit.iuh.se.iamservice.service.AuthService;
 import fit.iuh.se.iamservice.service.OtpService;
 import fit.iuh.se.iamservice.service.ResendEmailService;
-import fit.iuh.se.iamservice.service.ZaloZnsService;
+import fit.iuh.se.iamservice.service.FirebasePhoneTokenVerifier;
 import fit.iuh.se.iamservice.dto.event.BusinessUserCreatedEvent;
 import fit.iuh.se.iamservice.dto.event.DriverUserCreatedEvent;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
@@ -68,12 +69,14 @@ public class AuthServiceImpl implements AuthService {
     private final UserEventPublisherService userEventPublisherService;
     private final OtpService otpService;
     private final ResendEmailService resendEmailService;
-    private final ZaloZnsService zaloZnsService;
+    private final FirebasePhoneTokenVerifier firebasePhoneTokenVerifier;
     private final StringRedisTemplate redisTemplate;
     private final long refreshExpirationMs;
 
     private static final int PASSWORD_RESET_OTP_EXPIRY_MINUTES = 10;
     private static final int ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES = 10;
+    /** Thoi gian nguoi dung co de hoan tat cac buoc con lai sau khi da xac minh SDT. */
+    private static final int REGISTER_PHONE_TOKEN_EXPIRY_MINUTES = 60;
 
     public AuthServiceImpl(UserRepository userRepository, SessionRepository sessionRepository,
                            JwtTokenProvider tokenProvider, PasswordEncoder passwordEncoder,
@@ -84,7 +87,7 @@ public class AuthServiceImpl implements AuthService {
                            UserEventPublisherService userEventPublisherService,
                            OtpService otpService,
                            ResendEmailService resendEmailService,
-                           ZaloZnsService zaloZnsService,
+                           FirebasePhoneTokenVerifier firebasePhoneTokenVerifier,
                            StringRedisTemplate redisTemplate,
                            @org.springframework.beans.factory.annotation.Value("${app.jwt.refresh-expiration-ms}") long refreshExpirationMs) {
         this.userRepository = userRepository;
@@ -99,7 +102,7 @@ public class AuthServiceImpl implements AuthService {
         this.userEventPublisherService = userEventPublisherService;
         this.otpService = otpService;
         this.resendEmailService = resendEmailService;
-        this.zaloZnsService = zaloZnsService;
+        this.firebasePhoneTokenVerifier = firebasePhoneTokenVerifier;
         this.redisTemplate = redisTemplate;
         this.refreshExpirationMs = refreshExpirationMs;
     }
@@ -111,7 +114,8 @@ public class AuthServiceImpl implements AuthService {
      * JWT) + bao qua pub/sub de gateway dang giu socket mo cua session do ngat
      * ket noi tuc thi thay vi cho request REST tiep theo moi phat hien ra.
      */
-    private void revokeAllSessions(java.util.UUID userId) {
+    @Override
+    public void revokeAllSessions(java.util.UUID userId) {
         java.util.List<Session> existingSessions = sessionRepository.findByUser_Id(userId);
         if (existingSessions.isEmpty()) {
             return;
@@ -139,6 +143,17 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = userOpt.get();
+        // Admin khoá (khác khoá tạm 15' do sai mật khẩu): phải chặn trước nhánh
+        // LOCKED bên dưới - nhánh đó tự mở khoá khi lockedUntil trống/đã qua. Chỉ
+        // báo lý do khi mật khẩu đúng, và không tính vào số lần sai mật khẩu.
+        if (user.getAdminLockedAt() != null) {
+            if (user.getPasswordHash() == null || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+                log.warn("Login failed: admin-locked user {} supplied wrong credentials", user.getId());
+                return AuthResponse.builder().status(401).message("Invalid credentials").build();
+            }
+            log.warn("Login refused: user {} is locked by an administrator", user.getId());
+            return adminLockedResponse(user);
+        }
         if (user.getStatus() == UserStatus.LOCKED) {
             if (user.getLockedUntil() != null && Instant.now().isBefore(user.getLockedUntil())) {
                 log.warn("Login failed: User {} account is currently locked until {}", user.getId(), user.getLockedUntil());
@@ -180,10 +195,11 @@ public class AuthServiceImpl implements AuthService {
 
         if (userOpt.isPresent()) {
             User user = userOpt.get();
-            if (user.getLoginType() == LoginType.LOCAL && user.getPasswordHash() != null) {
+            boolean usernameIsPhone = user.getPhoneNumber() != null && user.getPhoneNumber().equals(username);
+            if (user.getLoginType() == LoginType.LOCAL && user.getPasswordHash() != null && !usernameIsPhone) {
                 try {
                     String otp = otpService.generatePasswordResetOtp(user.getId(), PASSWORD_RESET_OTP_EXPIRY_MINUTES);
-                    sendPasswordResetOtp(user, username, otp);
+                    sendPasswordResetOtp(user, otp);
                     log.info("Password reset code issued for user {}", user.getId());
                 } catch (RuntimeException exception) {
                     try {
@@ -212,14 +228,17 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = userOpt.get();
-        if (!otpService.validatePasswordResetOtp(user.getId(), request.getOtp())) {
+        if (!isPasswordResetProofValid(user, request)) {
             return AuthResponse.builder().status(400).message("Invalid or expired verification code").build();
         }
 
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
-        user.setStatus(UserStatus.ACTIVE);
+        // Đặt lại mật khẩu chỉ gỡ khoá tạm do sai mật khẩu, không gỡ khoá của admin.
+        if (user.getAdminLockedAt() == null) {
+            user.setStatus(UserStatus.ACTIVE);
+        }
         userRepository.save(user);
         revokeAllSessions(user.getId());
 
@@ -227,19 +246,23 @@ public class AuthServiceImpl implements AuthService {
         return AuthResponse.builder().status(200).message("Password reset successfully").build();
     }
 
-    private void sendPasswordResetOtp(User user, String username, String otp) {
-        if (user.getEmail() != null && user.getEmail().equalsIgnoreCase(username)) {
-            resendEmailService.sendOtpEmail(user.getEmail(), otp);
-            return;
+    /** SDT: Firebase ID token phai chung minh dung SDT cua tai khoan. Email: ma OTP da gui qua email. */
+    private boolean isPasswordResetProofValid(User user, ResetPasswordRequest request) {
+        if (request.getFirebaseIdToken() != null && !request.getFirebaseIdToken().isBlank()) {
+            String verifiedPhone = verifiedPhoneOrNull(request.getFirebaseIdToken());
+            return verifiedPhone != null
+                    && verifiedPhone.equals(FirebasePhoneTokenVerifier.toNationalFormat(user.getPhoneNumber()));
         }
-        if (user.getPhoneNumber() != null && user.getPhoneNumber().equals(username)) {
-            zaloZnsService.sendOtpSms(user.getPhoneNumber(), otp);
-            return;
-        }
+        return request.getOtp() != null && otpService.validatePasswordResetOtp(user.getId(), request.getOtp());
+    }
+
+    /**
+     * Chi gui ma qua email. Quen mat khau bang SDT khong di qua day: client tu xac minh
+     * SDT bang Firebase Phone Auth roi goi reset-password kem firebaseIdToken.
+     */
+    private void sendPasswordResetOtp(User user, String otp) {
         if (user.getEmail() != null && !user.getEmail().isBlank()) {
             resendEmailService.sendOtpEmail(user.getEmail(), otp);
-        } else if (user.getPhoneNumber() != null && !user.getPhoneNumber().isBlank()) {
-            zaloZnsService.sendOtpSms(user.getPhoneNumber(), otp);
         }
     }
 
@@ -277,6 +300,12 @@ public class AuthServiceImpl implements AuthService {
     @org.springframework.transaction.annotation.Transactional
     public AuthResponse registerDriver(DriverRegisterRequest request) {
         log.info("Processing driver registration for phone: {}", request.getPhoneNumber());
+        String verifiedPhone = otpService.getPhoneFromRegistrationToken(request.getPhoneVerificationToken());
+        if (verifiedPhone == null
+                || !verifiedPhone.equals(FirebasePhoneTokenVerifier.toNationalFormat(request.getPhoneNumber()))) {
+            return AuthResponse.builder().status(400)
+                    .message("Số điện thoại chưa được xác minh hoặc phiên xác minh đã hết hạn, vui lòng xác minh lại").build();
+        }
         if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
         }
@@ -301,7 +330,8 @@ public class AuthServiceImpl implements AuthService {
                 .roles(new HashSet<>(Set.of(driverRole)))
                 .status(UserStatus.ACTIVE)
                 .isRoleSelected(true)
-                .isPhoneVerified(false)
+                // Da xac minh qua Firebase o /register/phone-verify (kiem tra token o tren).
+                .isPhoneVerified(true)
                 .isEmailVerified(false)
                 .loginType(LoginType.LOCAL)
                 .build());
@@ -328,8 +358,12 @@ public class AuthServiceImpl implements AuthService {
                 .displayName(driver.getFullName())
                 .licenseNumber(driver.getLicenseNumber())
                 .licenseClass(driver.getLicenseClass())
+                .nationalId(driver.getNationalId())
                 .build());
 
+        // Token chi dung mot lan; xoa sau khi tao tai khoan thanh cong de loi
+        // (vd trung CCCD) khong bat nguoi dung xac minh lai SDT.
+        otpService.deletePhoneRegistrationToken(request.getPhoneVerificationToken());
         log.info("Driver registration completed for user: {}", user.getId());
         return createTokensForUser(user);
     }
@@ -446,6 +480,12 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = session.getUser();
+        if (user.getAdminLockedAt() != null) {
+            // Lúc khoá đã xoá session; chốt chặn này cho refresh chạy đua với lệnh khoá.
+            log.warn("Refresh refused: user {} is locked by an administrator", user.getId());
+            sessionRepository.delete(session);
+            return adminLockedResponse(user);
+        }
         String newAccessToken = tokenProvider.generateTokenFromUser(user, session.getId());
         String newRefreshToken = UUID.randomUUID().toString();
 
@@ -512,6 +552,10 @@ public class AuthServiceImpl implements AuthService {
                     log.info("Existing user logged in via social login: {}", email);
                 }
 
+                if (user.getAdminLockedAt() != null) {
+                    log.warn("Social login refused: user {} is locked by an administrator", user.getId());
+                    return adminLockedResponse(user);
+                }
                 return createTokensForUser(user);
             } else {
                 log.warn("Invalid ID token.");
@@ -536,6 +580,23 @@ public class AuthServiceImpl implements AuthService {
             return AuthResponse.builder().status(400).message("Số CCCD đã được đăng ký").build();
         }
         return AuthResponse.builder().status(200).message("Tài khoản chưa tồn tại").build();
+    }
+
+    /**
+     * 403 cho tài khoản bị admin khoá - message tiếng Việt kèm lý do để app/web
+     * hiện thẳng cho người dùng; data.code để client phân biệt với lỗi khác.
+     */
+    private AuthResponse adminLockedResponse(User user) {
+        String reason = user.getAdminLockReason() != null
+                ? user.getAdminLockReason().trim().replaceAll("[.\\s]+$", "") : "";
+        String message = "Tài khoản của bạn đã bị quản trị viên khoá"
+                + (reason.isEmpty() ? "" : ". Lý do: " + reason)
+                + ". Vui lòng liên hệ bộ phận hỗ trợ Vector để được giải quyết.";
+        return AuthResponse.builder()
+                .status(403)
+                .message(message)
+                .data(java.util.Map.of("code", "ACCOUNT_LOCKED"))
+                .build();
     }
 
     private AuthResponse createTokensForUser(User user) {
@@ -604,6 +665,7 @@ public class AuthServiceImpl implements AuthService {
                                 .id(driver.getId())
                                 .fullName(driver.getFullName())
                                 .verifyStatus(driver.getVerifyStatus())
+                                .rejectReason(driver.getVerifyStatus() == VerifyStatus.REJECTED ? driver.getRejectReason() : null)
                                 .driverStatus(driver.getDriverStatus())
                                 .build())
                         .orElse(null))
@@ -616,6 +678,7 @@ public class AuthServiceImpl implements AuthService {
                                 .latitude(enterprise.getLatitude())
                                 .streetAddress(enterprise.getStreetAddress())
                                 .verifyStatus(enterprise.getVerifyStatus())
+                                .rejectReason(enterprise.getVerifyStatus() == VerifyStatus.REJECTED ? enterprise.getRejectReason() : null)
                                 .build())
                         .orElse(null))
                 .roles(roles)
@@ -724,6 +787,10 @@ public class AuthServiceImpl implements AuthService {
         return getMe(userId);
     }
 
+    /**
+     * Chi kiem tra so moi hop le va chua ai dung, KHONG gui SMS: client goi Firebase gui ma
+     * sau khi buoc nay ok, roi xac nhan bang confirmPhoneChange.
+     */
     @Override
     public AuthResponse requestPhoneChange(UUID userId, RequestPhoneChangeRequest request) {
         Optional<User> userOpt = userRepository.findById(userId);
@@ -732,33 +799,32 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = userOpt.get();
-        String newPhone = request.getNewPhoneNumber().trim();
-        if (newPhone.equals(user.getPhoneNumber())) {
+        String newPhone = FirebasePhoneTokenVerifier.toNationalFormat(request.getNewPhoneNumber());
+        if (newPhone.equals(FirebasePhoneTokenVerifier.toNationalFormat(user.getPhoneNumber()))) {
             return AuthResponse.builder().status(400).message("Số điện thoại mới trùng với số hiện tại").build();
         }
         if (userRepository.findByPhoneNumber(newPhone).isPresent()) {
             return AuthResponse.builder().status(400).message("Số điện thoại đã được sử dụng").build();
         }
-
-        String otp = otpService.generateOtp(phoneChangeOtpTarget(userId, newPhone), ACCOUNT_CHANGE_OTP_EXPIRY_MINUTES);
-        zaloZnsService.sendOtpSms(newPhone, otp);
-
-        log.info("Phone change verification code issued for user {}", userId);
-        return AuthResponse.builder().status(200).message("Mã xác thực đã được gửi tới số điện thoại mới").build();
+        return AuthResponse.builder().status(200).message("Có thể đổi sang số điện thoại này").build();
     }
 
+    /** So moi lay tu Firebase ID token (da nhap dung ma SMS), khong tin so client gui len. */
     @Override
     @org.springframework.transaction.annotation.Transactional
-    public AuthResponse confirmPhoneChange(UUID userId, ConfirmPhoneChangeRequest request) {
+    public AuthResponse confirmPhoneChange(UUID userId, FirebasePhoneTokenRequest request) {
         Optional<User> userOpt = userRepository.findById(userId);
         if (userOpt.isEmpty()) {
             return AuthResponse.builder().status(404).message("User not found").build();
         }
 
+        String newPhone = verifiedPhoneOrNull(request.getFirebaseIdToken());
+        if (newPhone == null) {
+            return AuthResponse.builder().status(400).message("Xác minh số điện thoại không hợp lệ hoặc đã hết hạn").build();
+        }
         User user = userOpt.get();
-        String newPhone = request.getNewPhoneNumber().trim();
-        if (!otpService.validateOtp(phoneChangeOtpTarget(userId, newPhone), request.getOtp())) {
-            return AuthResponse.builder().status(400).message("Mã xác thực không đúng hoặc đã hết hạn").build();
+        if (newPhone.equals(FirebasePhoneTokenVerifier.toNationalFormat(user.getPhoneNumber()))) {
+            return AuthResponse.builder().status(400).message("Số điện thoại mới trùng với số hiện tại").build();
         }
         if (userRepository.findByPhoneNumber(newPhone).isPresent()) {
             return AuthResponse.builder().status(400).message("Số điện thoại đã được sử dụng").build();
@@ -769,6 +835,115 @@ public class AuthServiceImpl implements AuthService {
         userRepository.save(user);
 
         log.info("Phone number changed for user {}", userId);
+        return getMe(userId);
+    }
+
+    /** Kiem tra truoc khi app goi Firebase gui SMS - so da dang ky thi khong ton tin nhan. */
+    @Override
+    public AuthResponse checkRegistrationPhone(RegisterPhoneCheckRequest request) {
+        String phone = FirebasePhoneTokenVerifier.toNationalFormat(request.getPhoneNumber());
+        if (userRepository.findByPhoneNumber(phone).isPresent()) {
+            return AuthResponse.builder().status(400)
+                    .message("Số điện thoại này đã được đăng ký, vui lòng dùng số khác").build();
+        }
+        return AuthResponse.builder().status(200).message("Số điện thoại có thể đăng ký").build();
+    }
+
+    @Override
+    public AuthResponse verifyRegistrationPhone(FirebasePhoneTokenRequest request) {
+        String phone = verifiedPhoneOrNull(request.getFirebaseIdToken());
+        if (phone == null) {
+            return AuthResponse.builder().status(400).message("Xác minh số điện thoại không hợp lệ hoặc đã hết hạn").build();
+        }
+        if (userRepository.findByPhoneNumber(phone).isPresent()) {
+            return AuthResponse.builder().status(400)
+                    .message("Số điện thoại này đã được đăng ký, vui lòng dùng số khác").build();
+        }
+
+        String token = UUID.randomUUID().toString();
+        otpService.savePhoneRegistrationToken(token, phone, REGISTER_PHONE_TOKEN_EXPIRY_MINUTES);
+        return AuthResponse.builder().status(200).message("Đã xác minh số điện thoại")
+                .data(PhoneVerificationTokenResponse.builder()
+                        .phoneVerificationToken(token)
+                        .expiresInSeconds(REGISTER_PHONE_TOKEN_EXPIRY_MINUTES * 60L)
+                        .build())
+                .build();
+    }
+
+    /**
+     * Xac minh SDT DANG gan voi tai khoan (khac luong doi so): Firebase ID token phai
+     * chung minh dung so hien tai cua tai khoan.
+     */
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse confirmPhoneVerification(UUID userId, FirebasePhoneTokenRequest request) {
+        Optional<User> userOpt = userRepository.findById(userId);
+        if (userOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("User not found").build();
+        }
+        User user = userOpt.get();
+        String phone = user.getPhoneNumber();
+        if (phone == null || phone.isBlank()) {
+            return AuthResponse.builder().status(400).message("Tài khoản chưa có số điện thoại").build();
+        }
+        if (user.isPhoneVerified()) {
+            return getMe(userId);
+        }
+        String verifiedPhone = verifiedPhoneOrNull(request.getFirebaseIdToken());
+        if (verifiedPhone == null || !verifiedPhone.equals(FirebasePhoneTokenVerifier.toNationalFormat(phone))) {
+            return AuthResponse.builder().status(400)
+                    .message("Xác minh không khớp với số điện thoại của tài khoản hoặc đã hết hạn").build();
+        }
+
+        user.setPhoneVerified(true);
+        userRepository.save(user);
+        log.info("Phone number verified for user {}", userId);
+        return getMe(userId);
+    }
+
+    private String verifiedPhoneOrNull(String firebaseIdToken) {
+        try {
+            return firebasePhoneTokenVerifier.verifyPhoneNumber(firebaseIdToken);
+        } catch (FirebasePhoneTokenVerifier.InvalidPhoneTokenException exception) {
+            log.warn("Rejected Firebase phone token: {}", exception.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Doanh nghiệp bị từ chối KYC nộp lại: thay giấy phép (và sửa tên/MST nếu sai),
+     * hồ sơ quay về PENDING để admin duyệt lại. Chỉ khi đang REJECTED - hồ sơ đang
+     * chờ hoặc đã duyệt thì không cho tự sửa.
+     */
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public AuthResponse resubmitEnterprise(UUID userId, EnterpriseResubmitRequest request) {
+        Optional<Enterprise> enterpriseOpt = enterpriseRepository.findByUserId(userId);
+        if (enterpriseOpt.isEmpty()) {
+            return AuthResponse.builder().status(404).message("Không tìm thấy hồ sơ doanh nghiệp").build();
+        }
+        Enterprise enterprise = enterpriseOpt.get();
+        if (enterprise.getVerifyStatus() != VerifyStatus.REJECTED) {
+            return AuthResponse.builder().status(409).message("Chỉ nộp lại được khi hồ sơ đã bị từ chối").build();
+        }
+        String taxCode = request.getTaxCode() != null ? request.getTaxCode().trim() : "";
+        if (!taxCode.isEmpty() && !taxCode.equals(enterprise.getTaxCode())) {
+            if (enterpriseRepository.findByTaxCode(taxCode).isPresent()) {
+                return AuthResponse.builder().status(400).message("Mã số thuế đã được đăng ký").build();
+            }
+            enterprise.setTaxCode(taxCode);
+        }
+        if (request.getCompanyLegalName() != null && !request.getCompanyLegalName().isBlank()) {
+            enterprise.setCompanyLegalName(request.getCompanyLegalName().trim());
+        }
+        enterprise.setBusinessLicenseUrl(request.getBusinessLicenseUrl().trim());
+        enterprise.setVerifyStatus(VerifyStatus.PENDING);
+        enterprise.setRejectReason(null);
+        enterprise.setVerifiedBy(null);
+        enterprise.setVerifiedAt(null);
+        enterpriseRepository.save(enterprise);
+
+        log.info("Enterprise {} resubmitted KYC documents", enterprise.getId());
         return getMe(userId);
     }
 
@@ -812,6 +987,9 @@ public class AuthServiceImpl implements AuthService {
         if (!isDriver) {
             return AuthResponse.builder().status(403).message("Chỉ cấp token giả lập cho tài khoản tài xế").build();
         }
+        if (user.getAdminLockedAt() != null) {
+            return adminLockedResponse(user);
+        }
 
         String accessToken = tokenProvider.generateTokenFromUser(user);
         TokenResponse tokenResponse = TokenResponse.builder()
@@ -831,7 +1009,4 @@ public class AuthServiceImpl implements AuthService {
         return "EMAIL_CHANGE_" + userId + "_" + newEmail.toLowerCase();
     }
 
-    private String phoneChangeOtpTarget(UUID userId, String newPhoneNumber) {
-        return "PHONE_CHANGE_" + userId + "_" + newPhoneNumber;
-    }
 }

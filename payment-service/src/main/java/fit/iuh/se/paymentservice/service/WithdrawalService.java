@@ -8,6 +8,7 @@ import fit.iuh.se.paymentservice.entity.TransactionStatus;
 import fit.iuh.se.paymentservice.entity.TransactionType;
 import fit.iuh.se.paymentservice.entity.Wallet;
 import fit.iuh.se.paymentservice.entity.WithdrawalRequest;
+import fit.iuh.se.paymentservice.entity.WithdrawalSource;
 import fit.iuh.se.paymentservice.entity.WithdrawalStatus;
 import fit.iuh.se.paymentservice.repository.BankAccountRepository;
 import fit.iuh.se.paymentservice.repository.PaymentTransactionRepository;
@@ -45,6 +46,7 @@ public class WithdrawalService {
     private final PaymentTransactionRepository transactionRepository;
     private final StringRedisTemplate stringRedisTemplate;
     private final WalletKeyResolver walletKeyResolver;
+    private final PlatformRevenueLedger platformRevenueLedger;
 
     @Value("${app.withdrawal.min-amount:50000}")
     private BigDecimal minAmount;
@@ -118,7 +120,36 @@ public class WithdrawalService {
     }
 
     public List<WithdrawalRequest> getPendingWithdrawals() {
-        return withdrawalRequestRepository.findByStatusOrderByRequestedAtAsc(WithdrawalStatus.PENDING);
+        List<WithdrawalRequest> pending = withdrawalRequestRepository.findByStatusOrderByRequestedAtAsc(WithdrawalStatus.PENDING);
+        pending.forEach(request -> {
+            request.setTransferContent(buildTransferContent(request));
+            request.setTransferQrUrl(buildTransferQrUrl(request));
+        });
+        return pending;
+    }
+
+    /**
+     * Mã BIN ngân hàng theo chuẩn VietQR, map từ mã viết tắt app lưu (VTB không phải
+     * mã VietQR của VietinBank nên phải dùng BIN).
+     */
+    private static final java.util.Map<String, String> BANK_BINS = java.util.Map.of(
+            "MB", "970422", "VCB", "970436", "TCB", "970407", "ACB", "970416",
+            "BIDV", "970418", "VTB", "970415", "TPB", "970423", "VPB", "970432");
+
+    /**
+     * Chưa tích hợp chi hộ (payout) ngân hàng: kế toán quét mã này bằng app ngân
+     * hàng để chuyển đúng số tiền thực nhận tới người rút, rồi bấm Duyệt.
+     */
+    String buildTransferQrUrl(WithdrawalRequest request) {
+        String bank = BANK_BINS.getOrDefault(request.getBankCode(), request.getBankCode());
+        String info = java.net.URLEncoder.encode(buildTransferContent(request), java.nio.charset.StandardCharsets.UTF_8);
+        String holder = java.net.URLEncoder.encode(request.getAccountHolder(), java.nio.charset.StandardCharsets.UTF_8);
+        return String.format("https://img.vietqr.io/image/%s-%s-compact2.png?amount=%s&addInfo=%s&accountName=%s",
+                bank, request.getAccountNumber(), request.getNetAmount().longValue(), info, holder);
+    }
+
+    String buildTransferContent(WithdrawalRequest request) {
+        return "VECTOR " + request.getRequestCode();
     }
 
     @Transactional
@@ -132,6 +163,10 @@ public class WithdrawalService {
         }
 
         try {
+            // Ký quỹ đã bỏ hẳn: không âm thầm đổi thành rút số dư (có phí) thay cho app cũ.
+            if (dto.getSource() == WithdrawalSource.COLLATERAL) {
+                throw new IllegalArgumentException("Ký quỹ đã ngừng, không còn tiền ký quỹ để rút.");
+            }
             BigDecimal amount = dto.getAmount();
             if (amount == null || amount.compareTo(minAmount) < 0) {
                 throw new IllegalArgumentException("Số tiền rút tối thiểu là " + minAmount.longValue() + " đ.");
@@ -150,14 +185,13 @@ public class WithdrawalService {
             if (wallet.getBalance().compareTo(amount) < 0) {
                 throw new IllegalStateException("Số dư khả dụng không đủ. Hiện có: " + wallet.getBalance().longValue() + " đ.");
             }
-
             BigDecimal netAmount = amount.subtract(fee);
             if (netAmount.compareTo(BigDecimal.ZERO) <= 0) {
                 throw new IllegalArgumentException("Số tiền rút phải lớn hơn phí giao dịch " + fee.longValue() + " đ.");
             }
-
             BigDecimal balanceBefore = wallet.getBalance();
             wallet.setBalance(balanceBefore.subtract(amount));
+
             wallet.setHoldBalance(wallet.getHoldBalance().add(amount));
             walletRepository.save(wallet);
 
@@ -168,6 +202,7 @@ public class WithdrawalService {
                     .amount(amount)
                     .feeAmount(fee)
                     .netAmount(netAmount)
+                    .source(WithdrawalSource.BALANCE)
                     .status(WithdrawalStatus.PENDING)
                     .bankCode(account.getBankCode())
                     .bankName(account.getBankName())
@@ -212,9 +247,11 @@ public class WithdrawalService {
         request.setProcessedBy(processedBy);
         request.setProcessedAt(LocalDateTime.now());
         withdrawalRequestRepository.save(request);
+        platformRevenueLedger.recordWithdrawalFee(request);
 
         settleTransaction(request, TransactionStatus.SUCCESS,
-                "Đã chuyển " + request.getNetAmount().longValue() + " đ tới " + request.getBankName());
+                (request.getSource() == WithdrawalSource.COLLATERAL ? "Đã hoàn ký quỹ " : "Đã chuyển ")
+                        + request.getNetAmount().longValue() + " đ tới " + request.getBankName());
 
         log.info("Lệnh rút {} được duyệt bởi {}.", request.getRequestCode(), processedBy);
         return request;
@@ -225,7 +262,8 @@ public class WithdrawalService {
         WithdrawalRequest request = loadPending(id);
         Wallet wallet = lockWallet(request.getUserId());
 
-        // Trả tiền đang giữ về số dư khả dụng.
+        // Trả tiền đang giữ về số dư khả dụng. Lệnh hoàn ký quỹ (COLLATERAL) cũ
+        // còn treo cũng trả về đây vì ví không còn ô ký quỹ.
         wallet.setHoldBalance(wallet.getHoldBalance().subtract(request.getAmount()).max(BigDecimal.ZERO));
         wallet.setBalance(wallet.getBalance().add(request.getAmount()));
         walletRepository.save(wallet);

@@ -71,20 +71,11 @@ public class FleetAnalyticsServiceImpl implements FleetAnalyticsService {
         long processingIncidents = incidentsRepository.countByStatus(IncidentStatus.PROCESSING);
         long resolvedIncidents = incidentsRepository.countByStatus(IncidentStatus.RESOLVED);
 
-        long lowSeverity = incidentsRepository.countBySeverity(Severity.LOW);
-        long mediumSeverity = incidentsRepository.countBySeverity(Severity.MEDIUM);
-        long highSeverity = incidentsRepository.countBySeverity(Severity.HIGH);
-        long criticalSeverity = incidentsRepository.countBySeverity(Severity.CRITICAL);
-
         IncidentMetricsDto incidentMetrics = IncidentMetricsDto.builder()
                 .totalIncidents(totalIncidents)
                 .reportedIncidents(reportedIncidents)
                 .processingIncidents(processingIncidents)
                 .resolvedIncidents(resolvedIncidents)
-                .lowSeverityIncidents(lowSeverity)
-                .mediumSeverityIncidents(mediumSeverity)
-                .highSeverityIncidents(highSeverity)
-                .criticalSeverityIncidents(criticalSeverity)
                 .build();
 
         return FleetAnalyticsResponse.builder()

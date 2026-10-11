@@ -3,6 +3,7 @@ package fit.iuh.se.orderservice.security;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -34,6 +35,9 @@ public class SecurityConfig {
             "/error",
     };
 
+    /** Trang theo dõi đơn công khai cho người nhận (không đăng nhập). */
+    static final String PUBLIC_TRACKING_PATH = "/api/v1/orders/track/*";
+
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
 
     public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter) {
@@ -53,6 +57,9 @@ public class SecurityConfig {
                         // (frame nay moi chua JWT). WebSocketAuthInterceptor van
                         // bat buoc va xac minh JWT cho CONNECT/SUBSCRIBE.
                         .requestMatchers("/ws/orders/**").permitAll()
+                        // Link theo dõi cho người nhận: đúng một đoạn token sau /track/,
+                        // chỉ GET. Token ngẫu nhiên 128 bit, xem OrderTrackingService.
+                        .requestMatchers(HttpMethod.GET, PUBLIC_TRACKING_PATH).permitAll()
                         .anyRequest().authenticated())
                 // Mặc định Spring Security trả 403 cho khách vãng lai; API cần 401
                 // để client biết là phải đăng nhập lại chứ không phải thiếu quyền.

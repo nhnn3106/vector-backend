@@ -18,9 +18,9 @@ public interface DriversRepository extends JpaRepository<Drivers, UUID> {
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(value = """
             INSERT INTO drivers
-                (id, user_id, full_name, phone_number, license_number, license_class, status, verify_status)
+                (id, user_id, full_name, phone_number, license_number, license_class, national_id, status, verify_status)
             VALUES
-                (:id, :userId, :fullName, :phoneNumber, :licenseNumber, :licenseClass, 'OFFLINE', 'PENDING')
+                (:id, :userId, :fullName, :phoneNumber, :licenseNumber, :licenseClass, :nationalId, 'OFFLINE', 'PENDING')
             ON CONFLICT (user_id) DO UPDATE SET
                 full_name = CASE
                     WHEN drivers.full_name IS NULL OR BTRIM(drivers.full_name) = '' THEN EXCLUDED.full_name
@@ -38,6 +38,10 @@ public interface DriversRepository extends JpaRepository<Drivers, UUID> {
                     WHEN drivers.license_class IS NULL OR BTRIM(drivers.license_class) = '' THEN EXCLUDED.license_class
                     ELSE drivers.license_class
                 END,
+                national_id = CASE
+                    WHEN drivers.national_id IS NULL OR BTRIM(drivers.national_id) = '' THEN EXCLUDED.national_id
+                    ELSE drivers.national_id
+                END,
                 verify_status = CASE
                     WHEN drivers.verify_status = 'APPROVED' THEN 'APPROVED'
                     ELSE COALESCE(drivers.verify_status, 'PENDING')
@@ -49,7 +53,8 @@ public interface DriversRepository extends JpaRepository<Drivers, UUID> {
             @Param("fullName") String fullName,
             @Param("phoneNumber") String phoneNumber,
             @Param("licenseNumber") String licenseNumber,
-            @Param("licenseClass") String licenseClass);
+            @Param("licenseClass") String licenseClass,
+            @Param("nationalId") String nationalId);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(value = """

@@ -12,7 +12,9 @@ const supportedCommands = new Set(['check', 'reset', 'seed', 'verify']);
 // Each list contains tables owned by that service. Cross-service references are
 // never reconstructed by this utility; normal application events build them.
 const IAM_TABLES = [
-  'audit_logs', 'sessions', 'user_profiles', 'drivers', 'enterprises',
+  // Hồ sơ xe tài xế tự khai (có thể còn "xe máy" từ trước khi bỏ MOTORBIKE).
+  'driver_vehicle_documents',
+  'saved_addresses', 'audit_logs', 'sessions', 'user_profiles', 'drivers', 'enterprises',
   'user_roles', 'role_permissions', 'users', 'roles', 'permissions',
 ];
 const FLEET_TABLES = [
@@ -21,11 +23,14 @@ const FLEET_TABLES = [
 ];
 const LEGACY_FLEET_TABLES = ['manifests'];
 const DISPATCHER_TABLES = [
-  'manifest_addon_offers', 'manifest_stops', 'manifests', 'dispatcher_orders',
+  'stop_status_event_outbox', 'manifest_addon_offers', 'manifest_stops', 'manifests', 'dispatcher_orders',
   'external_hubs', 'zones', 'merchants',
 ];
+// order_histories nay nằm ở Mongo (vector-order), không còn trong PostgreSQL.
 const ORDER_TABLES = [
-  'order_histories', 'shipment_units', 'order_items', 'order_contacts', 'orders',
+  'driver_delivery_outcomes', 'driver_ratings', 'driver_tiers', 'enterprise_tiers',
+  'pricing_quotes', 'processed_task_status_events',
+  'shipment_units', 'order_items', 'order_contacts', 'orders',
 ];
 
 function parseBoolean(value, fallback) {
@@ -117,7 +122,8 @@ async function validateNativeSeed(iamClient, fleetClient, dispatcherClient, orde
       (SELECT COUNT(*)::int FROM drivers WHERE status = 'AVAILABLE' AND current_vehicle_id IS NOT NULL) AS ready_drivers,
       (SELECT COUNT(*)::int FROM vehicles) AS vehicles,
       (SELECT COUNT(*)::int FROM vehicles v JOIN drivers d ON d.current_vehicle_id = v.id AND v.current_driver_id = d.id) AS assigned_pairs,
-      (SELECT COUNT(*)::int FROM vehicle_categories) AS categories
+      (SELECT COUNT(*)::int FROM vehicle_categories) AS categories,
+      (SELECT COUNT(*)::int FROM vehicle_categories WHERE vehicle_type = 'MOTORBIKE') AS motorbikes
   `);
   const dispatcher = await dispatcherClient.query(`
     SELECT
@@ -130,7 +136,6 @@ async function validateNativeSeed(iamClient, fleetClient, dispatcherClient, orde
   const order = await orderClient.query(`
     SELECT
       (SELECT COUNT(*)::int FROM orders) AS orders,
-      (SELECT COUNT(*)::int FROM order_histories) AS histories,
       (SELECT COUNT(*)::int FROM shipment_units) AS shipment_units
   `);
 
@@ -142,10 +147,10 @@ async function validateNativeSeed(iamClient, fleetClient, dispatcherClient, orde
     iamCounts.users === 11 && iamCounts.enterprises === 5 && iamCounts.drivers === 5 && iamCounts.roles === 4 &&
     iamCounts.business_users === 5 && iamCounts.driver_users === 5 && iamCounts.admins === 1 &&
     fleetCounts.drivers === 5 && fleetCounts.ready_drivers === 5 && fleetCounts.vehicles === 5 &&
-    fleetCounts.assigned_pairs === 5 && fleetCounts.categories === 2 &&
+    fleetCounts.assigned_pairs === 5 && fleetCounts.categories === 2 && fleetCounts.motorbikes === 0 &&
     dispatcherCounts.merchants === 5 && dispatcherCounts.active_merchants === 5 && dispatcherCounts.dispatcher_orders === 0 &&
     dispatcherCounts.manifests === 0 && dispatcherCounts.manifest_stops === 0 &&
-    orderCounts.orders === 0 && orderCounts.histories === 0 && orderCounts.shipment_units === 0;
+    orderCounts.orders === 0 && orderCounts.shipment_units === 0;
 
   if (!matchesExpectedSeed) {
     throw new Error(`Development seed verification failed: ${JSON.stringify({ iamCounts, fleetCounts, dispatcherCounts, orderCounts })}`);

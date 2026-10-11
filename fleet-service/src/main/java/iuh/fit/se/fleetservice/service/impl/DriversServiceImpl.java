@@ -104,6 +104,25 @@ public class DriversServiceImpl implements DriversService {
         if (driver.getCurrentVehicleId() == null && request.getStatus() == DriverStatus.BUSY) {
             throw new BusinessRuleViolationException("Driver cannot be BUSY without an assigned vehicle");
         }
+        // Bị thu hồi KYC khi đang chạy chuyến: lúc xong chuyến dispatcher trả về
+        // AVAILABLE — không được mở lại nhận chuyến, cũng không để kẹt BUSY mãi.
+        if (request.getStatus() == DriverStatus.AVAILABLE
+                && driver.getStatus() == DriverStatus.BUSY
+                && driver.getVerifyStatus() != DriverVerifyStatus.APPROVED) {
+            driver.setStatus(DriverStatus.OFFLINE);
+            return toResponse(driversRepository.save(driver));
+        }
+        // Tài khoản bị admin khoá (iam-service): giống KYC bị thu hồi - xong chuyến
+        // dở thì về OFFLINE, không được tự bật AVAILABLE. BUSY vẫn cho đặt để khớp
+        // với chuyến đã nhận trước lúc bị khoá (không huỷ chuyến tự động).
+        if (driver.getAccountLockedAt() != null && request.getStatus() == DriverStatus.AVAILABLE) {
+            if (driver.getStatus() == DriverStatus.BUSY) {
+                driver.setStatus(DriverStatus.OFFLINE);
+                return toResponse(driversRepository.save(driver));
+            }
+            throw new BusinessRuleViolationException(
+                    "Tài khoản tài xế đang bị khoá — không thể bật nhận chuyến");
+        }
         if (request.getStatus() != DriverStatus.OFFLINE
                 && driver.getVerifyStatus() != DriverVerifyStatus.APPROVED) {
             throw new BusinessRuleViolationException(
@@ -146,11 +165,14 @@ public class DriversServiceImpl implements DriversService {
                 .licenseClass(driver.getLicenseClass())
                 .licenseIssueDate(driver.getLicenseIssueDate())
                 .licenseExpiryDate(driver.getLicenseExpiryDate())
+                .avatarUrl(driver.getAvatarUrl())
                 .licenseFrontImageUrl(driver.getLicenseFrontImageUrl())
                 .licenseBackImageUrl(driver.getLicenseBackImageUrl())
                 .currentVehicleId(driver.getCurrentVehicleId())
                 .status(driver.getStatus())
                 .verifyStatus(driver.getVerifyStatus())
+                .accountLocked(driver.getAccountLockedAt() != null)
+                .accountLockedAt(driver.getAccountLockedAt())
                 .build();
     }
 }

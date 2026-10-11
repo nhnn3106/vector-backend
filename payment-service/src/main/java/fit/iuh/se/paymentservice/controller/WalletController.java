@@ -3,20 +3,24 @@ package fit.iuh.se.paymentservice.controller;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionStatusDto;
 import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
-import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
+import fit.iuh.se.paymentservice.dto.PaymentReviewRequest;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.Wallet;
 import fit.iuh.se.paymentservice.security.WalletAccessGuard;
 import fit.iuh.se.paymentservice.service.CashflowAllocationService;
-import fit.iuh.se.paymentservice.service.MarginLoanService;
+import fit.iuh.se.paymentservice.service.DriverEscrowLedger;
 import fit.iuh.se.paymentservice.service.OrderCodContractClient;
 import fit.iuh.se.paymentservice.service.WalletService;
+import fit.iuh.se.paymentservice.service.PaymentReviewService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
@@ -33,10 +37,11 @@ import java.util.Map;
 public class WalletController {
 
     private final WalletService walletService;
-    private final MarginLoanService marginLoanService;
     private final CashflowAllocationService cashflowAllocationService;
     private final WalletAccessGuard walletAccessGuard;
     private final OrderCodContractClient orderCodContractClient;
+    private final PaymentReviewService paymentReviewService;
+    private final DriverEscrowLedger driverEscrowLedger;
 
     @GetMapping("/user/{userId}")
     public ResponseEntity<Wallet> getWalletByUserId(@PathVariable String userId) {
@@ -51,15 +56,6 @@ public class WalletController {
             @RequestParam(required = false) BigDecimal amount) {
         walletAccessGuard.assertCanAccessWallet(userId);
         return ResponseEntity.ok(walletService.generateDepositQr(userId, amount));
-    }
-
-    /** Mã VietQR để nạp tiền ký quỹ — điều kiện để dispatcher giao đơn cho tài xế. */
-    @GetMapping("/collateral/qr/{userId}")
-    public ResponseEntity<WalletDepositQrDto> getCollateralDepositQr(
-            @PathVariable String userId,
-            @RequestParam(required = false) BigDecimal amount) {
-        walletAccessGuard.assertCanAccessWallet(userId);
-        return ResponseEntity.ok(walletService.generateCollateralDepositQr(userId, amount));
     }
 
     /**
@@ -95,12 +91,21 @@ public class WalletController {
         return ResponseEntity.ok(walletService.getDeliveryCollectionStatus(orderId, contract.getDriverUserId()));
     }
 
+    /**
+     * Ứng tiền cước T+0 đã tắt hẳn (2026-10-10): số tiền ứng do client tự khai,
+     * không kiểm chuyến có thật / của ai / cước bao nhiêu, và khoản ứng không
+     * bao giờ được trừ lại lúc tất toán — tài xế được trả hai lần. Tài xế đã nhận
+     * cước vào ví ngay khi giao xong nên không cần ứng trước. Giữ đường dẫn để
+     * app cũ nhận lỗi rõ ràng thay vì 404.
+     */
     @PostMapping("/advance-t0")
-    public ResponseEntity<DriverAdvanceT0> requestAdvanceT0(@RequestBody DriverAdvanceRequestDto requestDto) {
-        walletAccessGuard.assertCanAccessWallet(requestDto.getDriverId());
-        return ResponseEntity.ok(walletService.requestAdvanceT0(requestDto));
+    public ResponseEntity<Map<String, Object>> requestAdvanceT0() {
+        return ResponseEntity.status(HttpStatus.GONE).body(Map.of(
+                "status", HttpStatus.GONE.value(),
+                "message", "Chức năng ứng tiền cước T+0 đã ngừng. Cước được cộng vào ví ngay khi giao hàng thành công."));
     }
 
+    /** Chỉ đọc — xem lại các lần ứng cũ (nếu có) trước khi chức năng bị tắt. */
     @GetMapping("/advance-t0/history/{driverId}")
     public ResponseEntity<List<DriverAdvanceT0>> getAdvancesByDriverId(@PathVariable String driverId) {
         walletAccessGuard.assertCanAccessWallet(driverId);
@@ -113,38 +118,35 @@ public class WalletController {
         return ResponseEntity.ok(walletService.getTransactionsByUserId(userId));
     }
 
-    /**
-     * Dispatcher hỏi trước mỗi lượt điều phối để không giao đơn cho tài xế chưa
-     * ký quỹ. Chỉ dành cho lời gọi nội bộ.
-     */
-    @PostMapping("/deposit-insufficient")
-    public ResponseEntity<Map<String, Object>> findDepositInsufficientDrivers(@RequestBody Map<String, List<String>> payload) {
+    @GetMapping("/reviews")
+    public ResponseEntity<List<PaymentTransaction>> getPendingPaymentReviews() {
         assertBackOffice();
-        List<String> insufficientDriverIds = walletService.findDepositInsufficientDrivers(payload.get("driverIds"));
-        return ResponseEntity.ok(Map.of("insufficientDriverIds", insufficientDriverIds));
+        return ResponseEntity.ok(paymentReviewService.findPendingReviews());
     }
 
-    // ── Vay ký quỹ ─────────────────────────────────────────────────────────
-
-    @PostMapping("/margin-loan/request")
-    public ResponseEntity<Map<String, Object>> requestMarginLoan(@RequestBody Map<String, Object> payload) {
-        String driverId = String.valueOf(payload.get("driverId"));
-        walletAccessGuard.assertCanAccessWallet(driverId);
-        BigDecimal amount = new BigDecimal(String.valueOf(payload.get("amount")));
-
-        // Ngoại lệ do GlobalExceptionHandler xử lý; không nuốt lỗi thành 400 chung chung.
-        marginLoanService.requestMarginLoan(driverId, amount);
-        return ResponseEntity.ok(Map.of(
-                "message", "Giải ngân vay ký quỹ thành công.",
-                "amount", amount));
+    /**
+     * Closes an unmatched bank transfer without moving wallet money. Crediting a wallet requires
+     * a separately verified reconciliation contract and is intentionally not inferred here.
+     */
+    @PostMapping("/reviews/{transactionId}/dismiss")
+    public ResponseEntity<PaymentTransaction> dismissPaymentReview(
+            @PathVariable Long transactionId,
+            @Valid @RequestBody PaymentReviewRequest request,
+            Authentication authentication) {
+        assertBackOffice();
+        return ResponseEntity.ok(paymentReviewService.dismiss(
+                transactionId, request.getReason(), authentication.getName()));
     }
 
-    /** Điều kiện vay hiện tại của tài xế, để app hiện rõ còn thiếu gì. */
-    @GetMapping("/margin-loan/eligibility/{driverId}")
-    public ResponseEntity<MarginLoanService.MarginLoanEligibility> getMarginLoanEligibility(
-            @PathVariable String driverId) {
-        walletAccessGuard.assertCanAccessWallet(driverId);
-        return ResponseEntity.ok(marginLoanService.checkEligibility(driverId));
+    /**
+     * Đối soát ký quỹ tài xế: ví có hold_balance lệch (ký quỹ + lệnh rút đang
+     * chờ) và ký quỹ treo lâu. Chỉ đọc.
+     */
+    @GetMapping("/escrow-reconciliation")
+    public ResponseEntity<Map<String, Object>> escrowReconciliation(
+            @RequestParam(defaultValue = "7") int staleDays) {
+        assertBackOffice();
+        return ResponseEntity.ok(driverEscrowLedger.reconciliation(staleDays));
     }
 
     // ── Công cụ nội bộ ─────────────────────────────────────────────────────

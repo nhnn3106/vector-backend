@@ -1,7 +1,15 @@
-import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
 import type { OrderInputDto } from '../dispatch/dto/dispatch.dto';
 
-export type ManifestAddonOfferStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'SUPERSEDED';
+export type ManifestAddonOfferStatus =
+  'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'SUPERSEDED';
 
 export interface AddonOfferStopSnapshot {
   /** Existing ManifestStop id; absent for stops of the newly added orders. */
@@ -15,7 +23,8 @@ export interface AddonOfferStopSnapshot {
   shipmentUnitIds?: string[];
   orderCode?: string;
   sequence: number;
-  type: 'PICKUP' | 'DELIVERY';
+  /** RETURN chỉ có ở stop mới của chặng hoàn hàng (OrderInputDto.returnLeg). */
+  type: 'PICKUP' | 'DELIVERY' | 'RETURN';
   address?: string;
   lat: number;
   lng: number;

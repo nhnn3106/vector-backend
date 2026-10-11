@@ -41,11 +41,11 @@ const LNG_MAX = 106.75;
 // generated UUIDs, which change whenever the development database is reset.
 
 
-//  { email: 'driver03@vector.test', fullName: 'Vector Driver 03', phoneNumber: '0900000203' },
+
 const MOCK_DRIVER_ACCOUNTS = Object.freeze([
   { email: 'driver01@vector.test', fullName: 'Vector Driver 01', phoneNumber: '0900000201' },
   { email: 'driver02@vector.test', fullName: 'Vector Driver 02', phoneNumber: '0900000202' },
- 
+  { email: 'driver03@vector.test', fullName: 'Vector Driver 03', phoneNumber: '0900000203' },
   { email: 'driver04@vector.test', fullName: 'Vector Driver 04', phoneNumber: '0900000204' },
   { email: 'driver05@vector.test', fullName: 'Vector Driver 05', phoneNumber: '0900000205' }
 ]);
@@ -556,8 +556,8 @@ async function reportAccident(req, res) {
     const body = {
       driverId: driver.driverId,
       incidentType: 'ACCIDENT',
-      severity: 'CRITICAL',
-      description: req.body.description || '[Giả lập] Tài xế tự báo tai nạn từ driver-simulator.',
+      description: req.body.description
+        || `[Giả lập] ${driver.displayName} tự báo tai nạn từ driver-simulator lúc ${new Date().toLocaleString('vi-VN')}.`,
       // Vị trí hiện tại của icon trên bản đồ giả lập — dispatcher dùng đúng
       // toạ độ này làm điểm PICKUP mới cho tài xế thay thế (xem KB14).
       lat: driver.lat,
@@ -611,6 +611,8 @@ async function updateManifestStopStatus(req, res) {
         status: req.body.status,
         notes: req.body.notes,
         evidenceImageUrl: req.body.evidenceImageUrl,
+        // Bắt buộc khi status = FAILED ở điểm giao (giao không thành công).
+        failureReason: req.body.failureReason,
       })
     });
 

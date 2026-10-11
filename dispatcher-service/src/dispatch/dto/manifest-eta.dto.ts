@@ -1,8 +1,5 @@
 export type EtaSource =
-  | 'CURRENT_GPS'
-  | 'ROUTE_PLAN'
-  | 'FALLBACK'
-  | 'UNAVAILABLE';
+  'CURRENT_GPS' | 'ROUTE_PLAN' | 'FALLBACK' | 'UNAVAILABLE';
 
 export type EtaRoutingProvider = 'OSRM' | 'HAVERSINE' | 'NONE';
 

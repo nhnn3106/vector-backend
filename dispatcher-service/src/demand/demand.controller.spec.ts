@@ -10,10 +10,13 @@ import { DemandService } from './demand.service';
 
 const SECRET = 'test-secret';
 const token = (roles: string[], sub = 'user-1') => {
-  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const b64 = (o: object) =>
+    Buffer.from(JSON.stringify(o)).toString('base64url');
   const head = b64({ alg: 'HS256', typ: 'JWT' });
   const body = b64({ sub, roles, exp: Math.floor(Date.now() / 1000) + 600 });
-  const sig = createHmac('sha256', SECRET).update(`${head}.${body}`).digest('base64url');
+  const sig = createHmac('sha256', SECRET)
+    .update(`${head}.${body}`)
+    .digest('base64url');
   return `${head}.${body}.${sig}`;
 };
 
@@ -23,7 +26,11 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
   const orders = [
     // 2 new orders in one cell (hot, no drivers) + 1 lone order elsewhere (must be hidden)
     { pickupLat: 10.7761, pickupLng: 106.7001, dispatchStatus: 'PENDING' },
-    { pickupLat: 10.7762, pickupLng: 106.7002, dispatchStatus: 'WAITING_FOR_DRIVER' },
+    {
+      pickupLat: 10.7762,
+      pickupLng: 106.7002,
+      dispatchStatus: 'WAITING_FOR_DRIVER',
+    },
     { pickupLat: 10.7905, pickupLng: 106.7301, dispatchStatus: 'PENDING' },
   ];
   const queryBuilder: any = {
@@ -48,7 +55,10 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
       providers: [
         DemandService,
         DriverAuthGuard,
-        { provide: getRepositoryToken(DispatcherOrder), useValue: { createQueryBuilder: () => queryBuilder } },
+        {
+          provide: getRepositoryToken(DispatcherOrder),
+          useValue: { createQueryBuilder: () => queryBuilder },
+        },
         { provide: 'REDIS_CLIENT', useValue: redis },
       ],
     }).compile();
@@ -60,10 +70,18 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
     store = {};
     global.fetch = jest.fn(async (url: any) => {
       if (String(url).includes('/drivers/user/')) {
-        return { ok: true, status: 200, json: async () => ({ id: 'driver-1', userId: 'user-1' }) } as Response;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'driver-1', userId: 'user-1' }),
+        } as Response;
       }
       // location-service nearest: no drivers around
-      return { ok: true, status: 200, json: async () => ({ data: [] }) } as Response;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [] }),
+      } as Response;
     }) as any;
   });
 
@@ -74,7 +92,9 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
   });
 
   it('rejects requests without a token (401)', async () => {
-    await request(app.getHttpServer()).get('/api/v1/dispatch/demand-heatmap?lat=10.77&lng=106.7').expect(401);
+    await request(app.getHttpServer())
+      .get('/api/v1/dispatch/demand-heatmap?lat=10.77&lng=106.7')
+      .expect(401);
   });
 
   it('rejects non-driver roles (403)', async () => {
@@ -106,8 +126,16 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
       score: 1,
       level: 'HIGH',
     });
-    expect(Object.keys(res.body.cells[0]).sort()).toEqual(['drivers', 'lat', 'level', 'lng', 'orders', 'score']);
+    expect(Object.keys(res.body.cells[0]).sort()).toEqual([
+      'drivers',
+      'lat',
+      'level',
+      'lng',
+      'orders',
+      'score',
+    ]);
     expect(res.body.generatedAt).toEqual(expect.any(String));
+    expect(res.body.cellSizeDeg).toBe(0.01);
     console.log('EVIDENCE response body:', JSON.stringify(res.body));
   });
 
@@ -128,12 +156,18 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
   it('lowers the score when drivers are present in the hot cell', async () => {
     (global.fetch as jest.Mock).mockImplementation(async (url: any) => {
       if (String(url).includes('/drivers/user/')) {
-        return { ok: true, status: 200, json: async () => ({ id: 'driver-1', userId: 'user-1' }) } as Response;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'driver-1', userId: 'user-1' }),
+        } as Response;
       }
       return {
         ok: true,
         status: 200,
-        json: async () => ({ data: [{ driverId: 'd1', latitude: 10.7763, longitude: 106.7003 }] }),
+        json: async () => ({
+          data: [{ driverId: 'd1', latitude: 10.7763, longitude: 106.7003 }],
+        }),
       } as Response;
     });
     const res = await request(app.getHttpServer())

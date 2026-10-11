@@ -134,8 +134,11 @@ public class PaymentTransactionNotifyListener {
         return switch (type) {
             case DEPOSIT -> "Nạp tiền thành công";
             case COLLATERAL_DEPOSIT -> "Nạp ký quỹ thành công";
+            case COLLATERAL_REFUND -> status == TransactionStatus.SUCCESS ? "Đã hoàn ký quỹ" : "Yêu cầu hoàn ký quỹ";
             case WITHDRAWAL -> status == TransactionStatus.SUCCESS ? "Rút tiền thành công" : "Yêu cầu rút tiền";
-            case PAYMENT -> "Đã giữ tiền phí ship";
+            // Bút toán giữ tiền lúc tạo đơn là PENDING, không phát thông báo
+            // (xem publish()); chỉ lúc tất toán (SUCCESS) mới tới đây.
+            case PAYMENT -> "Đã thanh toán phí ship";
             case REFUND -> "Đã hoàn tiền phí ship";
             case DRIVER_ESCROW_HOLD -> "Đã giữ ký quỹ tiền hàng";
             case DRIVER_ESCROW_REFUND -> "Đã hoàn ký quỹ tiền hàng";
@@ -148,6 +151,8 @@ public class PaymentTransactionNotifyListener {
             case NET_PAYOUT -> "Đã ghi nhận thực nhận";
             case ADVANCE_T0_DISBURSEMENT -> "Đã ứng tiền cước T+0";
             case SHIPPING_FEE_PAYOUT -> "Đã nhận phí vận chuyển";
+            case SHIPPING_FEE_CHARGE -> "Đã trừ cước đơn giao không thành công";
+            case RETURN_FEE_CHARGE -> "Đã trừ phí hoàn hàng";
             // Lịch sử — không code nào còn tạo 3 loại này (xem TransactionType).
             case COD_COLLECTED -> "Đã ghi nhận thu hộ tiền hàng";
             case COD_SETTLEMENT -> "Đã quyết toán tiền thu hộ";

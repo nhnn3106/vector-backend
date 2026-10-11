@@ -1,5 +1,7 @@
 package fit.iuh.se.orderservice.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
+import fit.iuh.se.orderservice.config.UtcTimestamps;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.PriorityType;
 import fit.iuh.se.orderservice.enums.ServiceType;
@@ -28,6 +30,11 @@ public class OrderResponse {
     private BigDecimal baseShippingFee;
     private BigDecimal tierDiscountRate;
     private BigDecimal tierDiscountAmount;
+    private java.util.UUID pricingQuoteId;
+    private UUID loyaltyVoucherId;
+    private String loyaltyVoucherCode;
+    private BigDecimal loyaltyVoucherAmount;
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime deliveredAt;
     private String paymentMethod;
     private String paymentStatus;
@@ -35,7 +42,9 @@ public class OrderResponse {
     private ServiceType serviceType;
     private PriorityType priorityType;
     private String notes;
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime createdAt;
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime updatedAt;
 
     private OrderContactResponse contact;

@@ -1,4 +1,7 @@
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Header, Depends
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from hmac import compare_digest
 from os import environ
@@ -8,19 +11,26 @@ from app.models.vrp_schemas import (
     InsertOrdersResponse,
     OptimizeVrpRequest,
     OptimizeVrpResponse,
+    PackingCheckRequest,
 )
+from app.services.bin_packing_service import BinPackingService
 from app.services.mapbox_service import MapboxService
 from app.services.osrm_service import OsrmService
+from app.services.pricing_override_store import get_pricing_provider
 from app.services.pricing_service import PricingService
 from app.services.route_insertion import RouteInsertionService
 from app.services.vrp_service import VrpOptimizationService
+from app.services.weather_service import WeatherService
 
 router = APIRouter()
 osrm_service = OsrmService()
 mapbox_service = MapboxService()
-pricing_service = PricingService()
+# Bảng giá = bảng giá admin đã lưu (nếu có) chồng lên biến môi trường; đọc lại
+# ở mỗi lần tính nên admin lưu là báo giá mới theo giá mới ngay.
+pricing_service = PricingService(provider=get_pricing_provider())
 vrp_service = VrpOptimizationService()
 route_insertion_service = RouteInsertionService()
+weather_service = WeatherService()
 MAX_ETA_ROUTE_LOCATIONS = 100
 MAX_ETA_ROUTE_LEGS = 99
 INTERNAL_API_KEY_HEADER = "X-Internal-Api-Key"
@@ -105,12 +115,36 @@ async def calculate_route_durations(
             detail="Local routing service is unavailable",
         ) from error
 
+@router.get("/weather/rain-window")
+async def rain_window(
+    lat: float,
+    lng: float,
+    start: datetime,
+    end: datetime,
+    _: None = Depends(require_internal_api_key),
+):
+    """Cường độ mưa lớn nhất (mm/h) tại một điểm trong một khoảng thời gian (UTC).
+
+    order-service gọi khi tài xế giao sau hạn, để nới dung sai "đúng hạn" nếu
+    lúc đó trời mưa. maxMmPerHour = null nghĩa là không có dữ liệu.
+    """
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise HTTPException(status_code=400, detail="Invalid coordinates")
+    to_utc = lambda value: (value.astimezone(timezone.utc) if value.tzinfo else value).replace(tzinfo=None)
+    start_utc, end_utc = to_utc(start), to_utc(end)
+    if end_utc < start_utc or end_utc - start_utc > timedelta(hours=6):
+        raise HTTPException(status_code=400, detail="Window must be 0-6 hours long")
+    value = await weather_service.max_rain_between(lat, lng, start_utc, end_utc)
+    return {"success": True, "data": {"maxMmPerHour": value}}
+
+
 @router.get("/pricing/config")
 async def get_pricing_config():
     """Bảng giá đang áp dụng.
 
-    Chỉ đọc — sửa giá là sửa biến môi trường rồi khởi động lại service. Endpoint
-    này để xác nhận cấu hình đã ăn, khỏi phải chui vào container xem biến.
+    Chỉ đọc. Admin sửa giá trên web qua ``/pricing/admin/config`` (xem
+    ``pricing_admin_routes.py``); bảng giá từ biến môi trường là mặc định khi
+    admin chưa sửa hoặc đã khôi phục.
     """
     return {"success": True, "data": pricing_service.config.to_dict()}
 
@@ -138,16 +172,27 @@ async def quote_pricing(request: PricingQuoteRequest):
 
     coords = [(location.longitude, location.latitude) for location in request.locations]
 
-    try:
+    async def route():
         try:
-            route_data = await osrm_service.get_route(coords)
+            return await osrm_service.get_route(coords)
         except Exception:
-            route_data = await mapbox_service.get_route(coords)
+            return await mapbox_service.get_route(coords)
+
+    try:
+        # Thời tiết lấy song song với tìm đường; không bao giờ ném lỗi (None = không biết).
+        route_data, rain_mm_per_hour = await asyncio.gather(
+            route(),
+            weather_service.max_rain_mm_per_hour(
+                (location.latitude, location.longitude) for location in request.locations
+            ),
+        )
 
         estimate = pricing_service.estimate_price(
             distance_km=route_data["distance_km"],
             duration_minutes=route_data["duration_minutes"],
             service_type=request.service_type,
+            demand_ratio=request.demand_ratio,
+            rain_mm_per_hour=rain_mm_per_hour,
         )
 
         return {
@@ -163,6 +208,13 @@ async def quote_pricing(request: PricingQuoteRequest):
                 "surgeMultiplier": estimate.surge_multiplier,
                 "surgeFee": estimate.surge_fee,
                 "isPeakTime": estimate.is_peak_time,
+                "peakFee": estimate.peak_fee,
+                "demandFee": estimate.demand_fee,
+                "demandRatio": estimate.demand_ratio,
+                "demandSurchargeRate": estimate.demand_surcharge_rate,
+                "rainFee": estimate.rain_fee,
+                "rainMmPerHour": estimate.rain_mm_per_hour,
+                "rainSurchargeRate": estimate.rain_surcharge_rate,
             },
         }
     except Exception as error:
@@ -180,6 +232,15 @@ async def optimize_vrp(request: OptimizeVrpRequest):
         return await vrp_service.optimize_routes(request)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"VRP optimization failed: {str(e)}")
+
+
+@router.post("/routing/check-packing")
+async def check_packing(request: PackingCheckRequest):
+    """
+    Can these parcels be arranged together in the vehicle's cargo box? Same
+    3D packing VRP applies to a planned manifest — used by manual dispatch.
+    """
+    return BinPackingService().evaluate_packing(request.orders, request.vehicle)
 
 
 @router.post("/routing/insert-orders", response_model=InsertOrdersResponse)

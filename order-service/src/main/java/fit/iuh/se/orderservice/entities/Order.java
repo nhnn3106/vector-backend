@@ -55,9 +55,27 @@ public class Order {
     @Column(name = "tier_discount_amount")
     private BigDecimal tierDiscountAmount;
 
+    /** Báo giá đã dùng để tính cước (xem {@link PricingQuote}) — tra lại phụ phí cao điểm / cung – cầu khi đối soát. */
+    @Column(name = "pricing_quote_id")
+    private java.util.UUID pricingQuoteId;
+
+    @Column(name = "loyalty_voucher_id", updatable = false)
+    private UUID loyaltyVoucherId;
+
+    @Column(name = "loyalty_voucher_code", length = 64, updatable = false)
+    private String loyaltyVoucherCode;
+
+    @Builder.Default
+    @Column(name = "loyalty_voucher_amount", nullable = false, precision = 19, scale = 2, updatable = false)
+    private BigDecimal loyaltyVoucherAmount = BigDecimal.ZERO;
+
     /** Lúc mọi kiện đã giao xong — mốc tính hạn 7 ngày được sửa đánh giá và số đơn xét hạng. */
     @Column(name = "delivered_at")
     private LocalDateTime deliveredAt;
+
+    /** Như ShipmentUnit#returnCause, cho đơn legacy không có kiện. */
+    @Column(name = "return_cause", length = 30)
+    private String returnCause;
 
     @Column(name = "final_amount")
     private BigDecimal finalAmount;
@@ -82,6 +100,14 @@ public class Order {
 
     @Column(name = "notes", columnDefinition = "TEXT")
     private String notes;
+
+    /**
+     * Khoá ngẫu nhiên của link theo dõi công khai cho người nhận (V6). Cố ý
+     * KHÔNG có trong OrderResponse — chỉ chủ đơn lấy được qua
+     * GET /api/v1/orders/{id}/tracking-link.
+     */
+    @Column(name = "tracking_token", length = 64, updatable = false)
+    private String trackingToken;
 
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
@@ -116,6 +142,14 @@ public class Order {
         }
         shipmentUnits.add(shipmentUnit);
         shipmentUnit.setOrder(this);
+    }
+
+    /** Mọi đường tạo đơn đều đi qua persist, nên gán ở đây thay vì sửa từng luồng tạo đơn. */
+    @PrePersist
+    void assignTrackingToken() {
+        if (trackingToken == null) {
+            trackingToken = TrackingTokens.newToken();
+        }
     }
 
     public void setContact(OrderContact contact) {

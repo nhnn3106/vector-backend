@@ -50,4 +50,12 @@ public class OrderEventPublisher {
         );
     }
 
+    public void publishOrderReturned(fit.iuh.se.orderservice.dto.event.OrderReturnedEvent event) {
+        log.info("Publishing OrderReturnedEvent for orderId: {}, driverId: {}", event.getOrderId(), event.getDriverId());
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.ORDER_RETURNED_ROUTING_KEY,
+                event
+        );
+    }
 }

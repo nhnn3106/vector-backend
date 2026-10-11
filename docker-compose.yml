@@ -91,8 +91,7 @@ services:
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - DRIVER_SIMULATOR_ENABLED=${DRIVER_SIMULATOR_ENABLED:-true}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
-      - ZALO_ZNS_ACCESS_TOKEN=${ZALO_ZNS_ACCESS_TOKEN}
-      - ZALO_ZNS_TEMPLATE_ID=${ZALO_ZNS_TEMPLATE_ID}
+      - FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID:-}
       - RESEND_API_KEY=${RESEND_API_KEY}
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-onboarding@resend.dev}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
@@ -183,6 +182,7 @@ services:
       - FLEET_SERVICE_URL=http://fleet-service:8082
       - IAM_SERVICE_URL=http://iam-service:8081
       - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
+      - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
       rabbitmq:
@@ -270,6 +270,8 @@ services:
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
       - RABBITMQ_URL=amqp://${RABBITMQ_USERNAME:-admin}:${RABBITMQ_PASSWORD:-rabbit123}@rabbitmq:${RABBITMQ_PORT:-5672}
       - FLEET_SERVICE_URL=http://fleet-service:8082
+      # Hoi tai xe co dang o diem dung (ARRIVED) truoc khi mo canh bao nghi tai nan.
+      - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
       - JWT_SECRET=${JWT_SECRET}
       # Chi de test cuc bo nhanh chuoi phat hien tai nan (mac dinh giu nguyen 60s/5 phut).
       - DRIVER_SOFT_TIMEOUT_MS=${DRIVER_SOFT_TIMEOUT_MS:-60000}
@@ -296,6 +298,7 @@ services:
     # ports:
     #   - "8086:8086"
     environment:
+      - SWAGGER_ENABLED=${SWAGGER_ENABLED:-false}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT}
@@ -331,6 +334,8 @@ services:
       - MANIFEST_OFFER_TIMEOUT_SECONDS=${MANIFEST_OFFER_TIMEOUT_SECONDS:-60}
       - MANIFEST_MAX_REDISPATCH_ATTEMPTS=${MANIFEST_MAX_REDISPATCH_ATTEMPTS:-3}
       - DISPATCH_PICKUP_CLUSTER_RADIUS_KM=${DISPATCH_PICKUP_CLUSTER_RADIUS_KM:-3}
+      - ADDON_MAX_DELAY_MINUTES=${ADDON_MAX_DELAY_MINUTES:-3}
+      - ADDON_MAX_EXTRA_MINUTES=${ADDON_MAX_EXTRA_MINUTES:-30}
       - ETA_CACHE_TTL_SECONDS=${ETA_CACHE_TTL_SECONDS:-30}
       - ETA_LOCATION_TIMEOUT_MS=${ETA_LOCATION_TIMEOUT_MS:-3000}
       - ETA_ROUTING_TIMEOUT_MS=${ETA_ROUTING_TIMEOUT_MS:-5000}
@@ -343,6 +348,7 @@ services:
       - ARRIVAL_GEOFENCE_RETURN_METERS=${ARRIVAL_GEOFENCE_RETURN_METERS:-100}
       - ARRIVAL_GPS_MAX_AGE_SECONDS=${ARRIVAL_GPS_MAX_AGE_SECONDS:-60}
       - ARRIVAL_LOCATION_TIMEOUT_MS=${ARRIVAL_LOCATION_TIMEOUT_MS:-3000}
+      - FAILED_DELIVERY_MIN_WAIT_SECONDS=${FAILED_DELIVERY_MIN_WAIT_SECONDS:-300}
     depends_on:
       redis:
         condition: service_healthy
@@ -403,6 +409,18 @@ services:
       - PRICING_EXPRESS_MULTIPLIER=${PRICING_EXPRESS_MULTIPLIER:-1.5}
       - PRICING_PEAK_HOUR_MULTIPLIER=${PRICING_PEAK_HOUR_MULTIPLIER:-1.5}
       - PRICING_PEAK_WINDOWS=${PRICING_PEAK_WINDOWS:-7-9,17-19}
+      - PRICING_DEMAND_TIERS=${PRICING_DEMAND_TIERS:-1:0.1,2:0.2,3:0.3}
+      - PRICING_MAX_SURGE_MULTIPLIER=${PRICING_MAX_SURGE_MULTIPLIER:-2}
+      # Phu phi mua theo cuong do mua (mm/h) tu Open-Meteo; de rong = tat.
+      - PRICING_RAIN_TIERS=${PRICING_RAIN_TIERS:-0.5:0.05,2.5:0.1,7.6:0.2}
+      - OPEN_METEO_URL=${OPEN_METEO_URL:-https://api.open-meteo.com/v1/forecast}
+      # Admin sua bang gia tren web (/admin/pricing): chi SUPER_ADMIN, service tu
+      # kiem chu ky JWT. Bang gia admin luu o volume ai_routing_data, de len cac
+      # PRICING_* o tren (PRICING_* van la mac dinh khi admin bam "khoi phuc").
+      - JWT_SECRET=${JWT_SECRET}
+      - PRICING_OVERRIDE_FILE=/app/data/pricing_admin.json
+    volumes:
+      - ai_routing_data:/app/data
     depends_on:
       osrm:
         condition: service_healthy
@@ -421,13 +439,17 @@ services:
     # ports:
     #   - "8088:8088"
     environment:
+      - SWAGGER_ENABLED=${SWAGGER_ENABLED:-false}
       - JAVA_OPTS=-XX:MaxRAMPercentage=60.0 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
       - JWT_SECRET=${JWT_SECRET}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+      - ORDER_SERVICE_URL=http://order-service:8083
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
       - AWS_REGION=${AWS_REGION}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME}
+      - ORDER_SERVICE_URL=http://order-service:8083
+      - FLEET_SERVICE_URL=http://fleet-service:8082
     healthcheck:
       <<: *service-healthcheck
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8088"]
@@ -480,6 +502,19 @@ services:
       - RABBITMQ_URL=amqp://${RABBITMQ_USERNAME:-admin}:${RABBITMQ_PASSWORD:-rabbit123}@rabbitmq:${RABBITMQ_PORT:-5672}
       - ORDER_SERVICE_URL=http://order-service:8083
       - FLEET_SERVICE_URL=http://fleet-service:8082
+      # Trợ lý AI (web doanh nghiệp + admin): gọi payment/iam-service bằng token của người hỏi.
+      - PAYMENT_SERVICE_URL=http://payment-service:8084
+      - IAM_SERVICE_URL=http://iam-service:8081
+      # Trợ lý soạn đơn: tìm toạ độ địa chỉ giao ở server (Mapbox Geocoding).
+      - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      - ASSISTANT_GEMINI_MODEL=${ASSISTANT_GEMINI_MODEL:-}
+      # Gọi thoại WebRTC: STUN đủ khi hai máy cùng Wi-Fi/NAT thường; gọi qua 4G cần TURN.
+      - CALL_STUN_URLS=${CALL_STUN_URLS:-stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}
+      - CALL_TURN_URLS=${CALL_TURN_URLS:-}
+      - CALL_TURN_USERNAME=${CALL_TURN_USERNAME:-}
+      - CALL_TURN_CREDENTIAL=${CALL_TURN_CREDENTIAL:-}
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -497,6 +532,7 @@ services:
     ports:
       - "8080:8080"
     environment:
+      - SWAGGER_ENABLED=${SWAGGER_ENABLED:-false}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - SERVER_PORT=8080
       - IAM_SERVICE_URL=http://iam-service:8081
@@ -544,3 +580,4 @@ services:
 volumes:
   redis_data:
   rabbitmq_data:
+  ai_routing_data:

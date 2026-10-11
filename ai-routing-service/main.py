@@ -2,6 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from app.api.routes import router
+from app.api.pricing_admin_routes import router as pricing_admin_router
 
 app = FastAPI(
     title="Vector AI Routing Service",
@@ -17,6 +18,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse(status_code=422, content={"detail": exc.errors()})
 
 app.include_router(router, prefix="/api/v1")
+app.include_router(pricing_admin_router, prefix="/api/v1")
 
 @app.get("/health")
 async def health_check():

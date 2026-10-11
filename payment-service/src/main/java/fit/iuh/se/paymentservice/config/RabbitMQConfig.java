@@ -6,7 +6,11 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.TopicExchange;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.retry.MessageRecoverer;
+import org.springframework.amqp.rabbit.retry.RepublishMessageRecoverer;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.context.annotation.Bean;
@@ -23,7 +27,20 @@ public class RabbitMQConfig {
 
     public static final String ORDER_DELIVERED_QUEUE = "payment.order-delivered.queue";
     public static final String ORDER_DELIVERED_ROUTING_KEY = "order.delivered";
-    
+
+    public static final String ORDER_RETURNED_QUEUE = "payment.order-returned.queue";
+    public static final String ORDER_RETURNED_ROUTING_KEY = "order.returned";
+
+    /**
+     * Message mà listener xử lý lỗi sau hết số lần thử (spring.rabbitmq.listener.simple.retry.*)
+     * được chuyển sang đây kèm stacktrace trong header, thay vì requeue vô hạn
+     * chặn cả hàng đợi. Không dùng x-dead-letter trên các queue cũ: đổi tham số
+     * queue đã tồn tại khiến RabbitMQ từ chối khai báo lại lúc khởi động.
+     */
+    public static final String FAILED_EXCHANGE = "payment.failed.exchange";
+    public static final String FAILED_QUEUE = "payment.failed.queue";
+    public static final String FAILED_ROUTING_KEY = "payment.failed";
+
     // Global Event Exchange
     @Bean
     public TopicExchange vectorEventsExchange() {
@@ -53,6 +70,37 @@ public class RabbitMQConfig {
     @Bean
     public Binding orderDeliveredBinding(Queue orderDeliveredQueue, TopicExchange vectorEventsExchange) {
         return BindingBuilder.bind(orderDeliveredQueue).to(vectorEventsExchange).with(ORDER_DELIVERED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue orderReturnedQueue() {
+        return new Queue(ORDER_RETURNED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding orderReturnedBinding(Queue orderReturnedQueue, TopicExchange vectorEventsExchange) {
+        return BindingBuilder.bind(orderReturnedQueue).to(vectorEventsExchange).with(ORDER_RETURNED_ROUTING_KEY);
+    }
+
+    @Bean
+    public DirectExchange paymentFailedExchange() {
+        return new DirectExchange(FAILED_EXCHANGE);
+    }
+
+    @Bean
+    public Queue paymentFailedQueue() {
+        return new Queue(FAILED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding paymentFailedBinding(Queue paymentFailedQueue, DirectExchange paymentFailedExchange) {
+        return BindingBuilder.bind(paymentFailedQueue).to(paymentFailedExchange).with(FAILED_ROUTING_KEY);
+    }
+
+    /** Spring Boot gắn bean này vào retry của listener container (xem application.properties). */
+    @Bean
+    public MessageRecoverer paymentFailedMessageRecoverer(RabbitTemplate rabbitTemplate) {
+        return new RepublishMessageRecoverer(rabbitTemplate, FAILED_EXCHANGE, FAILED_ROUTING_KEY);
     }
 
     // Không đăng ký JavaTimeModule thì mọi event mang field kiểu LocalDateTime

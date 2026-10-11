@@ -1,5 +1,7 @@
 package fit.iuh.se.orderservice.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
+import fit.iuh.se.orderservice.config.UtcTimestamps;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -20,9 +22,12 @@ public class DriverRatingResponse {
     private UUID driverId;
     private Integer stars;
     private String comment;
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime createdAt;
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime updatedAt;
     /** Hạn doanh nghiệp còn được sửa; sau mốc này đánh giá bị khoá. */
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime editableUntil;
     private boolean editable;
 }

@@ -18,4 +18,6 @@ public class DriverUserCreatedEvent {
     private String displayName;
     private String licenseNumber;
     private String licenseClass;
+    /** Số CCCD — fleet giữ bản sao để các trang ops (vd sự cố) hiện được mà không phải gọi iam. */
+    private String nationalId;
 }

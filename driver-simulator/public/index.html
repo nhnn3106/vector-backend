@@ -70,10 +70,6 @@
                             <span>Số dư khả dụng</span>
                             <span class="font-semibold">{{ (wallets[driver.driverId].balance || 0).toLocaleString('vi-VN') }} đ</span>
                         </div>
-                        <div class="flex justify-between">
-                            <span>Ký quỹ</span>
-                            <span class="font-semibold">{{ (wallets[driver.driverId].depositBalance || 0).toLocaleString('vi-VN') }} đ</span>
-                        </div>
                         <div v-if="wallets[driver.driverId].holdBalance" class="flex justify-between">
                             <span>Đang giữ (escrow lấy hàng)</span>
                             <span class="font-semibold">{{ (wallets[driver.driverId].holdBalance || 0).toLocaleString('vi-VN') }} đ</span>

@@ -6,7 +6,7 @@ import java.util.UUID;
 import iuh.fit.se.fleetservice.enums.DriverConfirmationStatus;
 import iuh.fit.se.fleetservice.enums.IncidentStatus;
 import iuh.fit.se.fleetservice.enums.IncidentType;
-import iuh.fit.se.fleetservice.enums.Severity;
+import iuh.fit.se.fleetservice.enums.VehicleType;
 import lombok.Builder;
 import lombok.Value;
 
@@ -17,13 +17,25 @@ public class IncidentResponse {
 
     UUID driverId;
 
+    String driverName;
+
+    String driverPhone;
+
+    String driverNationalId;
+
     UUID vehicleId;
+
+    String vehiclePlateNumber;
+
+    String vehicleBrand;
+
+    VehicleType vehicleType;
 
     UUID taskId;
 
-    IncidentType incidentType;
+    UUID orderId;
 
-    Severity severity;
+    IncidentType incidentType;
 
     String description;
 

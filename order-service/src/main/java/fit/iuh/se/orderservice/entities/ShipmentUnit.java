@@ -1,6 +1,7 @@
 package fit.iuh.se.orderservice.entities;
 
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
+import fit.iuh.se.orderservice.enums.PickupProgress;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
@@ -57,6 +58,15 @@ public class ShipmentUnit {
     private ShipmentUnitStatus status = ShipmentUnitStatus.CREATED;
 
     /**
+     * Monotonic pickup-stop projection. Business flow updates are introduced
+     * in C1 Step 3; UNKNOWN prevents false ARRIVED precision for legacy rows.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "pickup_progress", nullable = false)
+    @Builder.Default
+    private PickupProgress pickupProgress = PickupProgress.NOT_STARTED;
+
+    /**
      * Tài xế đang/đã xử lý kiện này — ghi lại mỗi lần có task chạm tới kiện
      * (xem FleetEventListener), vì một đơn có thể bị chia cho nhiều tài xế
      * khác nhau (mỗi xe chỉ chở một số kiện). Khác với Order#driverId (chỉ
@@ -66,6 +76,16 @@ public class ShipmentUnit {
      */
     @Column(name = "driver_id")
     private UUID driverId;
+
+    /**
+     * Vì sao kiện đang/đã hoàn về điểm lấy: {@link ReturnCause#CANCELLATION}
+     * (doanh nghiệp huỷ sau khi lấy — hoàn xong thành CANCELED, hoàn tiền như
+     * cũ) hay {@link ReturnCause#DELIVERY_FAILED} (không có người nhận — hoàn
+     * xong thành RETURNED, doanh nghiệp trả đủ cước + phí hoàn). Null khi kiện
+     * chưa từng hoàn hoặc dữ liệu cũ (coi như CANCELLATION).
+     */
+    @Column(name = "return_cause", length = 30)
+    private String returnCause;
 
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)

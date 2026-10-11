@@ -5,11 +5,12 @@ import fit.iuh.se.paymentservice.dto.DeliveryCollectionQrDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionSessionDto;
 import fit.iuh.se.paymentservice.dto.DeliveryCollectionStatusDto;
 import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
-import fit.iuh.se.paymentservice.dto.DriverAdvanceRequestDto;
 import fit.iuh.se.paymentservice.dto.WalletDepositQrDto;
 import fit.iuh.se.paymentservice.dto.event.OrderDeliveredEvent;
+import fit.iuh.se.paymentservice.dto.event.OrderReturnedEvent;
 import fit.iuh.se.paymentservice.entity.DriverAdvanceT0;
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
+import fit.iuh.se.paymentservice.entity.PlatformRevenueKind;
 import fit.iuh.se.paymentservice.entity.TransactionStatus;
 import fit.iuh.se.paymentservice.entity.TransactionType;
 import fit.iuh.se.paymentservice.entity.Wallet;
@@ -18,17 +19,16 @@ import fit.iuh.se.paymentservice.repository.PaymentTransactionRepository;
 import fit.iuh.se.paymentservice.repository.WalletRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.HashSet;
 import java.util.List;
@@ -45,14 +45,13 @@ public class WalletService {
     private final WalletRepository walletRepository;
     private final PaymentTransactionRepository transactionRepository;
     private final DriverAdvanceT0Repository driverAdvanceT0Repository;
-    private final RabbitTemplate rabbitTemplate;
     private final StringRedisTemplate stringRedisTemplate;
     private final WalletKeyResolver walletKeyResolver;
     private final ObjectMapper objectMapper;
     private final CashflowAllocationService cashflowAllocationService;
     private final CodSettlementService codSettlementService;
-
-    private static final BigDecimal DEFAULT_ADVANCE_FEE_RATE = BigDecimal.valueOf(0.015); // 1.5% instant T+0 fee
+    private final DriverEscrowLedger driverEscrowLedger;
+    private final PlatformRevenueLedger platformRevenueLedger;
 
     // Tài khoản/VA nhận tiền của công ty, dùng chung cho các loại QR nạp/thu tiền.
     // Không đặt mặc định thật ở đây: một số tài khoản giả lộ ra trong source là
@@ -176,33 +175,6 @@ public class WalletService {
                 .build();
     }
 
-    /**
-     * Thông tin chuyển khoản để nạp tiền ký quỹ (điều kiện để được nhận đơn —
-     * xem {@link #findDepositInsufficientDrivers}).
-     *
-     * Nội dung chuyển khoản là "VEC KYQUY {mã ngắn}", tra ngược ra userId ở
-     * webhook để cộng thẳng vào depositBalance thay vì balance thường.
-     */
-    public WalletDepositQrDto generateCollateralDepositQr(String rawUserId, BigDecimal suggestedAmount) {
-        String userId = walletKeyResolver.canonical(rawUserId);
-        BigDecimal amount = suggestedAmount != null && suggestedAmount.compareTo(BigDecimal.ZERO) > 0
-                ? suggestedAmount
-                : BigDecimal.ZERO;
-        String code = generateDepositCode("KYQUY", userId);
-        String content = "VEC KYQUY " + code;
-
-        return WalletDepositQrDto.builder()
-                .userId(userId)
-                .suggestedAmount(amount)
-                .bankName(companyBankName)
-                .accountNumber(companyAccountNo)
-                .accountHolder(companyAccountName)
-                .transferContent(content)
-                .qrImageUrl(buildVietQrUrl(amount, content))
-                .expiresAt(LocalDateTime.now().plus(DEPOSIT_CODE_TTL))
-                .build();
-    }
-
     private String generateDepositCode(String type, String userId) {
         String code;
         String key;
@@ -284,37 +256,6 @@ public class WalletService {
                 referenceCode, amount, reason, rawContent);
     }
 
-    /**
-     * Ghi nhận tiền ký quỹ chuyển vào qua VietQR & Sepay Webhook. Cộng vào
-     * depositBalance, không phải balance khả dụng — tiền này giữ làm điều kiện
-     * nhận đơn, không rút ra chi tiêu như số dư thường.
-     */
-    @Transactional
-    public void processCollateralDeposit(String userId, BigDecimal amount, String referenceCode, String description) {
-        log.info("Processing collateral deposit for user {} amount {}", userId, amount);
-
-        if (transactionRepository.findByReferenceCode(referenceCode).isPresent()) {
-            log.warn("Transaction with reference code {} already processed", referenceCode);
-            return;
-        }
-
-        Wallet wallet = getOrCreateWallet(userId);
-        wallet.setDepositBalance(wallet.getDepositBalance().add(amount));
-        walletRepository.save(wallet);
-
-        PaymentTransaction transaction = PaymentTransaction.builder()
-                .wallet(wallet)
-                .amount(amount)
-                .transactionType(TransactionType.COLLATERAL_DEPOSIT)
-                .status(TransactionStatus.SUCCESS)
-                .referenceCode(referenceCode)
-                .description(description)
-                .build();
-
-        transactionRepository.save(transaction);
-        log.info("Successfully deposited {} collateral for user {}. New depositBalance: {}", amount, userId, wallet.getDepositBalance());
-    }
-
     private String buildVietQrUrl(BigDecimal amount, String content) {
         String encodedContent = URLEncoder.encode(content, StandardCharsets.UTF_8);
         String encodedAccountName = URLEncoder.encode(companyAccountName, StandardCharsets.UTF_8);
@@ -323,106 +264,29 @@ public class WalletService {
     }
 
     /**
-     * Driver requests instant T+0 Freight Advance payout upon trip completion (Protected by Redis Distributed Lock)
+     * Số dư khả dụng của nhiều tài xế một lượt, theo đúng id phía gọi đưa vào
+     * — dispatcher dùng để không chào chuyến cho người không đủ tiền ký quỹ.
+     * Tra thẳng theo id IAM trước (khoá ví chuẩn, không tốn lời gọi Fleet);
+     * chỉ id lạ mới đi qua WalletKeyResolver. Chưa có ví = 0; không tạo ví mới.
      */
-    @Transactional
-    public DriverAdvanceT0 requestAdvanceT0(DriverAdvanceRequestDto requestDto) {
-        log.info("Processing T+0 Advance for driver {} manifest {}", requestDto.getDriverId(), requestDto.getManifestId());
-
-        String lockKey = "lock:advance:" + requestDto.getManifestId();
-        Boolean acquired = stringRedisTemplate.opsForValue().setIfAbsent(lockKey, "LOCKED", Duration.ofSeconds(10));
-        if (Boolean.FALSE.equals(acquired)) {
-            throw new IllegalStateException("Yêu cầu ứng cước cho chuyến này đang được xử lý, vui lòng không bấm liên tục!");
-        }
-
-        try {
-            Optional<DriverAdvanceT0> existing = driverAdvanceT0Repository.findByManifestId(requestDto.getManifestId());
-            if (existing.isPresent()) {
-                throw new IllegalStateException("Chuyến hàng này đã được ứng tiền T+0!");
+    public Map<String, BigDecimal> getAvailableBalances(List<String> rawIds) {
+        Map<String, BigDecimal> balances = new LinkedHashMap<>();
+        for (String rawId : rawIds) {
+            if (rawId == null || rawId.isBlank() || balances.containsKey(rawId)) {
+                continue;
             }
-
-            BigDecimal gross = requestDto.getTripEarnings() != null ? requestDto.getTripEarnings() : BigDecimal.valueOf(500000);
-            BigDecimal fee = gross.multiply(DEFAULT_ADVANCE_FEE_RATE).setScale(2, RoundingMode.HALF_UP);
-            BigDecimal net = gross.subtract(fee);
-
-            String advanceCode = "ADV-" + System.currentTimeMillis() % 100000000;
-
-            DriverAdvanceT0 advance = DriverAdvanceT0.builder()
-                    .advanceCode(advanceCode)
-                    .driverId(walletKeyResolver.canonical(requestDto.getDriverId()))
-                    .manifestId(requestDto.getManifestId())
-                    .manifestCode(requestDto.getManifestCode() != null ? requestDto.getManifestCode() : "MNF-" + requestDto.getManifestId())
-                    .tripEarnings(gross)
-                    .feeRate(DEFAULT_ADVANCE_FEE_RATE)
-                    .feeAmount(fee)
-                    .netDisbursed(net)
-                    .status("DISBURSED")
-                    .build();
-
-            driverAdvanceT0Repository.save(advance);
-
-            // 1. Credit net earnings directly to driver's wallet immediately (T+0)
-            Wallet wallet = getOrCreateWallet(requestDto.getDriverId());
-            wallet.setBalance(wallet.getBalance().add(net));
-            walletRepository.save(wallet);
-
-            // 2. Record transaction
-            PaymentTransaction transaction = PaymentTransaction.builder()
-                    .wallet(wallet)
-                    .amount(net)
-                    .orderId(requestDto.getManifestId())
-                    .transactionType(TransactionType.ADVANCE_T0_DISBURSEMENT)
-                    .status(TransactionStatus.SUCCESS)
-                    .referenceCode(advanceCode)
-                    .description("Nhận tiền cước T+0 chuyến " + advance.getManifestCode() + " (Đã trừ phí 1.5%)")
-                    .build();
-
-            transactionRepository.save(transaction);
-            log.info("Driver {} received T+0 advance: {} VND. New wallet balance: {}", requestDto.getDriverId(), net, wallet.getBalance());
-
-            // 3. Publish RMQ event
-            try {
-                rabbitTemplate.convertAndSend("vector.events", "driver.advance_t0_disbursed", Map.of(
-                        "advanceCode", advanceCode,
-                        "driverId", requestDto.getDriverId(),
-                        "manifestId", requestDto.getManifestId(),
-                        "netAmount", net,
-                        "timestamp", LocalDateTime.now().toString()
-                ));
-            } catch (Exception e) {
-                log.warn("Could not publish advance_t0 event to RMQ: {}", e.getMessage());
-            }
-
-            return advance;
-        } finally {
-            stringRedisTemplate.delete(lockKey);
+            BigDecimal balance = walletRepository.findByUserId(rawId)
+                    .or(() -> walletRepository.findByUserId(walletKeyResolver.canonical(rawId)))
+                    .map(Wallet::getBalance)
+                    .orElse(BigDecimal.ZERO);
+            balances.put(rawId, balance);
         }
+        return balances;
     }
 
     public List<DriverAdvanceT0> getAdvancesByDriverId(String driverId) {
         return driverAdvanceT0Repository.findByDriverIdOrderByDisbursedAtDesc(
                 walletKeyResolver.canonical(driverId));
-    }
-
-    /**
-     * Lọc ra những tài xế chưa ký quỹ đủ (depositBalance &lt;= 0), kể cả tài xế
-     * chưa từng tạo ví — "chưa có ví" phải bị coi là chưa ký quỹ chứ không
-     * được mặc định hợp lệ.
-     */
-    public List<String> findDepositInsufficientDrivers(List<String> driverIds) {
-        if (driverIds == null || driverIds.isEmpty()) {
-            return List.of();
-        }
-        Map<String, String> walletKeyToRequested = new LinkedHashMap<>();
-        for (String driverId : driverIds) {
-            walletKeyToRequested.putIfAbsent(walletKeyResolver.canonical(driverId), driverId);
-        }
-        Set<String> sufficientKeys = new HashSet<>(
-                walletRepository.findDepositSufficientUserIds(List.copyOf(walletKeyToRequested.keySet())));
-        return walletKeyToRequested.entrySet().stream()
-                .filter(entry -> !sufficientKeys.contains(entry.getKey()))
-                .map(Map.Entry::getValue)
-                .toList();
     }
 
     public List<PaymentTransaction> getTransactionsByUserId(String userId) {
@@ -492,57 +356,48 @@ public class WalletService {
     // kiện hàng — với đơn COD, declaredValue cũng CHÍNH LÀ số tiền thu hộ
     // (hai khái niệm đã gộp làm một, không còn codAmount riêng).
 
+    /**
+     * {@code holdKey} (chuyến + đơn, do order-service/dispatcher tạo) chặn giữ
+     * hai lần khi event nhận chuyến bị gửi lại; null = không kiểm trùng (lời
+     * gọi cũ). Ghi vào sổ ký quỹ theo đơn, xem {@link DriverEscrowLedger}.
+     */
     @Transactional
-    public boolean holdDriverEscrow(String driverId, String orderId, String orderCode, BigDecimal amount) {
-        Wallet wallet = getOrCreateWallet(driverId);
-
-        if (wallet.getBalance().compareTo(amount) < 0) {
-            throw new IllegalStateException("Insufficient balance. Available: " + wallet.getBalance());
-        }
-
-        wallet.setBalance(wallet.getBalance().subtract(amount));
-        wallet.setHoldBalance(wallet.getHoldBalance().add(amount));
-        walletRepository.save(wallet);
-
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(wallet)
-                .amount(amount)
-                .orderId(orderId)
-                .transactionType(TransactionType.DRIVER_ESCROW_HOLD)
-                .status(TransactionStatus.PENDING)
-                .description("Giữ escrow lấy hàng đơn " + (orderCode != null ? orderCode : orderId))
-                .build());
+    public boolean holdDriverEscrow(String driverId, String orderId, String orderCode, BigDecimal amount, String holdKey) {
+        driverEscrowLedger.hold(walletKeyResolver.canonical(driverId), orderId, orderCode, amount, holdKey);
         return true;
     }
 
+    /** Giữ ký quỹ mọi đơn của một chuyến trong một giao dịch: đủ thì giữ hết, thiếu thì không giữ gì. */
+    @Transactional
+    public void holdDriverEscrowBatch(String driverId, List<DriverEscrowLedger.HoldRequest> holds) {
+        driverEscrowLedger.holdBatch(walletKeyResolver.canonical(driverId), holds);
+    }
+
+    /** Huỷ đúng các lần giữ (theo holdKey) khi nhận chuyến/đơn ghép không thành công. */
+    @Transactional
+    public void releaseDriverEscrowHolds(String driverId, List<String> holdKeys) {
+        driverEscrowLedger.releaseHolds(walletKeyResolver.canonical(driverId), holdKeys);
+    }
+
     /**
-     * Hoàn escrow về ví tài xế. Cố ý không throw khi không đủ {@code holdBalance}
-     * để hoàn — hàm này bị gọi từ nhiều nơi có thể trùng nhau (huỷ đơn, tất toán
-     * giao hàng), nên phải là no-op an toàn khi đã hoàn rồi.
+     * Hoàn escrow về ví tài xế — chỉ trong phạm vi ký quỹ đã giữ cho ĐÚNG đơn
+     * này (trước đây đọc hold_balance gộp nên đơn thiếu ký quỹ lấy nhầm tiền
+     * của đơn khác / lệnh rút đang chờ). Không throw khi thiếu: hàm bị gọi từ
+     * nhiều nơi có thể trùng nhau (huỷ đơn, tất toán giao hàng), gọi lại khi
+     * đã hoàn hết là no-op; thiếu thật thì sổ ký quỹ ghi review.
      */
     @Transactional
     public void refundDriverEscrow(String driverId, String orderId, String orderCode, BigDecimal amount) {
-        Wallet wallet = getOrCreateWallet(driverId);
-        BigDecimal refundable = wallet.getHoldBalance().min(amount);
-
-        if (refundable.compareTo(BigDecimal.ZERO) <= 0) {
-            log.warn("Không có escrow để hoàn cho tài xế {} đơn {} (holdBalance={}, yêu cầu={})",
-                    driverId, orderId, wallet.getHoldBalance(), amount);
+        String driverUserId = walletKeyResolver.canonical(driverId);
+        BigDecimal refunded = driverEscrowLedger.release(driverUserId, orderId, orderCode, amount);
+        if (refunded.signum() <= 0) {
             return;
         }
-        if (refundable.compareTo(amount) < 0) {
-            log.warn("Chỉ hoàn được {} / {} escrow cho tài xế {} đơn {} (holdBalance không đủ).",
-                    refundable, amount, driverId, orderId);
-        }
-
-        wallet.setHoldBalance(wallet.getHoldBalance().subtract(refundable));
-        wallet.setBalance(wallet.getBalance().add(refundable));
-        walletRepository.save(wallet);
-
         transactionRepository.save(PaymentTransaction.builder()
-                .wallet(wallet)
-                .amount(refundable)
+                .wallet(getOrCreateWallet(driverUserId))
+                .amount(refunded)
                 .orderId(orderId)
+                .referenceId(driverUserId)
                 .transactionType(TransactionType.DRIVER_ESCROW_REFUND)
                 .status(TransactionStatus.SUCCESS)
                 .description("Hoàn ký quỹ tiền hàng đơn " + (orderCode != null ? orderCode : orderId))
@@ -550,59 +405,9 @@ public class WalletService {
     }
 
     /**
-     * Đơn COD: ký quỹ (holdBalance) KHÔNG hoàn về tài xế mà chuyển thẳng sang
-     * ví doanh nghiệp — tài xế đã cầm tiền mặt (declaredValue + shippingFee)
-     * từ khách nên khoản ký quỹ đang giữ trong hệ thống đóng vai trò "nộp lại
-     * tiền hàng" thay họ, không cần tài xế tự chuyển khoản nộp về công ty nữa.
-     * Cùng cơ chế trừ holdBalance như {@link #refundDriverEscrow}, chỉ khác
-     * đích đến — nên cũng an toàn khi gọi trùng (redeliver) theo cách tương tự.
-     */
-    private void remitEscrowToBusiness(String driverId, String businessUserId, String orderId, String orderCode, BigDecimal amount) {
-        if (businessUserId == null) {
-            log.warn("Đơn {} cần thu hộ nhưng thiếu businessUserId, bỏ qua chuyển tiền hàng.", orderId);
-            return;
-        }
-
-        Wallet driverWallet = getOrCreateWallet(driverId);
-        BigDecimal remittable = driverWallet.getHoldBalance().min(amount);
-        if (remittable.compareTo(BigDecimal.ZERO) <= 0) {
-            log.warn("Không có escrow để chuyển cho doanh nghiệp, đơn {} tài xế {} (holdBalance={}, yêu cầu={})",
-                    orderId, driverId, driverWallet.getHoldBalance(), amount);
-            return;
-        }
-        if (remittable.compareTo(amount) < 0) {
-            log.warn("Chỉ chuyển được {} / {} escrow cho doanh nghiệp, đơn {} tài xế {} (holdBalance không đủ).",
-                    remittable, amount, orderId, driverId);
-        }
-
-        driverWallet.setHoldBalance(driverWallet.getHoldBalance().subtract(remittable));
-        walletRepository.save(driverWallet);
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(driverWallet)
-                .amount(remittable)
-                .orderId(orderId)
-                .transactionType(TransactionType.DRIVER_ESCROW_REMITTED)
-                .status(TransactionStatus.SUCCESS)
-                .description("Chuyển tiền hàng thu hộ đơn " + (orderCode != null ? orderCode : orderId) + " cho doanh nghiệp")
-                .build());
-
-        Wallet businessWallet = getOrCreateWallet(businessUserId);
-        businessWallet.setBalance(businessWallet.getBalance().add(remittable));
-        walletRepository.save(businessWallet);
-        transactionRepository.save(PaymentTransaction.builder()
-                .wallet(businessWallet)
-                .amount(remittable)
-                .orderId(orderId)
-                .transactionType(TransactionType.COD_REMITTANCE_TO_BUSINESS)
-                .status(TransactionStatus.SUCCESS)
-                .description("Nhận tiền hàng thu hộ đơn " + (orderCode != null ? orderCode : orderId))
-                .build());
-    }
-
-    /**
      * Tất toán khi đơn giao thành công — 2 bước độc lập:
      * 1. Escrow (= declaredValue = tiền thu hộ với đơn COD, xem
-     *    {@link #remitEscrowToBusiness}): đơn PREPAID luôn hoàn về ví tài xế
+     *    {@link CodSettlementService#settleCash}): đơn PREPAID luôn hoàn về ví tài xế
      *    (business đã trả trước lúc đặt đơn). Đơn COD thì chuyển sang ví
      *    doanh nghiệp thay vì hoàn — TRỪ KHI khách đã chọn chuyển khoản qua QR
      *    (xem {@link #generateDeliveryCollectionQr}, để lại bút toán đánh dấu
@@ -612,11 +417,13 @@ public class WalletService {
      *    + settle bên order-service) nên chỉ cần cấn trừ trả tài xế; đơn COD thì
      *    tài xế thu tiền mặt phí ship này trực tiếp từ khách nhận hàng cùng lúc
      *    với declaredValue (xem app tài xế, màn hình giao hàng) nên doanh nghiệp
-     *    KHÔNG bị trừ ví — tiền đã có sẵn trong tay tài xế. Phần trả tài xế vẫn
-     *    đi qua waterfall ({@link CashflowAllocationService#processTripGrossEarnings})
-     *    như một cách hệ thống hoá đơn "thực nhận" của tài xế (trừ phí nền tảng,
-     *    cấn nợ vay ký quỹ...) — coi mỗi đơn là một "chuyến" (tripId = orderId)
-     *    vì hệ thống chưa có khái niệm tổng thu nhập theo cả manifest.
+     *    KHÔNG bị trừ ví — tiền đã có sẵn trong tay tài xế, nên KHÔNG cộng cước
+     *    vào ví mà trừ phần phí nền tảng khỏi ví
+     *    ({@link CashflowAllocationService#settleCodCashFare}). Đơn PREPAID trả
+     *    tài xế qua waterfall ({@link CashflowAllocationService#processTripGrossEarnings}:
+     *    trừ phí nền tảng, cấn nợ vay ký quỹ...). Cả hai coi mỗi đơn là một
+     *    "chuyến" (tripId = orderId) vì hệ thống chưa có khái niệm tổng thu nhập
+     *    theo cả manifest.
      */
     @Transactional
     public void settleOrderDelivery(OrderDeliveredEvent event) {
@@ -649,24 +456,174 @@ public class WalletService {
             // người đều phải được trả phần phí ship của mình — nếu chỉ khoá theo
             // orderId thì tài xế thứ hai của cùng đơn sẽ bị bỏ qua vì "đã xử lý".
             Wallet driverWallet = getOrCreateWallet(event.getDriverId());
+            // PLATFORM_FEE_DEDUCTION là mốc tương ứng của đơn COD (xem nhánh isCod bên dưới).
             boolean alreadyPaid = transactionRepository.existsByOrderIdAndWalletAndTransactionTypeIn(
-                    orderId, driverWallet, List.of(TransactionType.NET_PAYOUT, TransactionType.MARGIN_LOAN_REPAYMENT));
+                    orderId, driverWallet, List.of(TransactionType.NET_PAYOUT, TransactionType.MARGIN_LOAN_REPAYMENT,
+                            TransactionType.PLATFORM_FEE_DEDUCTION));
             if (alreadyPaid) {
                 log.info("Đơn {} đã cấn trừ trả tài xế {} trước đó, bỏ qua xử lý lại.", orderId, event.getDriverId());
             } else {
-                // Đơn COD: tài xế đã thu tiền mặt phí ship trực tiếp từ khách, nên
-                // không trừ ví doanh nghiệp nữa (trước đây trừ ở đây gây thu hai lần
-                // khi app tài xế đổi sang thu gộp declaredValue + shippingFee từ khách).
                 BigDecimal feeRate = resolvePlatformFeeRate(event.getPlatformFeeRate());
-                if (feeRate != null) {
-                    cashflowAllocationService.processTripGrossEarnings(
+                // Doanh nghiệp được giảm cước theo hạng: tài xế vẫn được trả trên
+                // cước gốc (nền tảng chịu ưu đãi), không vượt số thực trả.
+                BigDecimal base = event.getBaseShippingFee();
+                boolean discounted = base != null && base.compareTo(shippingFee) > 0;
+                // Đơn COD khai giá 0 có thể đã thu phí ship qua QR về tài khoản
+                // công ty: tài xế không cầm đồng nào nên trả cước như PREPAID.
+                boolean feePaidByQr = isCod
+                        && (declaredValue == null || declaredValue.signum() <= 0)
+                        && codSettlementService.settleShippingFeeOnDelivery(orderId, event.getDriverId());
+                CashflowAllocationService.TripFareSplit split;
+                if (isCod && !feePaidByQr) {
+                    // Đơn COD: tài xế đã thu tiền mặt TOÀN BỘ phí ship từ khách và
+                    // doanh nghiệp không bị trừ ví, nên không cộng cước vào ví nữa
+                    // (trước đây cộng NET_PAYOUT -> tài xế nhận 2 lần, nền tảng trả
+                    // khoản chưa từng thu). Thay vào đó trừ phần của nền tảng.
+                    split = cashflowAllocationService.settleCodCashFare(event.getDriverId(), orderId, event.getOrderCode(),
+                            discounted ? base : shippingFee,
+                            feeRate != null ? feeRate : DEFAULT_PLATFORM_FEE_RATE,
+                            shippingFee);
+                } else if (discounted) {
+                    split = cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(),
+                            base, feeRate != null ? feeRate : DEFAULT_PLATFORM_FEE_RATE, shippingFee);
+                } else if (feeRate != null) {
+                    split = cashflowAllocationService.processTripGrossEarnings(
                             event.getDriverId(), orderId, event.getOrderCode(), shippingFee, feeRate);
                 } else {
-                    cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(), shippingFee);
+                    split = cashflowAllocationService.processTripGrossEarnings(event.getDriverId(), orderId, event.getOrderCode(), shippingFee);
+                }
+                if (split != null) {
+                    platformRevenueLedger.recordTrip(PlatformRevenueKind.TRIP_FEE,
+                            new PlatformRevenueLedger.TripContext(orderId, event.getOrderCode(), driverWallet.getUserId(),
+                                    event.getBusinessUserId(), event.getPaymentMethod(), event.getServiceType()),
+                            split, Instant.now());
                 }
             }
         }
     }
+
+    /**
+     * Tất toán khi giao thất bại (không có người nhận) và hàng đã hoàn về điểm
+     * lấy — 3 bước, đều idempotent theo (orderId, tài xế):
+     * 1. Nhả ký quỹ tiền hàng về tài xế: hàng đã trả lại nguyên vẹn, tài xế
+     *    không thu đồng nào (COD đi qua {@link CodSettlementService#cancelForReturn}).
+     * 2. Thu của doanh nghiệp phí hoàn; đơn COD thu thêm phần cước vì người
+     *    nhận chưa trả (đơn PREPAID cước đã được SETTLE từ tiền giữ bên
+     *    order-service). Được phép làm ví âm — nền tảng tạm ứng cho tài xế,
+     *    doanh nghiệp bị chặn tạo đơn mới tới khi nạp đủ (xem
+     *    {@link #getBusinessBalance}).
+     * 3. Trả tài xế cước + phí hoàn qua waterfall như giao thành công PREPAID —
+     *    kể cả đơn COD, vì tài xế không cầm tiền mặt nào.
+     */
+    @Transactional
+    public void settleOrderReturn(OrderReturnedEvent event) {
+        if (event == null || event.getOrderId() == null || event.getDriverId() == null) {
+            log.warn("OrderReturnedEvent thiếu dữ liệu, bỏ qua tất toán: {}", event);
+            return;
+        }
+        String orderId = event.getOrderId();
+        String orderRef = event.getOrderCode() != null ? event.getOrderCode() : orderId;
+        boolean isCod = "COD".equalsIgnoreCase(event.getPaymentMethod());
+        BigDecimal shippingFee = nonNegative(event.getShippingFee());
+        BigDecimal returnFee = nonNegative(event.getReturnFee());
+
+        BigDecimal declaredValue = event.getDeclaredValue();
+        if (declaredValue != null && declaredValue.signum() > 0) {
+            if (isCod) {
+                codSettlementService.cancelForReturn(event);
+            } else {
+                refundDriverEscrow(event.getDriverId(), orderId, event.getOrderCode(), declaredValue);
+            }
+        }
+
+        // Người nhận đã trả phí ship qua QR rồi mới giao thất bại: cước đã có,
+        // không thu thêm của doanh nghiệp.
+        boolean feePaidByQr = isCod
+                && (declaredValue == null || declaredValue.signum() <= 0)
+                && codSettlementService.settleShippingFeeOnReturn(orderId, event.getDriverId());
+        if (event.getBusinessUserId() != null) {
+            if (isCod && !feePaidByQr) {
+                chargeBusiness(event.getBusinessUserId(), event.getDriverId(), orderId, shippingFee,
+                        TransactionType.SHIPPING_FEE_CHARGE, "Thu cước đơn " + orderRef + " (giao không thành công)");
+            }
+            chargeBusiness(event.getBusinessUserId(), event.getDriverId(), orderId, returnFee,
+                    TransactionType.RETURN_FEE_CHARGE, "Phí hoàn hàng đơn " + orderRef);
+        } else {
+            log.error("Đơn {} hoàn hàng nhưng thiếu businessUserId — chưa thu được cước/phí hoàn, cần đối soát tay.", orderId);
+        }
+
+        BigDecimal paidFare = shippingFee.add(returnFee);
+        if (paidFare.signum() <= 0) {
+            return;
+        }
+        Wallet driverWallet = getOrCreateWallet(event.getDriverId());
+        boolean alreadyPaid = transactionRepository.existsByOrderIdAndWalletAndTransactionTypeIn(
+                orderId, driverWallet, List.of(TransactionType.NET_PAYOUT, TransactionType.MARGIN_LOAN_REPAYMENT,
+                        TransactionType.PLATFORM_FEE_DEDUCTION));
+        if (alreadyPaid) {
+            log.info("Đơn {} đã trả tài xế {} trước đó, bỏ qua xử lý lại.", orderId, event.getDriverId());
+            return;
+        }
+        BigDecimal base = event.getBaseShippingFee();
+        BigDecimal grossFare = (base != null && base.compareTo(shippingFee) > 0 ? base : shippingFee).add(returnFee);
+        BigDecimal feeRate = resolvePlatformFeeRate(event.getPlatformFeeRate());
+        // Phía tài xế, đơn hoàn COD và PREPAID có cùng bộ bút toán (giữ/hoàn ký quỹ +
+        // NET_PAYOUT) — ghi rõ "hoàn hàng" để app không đoán nhầm phương thức thanh toán.
+        CashflowAllocationService.TripFareSplit split = cashflowAllocationService.processTripGrossEarnings(
+                event.getDriverId(), orderId, orderRef + " (hoàn hàng)",
+                grossFare, feeRate != null ? feeRate : DEFAULT_PLATFORM_FEE_RATE, paidFare);
+        if (split != null) {
+            platformRevenueLedger.recordTrip(PlatformRevenueKind.RETURN_TRIP_FEE,
+                    new PlatformRevenueLedger.TripContext(orderId, event.getOrderCode(), driverWallet.getUserId(),
+                            event.getBusinessUserId(), event.getPaymentMethod(), event.getServiceType()),
+                    split, Instant.now());
+        }
+    }
+
+    /** Trừ ví doanh nghiệp, cho phép xuống âm. Khoá trùng theo (orderId, tài xế, loại bút toán). */
+    private void chargeBusiness(String businessUserId, String driverId, String orderId, BigDecimal amount,
+                                TransactionType type, String description) {
+        if (amount.signum() <= 0) {
+            return;
+        }
+        if (transactionRepository.findFirstByOrderIdAndReferenceIdAndTransactionType(orderId, driverId, type).isPresent()) {
+            log.info("Đơn {} đã thu {} của doanh nghiệp (tài xế {}), bỏ qua.", orderId, type, driverId);
+            return;
+        }
+        Wallet wallet = getOrCreateWallet(businessUserId);
+        BigDecimal before = wallet.getBalance();
+        wallet.setBalance(before.subtract(amount));
+        walletRepository.save(wallet);
+        transactionRepository.save(PaymentTransaction.builder()
+                .wallet(wallet)
+                .amount(amount)
+                .orderId(orderId)
+                .referenceId(driverId)
+                .referenceType("ORDER_RETURN")
+                .transactionType(type)
+                .status(TransactionStatus.SUCCESS)
+                .balanceBefore(before)
+                .balanceAfter(wallet.getBalance())
+                .description(description)
+                .build());
+        if (wallet.getBalance().signum() < 0) {
+            log.warn("Ví doanh nghiệp {} âm {} sau khi thu {} đơn {} — chặn tạo đơn mới tới khi nạp đủ.",
+                    businessUserId, wallet.getBalance(), type, orderId);
+        }
+    }
+
+    private static BigDecimal nonNegative(BigDecimal value) {
+        return value != null && value.signum() > 0 ? value : BigDecimal.ZERO;
+    }
+
+    /** Số dư khả dụng của doanh nghiệp — âm nghĩa là đang nợ phí (cước/phí hoàn), order-service chặn tạo đơn. */
+    @Transactional
+    public BigDecimal getBusinessBalance(String userId) {
+        return getOrCreateWallet(userId).getBalance();
+    }
+
+    /** Khớp CashflowAllocationService.DEFAULT_PLATFORM_FEE_RATE — dùng khi event có cước gốc nhưng thiếu rate. */
+    private static final BigDecimal DEFAULT_PLATFORM_FEE_RATE = new BigDecimal("0.10");
 
     /** Trần phí nền tảng chấp nhận từ event — chặn một giá trị lỗi lấy mất gần hết tiền tài xế. */
     private static final BigDecimal MAX_PLATFORM_FEE_RATE = new BigDecimal("0.5");
@@ -683,7 +640,8 @@ public class WalletService {
     }
 
     /**
-     * Mã VietQR để khách nhận hàng chuyển khoản tiền hàng thay vì trả tiền mặt.
+     * Mã VietQR để khách nhận hàng chuyển khoản tiền hàng thay vì trả tiền mặt
+     * (đơn COD khai giá 0: chuyển khoản phí ship).
      * Ghi ngay một bút toán PENDING gắn {@code orderId} để {@link #settleOrderDelivery}
      * biết mà nhường việc thu tiền cho webhook, kể cả khi event giao hàng tới
      * trước lúc khách thật sự chuyển khoản.
@@ -695,15 +653,16 @@ public class WalletService {
         // code, so client-supplied order code / owner / amount are never compared.
         CodSettlementService.QrIntent intent = codSettlementService.prepareQr(contract);
         String content = "VEC GIAO " + intent.getCollectionCode();
+        BigDecimal amount = contract.collectionAmount();
         return DeliveryCollectionQrDto.builder()
                 .orderId(contract.getOrderId())
                 .orderCode(contract.getOrderCode())
-                .amount(contract.getDeclaredValue())
+                .amount(amount)
                 .bankName(companyBankName)
                 .accountNumber(companyAccountNo)
                 .accountHolder(companyAccountName)
                 .transferContent(content)
-                .qrImageUrl(buildVietQrUrl(contract.getDeclaredValue(), content))
+                .qrImageUrl(buildVietQrUrl(amount, content))
                 .expiresAt(intent.getExpiresAt())
                 .build();
     }

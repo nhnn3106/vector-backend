@@ -7,6 +7,7 @@ import fit.iuh.se.paymentservice.entity.TransactionStatus;
 import fit.iuh.se.paymentservice.entity.TransactionType;
 import fit.iuh.se.paymentservice.entity.Wallet;
 import fit.iuh.se.paymentservice.entity.WithdrawalRequest;
+import fit.iuh.se.paymentservice.entity.WithdrawalSource;
 import fit.iuh.se.paymentservice.entity.WithdrawalStatus;
 import fit.iuh.se.paymentservice.repository.BankAccountRepository;
 import fit.iuh.se.paymentservice.repository.PaymentTransactionRepository;
@@ -57,6 +58,7 @@ class WithdrawalServiceTest {
     @Mock private StringRedisTemplate stringRedisTemplate;
     @Mock private WalletKeyResolver walletKeyResolver;
     @Mock private ValueOperations<String, String> valueOperations;
+    @Mock private PlatformRevenueLedger platformRevenueLedger;
 
     @InjectMocks private WithdrawalService withdrawalService;
 
@@ -79,7 +81,6 @@ class WithdrawalServiceTest {
                 .userId(USER_ID)
                 .balance(BigDecimal.valueOf(1_000_000))
                 .holdBalance(BigDecimal.ZERO)
-                .depositBalance(BigDecimal.ZERO)
                 .marginLoanBalance(BigDecimal.ZERO)
                 .creditLimit(BigDecimal.ZERO)
                 .autoDeductRate(0.5)
@@ -125,6 +126,21 @@ class WithdrawalServiceTest {
         verify(transactionRepository).save(captor.capture());
         assertThat(captor.getValue().getTransactionType()).isEqualTo(TransactionType.WITHDRAWAL);
         assertThat(captor.getValue().getStatus()).isEqualTo(TransactionStatus.PENDING);
+    }
+
+    private WithdrawalCreateDto collateralRequest(long amount) {
+        return WithdrawalCreateDto.builder().amount(BigDecimal.valueOf(amount)).source(WithdrawalSource.COLLATERAL).build();
+    }
+
+    @Test
+    @DisplayName("Ký quỹ đã bỏ: lệnh rút nguồn COLLATERAL bị từ chối, không đổi thành rút số dư")
+    void collateralWithdrawal_isRejected() {
+        assertThatThrownBy(() -> withdrawalService.requestWithdrawal(USER_ID, collateralRequest(100_000)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Ký quỹ đã ngừng");
+
+        assertThat(wallet.getBalance()).isEqualByComparingTo(BigDecimal.valueOf(1_000_000));
+        assertThat(wallet.getHoldBalance()).isEqualByComparingTo(BigDecimal.ZERO);
     }
 
     @Test
@@ -198,6 +214,8 @@ class WithdrawalServiceTest {
         assertThat(result.getStatus()).isEqualTo(WithdrawalStatus.APPROVED);
         assertThat(result.getProcessedBy()).isEqualTo("admin-1");
         assertThat(tx.getStatus()).isEqualTo(TransactionStatus.SUCCESS);
+        // Phí rút thành doanh thu nền tảng đúng lúc lệnh được duyệt.
+        verify(platformRevenueLedger).recordWithdrawalFee(result);
     }
 
     @Test
@@ -221,6 +239,8 @@ class WithdrawalServiceTest {
         assertThat(result.getStatus()).isEqualTo(WithdrawalStatus.REJECTED);
         assertThat(result.getRejectReason()).isEqualTo("Sai tên chủ tài khoản");
         assertThat(tx.getStatus()).isEqualTo(TransactionStatus.CANCELLED);
+        // Lệnh bị từ chối được hoàn đủ, phí không thành doanh thu.
+        verify(platformRevenueLedger, never()).recordWithdrawalFee(any());
     }
 
     @Test

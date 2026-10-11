@@ -10,6 +10,7 @@ import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.service.DriverEscrowService;
 import fit.iuh.se.orderservice.service.OrderService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,12 +29,15 @@ import java.util.Optional;
 public class DispatcherEventListener {
 
     private final OrderService orderService;
+    private final DriverEscrowService driverEscrowService;
     private final OrderRepository orderRepository;
     private final OrderHistoryRepository orderHistoryRepository;
     private final SimpMessagingTemplate messagingTemplate;
 
     @RabbitListener(queues = RabbitMQConfig.DRIVER_ASSIGNED_QUEUE)
     public void handleDriverAssigned(DriverAssignedEvent event) {
+        if (orderRepository.findById(event.getOrderId())
+                .map(order -> order.getStatus() == OrderStatus.PAYMENT_PENDING).orElse(false)) return;
         log.info("Received DriverAssignedEvent for order: {}", event.getOrderCode());
 
         try {
@@ -47,6 +51,17 @@ public class DispatcherEventListener {
             log.info("Successfully updated order {} to ASSIGNED with driver {}", event.getOrderId(), event.getDriverId());
         } catch (Exception e) {
             log.error("Failed to update order status for order {}: {}", event.getOrderId(), e.getMessage());
+        }
+
+        // Giữ ký quỹ cho CHÍNH tài xế này, kể cả khi đơn đã ASSIGNED từ tài xế
+        // trước (đơn chia nhiều tài xế) — updateOrderStatus bỏ qua trường hợp đó.
+        try {
+            orderRepository.findById(event.getOrderId()).ifPresent(order ->
+                    driverEscrowService.holdForAssignment(
+                            order, event.getDriverId(), event.getManifestId(), event.getShipmentUnitIds()));
+        } catch (Exception e) {
+            log.error("Failed to hold driver escrow for order {} driver {}: {}",
+                    event.getOrderId(), event.getDriverId(), e.getMessage(), e);
         }
 
         applyPickupHandoffIfProvided(event);
@@ -80,6 +95,7 @@ public class DispatcherEventListener {
                 return;
             }
             OrderContact contact = orderOpt.get().getContact();
+            if (orderOpt.get().getStatus() == OrderStatus.PAYMENT_PENDING) return;
             if (contact == null) {
                 log.warn("Order {} has no OrderContact to sync pickup handoff onto", event.getOrderId());
                 return;
@@ -138,7 +154,7 @@ public class DispatcherEventListener {
         for (var orderId : event.getOrderIds()) {
             try {
                 var order = orderRepository.findById(orderId).orElse(null);
-                if (order == null || order.getStatus().isTerminal()) {
+                if (order == null || order.getStatus() == OrderStatus.PAYMENT_PENDING || order.getStatus().isTerminal()) {
                     continue;
                 }
 
@@ -146,6 +162,7 @@ public class DispatcherEventListener {
                         .orderId(orderId)
                         .status(order.getStatus())
                         .description(reason)
+                        .eventType(OrderHistory.DISPATCH_ATTENTION)
                         .build());
 
                 messagingTemplate.convertAndSend("/topic/orders/" + orderId, (Object) Map.of(

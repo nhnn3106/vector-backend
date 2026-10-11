@@ -19,7 +19,6 @@ public class IncidentReportedEvent implements Serializable {
     private UUID orderId;
     private UUID driverId;
     private String incidentType;
-    private String severity;
     private String description;
     private LocalDateTime timestamp;
 }

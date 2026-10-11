@@ -22,6 +22,9 @@ public class S3Service {
     private static final Logger log = LoggerFactory.getLogger(S3Service.class);
 
     private static final String EVIDENCE_KEY_PREFIX = "evidences/";
+    /** Thư mục giấy tờ KYC: GPLX, giấy đăng kiểm của tài xế và giấy phép kinh doanh. */
+    private static final java.util.List<String> KYC_KEY_PREFIXES = java.util.List.of(
+            "driver-portraits/", "driver-licenses/", "vehicle-registrations/", "business-licenses/", "registration/business-licenses/");
 
     private final S3Presigner s3Presigner;
 
@@ -82,6 +85,34 @@ public class S3Service {
     }
 
     /**
+     * Stable object key for an outbox operation. Repeating a presign request
+     * after a process crash targets the same object instead of creating a
+     * second orphaned POD photo. The client generates a random UUID once.
+     */
+    public PresignedUrlResponse generateEvidencePresignedUrl(
+            String contentType, String evidenceType, String userId, UUID operationId) {
+        if (!"pickup".equals(evidenceType) && !"delivery".equals(evidenceType)) {
+            throw new IllegalArgumentException("Unsupported evidence type");
+        }
+        if (userId == null || !userId.matches("[0-9a-fA-F-]{36}")) {
+            throw new IllegalArgumentException("An IAM user UUID is required");
+        }
+        if (!"image/jpeg".equals(contentType) && !"image/png".equals(contentType)) {
+            throw new IllegalArgumentException("Only JPEG or PNG evidence is supported");
+        }
+        String extension = "image/png".equals(contentType) ? ".png" : ".jpg";
+        String key = EVIDENCE_KEY_PREFIX + evidenceType + "/" + userId + "/" + operationId + extension;
+        PutObjectRequest objectRequest = PutObjectRequest.builder()
+                .bucket(bucketName).key(key).contentType(contentType).build();
+        PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
+                .signatureDuration(Duration.ofMinutes(10))
+                .putObjectRequest(objectRequest).build();
+        String uploadUrl = s3Presigner.presignPutObject(presignRequest).url().toString();
+        String fileUrl = String.format("https://%s.s3.%s.amazonaws.com/%s", bucketName, region, key);
+        return new PresignedUrlResponse(uploadUrl, fileUrl);
+    }
+
+    /**
      * Đổi URL S3 gốc của ảnh bằng chứng thành URL đọc có hạn. Bucket là private
      * nên URL gốc không xem được trực tiếp từ trình duyệt.
      *
@@ -89,6 +120,35 @@ public class S3Service {
      * bị dùng lấy giấy tờ tài xế hay giấy phép kinh doanh.
      */
     public String generateEvidenceViewUrl(String fileUrl) {
+        String key = bucketKeyOf(fileUrl);
+        if (!key.startsWith(EVIDENCE_KEY_PREFIX)) {
+            throw new IllegalArgumentException("Chỉ hỗ trợ ảnh bằng chứng");
+        }
+        return presignGet(key);
+    }
+
+    /**
+     * URL đọc có hạn cho giấy tờ KYC (chỉ admin gọi, xem UploadController).
+     * Giới hạn đúng các thư mục giấy tờ, không mở ra ảnh bằng chứng hay thư mục khác.
+     */
+    public String generateKycDocumentViewUrl(String fileUrl) {
+        String key = bucketKeyOf(fileUrl);
+        if (KYC_KEY_PREFIXES.stream().noneMatch(key::startsWith)) {
+            throw new IllegalArgumentException("Chỉ hỗ trợ ảnh giấy tờ KYC");
+        }
+        return presignGet(key);
+    }
+
+    /** URL đọc có hạn cho một ảnh trong đúng thư mục {@code requiredPrefix}. */
+    public String generateViewUrl(String fileUrl, String requiredPrefix) {
+        String key = bucketKeyOf(fileUrl);
+        if (!key.startsWith(requiredPrefix)) {
+            throw new IllegalArgumentException("Ảnh không thuộc thư mục " + requiredPrefix);
+        }
+        return presignGet(key);
+    }
+
+    private String bucketKeyOf(String fileUrl) {
         String urlPrefix = String.format("https://%s.s3.%s.amazonaws.com/", bucketName, region);
         if (fileUrl == null || !fileUrl.startsWith(urlPrefix)) {
             throw new IllegalArgumentException("URL không thuộc bucket lưu trữ");
@@ -98,10 +158,13 @@ public class S3Service {
         if (query >= 0) {
             key = key.substring(0, query);
         }
-        if (!key.startsWith(EVIDENCE_KEY_PREFIX) || key.contains("..")) {
-            throw new IllegalArgumentException("Chỉ hỗ trợ ảnh bằng chứng");
+        if (key.contains("..")) {
+            throw new IllegalArgumentException("URL không hợp lệ");
         }
+        return key;
+    }
 
+    private String presignGet(String key) {
         GetObjectPresignRequest presignRequest = GetObjectPresignRequest.builder()
                 .signatureDuration(Duration.ofMinutes(15))
                 .getObjectRequest(GetObjectRequest.builder().bucket(bucketName).key(key).build())

@@ -18,5 +18,12 @@ public class CodCollectionContractResponse {
     String paymentMethod;
     OrderStatus orderStatus;
     BigDecimal declaredValue;
+    /**
+     * GOODS: QR thu tiền hàng (= declaredValue) trả cho doanh nghiệp.
+     * SHIPPING_FEE: đơn COD khai giá 0 — QR chỉ thu phí ship (= shippingFee) thay cho tiền mặt.
+     */
+    String collectionKind;
+    /** Phần phí ship của tài xế này (đã làm tròn tới đồng), chỉ dùng cho SHIPPING_FEE. */
+    BigDecimal shippingFee;
     boolean collectionEligible;
 }

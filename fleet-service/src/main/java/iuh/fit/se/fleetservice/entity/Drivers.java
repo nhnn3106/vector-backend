@@ -1,6 +1,7 @@
 package iuh.fit.se.fleetservice.entity;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.DriverStatus;
@@ -44,11 +45,19 @@ public class Drivers {
     @Column(name = "license_class", length = 20)
     private String licenseClass;
 
+    /** Số CCCD, bản sao từ iam-service (nguồn gốc) qua user.driver.created / document.submitted. */
+    @Column(name = "national_id", length = 20)
+    private String nationalId;
+
     @Column(name = "license_issue_date")
     private LocalDate licenseIssueDate;
 
     @Column(name = "license_expiry_date")
     private LocalDate licenseExpiryDate;
+
+    /** Ảnh chân dung tài xế (đồng bộ từ iam-service, xem DriverDocumentSubmittedEvent). */
+    @Column(name = "avatar_url", length = 500)
+    private String avatarUrl;
 
     @Column(name = "license_front_image_url", length = 500)
     private String licenseFrontImageUrl;
@@ -68,4 +77,12 @@ public class Drivers {
     @Enumerated(EnumType.STRING)
     @Builder.Default
     private DriverVerifyStatus verifyStatus = DriverVerifyStatus.PENDING;
+
+    /**
+     * Admin khoá tài khoản bên iam-service (event user.account.lock_changed). Khác
+     * null = không được bật AVAILABLE / nhận chuyến mới; chuyến đang chạy dở vẫn
+     * giữ BUSY cho tới khi xong (không tự huỷ). Nullable để ddl-auto=update thêm được.
+     */
+    @Column(name = "account_locked_at")
+    private LocalDateTime accountLockedAt;
 }

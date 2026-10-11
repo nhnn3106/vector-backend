@@ -17,6 +17,8 @@ public class RabbitMQConfig {
     public static final String EXCHANGE_NAME = "vector.events";
     public static final String ENTERPRISE_CREATED_ROUTING_KEY = "enterprise.created";
     public static final String USER_BUSINESS_VERIFIED_ROUTING_KEY = "user.business.verified";
+    /** notification-service nghe để báo kết quả duyệt KYC cho tài xế/doanh nghiệp. */
+    public static final String KYC_REVIEWED_ROUTING_KEY = "user.kyc.reviewed";
     
     // --- Queues for Dispatcher ---
     public static final String DISPATCHER_ENTERPRISE_CREATED_QUEUE = "dispatcher.enterprise_created.queue";
@@ -27,6 +29,8 @@ public class RabbitMQConfig {
     public static final String DRIVER_VERIFIED_ROUTING_KEY = "user.driver.verified";
     public static final String BUSINESS_CREATED_ROUTING_KEY = "user.business.created";
     public static final String DRIVER_DOCUMENT_SUBMITTED_ROUTING_KEY = "user.driver.document_submitted";
+    /** Admin khoá/mở khoá tài khoản (UserAccountLockChangedEvent) - fleet-service nghe để chặn nhận chuyến. */
+    public static final String USER_ACCOUNT_LOCK_CHANGED_ROUTING_KEY = "user.account.lock_changed";
 
     public static final String DRIVER_EXCHANGE = "driver.exchange";
     public static final String DRIVER_SETUP_QUEUE = "driver.setup.queue";

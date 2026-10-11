@@ -3,7 +3,6 @@ package iuh.fit.se.fleetservice.dto.incidents;
 import java.util.UUID;
 
 import iuh.fit.se.fleetservice.enums.IncidentType;
-import iuh.fit.se.fleetservice.enums.Severity;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
@@ -18,11 +17,9 @@ public class IncidentCreateRequest {
 
     private UUID vehicleId;
 
-    @NotNull(message = "Incident type is required!")
+    /** Bỏ trống = ACCIDENT; mọi loại khác bị từ chối (xem IncidentsServiceImpl#create). */
     private IncidentType incidentType;
 
-    @NotNull(message = "Severity is required!")
-    private Severity severity;
 
     @NotBlank(message = "Description is required!")
     private String description;

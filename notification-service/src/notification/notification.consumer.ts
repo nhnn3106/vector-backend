@@ -6,14 +6,19 @@ import type { PushOptions } from '../push/expo-push.service';
 
 const EXCHANGE = 'vector.events';
 const QUEUE = 'notification.events.queue';
+const DEAD_LETTER_EXCHANGE = 'notification.events.dlx';
+const DEAD_LETTER_QUEUE = 'notification.events.dlq';
 const ROUTING_KEYS = [
   'dispatch.offer.created',
   'driver.assigned',
   'manifest.created',
   'manifest.completed',
   'chat.message.created',
+  'chat.call.missed',
   'order.status.changed',
   'wallet.transaction.recorded',
+  'user.kyc.reviewed',
+  'enterprise.loyalty.voucher.issued',
 ];
 
 /**
@@ -42,6 +47,11 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
       const connection = await connect(url);
       const channel = await connection.createChannel();
       await channel.assertExchange(EXCHANGE, 'topic', { durable: true });
+      await channel.assertExchange(DEAD_LETTER_EXCHANGE, 'direct', { durable: true });
+      await channel.assertQueue(DEAD_LETTER_QUEUE, { durable: true });
+      await channel.bindQueue(DEAD_LETTER_QUEUE, DEAD_LETTER_EXCHANGE, DEAD_LETTER_QUEUE);
+      // Keep the existing durable queue declaration compatible with deployed
+      // environments. Failed messages are republished to the DLQ explicitly.
       await channel.assertQueue(QUEUE, { durable: true });
       await Promise.all(ROUTING_KEYS.map((key) => channel.bindQueue(QUEUE, EXCHANGE, key)));
 
@@ -75,7 +85,16 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
       channel.ack(message);
     } catch (error: any) {
       this.logger.warn(`Failed to process event: ${error.message}`);
-      channel.nack(message, false, false);
+      channel.publish(DEAD_LETTER_EXCHANGE, DEAD_LETTER_QUEUE, message.content, {
+        persistent: true,
+        contentType: message.properties.contentType || 'application/json',
+        headers: {
+          ...message.properties.headers,
+          'x-original-routing-key': message.fields.routingKey,
+          'x-error-message': error.message,
+        },
+      });
+      channel.ack(message);
     }
   }
 
@@ -122,6 +141,22 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
           data: { orderId: payload.orderId, senderId: payload.senderId },
         }).then((notification) => this.notificationGateway.notifyUser(payload.recipientId, notification));
         return;
+      case 'chat.call.missed': {
+        // Cuộc gọi thoại trong app không đổ chuông được khi app/trang đã đóng
+        // (chỉ có socket), nên báo nhỡ qua push để người nhận gọi lại.
+        const caller =
+          payload.callerName ||
+          (String(payload.callerRole ?? '').replace(/^ROLE_/, '') === 'DRIVER' ? 'Tài xế' : 'Doanh nghiệp');
+        const orderLabel = payload.orderCode || payload.orderId;
+        await this.notificationService.createAndNotify({
+          userId: payload.recipientId,
+          title: 'Cuộc gọi nhỡ',
+          body: `${caller} đã gọi cho bạn về đơn ${orderLabel}.`,
+          type: 'MISSED_CALL',
+          data: { kind: 'MISSED_CALL', orderId: payload.orderId, orderCode: payload.orderCode, callerId: payload.callerId },
+        }).then((notification) => this.notificationGateway.notifyUser(payload.recipientId, notification));
+        return;
+      }
       case 'wallet.transaction.recorded':
         // payment-service da tu tinh san title/body (biet ro y nghia tung loai
         // but toan), o day chi truyen thang xuong, giong cach order-service lam
@@ -142,9 +177,37 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
           },
         }).then((notification) => this.notificationGateway.notifyUser(payload.userId, notification));
         return;
+      case 'user.kyc.reviewed':
+        await this.notifyKycReviewed(payload);
+        return;
+      case 'enterprise.loyalty.voucher.issued':
+        await this.notifyLoyaltyVoucherIssued(payload);
+        return;
       default:
         this.logger.warn(`No handler for routing key "${routingKey}".`);
     }
+  }
+
+  private async notifyLoyaltyVoucherIssued(payload: any): Promise<void> {
+    if (!payload?.eventId || !payload?.ownerUserId || !payload?.voucherId) return;
+    const amount = Number(payload.voucherAmount ?? 0);
+    const minimum = Number(payload.minimumEligibleBaseShippingFee ?? 0);
+    const notification = await this.notificationService.createAndNotify({
+      eventId: payload.eventId,
+      userId: payload.ownerUserId,
+      title: 'Bạn có voucher mới',
+      body: `Voucher ${payload.voucherCode} trị giá ${amount.toLocaleString('vi-VN')}đ đã được cấp.`,
+      type: 'LOYALTY_VOUCHER_ISSUED',
+      messageKey: 'notifications.loyaltyVoucherIssued',
+      messageParams: {
+        code: payload.voucherCode,
+        amount,
+        minimum,
+        expiresAt: payload.expiresAt,
+      },
+      data: { voucherId: payload.voucherId, href: '/dashboard/vouchers' },
+    });
+    this.notificationGateway.notifyUser(payload.ownerUserId, notification);
   }
 
   /**
@@ -191,6 +254,32 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
         channelId: 'dispatch-offers',
       },
     });
+  }
+
+  /**
+   * iam-service vừa duyệt/từ chối hồ sơ KYC. userId là UUID người dùng IAM (chủ hồ
+   * sơ), nên gửi thẳng — tài xế nhận push trên app, doanh nghiệp thấy ở chuông web.
+   */
+  private async notifyKycReviewed(payload: any): Promise<void> {
+    if (!payload?.userId) {
+      return;
+    }
+    const isDriver = payload.subject === 'DRIVER';
+    const approved = payload.verifyStatus === 'APPROVED';
+    const title = approved
+      ? isDriver ? 'Hồ sơ tài xế đã được duyệt' : 'Hồ sơ doanh nghiệp đã được duyệt'
+      : isDriver ? 'Hồ sơ tài xế bị từ chối' : 'Hồ sơ doanh nghiệp bị từ chối';
+    const body = approved
+      ? isDriver ? 'Bạn đã có thể bật nhận chuyến.' : 'Bạn đã có thể tạo đơn hàng.'
+      : `Lý do: ${payload.rejectReason || 'không rõ'}. Vui lòng cập nhật và nộp lại hồ sơ.`;
+    const notification = await this.notificationService.createAndNotify({
+      userId: payload.userId,
+      title,
+      body,
+      type: 'KYC_REVIEWED',
+      data: { subject: payload.subject, verifyStatus: payload.verifyStatus },
+    });
+    this.notificationGateway.notifyUser(payload.userId, notification);
   }
 
   private async notifyDriver(

@@ -13,6 +13,7 @@ import iuh.fit.se.fleetservice.repository.DriversRepository;
 import iuh.fit.se.fleetservice.repository.VehicleCategoryRepository;
 import iuh.fit.se.fleetservice.repository.VehiclesRepository;
 import iuh.fit.se.fleetservice.service.DriverProjectionService;
+import iuh.fit.se.fleetservice.service.VehicleCategoryOwnership;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -23,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.text.Normalizer;
 import java.util.Locale;
 
 @Slf4j
@@ -37,6 +39,7 @@ public class UserEventListener {
     private final VehicleCategoryRepository vehicleCategoryRepository;
     private final ObjectProvider<DemoFleetFixture> demoFleetFixtureProvider;
     private final DriverProjectionService driverProjectionService;
+    private final VehicleCategoryOwnership vehicleCategoryOwnership;
 
     @RabbitListener(queues = RabbitMQConfig.FLEET_DRIVER_CREATED_QUEUE)
     @Transactional
@@ -75,7 +78,28 @@ public class UserEventListener {
                 if (event.getLicenseImageUrl() != null && !event.getLicenseImageUrl().isBlank()) {
                     driver.setLicenseFrontImageUrl(event.getLicenseImageUrl());
                 }
-                if (event.getVehiclePlateNumber() != null && !event.getVehiclePlateNumber().isBlank()) {
+                if (event.getPortraitImageUrl() != null && !event.getPortraitImageUrl().isBlank()) {
+                    driver.setAvatarUrl(event.getPortraitImageUrl());
+                }
+                // Tài xế nộp lại hồ sơ có thể đã sửa họ tên / GPLX.
+                if (event.getFullName() != null && !event.getFullName().isBlank()) {
+                    driver.setFullName(event.getFullName());
+                }
+                if (event.getLicenseNumber() != null && !event.getLicenseNumber().isBlank()) {
+                    driver.setLicenseNumber(event.getLicenseNumber());
+                }
+                if (event.getLicenseClass() != null && !event.getLicenseClass().isBlank()) {
+                    driver.setLicenseClass(event.getLicenseClass());
+                }
+                if (event.getNationalId() != null && !event.getNationalId().isBlank()) {
+                    driver.setNationalId(event.getNationalId().trim());
+                }
+                if (isMotorbike(event.getVehicleType())) {
+                    // iam đã chặn lúc nộp; đây là chốt chặn thứ hai cho event cũ/lạc.
+                    log.warn("Skipping vehicle alias for driver {}: motorbikes are not accepted (declared \"{}\").",
+                            driver.getId(), event.getVehicleType());
+                    driversRepository.save(driver);
+                } else if (event.getVehiclePlateNumber() != null && !event.getVehiclePlateNumber().isBlank()) {
                     upsertVehicleAlias(event, driver);
                 } else {
                     driversRepository.save(driver);
@@ -127,7 +151,8 @@ public class UserEventListener {
             return;
         }
 
-        VehicleCategories category = vehicle.getVehicleCategories();
+        // Xe đang dùng chung loại (vd xe demo) thì tách loại riêng trước khi ghi thông số tự khai.
+        VehicleCategories category = vehicleCategoryOwnership.ownedCategory(vehicle, "driver-declared-");
         if (event.getVehicleType() != null) category.setVehicleType(guessVehicleType(event.getVehicleType()));
         if (event.getVehicleMaxWeightKg() != null) category.setMaxWeight(event.getVehicleMaxWeightKg());
         if (event.getVehicleBoxLengthCm() != null) category.setBoxLength(event.getVehicleBoxLengthCm());
@@ -146,6 +171,15 @@ public class UserEventListener {
         log.info("Linked Fleet vehicle {} to freelance driver {}", event.getVehiclePlateNumber(), driver.getId());
     }
 
+    private static boolean isMotorbike(String declaredType) {
+        if (declaredType == null || declaredType.isBlank()) {
+            return false;
+        }
+        String normalized = Normalizer.normalize(declaredType, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+        return normalized.contains("mô tô") || normalized.contains("xe máy") || normalized.contains("gắn máy")
+                || normalized.contains("motorbike") || normalized.contains("scooter");
+    }
+
     private VehicleType guessVehicleType(String declaredType) {
         if (declaredType == null || declaredType.isBlank()) {
             return null;
@@ -153,9 +187,6 @@ public class UserEventListener {
         String normalized = declaredType.toLowerCase(Locale.ROOT);
         if (normalized.contains("tải") || normalized.contains("truck")) {
             return VehicleType.TRUCK;
-        }
-        if (normalized.contains("máy") || normalized.contains("motorbike") || normalized.contains("scooter")) {
-            return VehicleType.MOTORBIKE;
         }
         if (normalized.contains("van") || normalized.contains("bán tải")) {
             return VehicleType.VAN;

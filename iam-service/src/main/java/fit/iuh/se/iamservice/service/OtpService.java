@@ -14,6 +14,7 @@ public class OtpService {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final String REGISTER_TOKEN_PREFIX = "REG_TOKEN_";
     private static final String PASSWORD_RESET_OTP_PREFIX = "PASSWORD_RESET_";
+    private static final String PHONE_REG_TOKEN_PREFIX = "PHONE_REG_TOKEN_";
 
     public OtpService(StringRedisTemplate redisTemplate) {
         this.redisTemplate = redisTemplate;
@@ -38,6 +39,18 @@ public class OtpService {
             return true;
         }
         return false;
+    }
+
+    public void savePhoneRegistrationToken(String token, String phoneNumber, int expireMinutes) {
+        redisTemplate.opsForValue().set(PHONE_REG_TOKEN_PREFIX + token, phoneNumber, expireMinutes, TimeUnit.MINUTES);
+    }
+
+    public String getPhoneFromRegistrationToken(String token) {
+        return redisTemplate.opsForValue().get(PHONE_REG_TOKEN_PREFIX + token);
+    }
+
+    public void deletePhoneRegistrationToken(String token) {
+        redisTemplate.delete(PHONE_REG_TOKEN_PREFIX + token);
     }
 
     public String generatePasswordResetOtp(java.util.UUID userId, int expireMinutes) {

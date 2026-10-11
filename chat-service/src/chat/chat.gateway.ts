@@ -12,6 +12,7 @@ import { Server, Socket } from 'socket.io';
 import { ChatService } from './chat.service';
 import { OrderParticipantsService } from './order-participants.service';
 import { extractBearerToken, verifyAccessToken } from './jwt-auth.guard';
+import { CallError, CallService, userRoom } from './call.service';
 
 type AuthenticatedSocket = Socket & {
   data: { userId: string; roles: string[] };
@@ -30,9 +31,11 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   constructor(
     private readonly chatService: ChatService,
     private readonly orderParticipants: OrderParticipantsService,
+    private readonly callService: CallService,
   ) {}
 
   afterInit(server: Server) {
+    this.callService.bindServer(server);
     server.use((client, next) => {
       try {
         const token = this.getAccessToken(client);
@@ -47,12 +50,15 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     });
   }
 
-  handleConnection(client: Socket) {
+  handleConnection(client: AuthenticatedSocket) {
     this.logger.log(`Client connected: ${client.id}`);
+    // Phòng riêng theo người dùng để đổ chuông cuộc gọi tới dù họ chưa mở khung chat của đơn.
+    void client.join(userRoom(client.data.userId));
   }
 
-  handleDisconnect(client: Socket) {
+  handleDisconnect(client: AuthenticatedSocket) {
     this.logger.log(`Client disconnected: ${client.id}`);
+    this.callService.handleDisconnect(client);
   }
 
   @SubscribeMessage('join_room')
@@ -102,6 +108,58 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     this.server.to(roomName).emit('receive_message', savedMessage);
     return savedMessage;
+  }
+
+  @SubscribeMessage('call_invite')
+  async handleCallInvite(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: { orderId: string },
+  ) {
+    if (!data?.orderId) {
+      return { error: 'NOT_FOUND', message: 'Thiếu mã đơn.' };
+    }
+    try {
+      return await this.callService.invite(client, data.orderId);
+    } catch (error) {
+      return this.callError(error);
+    }
+  }
+
+  @SubscribeMessage('call_accept')
+  handleCallAccept(@ConnectedSocket() client: AuthenticatedSocket, @MessageBody() data: { callId: string }) {
+    try {
+      return this.callService.accept(client, data?.callId);
+    } catch (error) {
+      return this.callError(error);
+    }
+  }
+
+  @SubscribeMessage('call_reject')
+  handleCallReject(@ConnectedSocket() client: AuthenticatedSocket, @MessageBody() data: { callId: string }) {
+    this.callService.reject(client, data?.callId);
+    return { ok: true };
+  }
+
+  @SubscribeMessage('call_hangup')
+  handleCallHangup(@ConnectedSocket() client: AuthenticatedSocket, @MessageBody() data: { callId: string }) {
+    this.callService.hangup(client, data?.callId);
+    return { ok: true };
+  }
+
+  @SubscribeMessage('call_signal')
+  handleCallSignal(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: { callId: string; signal: unknown },
+  ) {
+    return { ok: this.callService.relaySignal(client, data?.callId, data?.signal) };
+  }
+
+  private callError(error: unknown) {
+    if (error instanceof CallError) {
+      return { error: error.code, message: error.message };
+    }
+    this.logger.warn(`Call handler failed: ${(error as Error)?.message}`);
+    return { error: 'UNAVAILABLE', message: 'Không thực hiện được cuộc gọi lúc này.' };
   }
 
   private getAccessToken(client: Socket): string {

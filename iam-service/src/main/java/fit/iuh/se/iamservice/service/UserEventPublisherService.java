@@ -10,4 +10,6 @@ public interface UserEventPublisherService {
     void publishDriverVerified(fit.iuh.se.iamservice.dto.event.DriverVerifiedEvent event);
     void publishEnterpriseVerified(fit.iuh.se.iamservice.dto.event.EnterpriseVerifiedEvent event);
     void publishDriverDocumentSubmitted(DriverDocumentSubmittedEvent event);
+    void publishKycReviewed(fit.iuh.se.iamservice.dto.event.KycReviewedEvent event);
+    void publishAccountLockChanged(fit.iuh.se.iamservice.dto.event.UserAccountLockChangedEvent event);
 }

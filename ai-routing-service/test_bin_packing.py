@@ -85,5 +85,31 @@ class EvaluatePackingTests(unittest.TestCase):
         self.assertFalse(BinPackingService().evaluate_packing([no_dims], van())["is_feasible"])  # 2 m cube > 1.6 m box
 
 
+class CheckPackingEndpointTests(unittest.TestCase):
+    """POST /routing/check-packing — what manual dispatch asks before offering a vehicle."""
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        from main import app
+        self.client = TestClient(app)
+
+    def post(self, items):
+        return self.client.post("/api/v1/routing/check-packing", json={
+            "vehicle": van().model_dump(),
+            "orders": [i.model_dump() for i in items],
+        })
+
+    def test_parcels_that_cannot_be_arranged_together_are_named(self):
+        response = self.post([item(i, 120, 120, 120) for i in range(4)])
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertFalse(body["is_feasible"])
+        self.assertEqual(len(body["failed_orders"]), 2)
+
+    def test_parcels_that_fit_together_are_feasible(self):
+        response = self.post([item(0, 300, 160, 80), item(1, 300, 160, 80)])
+        self.assertTrue(response.json()["is_feasible"])
+
+
 if __name__ == "__main__":
     unittest.main()

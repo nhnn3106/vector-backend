@@ -34,7 +34,26 @@ class WalletServiceTierFeeTest {
     @Mock private WalletKeyResolver walletKeyResolver;
     @Mock private CashflowAllocationService cashflowAllocationService;
     @Mock private CodSettlementService codSettlementService;
+    @Mock private PlatformRevenueLedger platformRevenueLedger;
     @InjectMocks private WalletService walletService;
+
+    @Test
+    void theTripSplitIsRecordedInThePlatformRevenueLedger() {
+        CashflowAllocationService.TripFareSplit split = new CashflowAllocationService.TripFareSplit(
+                new BigDecimal("50000"), new BigDecimal("50000"), new BigDecimal("0.10"),
+                new BigDecimal("45000"), BigDecimal.ZERO, new BigDecimal("5000"));
+        when(cashflowAllocationService.processTripGrossEarnings(anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(split);
+        OrderDeliveredEvent delivered = event(new BigDecimal("0.10"));
+        delivered.setBusinessUserId("biz-1");
+        delivered.setServiceType("EXPRESS");
+
+        walletService.settleOrderDelivery(delivered);
+
+        verify(platformRevenueLedger).recordTrip(eq(fit.iuh.se.paymentservice.entity.PlatformRevenueKind.TRIP_FEE),
+                eq(new PlatformRevenueLedger.TripContext("order-1", "ORD-1", "driver-1", "biz-1", "PREPAID", "EXPRESS")),
+                eq(split), any());
+    }
 
     @BeforeEach
     void setUp() {
@@ -65,12 +84,96 @@ class WalletServiceTierFeeTest {
     }
 
     @Test
+    void zeroValueCodWhoseShippingFeeWasPaidByQrPaysTheDriverInsteadOfDeductingFee() {
+        OrderDeliveredEvent event = event(new BigDecimal("0.10"));
+        event.setPaymentMethod("COD");
+        event.setDeclaredValue(BigDecimal.ZERO);
+        when(codSettlementService.settleShippingFeeOnDelivery("order-1", "driver-1")).thenReturn(true);
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).processTripGrossEarnings(
+                eq("driver-1"), eq("order-1"), eq("ORD-1"), eq(new BigDecimal("50000")), eq(new BigDecimal("0.10")));
+        verify(cashflowAllocationService, never()).settleCodCashFare(
+                anyString(), anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void zeroValueCodPaidInCashStillDeductsThePlatformFee() {
+        OrderDeliveredEvent event = event(new BigDecimal("0.10"));
+        event.setPaymentMethod("COD");
+        event.setDeclaredValue(BigDecimal.ZERO);
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).settleCodCashFare(
+                eq("driver-1"), eq("order-1"), eq("ORD-1"), eq(new BigDecimal("50000")),
+                eq(new BigDecimal("0.10")), eq(new BigDecimal("50000")));
+    }
+
+    @Test
     void anEventWithoutARateFallsBackToTheDefaultFee() {
         walletService.settleOrderDelivery(event(null));
 
         verify(cashflowAllocationService).processTripGrossEarnings("driver-1", "order-1", "ORD-1", new BigDecimal("50000"));
         verify(cashflowAllocationService, never()).processTripGrossEarnings(
                 anyString(), anyString(), anyString(), any(BigDecimal.class), any(BigDecimal.class));
+    }
+
+    @Test
+    void aDiscountedOrderPaysTheDriverOnTheBaseFare() {
+        OrderDeliveredEvent event = event(new BigDecimal("0.09"));
+        event.setShippingFee(new BigDecimal("13600"));
+        event.setBaseShippingFee(new BigDecimal("14000"));
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).processTripGrossEarnings(
+                eq("driver-1"), eq("order-1"), eq("ORD-1"),
+                eq(new BigDecimal("14000")), eq(new BigDecimal("0.09")), eq(new BigDecimal("13600")));
+    }
+
+    @Test
+    void aCodOrderChargesThePlatformFeeInsteadOfPayingTheFareAgain() {
+        OrderDeliveredEvent event = event(new BigDecimal("0.08"));
+        event.setPaymentMethod("COD");
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).settleCodCashFare(
+                "driver-1", "order-1", "ORD-1",
+                new BigDecimal("50000"), new BigDecimal("0.08"), new BigDecimal("50000"));
+        verify(cashflowAllocationService, never()).processTripGrossEarnings(
+                anyString(), anyString(), anyString(), any(BigDecimal.class), any(BigDecimal.class));
+        verify(cashflowAllocationService, never()).processTripGrossEarnings(
+                anyString(), anyString(), anyString(), any(BigDecimal.class));
+    }
+
+    @Test
+    void aDiscountedCodOrderSplitsTheCashOnTheBaseFare() {
+        OrderDeliveredEvent event = event(null);
+        event.setPaymentMethod("COD");
+        event.setShippingFee(new BigDecimal("13600"));
+        event.setBaseShippingFee(new BigDecimal("14000"));
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService).settleCodCashFare(
+                "driver-1", "order-1", "ORD-1",
+                new BigDecimal("14000"), new BigDecimal("0.10"), new BigDecimal("13600"));
+    }
+
+    @Test
+    void aRedeliveredCodEventIsNotChargedTwice() {
+        when(transactionRepository.existsByOrderIdAndWalletAndTransactionTypeIn(anyString(), any(), any()))
+                .thenReturn(true);
+        OrderDeliveredEvent event = event(new BigDecimal("0.08"));
+        event.setPaymentMethod("COD");
+
+        walletService.settleOrderDelivery(event);
+
+        verify(cashflowAllocationService, never()).settleCodCashFare(
+                anyString(), anyString(), anyString(), any(), any(), any());
     }
 
     @Test

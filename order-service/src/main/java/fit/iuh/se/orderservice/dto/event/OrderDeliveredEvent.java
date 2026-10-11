@@ -20,8 +20,12 @@ public class OrderDeliveredEvent implements Serializable {
     private UUID driverId;
     private UUID businessUserId;
     private String paymentMethod;
+    /** STANDARD / EXPRESS — payment-service ghi vào sổ doanh thu nền tảng để báo cáo theo loại dịch vụ. */
+    private String serviceType;
     private BigDecimal declaredValue;
     private BigDecimal shippingFee;
+    /** Phần cước GỐC (trước ưu đãi hạng doanh nghiệp) của tài xế này — cơ sở trả tài xế. */
+    private BigDecimal baseShippingFee;
     /** Phí nền tảng theo hạng tài xế lúc giao (vd. 0.08); payment-service dùng mặc định khi thiếu. */
     private BigDecimal platformFeeRate;
     private LocalDateTime deliveredAt;

@@ -12,7 +12,6 @@ import iuh.fit.se.fleetservice.enums.DriverConfirmationStatus;
 import iuh.fit.se.fleetservice.enums.DriverStatus;
 import iuh.fit.se.fleetservice.enums.IncidentStatus;
 import iuh.fit.se.fleetservice.enums.IncidentType;
-import iuh.fit.se.fleetservice.enums.Severity;
 import iuh.fit.se.fleetservice.enums.TaskStatus;
 import iuh.fit.se.fleetservice.enums.VehicleStatus;
 import iuh.fit.se.fleetservice.exception.BusinessRuleViolationException;
@@ -39,7 +38,6 @@ import lombok.extern.slf4j.Slf4j;
 import iuh.fit.se.fleetservice.publisher.FleetEventPublisher;
 import iuh.fit.se.fleetservice.dto.event.AccidentCheckRequiredEvent;
 import iuh.fit.se.fleetservice.dto.event.AccidentConfirmedEvent;
-import iuh.fit.se.fleetservice.dto.event.IncidentReportedEvent;
 
 @Slf4j
 @Service
@@ -65,6 +63,12 @@ public class IncidentsServiceImpl implements IncidentsService {
 
     @Override
     public IncidentResponse create(IncidentCreateRequest request) {
+        // Tài xế chỉ được tự báo Va chạm / Tai nạn; NETWORK_ISSUE do hệ thống tự ghi.
+        if (request.getIncidentType() == null) {
+            request.setIncidentType(IncidentType.ACCIDENT);
+        } else if (request.getIncidentType() != IncidentType.ACCIDENT) {
+            throw new BusinessRuleViolationException("Only ACCIDENT incidents can be reported");
+        }
         Drivers driver = getDriver(request.getDriverId());
         // The driver app only knows dispatcher-service's manifest-stop id, which
         // lives in a different id space than fleet-service's own driver_tasks —
@@ -81,39 +85,23 @@ public class IncidentsServiceImpl implements IncidentsService {
             throw new BusinessRuleViolationException("Incident vehicle must match the driver's current vehicle");
         }
 
+        // Driver app / driver-simulator never send vehicleId — record the
+        // driver's current vehicle so the incident shows which plate was hit
+        // (declareAccident() already locks that same vehicle as BROKEN).
+        if (vehicle == null) {
+            vehicle = getVehicle(driver.getCurrentVehicleId());
+        }
+
         Incidents incident = incidentMapper.toEntity(request, driver, task, vehicle);
         incident.setStatus(IncidentStatus.REPORTED);
 
         Incidents savedIncident = incidentsRepository.save(incident);
 
-        if (savedIncident.getIncidentType() == IncidentType.ACCIDENT) {
-            // The richer AccidentConfirmedEvent (below) drives order impact,
-            // driver/vehicle lockout and redispatch for this type — publishing
-            // the generic event too would double-write order history.
-            declareAccident(savedIncident);
-        } else {
-            publishIncidentReportedEvent(savedIncident);
-        }
+        // AccidentConfirmedEvent (below) drives order impact, driver/vehicle
+        // lockout and redispatch.
+        declareAccident(savedIncident);
 
         return incidentMapper.toResponse(savedIncident);
-    }
-
-    private void publishIncidentReportedEvent(Incidents incident) {
-        try {
-            IncidentReportedEvent event = IncidentReportedEvent.builder()
-                    .incidentId(incident.getId())
-                    .taskId(incident.getTask() != null ? incident.getTask().getId() : null)
-                    .orderId(incident.getTask() != null ? incident.getTask().getOrderId() : null)
-                    .driverId(incident.getDriver() != null ? incident.getDriver().getId() : null)
-                    .incidentType(incident.getIncidentType() != null ? incident.getIncidentType().name() : null)
-                    .severity(incident.getSeverity() != null ? incident.getSeverity().name() : null)
-                    .description(incident.getDescription())
-                    .timestamp(LocalDateTime.now())
-                    .build();
-            fleetEventPublisher.publishIncidentReported(event);
-        } catch (Exception e) {
-            log.error("Failed to publish IncidentReportedEvent for incident {}: {}", incident.getId(), e.getMessage(), e);
-        }
     }
 
     @Override
@@ -187,6 +175,13 @@ public class IncidentsServiceImpl implements IncidentsService {
             log.info("Driver {} is no longer BUSY (status: {}); skipping accident suspicion.", driverId, driver.getStatus());
             return;
         }
+        // Tài xế bị admin khoá đã bị đăng xuất nên mất GPS là đương nhiên, không
+        // phải tai nạn - nghi vấn tai nạn sẽ tự xác nhận rồi huỷ tuyến dở, trái với
+        // chủ trương không tự huỷ chuyến khi khoá tài khoản.
+        if (driver.getAccountLockedAt() != null) {
+            log.info("Driver {} is locked by an administrator; skipping accident suspicion.", driverId);
+            return;
+        }
 
         Vehicles vehicle = driver.getCurrentVehicleId() != null
                 ? vehiclesRepository.findById(driver.getCurrentVehicleId()).orElse(null)
@@ -199,7 +194,6 @@ public class IncidentsServiceImpl implements IncidentsService {
                 .vehicle(vehicle)
                 .task(activeTask)
                 .incidentType(IncidentType.ACCIDENT)
-                .severity(Severity.CRITICAL)
                 .status(IncidentStatus.REPORTED)
                 .description("[Tự động] Nghi vấn tai nạn — tài xế mất tín hiệu quá 5 phút khi đang giao hàng.")
                 .driverConfirmationStatus(DriverConfirmationStatus.PENDING)

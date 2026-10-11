@@ -212,6 +212,51 @@ describe('AuthMiddleware', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  describe('link theo dõi đơn công khai cho người nhận', () => {
+    const TOKEN = 'Q2xhdWRlVHJhY2tUb2tlbg';
+
+    it('cho qua đúng /api/v1/orders/track/{token} mà không cần token đăng nhập', async () => {
+      const req = makeReq(`/api/v1/orders/track/${TOKEN}?t=1`, {
+        'x-user-id': 'ke-mao-danh',
+        'x-roles': 'SUPER_ADMIN',
+        'x-internal-api-key': 'khoa-doan-mo',
+      });
+      const res = makeRes();
+      const next = jest.fn();
+
+      await middleware.use(req, res as any, next);
+
+      expect(next).toHaveBeenCalled();
+      expect(res.status).not.toHaveBeenCalled();
+      // Path công khai vẫn không được mang danh tính/khoá nội bộ tự khai xuống order-service.
+      expect(req.headers['x-user-id']).toBeUndefined();
+      expect(req.headers['x-roles']).toBeUndefined();
+      expect(req.headers['x-internal-api-key']).toBeUndefined();
+    });
+
+    it.each([
+      '/api/v1/orders',
+      '/api/v1/orders/track',
+      '/api/v1/orders/track/',
+      '/api/v1/orders/track/ngan',
+      `/api/v1/orders/track/${TOKEN}/histories`,
+      `/api/v1/orders/track/${TOKEN}/../../internal/cod-collection`,
+      '/api/v1/orders/track/%2e%2e/internal/cod-collection',
+      `/api/v1/orders/tracking/${TOKEN}`,
+      `/api/v1/orders/code/${TOKEN}`,
+      '/api/v1/orders/1f0c8a52-3b4d-4c7e-9a1b-2c3d4e5f6a7b/tracking-link',
+    ])('vẫn bắt đăng nhập với %s', async (url) => {
+      const req = makeReq(url);
+      const res = makeRes();
+      const next = jest.fn();
+
+      await middleware.use(req, res as any, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(401);
+    });
+  });
+
   it('không nhầm đường dẫn chỉ trùng tiền tố', async () => {
     const req = makeReq('/api/v1/authorizations');
     const res = makeRes();

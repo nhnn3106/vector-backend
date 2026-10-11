@@ -1,5 +1,6 @@
-import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
+import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException, Headers, ParseUUIDPipe } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth, ApiBody, ApiHeader } from '@nestjs/swagger';
+import { DELIVERY_FAILURE_REASONS, StopStatusUpdateDto } from './dto/stop-status.dto';
 import { DispatchService } from './dispatch.service';
 import {
   AddonOfferDecisionDto,
@@ -9,11 +10,32 @@ import {
 import { DriverAuthGuard } from './driver-auth.guard';
 import type { AuthenticatedDriverRequest } from './driver-auth.guard';
 import { DispatcherAuthGuard } from './dispatcher-auth.guard';
+import { InternalApiKeyGuard } from '../demand/internal-api-key.guard';
 import { ManifestEtaService } from './manifest-eta.service';
 import {
   ManifestViewerAuthGuard,
   type ManifestViewerRequest,
 } from './manifest-viewer-auth.guard';
+
+class ArrivalExceptionRequestDto {
+  reasonCode: string;
+  reasonNote?: string;
+}
+
+class ArrivalExceptionDecisionDto {
+  decision: 'APPROVED' | 'REJECTED';
+  decisionNote?: string;
+}
+
+const stopStatusErrorSchema = {
+  type: 'object',
+  properties: {
+    statusCode: { type: 'integer', example: 409 },
+    message: { type: 'string', example: 'Invalid stop status transition.' },
+    error: { type: 'string', example: 'Conflict' },
+  },
+  required: ['message'],
+};
 
 @ApiTags('Dispatch & Manifests')
 @Controller('api/v1')
@@ -40,28 +62,57 @@ export class DispatchController {
   @Post('dispatch/manual-assign')
   @UseGuards(DispatcherAuthGuard)
   @ApiOperation({
-    summary: 'Manually dispatch an order or its shipment units (Dispatch Board drag-and-drop)',
+    summary:
+      'Manually dispatch an order or its shipment units (Dispatch Board drag-and-drop)',
     description:
       'Exactly one destination. Drop onto a vehicle (`vehicleId`) to create a new OFFERED manifest for the chosen order or subset of shipment units. Drop onto a running manifest (`targetManifestId`) to stage a manual add-on offer against that active route. Both keep the normal OFFERED / add-on accept/reject flow. DISPATCHER or SUPER_ADMIN only.',
   })
-  @ApiResponse({ status: 200, description: 'Manifest offered, or add-on offer staged for the driver.' })
-  @ApiResponse({ status: 400, description: 'Order/unit does not fit the vehicle capacity/dimensions, or invalid destination.' })
-  @ApiResponse({ status: 403, description: 'Caller is not a DISPATCHER/SUPER_ADMIN.' })
-  @ApiResponse({ status: 404, description: 'Order, vehicle, manifest, or shipment unit not found.' })
-  @ApiResponse({ status: 409, description: 'Vehicle/driver already busy, unit already dispatched, or a pending add-on exists.' })
+  @ApiResponse({
+    status: 200,
+    description: 'Manifest offered, or add-on offer staged for the driver.',
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Order/unit does not fit the vehicle capacity/dimensions, or invalid destination.',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'Caller is not a DISPATCHER/SUPER_ADMIN.',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Order, vehicle, manifest, or shipment unit not found.',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Vehicle/driver already busy, unit already dispatched, or a pending add-on exists.',
+  })
   async manualAssign(@Body() body: ManualAssignRequest) {
     const hasVehicle = Boolean(body.vehicleId);
     const hasManifest = Boolean(body.targetManifestId);
     if (hasVehicle === hasManifest) {
-      throw new BadRequestException('Provide exactly one of vehicleId (drop onto a vehicle) or targetManifestId (drop onto a running manifest).');
+      throw new BadRequestException(
+        'Provide exactly one of vehicleId (drop onto a vehicle) or targetManifestId (drop onto a running manifest).',
+      );
     }
 
     if (hasManifest) {
-      const offer = await this.dispatchService.manualAppendToManifest(body.targetManifestId!, body.orderId, body.shipmentUnitIds);
+      const offer = await this.dispatchService.manualAppendToManifest(
+        body.targetManifestId!,
+        body.orderId,
+        body.shipmentUnitIds,
+      );
       return { success: true, kind: 'addon-offer', data: offer };
     }
 
-    const manifest = await this.dispatchService.manualAssignOrder(body.orderId, body.vehicleId!, body.driverId, body.shipmentUnitIds);
+    const manifest = await this.dispatchService.manualAssignOrder(
+      body.orderId,
+      body.vehicleId!,
+      body.driverId,
+      body.shipmentUnitIds,
+    );
     return { success: true, kind: 'manifest', data: manifest };
   }
 
@@ -84,7 +135,8 @@ export class DispatchController {
   @Get('manifests/open')
   @ApiOperation({
     summary: 'Get open manifest offers',
-    description: 'Manifests still OFFERED and not yet expired — the pool a driver can browse and claim ("Nhận đơn").',
+    description:
+      'Manifests still OFFERED and not yet expired — the pool a driver can browse and claim ("Nhận đơn").',
   })
   @ApiResponse({ status: 200, description: 'List of open manifest offers.' })
   async getOpenManifests() {
@@ -126,8 +178,14 @@ export class DispatchController {
   @ApiResponse({ status: 200, description: 'Current route-version ETA.' })
   @ApiResponse({ status: 400, description: 'Invalid manifest UUID.' })
   @ApiResponse({ status: 401, description: 'Missing or invalid access token.' })
-  @ApiResponse({ status: 403, description: 'Caller role cannot view manifest ETA.' })
-  @ApiResponse({ status: 404, description: 'Manifest not found or not visible to this business.' })
+  @ApiResponse({
+    status: 403,
+    description: 'Caller role cannot view manifest ETA.',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Manifest not found or not visible to this business.',
+  })
   async getManifestEtas(
     @Param('id') id: string,
     @Req() request: ManifestViewerRequest,
@@ -195,6 +253,18 @@ export class DispatchController {
     return { success: true, data: manifest };
   }
 
+  @Get('internal/drivers/:driverId/stop-activity')
+  @UseGuards(InternalApiKeyGuard)
+  @ApiOperation({
+    summary: 'Driver stop activity (internal, for accident detection)',
+    description:
+      'location-service gọi trước khi mở cảnh báo nghi tai nạn do im lặng GPS: atStop = tài xế đang ARRIVED ở một điểm dừng của chuyến đang chạy; lastStopActionAt = lần cuối tài xế tự cập nhật điểm dừng.',
+  })
+  @ApiParam({ name: 'driverId', description: 'Fleet driver UUID' })
+  async getDriverStopActivity(@Param('driverId', ParseUUIDPipe) driverId: string) {
+    return this.dispatchService.getDriverStopActivity(driverId);
+  }
+
   @Get('drivers/:driverId/stats')
   @ApiOperation({
     summary: 'Driver activity statistics',
@@ -256,23 +326,130 @@ export class DispatchController {
 
   @Patch('manifests/stops/:stopId/status')
   @UseGuards(DriverAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Update manifest stop status',
     description:
-      'Advances a stop through IN_PROGRESS, ARRIVED, SUCCESS, or FAILED.',
+      'Driver-owned stop only. ARRIVED requires fresh server-side GPS and must never be queued offline. A successful transition commits the stop and a durable task.status.changed event in one PostgreSQL transaction; RabbitMQ delivery follows asynchronously. Reuse Idempotency-Key on retry. Reload the manifest after 409. Upload POD evidence before this request.',
   })
   @ApiParam({ name: 'stopId', description: 'Manifest Stop UUID' })
-  @ApiResponse({ status: 200, description: 'Stop status updated.' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description:
+      'Stable UUID for one driver operation. Reuse on retry; a changed body with the same key returns 409.',
+  })
+  @ApiBody({
+    type: StopStatusUpdateDto,
+    examples: {
+      pod: {
+        summary: 'POD completion after evidence upload',
+        value: {
+          status: 'COMPLETED',
+          notes: 'Recipient confirmed handover.',
+          evidenceImageUrl:
+            'https://example-bucket.s3.ap-southeast-1.amazonaws.com/evidences/delivery/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002.jpg',
+        },
+      },
+      arrival: {
+        summary: 'Online arrival; server obtains fresh GPS',
+        value: { status: 'ARRIVED' },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Applied, or identical retry (no second history/event).',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: '00000000-0000-4000-8000-000000000003',
+          status: 'COMPLETED',
+          evidenceImageUrl:
+            'https://example-bucket.s3.ap-southeast-1.amazonaws.com/evidences/delivery/photo.jpg',
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Malformed status, notes, evidence URL, or operation key.',
+    schema: stopStatusErrorSchema,
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid bearer token.',
+    schema: stopStatusErrorSchema,
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'Stop belongs to another driver.',
+    schema: stopStatusErrorSchema,
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Stop or manifest does not exist.',
+    schema: stopStatusErrorSchema,
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'State changed, invalid transition, geofence/GPS rejection, or operation-key conflict.',
+    schema: stopStatusErrorSchema,
+  })
+  @ApiResponse({
+    status: 500,
+    description:
+      'Transient server failure; client may retry after reconciliation.',
+    schema: stopStatusErrorSchema,
+  })
   async updateStopStatus(
     @Param('stopId') stopId: string,
     @Body()
-    body: {
-      status: 'IN_PROGRESS' | 'ARRIVED' | 'SUCCESS' | 'COMPLETED' | 'FAILED';
-      notes?: string;
-      evidenceImageUrl?: string;
-    },
+    body: StopStatusUpdateDto,
     @Req() request: AuthenticatedDriverRequest,
+    @Headers('idempotency-key') operationKey?: string,
   ) {
+    if (
+      operationKey &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        operationKey,
+      )
+    ) {
+      throw new BadRequestException('Idempotency-Key must be a UUID.');
+    }
+    if (
+      !body ||
+      !['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'].includes(body.status)
+    ) {
+      throw new BadRequestException('Invalid stop status.');
+    }
+    if (body.notes !== undefined && typeof body.notes !== 'string') {
+      throw new BadRequestException('Notes must be a string.');
+    }
+    if (
+      body.evidenceImageUrl !== undefined &&
+      (typeof body.evidenceImageUrl !== 'string' ||
+        !/^https:\/\//.test(body.evidenceImageUrl))
+    ) {
+      throw new BadRequestException('Evidence URL must be HTTPS.');
+    }
+    if (body.status === 'FAILED') {
+      // Giao không thành công phải có lý do + ảnh hiện trường; OTHER thì phải
+      // ghi rõ. Loại stop và điều kiện ARRIVED kiểm trong transaction.
+      if (!body.failureReason || !(DELIVERY_FAILURE_REASONS as readonly string[]).includes(body.failureReason)) {
+        throw new BadRequestException('A valid failureReason is required to report a failed stop.');
+      }
+      if (!body.evidenceImageUrl) {
+        throw new BadRequestException('An evidence photo is required to report a failed stop.');
+      }
+      if (body.failureReason === 'OTHER' && !body.notes?.trim()) {
+        throw new BadRequestException('Notes are required when failureReason is OTHER.');
+      }
+    } else if (body.failureReason !== undefined) {
+      throw new BadRequestException('failureReason is only allowed with status FAILED.');
+    }
     await this.dispatchService.assertStopOwner(stopId, request.driver.id);
     const manifest = await this.dispatchService.updateStopStatus(
       stopId,
@@ -280,12 +457,87 @@ export class DispatchController {
       {
         notes: body.notes,
         evidenceImageUrl: body.evidenceImageUrl,
+        failureReason: body.failureReason,
       },
       request.driver.id,
+      operationKey,
     );
     return { success: true, data: manifest };
   }
 
+  @Post('manifests/stops/:stopId/arrival-exceptions')
+  @UseGuards(DriverAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Request an Arrival Exception',
+    description:
+      'Driver requests to bypass the geofence restriction because they cannot physically reach the destination pin.',
+  })
+  async requestArrivalException(
+    @Param('stopId') stopId: string,
+    @Body() body: ArrivalExceptionRequestDto,
+    @Req() request: AuthenticatedDriverRequest,
+  ) {
+    const exception = await this.dispatchService.createArrivalExceptionRequest(
+      stopId,
+      request.driver.id,
+      body.reasonCode,
+      body.reasonNote,
+    );
+    return { success: true, data: exception };
+  }
+
+  @Patch('arrival-exceptions/:id/decide')
+  @UseGuards(DispatcherAuthGuard)
+  @ApiOperation({
+    summary: 'Approve or reject an Arrival Exception',
+    description:
+      'Dispatcher or Admin decides on a pending arrival exception request.',
+  })
+  async decideArrivalException(
+    @Param('id') id: string,
+    @Body() body: ArrivalExceptionDecisionDto,
+    @Req() request: any,
+  ) {
+    const decidedBy = request.user?.id || 'admin'; // Adjust based on actual user extraction from DispatcherAuthGuard
+    const exception = await this.dispatchService.decideArrivalException(
+      id,
+      body.decision,
+      decidedBy,
+      body.decisionNote,
+    );
+    return { success: true, data: exception };
+  }
+
+  @Get('arrival-exceptions')
+  @UseGuards(DispatcherAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'List arrival exceptions (Admin)',
+    description: 'Fetch a list of arrival exception requests for review.',
+  })
+  async listArrivalExceptions(@Query('status') status?: 'PENDING' | 'APPROVED' | 'REJECTED') {
+    const exceptions = await this.dispatchService.listArrivalExceptions(status);
+    return { success: true, data: exceptions };
+  }
+
+  @Get('manifests/stops/:stopId/arrival-exceptions/active')
+  @UseGuards(DriverAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Get active arrival exception for a stop',
+    description: 'Driver checks if they have a pending/approved/rejected request for this stop.',
+  })
+  async getActiveArrivalException(
+    @Param('stopId') stopId: string,
+    @Req() request: AuthenticatedDriverRequest,
+  ) {
+    const exception = await this.dispatchService.getActiveArrivalException(
+      stopId,
+      request.driver.id,
+    );
+    return { success: true, data: exception };
+  }
   private assertRequestedDriver(
     requestedDriverId: string,
     authenticatedDriverId: string,

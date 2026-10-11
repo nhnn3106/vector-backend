@@ -14,5 +14,26 @@ public class CodCollectionContractDto {
     private String paymentMethod;
     private String orderStatus;
     private BigDecimal declaredValue;
+    /** {@link #KIND_GOODS} (mặc định, cả với order-service bản cũ) hoặc {@link #KIND_SHIPPING_FEE}. */
+    private String collectionKind;
+    /** Phần phí ship của tài xế — chỉ có nghĩa với {@link #KIND_SHIPPING_FEE}. */
+    private BigDecimal shippingFee;
     private boolean collectionEligible;
+
+    public static final String KIND_GOODS = "GOODS";
+    /** Đơn COD khai giá 0: QR thu phí ship thay cho tiền mặt, tiền thuộc về tài xế/nền tảng. */
+    public static final String KIND_SHIPPING_FEE = "SHIPPING_FEE";
+
+    public boolean isShippingFeeCollection() {
+        return KIND_SHIPPING_FEE.equalsIgnoreCase(collectionKind);
+    }
+
+    public String kind() {
+        return isShippingFeeCollection() ? KIND_SHIPPING_FEE : KIND_GOODS;
+    }
+
+    /** Số tiền khách phải chuyển khoản / số tiền của dòng cod_settlements. */
+    public BigDecimal collectionAmount() {
+        return isShippingFeeCollection() ? shippingFee : declaredValue;
+    }
 }

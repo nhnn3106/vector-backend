@@ -69,6 +69,18 @@ class VrpService:
         return order.volumeCbm or 0.01
 
     @staticmethod
+    def get_escrow_demand(order: OrderDispatchInput) -> int:
+        """Escrow the driver must hold for this order (VND), rounded up."""
+        return int(math.ceil(max(0.0, order.declaredValue or 0.0)))
+
+    @staticmethod
+    def get_escrow_capacity(vehicle: VehicleDispatchInput) -> Optional[int]:
+        """Escrow the driver can still hold (VND), rounded down; None = unconstrained."""
+        if vehicle.escrowCapacity is None:
+            return None
+        return max(0, int(math.floor(vehicle.escrowCapacity)))
+
+    @staticmethod
     def get_vehicle_max_volume(vehicle: VehicleDispatchInput) -> float:
         """Calculate vehicle box volume capacity in m³."""
         if vehicle.boxLengthM and vehicle.boxWidthM and vehicle.boxHeightM:
@@ -422,6 +434,29 @@ class VrpService:
             "TotalVolume"
         )
 
+        # Escrow: the driver holds the declared value of every new order from
+        # the moment they accept, until each order settles, so the total over
+        # the whole route (pickups only, like TotalWeight) must fit the
+        # driver's available balance. Pending stops of an en-route vehicle are
+        # already held and have been taken out of that balance.
+        escrow_demands = [0] * num_nodes
+        for idx, o in enumerate(orders):
+            escrow_demands[idx] = self.get_escrow_demand(o)
+        escrow_capacities = [self.get_escrow_capacity(v) for v in vehicles]
+        if any(escrow_demands) and any(cap is not None for cap in escrow_capacities):
+            unconstrained = sum(escrow_demands)
+
+            def escrow_callback(from_index: int) -> int:
+                return escrow_demands[manager.IndexToNode(from_index)]
+
+            routing.AddDimensionWithVehicleCapacity(
+                routing.RegisterUnaryTransitCallback(escrow_callback),
+                0,
+                [unconstrained if cap is None else cap for cap in escrow_capacities],
+                True,
+                "Escrow"
+            )
+
         penalty = 1_000_000
         
         # New Orders Constraints (Pickup & Delivery pair)
@@ -463,7 +498,11 @@ class VrpService:
             # weight and volume remain enforced by the OR-Tools dimensions at
             # every route point.
             allowed_vehicle_indices = []
+            escrow_demand = self.get_escrow_demand(order)
             for vehicle_index, vehicle in enumerate(vehicles):
+                escrow_capacity = escrow_capacities[vehicle_index]
+                if escrow_capacity is not None and escrow_demand > escrow_capacity:
+                    continue
                 remaining_weight = (
                     vehicle.maxWeightKg - (vehicle.currentWeightKg or 0)
                 )
@@ -667,13 +706,18 @@ class VrpService:
 
             assigned_orders: List[OrderDispatchInput] = []
             remaining_orders: List[OrderDispatchInput] = []
+            escrow_left = self.get_escrow_capacity(v)
 
             for o in unassigned_orders:
                 o_vol = self.get_order_volume(o)
                 o_w = o.weightKg or 1.0
-                if (cur_w + o_w <= max_w) and (cur_v + o_vol <= max_v):
+                o_escrow = self.get_escrow_demand(o)
+                escrow_ok = escrow_left is None or o_escrow <= escrow_left
+                if (cur_w + o_w <= max_w) and (cur_v + o_vol <= max_v) and escrow_ok:
                     cur_w += o_w
                     cur_v += o_vol
+                    if escrow_left is not None:
+                        escrow_left -= o_escrow
                     assigned_orders.append(o)
                 else:
                     remaining_orders.append(o)

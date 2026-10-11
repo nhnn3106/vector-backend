@@ -12,9 +12,12 @@ public class ResetPasswordRequest {
     @NotBlank(message = "Username (Phone/Email) is required")
     private String username;
 
-    @NotBlank(message = "OTP code is required")
+    /** Ma OTP gui qua email - dung khi username la email. */
     @Pattern(regexp = "^\\d{6}$", message = "OTP code must be 6 digits")
     private String otp;
+
+    /** Firebase ID token (Phone Auth) - dung khi username la so dien thoai. */
+    private String firebaseIdToken;
 
     @NotBlank(message = "New password is required")
     @Pattern(

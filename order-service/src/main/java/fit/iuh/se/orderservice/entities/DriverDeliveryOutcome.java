@@ -55,4 +55,15 @@ public class DriverDeliveryOutcome {
     /** Null khi không có ETA để so — không tính vào tỉ lệ đúng hạn. */
     @Column(name = "on_time")
     private Boolean onTime;
+
+    /** Dung sai đã áp dụng (phút): mặc định, cộng thêm khi trời mưa. Null khi không có ETA. */
+    @Column(name = "tolerance_minutes")
+    private Integer toleranceMinutes;
+
+    /**
+     * Cường độ mưa lớn nhất (mm/h) tại điểm giao trong khung trước lúc giao — chỉ
+     * tra khi giao sau hạn thường. Null = không tra hoặc không có dữ liệu.
+     */
+    @Column(name = "rain_mm_per_hour")
+    private Double rainMmPerHour;
 }

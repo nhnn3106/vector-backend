@@ -18,7 +18,6 @@ public class IncidentMapper {
                 .task(task)
                 .vehicle(vehicle)
                 .incidentType(request.getIncidentType())
-                .severity(request.getSeverity())
                 .description(request.getDescription())
                 .lat(request.getLat())
                 .lng(request.getLng())
@@ -27,13 +26,23 @@ public class IncidentMapper {
     }
 
     public IncidentResponse toResponse(Incidents incident) {
+        Drivers driver = incident.getDriver();
+        Vehicles vehicle = incident.getVehicle();
+        Tasks task = incident.getTask();
         return IncidentResponse.builder()
                 .id(incident.getId())
-                .driverId(incident.getDriver() != null ? incident.getDriver().getId() : null)
-                .vehicleId(incident.getVehicle() != null ? incident.getVehicle().getId() : null)
-                .taskId(incident.getTask() != null ? incident.getTask().getId() : null)
+                .driverId(driver != null ? driver.getId() : null)
+                .driverName(driver != null ? driver.getFullName() : null)
+                .driverPhone(driver != null ? driver.getPhoneNumber() : null)
+                .driverNationalId(driver != null ? driver.getNationalId() : null)
+                .vehicleId(vehicle != null ? vehicle.getId() : null)
+                .vehiclePlateNumber(vehicle != null ? vehicle.getPlateNumber() : null)
+                .vehicleBrand(vehicle != null ? vehicle.getBrand() : null)
+                .vehicleType(vehicle != null && vehicle.getVehicleCategories() != null
+                        ? vehicle.getVehicleCategories().getVehicleType() : null)
+                .taskId(task != null ? task.getId() : null)
+                .orderId(task != null ? task.getOrderId() : null)
                 .incidentType(incident.getIncidentType())
-                .severity(incident.getSeverity())
                 .description(incident.getDescription())
                 .lat(incident.getLat())
                 .lng(incident.getLng())
@@ -47,9 +56,6 @@ public class IncidentMapper {
     }
 
     public void updateDetails(Incidents incident, IncidentUpdateDetailsRequest request) {
-        if (request.getSeverity() != null) {
-            incident.setSeverity(request.getSeverity());
-        }
         if (request.getDescription() != null) {
             incident.setDescription(request.getDescription());
         }

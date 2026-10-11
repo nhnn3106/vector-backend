@@ -11,8 +11,17 @@ const readNonNegativeIntegerEnv = (name: string, fallback: number): number => {
  */
 export function readServiceDurationSeconds(): Record<StopServiceKind, number> {
   return {
-    PICKUP: readNonNegativeIntegerEnv('ETA_PICKUP_SERVICE_DURATION_SECONDS', 600),
-    DELIVERY: readNonNegativeIntegerEnv('ETA_DELIVERY_SERVICE_DURATION_SECONDS', 300),
-    RETURN: readNonNegativeIntegerEnv('ETA_RETURN_SERVICE_DURATION_SECONDS', 300),
+    PICKUP: readNonNegativeIntegerEnv(
+      'ETA_PICKUP_SERVICE_DURATION_SECONDS',
+      600,
+    ),
+    DELIVERY: readNonNegativeIntegerEnv(
+      'ETA_DELIVERY_SERVICE_DURATION_SECONDS',
+      300,
+    ),
+    RETURN: readNonNegativeIntegerEnv(
+      'ETA_RETURN_SERVICE_DURATION_SECONDS',
+      300,
+    ),
   };
 }

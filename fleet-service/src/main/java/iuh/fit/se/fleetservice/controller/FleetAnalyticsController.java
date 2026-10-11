@@ -19,7 +19,7 @@ public class FleetAnalyticsController {
     private final FleetAnalyticsService fleetAnalyticsService;
 
     @GetMapping
-    @Operation(summary = "Get fleet operational analytics", description = "Retrieve real-time metrics including task status breakdown, active driver/vehicle counts, and incident severity stats.")
+    @Operation(summary = "Get fleet operational analytics", description = "Retrieve real-time metrics including task status breakdown, active driver/vehicle counts, and incident status stats.")
     public ResponseEntity<FleetAnalyticsResponse> getAnalytics() {
         return ResponseEntity.ok(fleetAnalyticsService.getAnalytics());
     }

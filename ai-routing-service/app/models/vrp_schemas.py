@@ -3,8 +3,8 @@ from typing import List, Optional, Literal
 
 
 class LocationPoint(BaseModel):
-    lat: float = Field(..., description="Latitude coordinate")
-    lng: float = Field(..., description="Longitude coordinate")
+    lat: float = Field(..., ge=-90.0, le=90.0, description="Latitude coordinate")
+    lng: float = Field(..., ge=-180.0, le=180.0, description="Longitude coordinate")
     address: Optional[str] = Field(None, description="Physical address string")
 
 
@@ -19,8 +19,8 @@ class ManifestStopInput(BaseModel):
     orderCode: Optional[str] = Field(None, description="Order code")
     type: Literal["PICKUP", "DELIVERY"] = Field(..., description="Action to perform at this stop")
     address: Optional[str] = Field(None, description="Stop address")
-    lat: float = Field(..., description="Latitude")
-    lng: float = Field(..., description="Longitude")
+    lat: float = Field(..., ge=-90.0, le=90.0, description="Latitude")
+    lng: float = Field(..., ge=-180.0, le=180.0, description="Longitude")
     weightKg: float = Field(default=0.0, description="Weight to load (positive) or unload (negative) at this stop")
     volumeCbm: float = Field(default=0.0, description="Volume to load (positive) or unload (negative) at this stop")
     stopId: Optional[str] = Field(None, description="Existing ManifestStop id, echoed back so callers can re-sequence in place")
@@ -40,6 +40,10 @@ class OrderDispatchInput(BaseModel):
     delivery: LocationPoint = Field(..., description="Delivery location details")
     pickupTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed time window for pickup")
     deliveryTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed time window for delivery")
+    declaredValue: float = Field(
+        default=0.0, ge=0,
+        description="Declared goods value (VND); the driver must hold this much in escrow to take the order",
+    )
 
 
 class VehicleDispatchInput(BaseModel):
@@ -56,6 +60,13 @@ class VehicleDispatchInput(BaseModel):
     currentVolumeCbm: float = Field(default=0.0, ge=0, description="Current volume of loaded packages")
     shiftTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed shift working hours")
     pendingStops: List[ManifestStopInput] = Field(default_factory=list, description="Pending stops for the active route")
+    escrowCapacity: Optional[float] = Field(
+        None,
+        description=(
+            "Driver's available wallet balance (VND): the declared value of all orders newly given to this "
+            "vehicle must not exceed it. Null = not constrained. May be negative (driver owes the platform)."
+        ),
+    )
 
 
 class OptimizeVrpRequest(BaseModel):
@@ -69,8 +80,8 @@ class ManifestStopResponse(BaseModel):
     orderCode: Optional[str] = Field(None, description="Order code")
     type: Literal["PICKUP", "DELIVERY"] = Field(..., description="Action to perform at this stop")
     address: Optional[str] = Field(None, description="Stop address")
-    lat: float = Field(..., description="Latitude")
-    lng: float = Field(..., description="Longitude")
+    lat: float = Field(..., ge=-90.0, le=90.0, description="Latitude")
+    lng: float = Field(..., ge=-180.0, le=180.0, description="Longitude")
     stopId: Optional[str] = Field(None, description="Existing ManifestStop id; null for stops of new orders")
     etaMin: Optional[float] = Field(None, description="Estimated arrival, minutes from now")
     delayMin: Optional[float] = Field(None, description="Minutes later than the original ETA (existing delivery stops only)")
@@ -116,9 +127,14 @@ class InsertOrdersRequest(BaseModel):
     )
 
 
+class PackingCheckRequest(BaseModel):
+    vehicle: VehicleDispatchInput = Field(..., description="Vehicle whose cargo box the parcels must fit into together")
+    orders: List[OrderDispatchInput] = Field(..., min_length=1, description="One entry per physical parcel")
+
+
 class RejectedOrder(BaseModel):
     orderId: str
-    reason: Literal["CAPACITY", "PRECEDENCE", "DELAY_TOLERANCE", "EXTRA_TIME"]
+    reason: Literal["CAPACITY", "PRECEDENCE", "DELAY_TOLERANCE", "EXTRA_TIME", "ESCROW"]
     detail: Optional[str] = None
 
 

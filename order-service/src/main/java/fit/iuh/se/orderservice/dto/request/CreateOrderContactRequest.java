@@ -48,4 +48,24 @@ public class CreateOrderContactRequest {
     private String receiverWard;
     private Double receiverLat;
     private Double receiverLng;
+
+    @jakarta.validation.constraints.AssertTrue(message = "Both senderLat and senderLng must be provided together, or both absent. Values must be valid coordinates.")
+    public boolean isSenderCoordinatesValid() {
+        return isValidCoordinatePair(senderLat, senderLng);
+    }
+
+    @jakarta.validation.constraints.AssertTrue(message = "Both receiverLat and receiverLng must be provided together, or both absent. Values must be valid coordinates.")
+    public boolean isReceiverCoordinatesValid() {
+        return isValidCoordinatePair(receiverLat, receiverLng);
+    }
+
+    private boolean isValidCoordinatePair(Double lat, Double lng) {
+        if (lat == null && lng == null) return true;
+        if (lat == null || lng == null) return false;
+        if (Double.isNaN(lat) || Double.isInfinite(lat)) return false;
+        if (Double.isNaN(lng) || Double.isInfinite(lng)) return false;
+        if (lat < -90 || lat > 90) return false;
+        if (lng < -180 || lng > 180) return false;
+        return true;
+    }
 }

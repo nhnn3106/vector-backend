@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,7 +42,8 @@ public class CodCollectionContractService {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + orderId));
 
-        List<ShipmentUnit> driverUnits = shipmentUnitRepository.findByOrderId(orderId).stream()
+        List<ShipmentUnit> orderUnits = shipmentUnitRepository.findByOrderId(orderId);
+        List<ShipmentUnit> driverUnits = orderUnits.stream()
                 .filter(unit -> fleetDriverId.equals(unit.getDriverId()))
                 .toList();
         if (driverUnits.isEmpty()) {
@@ -53,9 +55,14 @@ public class CodCollectionContractService {
         BigDecimal declaredValue = driverUnits.stream()
                 .map(this::declaredValue)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+        // Đơn COD khai giá 0 không có tiền hàng để thu, nhưng người nhận vẫn
+        // trả phí ship — cho phép trả phí ship đó qua QR thay cho tiền mặt.
+        boolean shippingFeeOnly = declaredValue.signum() == 0;
+        BigDecimal shippingFee = shippingFeeOnly ? driverShippingFee(order, driverUnits.size(), orderUnits.size()) : BigDecimal.ZERO;
+        BigDecimal collectionAmount = shippingFeeOnly ? shippingFee : declaredValue;
         boolean eligible = "COD".equalsIgnoreCase(order.getPaymentMethod())
                 && order.getCustomerId() != null
-                && declaredValue.compareTo(BigDecimal.ZERO) > 0
+                && collectionAmount.compareTo(BigDecimal.ZERO) > 0
                 && driverUnits.stream().anyMatch(unit -> COLLECTION_ELIGIBLE_UNIT_STATUSES.contains(unit.getStatus()))
                 && driverUnits.stream().noneMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNING
                         || unit.getStatus() == ShipmentUnitStatus.RETURNED
@@ -70,8 +77,24 @@ public class CodCollectionContractService {
                 .paymentMethod(order.getPaymentMethod())
                 .orderStatus(order.getStatus())
                 .declaredValue(declaredValue)
+                .collectionKind(shippingFeeOnly ? "SHIPPING_FEE" : "GOODS")
+                .shippingFee(shippingFee)
                 .collectionEligible(eligible)
                 .build();
+    }
+
+    /**
+     * Phần phí ship tài xế này thu ở điểm giao. Đơn khai giá 0 nên chia theo số
+     * kiện như FleetEventListener#driverShare; làm tròn tới đồng vì VietQR chỉ
+     * nhận số tiền nguyên.
+     */
+    private static BigDecimal driverShippingFee(Order order, int driverUnitCount, int totalUnitCount) {
+        BigDecimal fee = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
+        if (driverUnitCount < totalUnitCount) {
+            fee = fee.multiply(BigDecimal.valueOf(driverUnitCount))
+                    .divide(BigDecimal.valueOf(totalUnitCount), 2, RoundingMode.HALF_UP);
+        }
+        return fee.setScale(0, RoundingMode.HALF_UP);
     }
 
     private BigDecimal declaredValue(ShipmentUnit unit) {

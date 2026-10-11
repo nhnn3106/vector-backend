@@ -2,16 +2,25 @@ package fit.iuh.se.orderservice.service.impl;
 
 import fit.iuh.se.orderservice.dto.event.OrderCancellationRequestedEvent;
 import fit.iuh.se.orderservice.dto.response.OrderResponse;
+import fit.iuh.se.orderservice.dto.request.CancelOrderRequest;
+import fit.iuh.se.orderservice.dto.response.CancellationResultResponse;
+import fit.iuh.se.orderservice.entities.CancellationRequest;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
+import fit.iuh.se.orderservice.enums.*;
+import fit.iuh.se.orderservice.exception.ConflictException;
 import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
 import fit.iuh.se.orderservice.mapper.OrderMapper;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.repositories.CancellationDecisionRepository;
+import fit.iuh.se.orderservice.repositories.CancellationRequestRepository;
+import fit.iuh.se.orderservice.service.CancellationPolicyService;
+import fit.iuh.se.orderservice.service.CancellationRequestClaimService;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
 import org.junit.jupiter.api.Test;
@@ -19,6 +28,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.client.RestTemplate;
@@ -32,6 +42,8 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -51,8 +63,93 @@ class OrderServiceImplCancellationTest {
     @Mock private SimpMessagingTemplate messagingTemplate;
     @Mock private RestTemplate restTemplate;
     @Mock private DriverEscrowService driverEscrowService;
+    @Mock private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
+    @Mock private CancellationRequestRepository cancellationRequestRepository;
+    @Mock private CancellationDecisionRepository cancellationDecisionRepository;
+    @Mock private CancellationRequestClaimService cancellationRequestClaimService;
+    @Spy private CancellationPolicyService cancellationPolicyService = new CancellationPolicyService();
 
     @InjectMocks private OrderServiceImpl orderService;
+
+    @Test
+    void structuredCancellationPersistsPerUnitMixedOutcomeAndTypedEvent() {
+        UUID orderId = UUID.randomUUID();
+        UUID actorId = UUID.randomUUID();
+        UUID operationKey = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.IN_TRANSIT,
+                UUID.randomUUID(), ShipmentUnitStatus.CREATED);
+        ShipmentUnit pickedUp = ShipmentUnit.builder()
+                .id(UUID.randomUUID()).unitCode("UNIT-002")
+                .status(ShipmentUnitStatus.IN_TRANSIT)
+                .pickupProgress(PickupProgress.COMPLETED).build();
+        pickedUp.setOrder(order);
+        order.getShipmentUnits().add(pickedUp);
+        CancellationRequest persisted = pendingRequest(operationKey, orderId, actorId);
+        doAnswer(invocation -> {
+            persisted.setRequestFingerprint(invocation.getArgument(2));
+            return null;
+        }).when(cancellationRequestClaimService).claim(any(), eq(operationKey), any(), eq(orderId),
+                any(), any(), any());
+        when(cancellationRequestRepository.findLockedByOperationKey(operationKey)).thenReturn(Optional.of(persisted));
+        when(cancellationDecisionRepository.findByRequestIdOrderByCreatedAtAsc(persisted.getId()))
+                .thenAnswer(invocation -> persisted.getDecisions());
+        when(cancellationDecisionRepository.saveAll(any())).thenAnswer(invocation -> {
+            List<fit.iuh.se.orderservice.entities.CancellationDecision> saved = invocation.getArgument(0);
+            persisted.setDecisions(saved);
+            return saved;
+        });
+        stubPersistence(order);
+
+        CancellationResultResponse result = orderService.cancelOrder(orderId,
+                new CancelOrderRequest(CancellationReason.MERCHANT_REQUEST, "  stop   shipment "),
+                operationKey,
+                new CancellationPolicyService.ActorContext(actorId, CancellationInitiatorType.MERCHANT, false, false));
+
+        assertEquals(CancellationFinalAction.MIXED, result.getFinalAction());
+        assertEquals(2, result.getDecisions().size());
+        assertTrue(result.getDecisions().stream().allMatch(d -> d.getFeeAmount().signum() == 0
+                && d.getDriverCompensationAmount().signum() == 0
+                && "CANCEL_POLICY_V1".equals(d.getPolicyVersion())));
+        ArgumentCaptor<OrderCancellationRequestedEvent> event = ArgumentCaptor.forClass(OrderCancellationRequestedEvent.class);
+        verify(orderEventPublisher).publishOrderCancellationRequested(event.capture());
+        assertEquals(persisted.getId(), event.getValue().getRequestId());
+        assertEquals(CancellationReason.MERCHANT_REQUEST, event.getValue().getReasonCode());
+        assertEquals("CANCEL_POLICY_V1", event.getValue().getPolicyVersion());
+    }
+
+    @Test
+    void sameKeySameFingerprintReplaysAndDifferentFingerprintConflicts() {
+        UUID orderId = UUID.randomUUID();
+        UUID actorId = UUID.randomUUID();
+        UUID key = UUID.randomUUID();
+        CancellationRequest persisted = pendingRequest(key, orderId, actorId);
+        doAnswer(invocation -> {
+            if (persisted.getRequestFingerprint() == null) {
+                persisted.setRequestFingerprint(invocation.getArgument(2));
+                persisted.setStatus(CancellationDecisionStatus.APPLIED);
+                persisted.setFinalAction(CancellationFinalAction.NO_CHANGE);
+            }
+            return null;
+        }).when(cancellationRequestClaimService).claim(any(), eq(key), any(), eq(orderId), any(), any(), any());
+        when(cancellationRequestRepository.findLockedByOperationKey(key)).thenReturn(Optional.of(persisted));
+        when(cancellationDecisionRepository.findByRequestIdOrderByCreatedAtAsc(persisted.getId())).thenReturn(List.of());
+        Order order = Order.builder().id(orderId).status(OrderStatus.CANCELED).build();
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(orderRepository.existsById(orderId)).thenReturn(true);
+        when(orderMapper.toResponse(order)).thenReturn(new OrderResponse());
+        when(orderHistoryRepository.findByOrderIdOrderByCreatedAtDesc(orderId)).thenReturn(List.of());
+        when(orderHistoryMapper.toResponseList(any())).thenReturn(List.of());
+        CancellationPolicyService.ActorContext actor = new CancellationPolicyService.ActorContext(
+                actorId, CancellationInitiatorType.MERCHANT, false, false);
+
+        CancellationResultResponse replay = orderService.cancelOrder(orderId,
+                new CancelOrderRequest(CancellationReason.OTHER, "same note"), key, actor);
+        assertTrue(replay.isReplayed());
+        assertEquals(CancellationFinalAction.NO_CHANGE, replay.getFinalAction());
+        assertThrows(ConflictException.class, () -> orderService.cancelOrder(orderId,
+                new CancelOrderRequest(CancellationReason.OTHER, "different note"), key, actor));
+        verify(orderEventPublisher, never()).publishOrderCancellationRequested(any());
+    }
 
     @Test
     void cancelsAnUncollectedShipmentWithoutCallingPayment() {
@@ -142,6 +239,41 @@ class OrderServiceImplCancellationTest {
         verify(orderEventPublisher).publishOrderCancellationRequested(eventCaptor.capture());
         assertFalse(eventCaptor.getValue().isCancelWholeOrder());
         assertEquals(java.util.List.of(pendingUnitId), eventCaptor.getValue().getCancelShipmentUnitIds());
+    }
+
+    @Test
+    void cancellingTheRestOfAPartiallyDeliveredOrderReleasesTheOtherDriverAndSettlesTheDeliveredPart() {
+        // Đơn chia 2 xe: A đã giao kiện 600.000đ; B mới nhận kiện 200.000đ
+        // (đã giữ ký quỹ) thì doanh nghiệp huỷ phần còn lại.
+        UUID orderId = UUID.randomUUID();
+        UUID driverA = UUID.randomUUID();
+        UUID driverB = UUID.randomUUID();
+        fit.iuh.se.orderservice.entities.OrderItem itemA = fit.iuh.se.orderservice.entities.OrderItem.builder()
+                .declaredValue(new BigDecimal("600000")).quantity(1).build();
+        fit.iuh.se.orderservice.entities.OrderItem itemB = fit.iuh.se.orderservice.entities.OrderItem.builder()
+                .declaredValue(new BigDecimal("200000")).quantity(1).build();
+        UUID assignedUnitId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.PARTIALLY_DELIVERED, assignedUnitId, ShipmentUnitStatus.ASSIGNED);
+        ShipmentUnit assigned = order.getShipmentUnits().getFirst();
+        assigned.setDriverId(driverB);
+        assigned.setOrderItem(itemB);
+        ShipmentUnit delivered = ShipmentUnit.builder().id(UUID.randomUUID()).unitCode("UNIT-002")
+                .status(ShipmentUnitStatus.DELIVERED).driverId(driverA).orderItem(itemA).build();
+        delivered.setOrder(order);
+        order.getShipmentUnits().add(delivered);
+        order.setDriverId(driverB);
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Không cần giao phần còn lại", UUID.randomUUID());
+
+        assertEquals(OrderStatus.PARTIALLY_DELIVERED, order.getStatus());
+        assertEquals(ShipmentUnitStatus.CANCELED, assigned.getStatus());
+        // B chưa từng chở kiện: hoàn đúng ký quỹ kiện đó và gỡ B khỏi kiện.
+        verify(driverEscrowService).refundForDriver(order, driverB, new BigDecimal("200000"));
+        verify(driverEscrowService, never()).refundForCancellation(any(Order.class));
+        assertEquals(null, assigned.getDriverId());
+        // Mọi kiện đã chốt -> tất toán phần đã giao ngay.
+        verify(applicationEventPublisher).publishEvent(any(fit.iuh.se.orderservice.service.OrderRemainderCancelledEvent.class));
     }
 
     @Test
@@ -238,5 +370,19 @@ class OrderServiceImplCancellationTest {
         unit.setOrder(order);
         order.getShipmentUnits().add(unit);
         return order;
+    }
+
+    private CancellationRequest pendingRequest(UUID operationKey, UUID orderId, UUID actorId) {
+        return CancellationRequest.builder()
+                .id(UUID.randomUUID())
+                .operationKey(operationKey)
+                .orderId(orderId)
+                .reasonCode(CancellationReason.MERCHANT_REQUEST)
+                .initiatorType(CancellationInitiatorType.MERCHANT)
+                .initiatorUserId(actorId)
+                .policyVersion(CancellationPolicyService.POLICY_VERSION)
+                .status(CancellationDecisionStatus.PENDING)
+                .decisions(new ArrayList<>())
+                .build();
     }
 }

@@ -23,7 +23,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly notificationServiceUrl = process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:8090';
 
   /**
-   * IAM khai báo `/v1/auth`, `/v1/admin/kyc` và `/v1/enterprises`, không có tiền tố `/api`.
+   * IAM khai báo `/v1/auth`, `/v1/admin/kyc`, `/v1/admin/users` và `/v1/enterprises`, không có tiền tố `/api`.
    * Client dùng `/api/...` cho mọi lời gọi cùng gốc, nên cửa ngõ phải cắt
    * tiền tố đó đúng như `storageProxy` đang làm — nếu không `/api/v1/auth/*`
    * và `/api/v1/admin/kyc/*` đều rơi vào 404 của IAM.
@@ -81,6 +81,12 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly dispatcherProxy = createProxyMiddleware({
     target: this.dispatcherServiceUrl,
     changeOrigin: true,
+  });
+
+  private readonly storageDocsProxy = createProxyMiddleware({
+    target: this.storageServiceUrl,
+    changeOrigin: true,
+    pathRewrite: { '^/dev/storage': '' },
   });
 
   private readonly dispatcherSocketProxy = createProxyMiddleware({
@@ -175,6 +181,16 @@ export class ProxyMiddleware implements NestMiddleware {
     // every downstream service and for pathRewrite rules below.
     req.url = req.originalUrl;
 
+    // The QA Swagger UI and Storage spec are available only when explicitly
+    // enabled in the local stack. Production returns 404 before generic routes.
+    if (pathname === '/swagger' || pathname.startsWith('/swagger/') || pathname === '/swagger-json' ||
+        pathname.startsWith('/dev/storage/v3/api-docs')) {
+      if (process.env.SWAGGER_ENABLED !== 'true') return res.status(404).json({ message: 'Not found' });
+      return pathname.startsWith('/dev/storage/')
+        ? this.storageDocsProxy(req, res, next)
+        : this.dispatcherProxy(req, res, next);
+    }
+
     // Internal service contracts are reachable only on the private Docker
     // network. Never proxy them from the public gateway, even for a valid
     // end-user JWT; AuthMiddleware also strips any client-supplied internal key.
@@ -186,6 +202,14 @@ export class ProxyMiddleware implements NestMiddleware {
     // requests must reach IAM, including malformed IDs that IAM will reject.
     if (/^\/(?:api\/)?v1\/enterprises(?:\/|$)/.test(pathname)) {
       console.log(`[API Gateway] Routing enterprise lookup to IAM Service: ${this.iamServiceUrl}`);
+      return this.iamProxy(req, res, next);
+    }
+
+    // Quản lý tài khoản của web admin (/admin/users) do IAM phục vụ. Không có nhánh
+    // này thì /api/v1/admin/users rơi xuống fallback fleet, còn path con chứa
+    // "/orders", "/upload"... sẽ bị các nhánh `includes` bên dưới bắt nhầm.
+    if (/^\/(?:api\/)?v1\/admin\/users(?:\/|$)/.test(pathname)) {
+      console.log(`[API Gateway] Routing admin user management to IAM Service: ${this.iamServiceUrl}`);
       return this.iamProxy(req, res, next);
     }
 
@@ -221,15 +245,21 @@ export class ProxyMiddleware implements NestMiddleware {
       console.log(`[API Gateway] Routing to Storage Service: ${this.storageServiceUrl}`);
       return this.storageProxy(req, res, next);
     }
+    // REST của chat nằm dưới /api/v1/chat/orders/... nên phải khớp trước nhánh
+    // "/orders" bên dưới, không thì bị đẩy nhầm sang order-service.
+    if (/^\/api\/v1\/chat(?:\/|$)/.test(pathname)) {
+      console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
+      return this.chatProxy(req, res, next);
+    }
     if (pathname.includes('/orders')) {
       console.log(`[API Gateway] Routing to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
     }
-    // Đánh giá tài xế và hạng thành viên do order-service quản lý. Phải khớp
-    // trước nhánh fleet mặc định — /api/v1/ratings/drivers/me không được rơi
-    // vào fleet chỉ vì chứa "/drivers".
-    if (/^\/api\/v1\/(?:ratings|tiers)(?:\/|$)/.test(pathname)) {
-      console.log(`[API Gateway] Routing ratings/tiers to Order Service: ${this.orderServiceUrl}`);
+    // Đánh giá tài xế, hạng thành viên và ranh giới hành chính (geo) do
+    // order-service quản lý. Phải khớp trước nhánh fleet mặc định —
+    // /api/v1/ratings/drivers/me không được rơi vào fleet chỉ vì chứa "/drivers".
+    if (/^\/api\/v1\/(?:ratings|tiers|geo|enterprise-loyalty)(?:\/|$)/.test(pathname)) {
+      console.log(`[API Gateway] Routing ratings/tiers/geo to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
     }
     if (pathname.includes('/dispatch') || pathname.includes('/manifests') || pathname.includes('/addon-offers')) {
@@ -255,10 +285,6 @@ export class ProxyMiddleware implements NestMiddleware {
     if (pathname.includes('/notifications')) {
       console.log(`[API Gateway] Routing to Notification Service: ${this.notificationServiceUrl}`);
       return this.notificationProxy(req, res, next);
-    }
-    if (pathname.includes('/chat')) {
-      console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
-      return this.chatProxy(req, res, next);
     }
     if (pathname.startsWith('/api') || pathname.startsWith('/v1')) {
       console.log(`[API Gateway] Routing to Fleet Service: ${this.fleetServiceUrl}`);

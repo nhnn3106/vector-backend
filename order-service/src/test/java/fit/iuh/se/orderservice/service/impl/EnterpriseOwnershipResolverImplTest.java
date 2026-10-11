@@ -43,6 +43,7 @@ class EnterpriseOwnershipResolverImplTest {
         EnterpriseOwnerResponse owner = new EnterpriseOwnerResponse();
         owner.setEnterpriseId(enterpriseId);
         owner.setUserId(ownerId);
+        owner.setVerifyStatus("APPROVED");
         when(restTemplate.exchange(anyString(), eq(HttpMethod.GET), any(), any(org.springframework.core.ParameterizedTypeReference.class)))
                 .thenReturn(ResponseEntity.ok(ApiResponse.success(owner)));
 
@@ -52,6 +53,20 @@ class EnterpriseOwnershipResolverImplTest {
                 eq("http://iam-service:8081/v1/enterprises/" + enterpriseId + "/owner"),
                 eq(HttpMethod.GET), request.capture(), any(org.springframework.core.ParameterizedTypeReference.class));
         assertEquals("Bearer verified-token", request.getValue().getHeaders().getFirst("Authorization"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"PENDING", "REJECTED"})
+    void refusesAnEnterpriseThatIsNotKycApproved(String verifyStatus) {
+        UUID enterpriseId = UUID.randomUUID();
+        EnterpriseOwnerResponse owner = new EnterpriseOwnerResponse();
+        owner.setEnterpriseId(enterpriseId);
+        owner.setUserId(UUID.randomUUID());
+        owner.setVerifyStatus(verifyStatus);
+        when(restTemplate.exchange(anyString(), eq(HttpMethod.GET), any(), any(org.springframework.core.ParameterizedTypeReference.class)))
+                .thenReturn(ResponseEntity.ok(ApiResponse.success(owner)));
+
+        assertThrows(ForbiddenException.class, () -> resolver.resolveOwnerUserId(enterpriseId, "Bearer token"));
     }
 
     @Test

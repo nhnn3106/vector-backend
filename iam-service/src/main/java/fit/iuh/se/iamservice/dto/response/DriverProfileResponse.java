@@ -13,5 +13,7 @@ public class DriverProfileResponse {
     UUID id;
     String fullName;
     VerifyStatus verifyStatus;
+    /** Lý do admin từ chối KYC (chỉ có khi verifyStatus = REJECTED). */
+    String rejectReason;
     DriverStatus driverStatus;
 }

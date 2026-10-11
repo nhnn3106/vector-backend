@@ -4,8 +4,8 @@ import fit.iuh.se.paymentservice.dto.CodCollectionContractDto;
 import fit.iuh.se.paymentservice.security.WalletAccessGuard;
 import fit.iuh.se.paymentservice.service.CashflowAllocationService;
 import fit.iuh.se.paymentservice.service.CodSettlementService;
-import fit.iuh.se.paymentservice.service.MarginLoanService;
 import fit.iuh.se.paymentservice.service.OrderCodContractClient;
+import fit.iuh.se.paymentservice.service.PaymentReviewService;
 import fit.iuh.se.paymentservice.service.WalletService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,22 +36,22 @@ class WalletControllerDeliveryQrTest {
     @Mock private OrderCodContractClient orderCodContractClient;
     @Mock private CodSettlementService codSettlementService;
     @Mock private WalletAccessGuard walletAccessGuard;
-    @Mock private MarginLoanService marginLoanService;
     @Mock private CashflowAllocationService cashflowAllocationService;
+    @Mock private PaymentReviewService paymentReviewService;
 
     private MockMvc mvc;
     private CodCollectionContractDto contract;
 
     @BeforeEach
     void setUp() {
-        WalletService walletService = new WalletService(null, null, null, null, null, null, null,
-                cashflowAllocationService, codSettlementService);
+        WalletService walletService = new WalletService(null, null, null, null, null, null,
+                cashflowAllocationService, codSettlementService, null, null);
         ReflectionTestUtils.setField(walletService, "companyBankId", "970422");
         ReflectionTestUtils.setField(walletService, "companyBankName", "MB");
         ReflectionTestUtils.setField(walletService, "companyAccountNo", "123");
         ReflectionTestUtils.setField(walletService, "companyAccountName", "VECTOR");
-        WalletController controller = new WalletController(walletService, marginLoanService,
-                cashflowAllocationService, walletAccessGuard, orderCodContractClient);
+        WalletController controller = new WalletController(walletService,
+                cashflowAllocationService, walletAccessGuard, orderCodContractClient, paymentReviewService, null);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
         contract = new CodCollectionContractDto();

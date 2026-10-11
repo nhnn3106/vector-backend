@@ -30,8 +30,8 @@ public class RabbitMQConfig {
     
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String INCIDENT_REPORTED_ROUTING_KEY = "incident.reported";
-    // Fleet -> Dispatcher: admin real-time alert for driver-reported incidents
-    // (BREAKDOWN/WEATHER/TRAFFIC_JAM/...). Was missing — dispatcher-service's
+    // Fleet -> Dispatcher: incident.reported (hiện chỉ còn NETWORK_ISSUE, tai nạn
+    // đi riêng qua accident.confirmed). Was missing — dispatcher-service's
     // @EventPattern('incident.reported') had no queue registered for it in
     // main.ts, so this event never actually reached dispatcher-service.
     public static final String DISPATCHER_INCIDENT_REPORTED_QUEUE = "dispatcher.incident_reported.queue";
@@ -53,6 +53,10 @@ public class RabbitMQConfig {
     // fleet must mirror it before that driver may go AVAILABLE/BUSY.
     public static final String DRIVER_VERIFIED_ROUTING_KEY = "user.driver.verified";
     public static final String FLEET_DRIVER_VERIFIED_QUEUE = "fleet.driver.verified.queue";
+    // iam-service: admin khoá / mở khoá tài khoản (trang /admin/users) - tài xế bị
+    // khoá phải rời trạng thái AVAILABLE và không được bật nhận chuyến lại.
+    public static final String USER_ACCOUNT_LOCK_CHANGED_ROUTING_KEY = "user.account.lock_changed";
+    public static final String FLEET_USER_ACCOUNT_LOCK_CHANGED_QUEUE = "fleet.user.account_lock_changed.queue";
     public static final String FLEET_LISTENER_DLX = "fleet.listener.dlx";
     public static final String FLEET_LISTENER_DLQ = "fleet.listener.dlq";
 
@@ -133,6 +137,16 @@ public class RabbitMQConfig {
     @Bean
     public Binding fleetDriverVerifiedBinding(Queue fleetDriverVerifiedQueue, TopicExchange userExchange) {
         return BindingBuilder.bind(fleetDriverVerifiedQueue).to(userExchange).with(DRIVER_VERIFIED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue fleetUserAccountLockChangedQueue() {
+        return new Queue(FLEET_USER_ACCOUNT_LOCK_CHANGED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding fleetUserAccountLockChangedBinding(Queue fleetUserAccountLockChangedQueue, TopicExchange userExchange) {
+        return BindingBuilder.bind(fleetUserAccountLockChangedQueue).to(userExchange).with(USER_ACCOUNT_LOCK_CHANGED_ROUTING_KEY);
     }
 
     @Bean
