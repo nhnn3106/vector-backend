@@ -26,6 +26,9 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
     Optional<PaymentTransaction> findByIdForUpdate(@Param("id") Long id);
     List<PaymentTransaction> findByOrderId(String orderId);
 
+    /** Ghi bù sổ doanh thu nền tảng từ các bút toán chia cước đã có. */
+    List<PaymentTransaction> findByTransactionTypeIn(Collection<TransactionType> transactionTypes);
+
     boolean existsByOrderIdAndTransactionTypeIn(String orderId, Collection<TransactionType> transactionTypes);
     /**
      * Loại trùng theo (orderId, ví) thay vì chỉ orderId — một đơn có thể bị

@@ -25,6 +25,8 @@ public class OrderReturnedEvent implements Serializable {
     private UUID driverId;
     private UUID businessUserId;
     private String paymentMethod;
+    /** STANDARD / EXPRESS — như OrderDeliveredEvent.serviceType. */
+    private String serviceType;
     private BigDecimal declaredValue;
     private BigDecimal shippingFee;
     private BigDecimal baseShippingFee;

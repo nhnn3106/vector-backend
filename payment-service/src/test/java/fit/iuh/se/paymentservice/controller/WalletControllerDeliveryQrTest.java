@@ -44,8 +44,8 @@ class WalletControllerDeliveryQrTest {
 
     @BeforeEach
     void setUp() {
-        WalletService walletService = new WalletService(null, null, null, null, null, null, null,
-                cashflowAllocationService, codSettlementService, null);
+        WalletService walletService = new WalletService(null, null, null, null, null, null,
+                cashflowAllocationService, codSettlementService, null, null);
         ReflectionTestUtils.setField(walletService, "companyBankId", "970422");
         ReflectionTestUtils.setField(walletService, "companyBankName", "MB");
         ReflectionTestUtils.setField(walletService, "companyAccountNo", "123");

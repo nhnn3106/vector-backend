@@ -40,6 +40,10 @@ class OrderDispatchInput(BaseModel):
     delivery: LocationPoint = Field(..., description="Delivery location details")
     pickupTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed time window for pickup")
     deliveryTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed time window for delivery")
+    declaredValue: float = Field(
+        default=0.0, ge=0,
+        description="Declared goods value (VND); the driver must hold this much in escrow to take the order",
+    )
 
 
 class VehicleDispatchInput(BaseModel):
@@ -56,6 +60,13 @@ class VehicleDispatchInput(BaseModel):
     currentVolumeCbm: float = Field(default=0.0, ge=0, description="Current volume of loaded packages")
     shiftTimeWindow: Optional[TimeWindow] = Field(None, description="Allowed shift working hours")
     pendingStops: List[ManifestStopInput] = Field(default_factory=list, description="Pending stops for the active route")
+    escrowCapacity: Optional[float] = Field(
+        None,
+        description=(
+            "Driver's available wallet balance (VND): the declared value of all orders newly given to this "
+            "vehicle must not exceed it. Null = not constrained. May be negative (driver owes the platform)."
+        ),
+    )
 
 
 class OptimizeVrpRequest(BaseModel):
@@ -123,7 +134,7 @@ class PackingCheckRequest(BaseModel):
 
 class RejectedOrder(BaseModel):
     orderId: str
-    reason: Literal["CAPACITY", "PRECEDENCE", "DELAY_TOLERANCE", "EXTRA_TIME"]
+    reason: Literal["CAPACITY", "PRECEDENCE", "DELAY_TOLERANCE", "EXTRA_TIME", "ESCROW"]
     detail: Optional[str] = None
 
 

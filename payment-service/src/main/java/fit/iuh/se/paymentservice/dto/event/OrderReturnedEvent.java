@@ -25,6 +25,8 @@ public class OrderReturnedEvent {
     private String driverId;
     private String businessUserId;
     private String paymentMethod;
+    /** STANDARD / EXPRESS — chỉ để ghi sổ doanh thu nền tảng; null với event cũ. */
+    private String serviceType;
     /** Tiền hàng của các kiện tài xế này đã hoàn — đúng số ký quỹ cần nhả. */
     private BigDecimal declaredValue;
     /** Phần cước doanh nghiệp thực trả cho các kiện này (sau ưu đãi hạng). */
