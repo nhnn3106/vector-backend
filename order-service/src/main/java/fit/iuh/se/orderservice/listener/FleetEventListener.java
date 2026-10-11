@@ -79,6 +79,10 @@ public class FleetEventListener {
             return;
         }
 
+        // Chờ lệnh huỷ đang chạy của cùng đơn commit rồi mới đọc: trước đây event
+        // "tài xế bắt đầu lấy hàng" tới ngay sau lệnh huỷ đọc kiện cũ (chưa huỷ)
+        // và ghi đè, đơn CANCELED quay về PICKING_UP.
+        orderRepository.lockForStatusChange(event.getOrderId());
         Optional<Order> orderOpt = orderRepository.findById(event.getOrderId());
         if (orderOpt.isEmpty()) {
             log.warn("Order not found for task status update: {}", event.getOrderId());
