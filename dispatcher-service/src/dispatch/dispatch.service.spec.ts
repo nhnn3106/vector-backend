@@ -140,7 +140,7 @@ describe('DispatchService arrival concurrency', () => {
   });
 
   it('treats a lost ARRIVED compare-and-set as idempotent and publishes no duplicate event', async () => {
-    const { service, stopRepo, arrivalGeofenceService, stopStatusEventOutbox } =
+    const { service, stopRepo, manifestRepo, arrivalGeofenceService, stopStatusEventOutbox } =
       buildService();
     const inProgressStop = {
       id: 'stop-1',
@@ -150,7 +150,9 @@ describe('DispatchService arrival concurrency', () => {
       lat: 10.7,
       lng: 106.7,
     };
-    stopRepo.findOne.mockResolvedValueOnce(inProgressStop);
+    stopRepo.findOne.mockResolvedValue(inProgressStop);
+    stopRepo.find.mockResolvedValue([]);
+    manifestRepo.findOne.mockResolvedValueOnce({ id: 'manifest-1', driverId: 'driver-1', status: 'IN_PROGRESS' });
     stopStatusEventOutbox.transition.mockResolvedValue({
       stop: { ...inProgressStop, status: 'ARRIVED' },
       changed: false,
@@ -2037,6 +2039,68 @@ describe('DispatchService — one order never gets two open manifests (BUG-5)', 
     ).toBeNull();
   });
 
+  it('drops a plan whose order was cancelled while the dispatch run was planning', async () => {
+    const { service, manifestRepo, orderRepo } = buildWithTable();
+    orderRepo.count.mockResolvedValue(1);
+
+    const saved = await (service as any).persistNewManifest(planFor('drv-D01', 'veh-1'), [order], [], {}, retry);
+
+    expect(saved).toBeNull();
+    expect(manifestRepo.save).not.toHaveBeenCalled();
+    expect(orderRepo.count).toHaveBeenCalledWith({
+      where: { orderId: expect.anything(), dispatchStatus: 'CANCELED' },
+    });
+  });
+
+  it('drops a plan for a driver who declined the order after the run computed its exclusions', async () => {
+    const { service, manifestRepo, stopRepo } = buildWithTable();
+    // The run started before the rejection: its own retry context excludes nobody.
+    stopRepo.find.mockResolvedValue([
+      { orderId: 'order-1', manifest: { id: 'mnf-rejected', driverId: 'drv-D01', vehicleId: 'veh-1' } },
+    ]);
+
+    const saved = await (service as any).persistNewManifest(planFor('drv-D01', 'veh-1'), [order], [], {}, retry);
+
+    expect(saved).toBeNull();
+    expect(manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('still offers the declined order to a different driver', async () => {
+    const { service, stopRepo } = buildWithTable();
+    stopRepo.find.mockResolvedValue([
+      { orderId: 'order-1', manifest: { id: 'mnf-rejected', driverId: 'drv-D01', vehicleId: 'veh-1' } },
+    ]);
+
+    const saved = await (service as any).persistNewManifest(planFor('drv-D02', 'veh-2'), [order], [], {}, retry);
+
+    expect(saved).not.toBeNull();
+  });
+
+  it('a whole-order cancellation waits for an in-flight manifest save', async () => {
+    const { service, manifestRepo, orderRepo, stopRepo, table } = buildWithTable();
+    stopRepo.find.mockResolvedValue([]);
+    const order1 = [order];
+    const events: string[] = [];
+    manifestRepo.save.mockImplementation(async (m: any) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      events.push('manifest saved');
+      const saved = { ...m, id: 'mnf-1', stops: [] };
+      table.push(saved);
+      return saved;
+    });
+    orderRepo.update.mockImplementation(async () => {
+      events.push('order cancelled');
+      return { affected: 1 };
+    });
+
+    await Promise.all([
+      (service as any).persistNewManifest(planFor('drv-D01', 'veh-1'), order1, [], {}, retry),
+      service.applyOrderCancellation({ orderId: 'order-1', cancelWholeOrder: true } as any),
+    ]);
+
+    expect(events).toEqual(['manifest saved', 'order cancelled']);
+  });
+
   it('a failed save does not block the next one (lock is released)', async () => {
     const { service, manifestRepo } = buildWithTable();
     manifestRepo.save.mockRejectedValueOnce(new Error('db down'));
@@ -2905,7 +2969,7 @@ describe('DispatchService — failed delivery (no recipient) keeps the route mov
   });
 
   it('passes the failure reason through and starts the next stop after a FAILED delivery', async () => {
-    const { service, manifestRepo, gateway, stopStatusEventOutbox } = buildService();
+    const { service, manifestRepo, stopRepo, gateway, stopStatusEventOutbox } = buildService();
     const failed = { id: 'stop-2', manifestId: 'manifest-1', stopType: 'DELIVERY', sequenceOrder: 2, status: 'FAILED', failureReason: 'RECIPIENT_UNREACHABLE' };
     const manifest = manifestWith([
       { id: 'stop-1', stopType: 'PICKUP', sequenceOrder: 1, status: 'SUCCESS' },
@@ -2916,6 +2980,8 @@ describe('DispatchService — failed delivery (no recipient) keeps the route mov
     stopStatusEventOutbox.transition
       .mockResolvedValueOnce({ stop: failed, changed: true, previousStatus: 'ARRIVED', returnStop: { id: 'ret-1' } })
       .mockResolvedValueOnce({ stop: { id: 'stop-3', status: 'IN_PROGRESS' }, changed: false, previousStatus: 'IN_PROGRESS' });
+    stopRepo.findOne.mockResolvedValueOnce({ ...failed, status: 'ARRIVED' });
+    stopRepo.find.mockResolvedValue([]);
     manifestRepo.findOne.mockResolvedValue(manifest);
     jest.spyOn(service as any, 'getManifestById').mockResolvedValue(manifest);
 
@@ -2935,7 +3001,7 @@ describe('DispatchService — failed delivery (no recipient) keeps the route mov
   });
 
   it('does not complete the manifest when the failed delivery was the last stop — the RETURN stop starts instead', async () => {
-    const { service, manifestRepo, stopStatusEventOutbox } = buildService();
+    const { service, manifestRepo, stopRepo, stopStatusEventOutbox } = buildService();
     const failed = { id: 'stop-2', manifestId: 'manifest-1', stopType: 'DELIVERY', sequenceOrder: 2, status: 'FAILED' };
     const manifest = manifestWith([
       { id: 'stop-1', stopType: 'PICKUP', sequenceOrder: 1, status: 'SUCCESS' },
@@ -2945,6 +3011,8 @@ describe('DispatchService — failed delivery (no recipient) keeps the route mov
     stopStatusEventOutbox.transition
       .mockResolvedValueOnce({ stop: failed, changed: true, previousStatus: 'ARRIVED', returnStop: { id: 'ret-1' } })
       .mockResolvedValueOnce({ stop: { id: 'ret-1', status: 'IN_PROGRESS' }, changed: false, previousStatus: 'IN_PROGRESS' });
+    stopRepo.findOne.mockResolvedValueOnce({ ...failed, status: 'ARRIVED' });
+    stopRepo.find.mockResolvedValue([]);
     manifestRepo.findOne.mockResolvedValue(manifest);
     jest.spyOn(service as any, 'getManifestById').mockResolvedValue(manifest);
     const fleetSync = jest.spyOn(service as any, 'synchronizeFleetDriverStatus').mockResolvedValue(undefined);
@@ -3021,7 +3089,7 @@ describe('pickup confirmation requires the order escrow', () => {
   const setup = () => {
     const built = buildService();
     built.stopRepo.findOne.mockResolvedValue(pickup);
-    built.manifestRepo.findOne.mockResolvedValue({ id: 'mnf-1', driverId: 'drv-1', stops: [pickup] });
+    built.manifestRepo.findOne.mockResolvedValue({ id: 'mnf-1', driverId: 'drv-1', status: 'ASSIGNED', stops: [pickup] });
     return built;
   };
 
@@ -3053,6 +3121,68 @@ describe('pickup confirmation requires the order escrow', () => {
     await expect(service.updateStopStatus('p1', 'COMPLETED', {}, 'drv-1'))
       .rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(stopStatusEventOutbox.transition).not.toHaveBeenCalled();
+  });
+});
+
+describe('driver stop updates are limited to accepted manifests and picked-up goods', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const pickup = { id: 'p1', manifestId: 'mnf-1', orderId: 'order-a', stopType: 'PICKUP', status: 'IN_PROGRESS', shipmentUnitIds: ['u1'] };
+  const delivery = { id: 'd1', manifestId: 'mnf-1', orderId: 'order-a', stopType: 'DELIVERY', status: 'PENDING', shipmentUnitIds: ['u1'] };
+
+  const setup = (manifestStatus: string, stops: any[]) => {
+    const built = buildService();
+    built.stopRepo.findOne.mockImplementation(async ({ where }: any) => stops.find((stop) => stop.id === where.id) ?? null);
+    built.stopRepo.find.mockImplementation(async ({ where }: any) =>
+      stops.filter((stop) => stop.manifestId === where.manifestId && stop.orderId === where.orderId && stop.stopType === where.stopType));
+    built.manifestRepo.findOne.mockResolvedValue({ id: 'mnf-1', driverId: 'drv-1', status: manifestStatus, stops });
+    return built;
+  };
+
+  it.each(['OFFERED', 'REJECTED', 'CANCELED', 'COMPLETED', 'ABORTED_INCIDENT'])(
+    'rejects any driver stop update while the manifest is %s',
+    async (manifestStatus) => {
+      const { service, stopStatusEventOutbox } = setup(manifestStatus, [pickup, { ...delivery, status: 'ARRIVED' }]);
+
+      await expect(service.updateStopStatus('d1', 'COMPLETED', { evidenceImageUrl: 'https://e.test/a.jpg' }, 'drv-1'))
+        .rejects.toBeInstanceOf(ConflictException);
+      expect(stopStatusEventOutbox.transition).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['PENDING', 'IN_PROGRESS'])('never completes a delivery straight from %s (skips ARRIVED + geofence)', async (status) => {
+    const { service, stopStatusEventOutbox } = setup('IN_PROGRESS', [{ ...pickup, status: 'COMPLETED' }, { ...delivery, status }]);
+
+    await expect(service.updateStopStatus('d1', 'COMPLETED', { evidenceImageUrl: 'https://e.test/a.jpg' }, 'drv-1'))
+      .rejects.toThrow(/must be ARRIVED/);
+    expect(stopStatusEventOutbox.transition).not.toHaveBeenCalled();
+  });
+
+  it('blocks arriving at a delivery whose goods were not picked up on this manifest', async () => {
+    const { service, arrivalGeofenceService } = setup('IN_PROGRESS', [pickup, { ...delivery, status: 'IN_PROGRESS' }]);
+
+    await expect(service.updateStopStatus('d1', 'ARRIVED', {}, 'drv-1')).rejects.toThrow(/lấy hàng xong/);
+    expect(arrivalGeofenceService.verifyArrival).not.toHaveBeenCalled();
+  });
+
+  it('ignores the pickup of other units of the same order', async () => {
+    const otherUnitPickup = { ...pickup, id: 'p2', shipmentUnitIds: ['u2'] };
+    const { service, stopStatusEventOutbox } = setup('IN_PROGRESS', [
+      { ...pickup, status: 'COMPLETED' }, otherUnitPickup, { ...delivery, status: 'IN_PROGRESS' },
+    ]);
+    stopStatusEventOutbox.transition.mockResolvedValue({ stop: { ...delivery, status: 'ARRIVED' }, changed: false, previousStatus: 'ARRIVED' });
+
+    await service.updateStopStatus('d1', 'ARRIVED', {}, 'drv-1');
+    expect(stopStatusEventOutbox.transition).toHaveBeenCalled();
+  });
+
+  it('lets an identical retry through so the outbox can answer idempotently', async () => {
+    const done = { ...delivery, status: 'COMPLETED' };
+    const { service, stopStatusEventOutbox } = setup('COMPLETED', [{ ...pickup, status: 'COMPLETED' }, done]);
+    stopStatusEventOutbox.transition.mockResolvedValue({ stop: done, changed: false, previousStatus: 'COMPLETED' });
+
+    await expect(service.updateStopStatus('d1', 'COMPLETED', { evidenceImageUrl: 'https://e.test/a.jpg' }, 'drv-1'))
+      .resolves.toMatchObject({ status: 'COMPLETED' });
   });
 });
 
