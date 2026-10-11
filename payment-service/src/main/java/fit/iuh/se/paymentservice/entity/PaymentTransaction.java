@@ -67,4 +67,14 @@ public class PaymentTransaction {
     @UpdateTimestamp
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
+
+    /**
+     * Chỉ để hiển thị, không lưu DB: dòng giữ phí ship đơn trả trước (PAYMENT
+     * PENDING) giữ nguyên PENDING mãi vì tất toán/hoàn ghi dòng riêng — bảng kê
+     * đối soát cần đúng dòng giữ gốc. Sổ ví điền trường này (HELD / SETTLED /
+     * REFUNDED, xem {@code PrepaidHoldStates}) để web không hiện "PENDING" cho
+     * đơn đã xong.
+     */
+    @Transient
+    private String holdState;
 }
