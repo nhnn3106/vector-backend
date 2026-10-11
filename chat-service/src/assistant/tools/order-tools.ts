@@ -11,6 +11,7 @@ import {
   pickupInputOf,
 } from '../orders/order-action';
 import { ColumnMapping, IMPORT_COLUMNS, MAX_IMPORT_ROWS, sanitizeColumnMapping } from '../orders/order-import';
+import { packageDefaultProblems, packageDefaultsOf, unconfirmedPackageValues } from '../orders/package-defaults';
 import type { AssistantActionType } from '../actions/assistant-action.schema';
 import type { AssistantTool, ToolContext } from './assistant-tools';
 
@@ -215,6 +216,21 @@ const draftOrdersFromFileTool: AssistantTool = {
           description: 'Cách thanh toán áp cho mọi dòng thiếu cột/ô thanh toán — chỉ điền khi người dùng đã nói rõ (VD "COD hết").',
         },
         defaultServiceType: { type: 'string', enum: ['STANDARD', 'EXPRESS'], description: 'Dịch vụ cho mọi dòng để trống.' },
+        defaultPackage: {
+          type: 'object',
+          description:
+            'Quy cách kiện chung áp cho các dòng file thiếu cột hoặc để trống ô (số kiện, cân nặng, kích thước, tên hàng). ' +
+            'CHỈ điền khi người dùng đã nói rõ trong cuộc trò chuyện (VD "tất cả 1 kiện 20x15x10cm"); chỉ điền đúng các con số họ nói. ' +
+            'Không suy ra từ tên hàng, không tự đặt giá trị phổ biến. Không có giá trị hàng/COD — tiền thu hộ luôn lấy từ file.',
+          properties: {
+            quantity: { type: 'integer', description: 'Số kiện mỗi dòng/đơn.' },
+            weightKg: { type: 'number', description: 'Cân nặng MỖI kiện (kg).' },
+            lengthCm: { type: 'integer', description: 'Dài (cm).' },
+            widthCm: { type: 'integer', description: 'Rộng (cm).' },
+            heightCm: { type: 'integer', description: 'Cao (cm).' },
+            itemName: { type: 'string', description: 'Tên hàng chung, đúng như người dùng nói.' },
+          },
+        },
         ...PICKUP_PROPERTIES,
       },
       required: ['fileId'],
@@ -239,6 +255,18 @@ const draftOrdersFromFileTool: AssistantTool = {
         }
         mapping = checked.mapping;
       }
+      const packageDefaults = packageDefaultsOf(args.defaultPackage);
+      if (packageDefaults) {
+        const problems = packageDefaultProblems(packageDefaults);
+        if (problems.length) return { error: 'Quy cách chung không hợp lệ, chưa soạn thẻ.', problems };
+        const unconfirmed = unconfirmedPackageValues(packageDefaults, context.userTexts ?? []);
+        if (unconfirmed.length) {
+          return {
+            error: 'Quy cách chung có giá trị người dùng chưa nói trong cuộc trò chuyện — không tự điền. Hỏi lại người dùng rồi gọi lại tool.',
+            problems: unconfirmed,
+          };
+        }
+      }
       const draft = await draftFileOrders(
         caller(context),
         {
@@ -250,9 +278,24 @@ const draftOrdersFromFileTool: AssistantTool = {
           notices: file.notices ?? [],
         },
         pickupOf(args),
-        { paymentMethod: args.defaultPaymentMethod, serviceType: args.defaultServiceType },
+        { paymentMethod: args.defaultPaymentMethod, serviceType: args.defaultServiceType, package: packageDefaults },
       );
-      if (draft.fileErrors.length) return { error: 'File chưa đọc được thành đơn.', problems: draft.fileErrors };
+      if (draft.fileErrors.length) {
+        const needs = draft.missingPackageFields ?? [];
+        return {
+          error: 'File chưa đọc được thành đơn.',
+          problems: draft.fileErrors,
+          ...(needs.length
+            ? {
+                needsPackageDefaults: needs,
+                note:
+                  'Đừng bảo người dùng gửi lại file. Hỏi đúng MỘT câu về quy cách chung cho mọi đơn còn thiếu (' +
+                  needs.join(', ') +
+                  ') rồi gọi lại tool với defaultPackage đúng các số họ nói. Muốn mỗi đơn một quy cách khác thì họ thêm cột vào file (có thể ghi gộp cột "Kích thước" dạng 30x20x10).',
+              }
+            : {}),
+        };
+      }
       if (!draft.orders.length) return { error: 'File không có dòng đơn hàng nào.' };
       return saveDraft(context, 'CREATE_ORDERS_BATCH', draft);
     });

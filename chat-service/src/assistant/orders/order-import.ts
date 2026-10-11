@@ -310,6 +310,8 @@ export interface DraftItem {
   height: number;
   declaredValue: number;
   isFragile: boolean;
+  /** Phần của kiện lấy theo quy cách chung người dùng nói trong chat (file thiếu cột / ô trống) — thẻ hiện nhãn "Quy cách chung". */
+  defaulted?: PackageDefaultPart[];
 }
 
 export interface SourceRow {
@@ -345,6 +347,8 @@ export interface ParsedImport {
   /** Thông báo cấp file (đã bỏ qua dòng ví dụ, cột lạ…). */
   notices: string[];
   dataRowCount: number;
+  /** Cột kiện (số kiện/kích thước/cân nặng/tên hàng) file thiếu mà chưa có quy cách chung bù — AI hỏi người dùng một câu. */
+  missingPackageFields?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -600,8 +604,87 @@ function linePrefix(order: { lines: number[] }, line: number): string {
   return order.lines.length > 1 ? `Dòng ${line}: ` : '';
 }
 
+/**
+ * Quy cách kiện chung người dùng nói trong chat ("1 kiện, 20x15x10cm, 2kg"), bù cho file thiếu
+ * cột hoặc ô trống. Cố ý KHÔNG có giá trị hàng/COD: đó là tiền thu hộ, phải lấy từ file từng đơn.
+ */
+export type PackageDefaults = {
+  quantity?: number;
+  weightKg?: number;
+  lengthCm?: number;
+  widthCm?: number;
+  heightCm?: number;
+  itemName?: string;
+};
+
+export type PackageDefaultPart = 'itemName' | 'quantity' | 'weight' | 'dimensions';
+
 /** Giá trị dùng chung cho mọi dòng khi file không có cột đó hoặc ô để trống (người dùng nói "COD hết"). */
-export type OrderDefaults = { paymentMethod?: string; serviceType?: string };
+export type OrderDefaults = { paymentMethod?: string; serviceType?: string; package?: PackageDefaults };
+
+const hasValue = (value: unknown) => value !== undefined && value !== null && value !== '';
+
+/** Quy cách chung có bù được cột này không (Dài/Rộng/Cao đi cùng nhau). */
+function packageDefaultCovers(pkg: PackageDefaults | undefined, field: ImportField): boolean {
+  if (!pkg) return false;
+  switch (field) {
+    case 'itemName':
+      return hasValue(pkg.itemName);
+    case 'quantity':
+      return hasValue(pkg.quantity);
+    case 'weight':
+      return hasValue(pkg.weightKg);
+    case 'length':
+    case 'width':
+    case 'height':
+      return hasValue(pkg.lengthCm) && hasValue(pkg.widthCm) && hasValue(pkg.heightCm);
+    default:
+      return false;
+  }
+}
+
+const PACKAGE_FIELDS: ImportField[] = ['itemName', 'quantity', 'weight', 'length', 'width', 'height'];
+
+/** "1 kiện, 20×15×10 cm, 2 kg mỗi kiện" — mô tả phần đã bù để in lên thẻ. */
+export function describePackageDefaults(pkg: PackageDefaults, parts: PackageDefaultPart[]): string {
+  const text: string[] = [];
+  if (parts.includes('quantity')) text.push(`${pkg.quantity} kiện`);
+  if (parts.includes('dimensions')) text.push(`${pkg.lengthCm}×${pkg.widthCm}×${pkg.heightCm} cm`);
+  if (parts.includes('weight')) text.push(`${String(pkg.weightKg).replace('.', ',')} kg mỗi kiện`);
+  if (parts.includes('itemName')) text.push(`tên hàng "${pkg.itemName}"`);
+  return text.join(', ');
+}
+
+/** Điền quy cách chung vào các ô kiện còn trống của một dòng; ô có giá trị trong file luôn được giữ. */
+function applyPackageDefaults(
+  row: SourceRow,
+  pkg: PackageDefaults | undefined,
+): { row: SourceRow; parts: PackageDefaultPart[] } {
+  if (!pkg) return { row, parts: [] };
+  const values = { ...row.values };
+  const blank = (field: ImportField) => !(values[field] ?? '').trim();
+  const parts: PackageDefaultPart[] = [];
+  if (hasValue(pkg.itemName) && blank('itemName')) {
+    values.itemName = String(pkg.itemName);
+    parts.push('itemName');
+  }
+  if (hasValue(pkg.quantity) && blank('quantity')) {
+    values.quantity = String(pkg.quantity);
+    parts.push('quantity');
+  }
+  if (hasValue(pkg.weightKg) && blank('weight')) {
+    values.weight = String(pkg.weightKg);
+    parts.push('weight');
+  }
+  // Kích thước là một bộ: chỉ bù khi dòng không ghi chiều nào (kể cả cột gộp), không trộn D của file với R/C chung.
+  if (packageDefaultCovers(pkg, 'length') && blank('length') && blank('width') && blank('height') && blank('dimensions')) {
+    values.length = String(pkg.lengthCm);
+    values.width = String(pkg.widthCm);
+    values.height = String(pkg.heightCm);
+    parts.push('dimensions');
+  }
+  return { row: parts.length ? { line: row.line, values } : row, parts };
+}
 
 interface ParseOptions {
   savedAddresses?: SavedAddressLike[];
@@ -645,12 +728,20 @@ export function parseImportRows(rows: CellValue[][], options: ParseOptions = {})
       column.required &&
       header.columns[column.field] === undefined &&
       !(column.field === 'paymentMethod' && options.defaults?.paymentMethod) &&
+      !packageDefaultCovers(options.defaults?.package, column.field) &&
       !(viaAddressBook && ['receiverName', 'receiverPhone', 'receiverAddress'].includes(column.field)) &&
       !(viaDimensions && ['length', 'width', 'height'].includes(column.field)),
   );
   if (missing.length > 0) {
     fileErrors.push(`File thiếu cột bắt buộc: ${missing.map((column) => `"${column.header.replace(' *', '')}"`).join(', ')}.`);
   }
+  const missingPackageFields = [
+    ...new Set(
+      missing
+        .filter((column) => PACKAGE_FIELDS.includes(column.field))
+        .map((column) => (['length', 'width', 'height'].includes(column.field) ? 'Kích thước' : FIELD_LABELS[column.field])),
+    ),
+  ];
   if (header.duplicateFields.length > 0) {
     fileErrors.push(`File có cột bị lặp: ${[...new Set(header.duplicateFields)].map((field) => `"${FIELD_LABELS[field]}"`).join(', ')}.`);
   }
@@ -698,7 +789,7 @@ export function parseImportRows(rows: CellValue[][], options: ParseOptions = {})
     fileErrors.push(`File có ${dataRows.length} dòng dữ liệu, vượt giới hạn ${MAX_IMPORT_ROWS} dòng mỗi lần nhập. Hãy chia thành nhiều file.`);
   }
   if (fileErrors.length > 0) {
-    return { orders: [], fileErrors, notices, dataRowCount: dataRows.length };
+    return { orders: [], fileErrors, notices, dataRowCount: dataRows.length, missingPackageFields };
   }
 
   // Gom dòng theo mã tham chiếu (không phân biệt hoa thường); không có mã → một dòng một đơn.
@@ -716,7 +807,11 @@ export function parseImportRows(rows: CellValue[][], options: ParseOptions = {})
 
   const orders = groups.map((group) => buildDraftOrder(group, options.savedAddresses ?? [], options.defaults));
   flagDuplicateOrders(orders);
-  return { orders, fileErrors, notices, dataRowCount: dataRows.length };
+  const defaulted = orders.filter((order) => order.items.some((item) => item.defaulted?.length)).length;
+  if (defaulted > 0) {
+    notices.push(`Áp quy cách chung cho ${defaulted}/${orders.length} đơn (phần file thiếu cột hoặc để trống) — kiểm tra lại trước khi tạo.`);
+  }
+  return { orders, fileErrors, notices, dataRowCount: dataRows.length, missingPackageFields: [] };
 }
 
 function sameOrderValue(field: ImportField, first: string, other: string): boolean {
@@ -870,10 +965,16 @@ export function buildDraftOrder(
 
   if (order.note.length > MAX_NOTE_LENGTH) error(`Ghi chú dài quá ${MAX_NOTE_LENGTH} ký tự.`);
 
-  // Kiện hàng: mỗi dòng một loại hàng.
-  for (const row of group) {
+  // Kiện hàng: mỗi dòng một loại hàng. Ô trống lấy theo quy cách chung (nếu người dùng đã nói) và ghi rõ trên đơn.
+  for (const source of group) {
+    const { row, parts } = applyPackageDefaults(source, defaults.package);
     const item = parseItem(row, order, error);
-    if (item) order.items.push(item);
+    if (!parts.length) {
+      if (item) order.items.push(item);
+      continue;
+    }
+    order.warnings.push(`${linePrefix(order, row.line)}Lấy theo quy cách chung: ${describePackageDefaults(defaults.package!, parts)}.`);
+    if (item) order.items.push({ ...item, defaulted: parts });
   }
 
   return order;
