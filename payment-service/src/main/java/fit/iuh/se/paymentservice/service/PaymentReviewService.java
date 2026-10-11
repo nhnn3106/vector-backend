@@ -29,7 +29,9 @@ public class PaymentReviewService {
             throw new IllegalStateException("Only unmatched Sepay transfers can be reviewed.");
         }
         if (transaction.getStatus() == TransactionStatus.FAILED) {
-            return transaction;
+            // Đóng lần hai trước đây vẫn trả 200 như vừa xử lý xong: hai admin bấm
+            // cùng lúc đều tưởng mình là người đóng, lý do của người sau bị mất.
+            throw new IllegalStateException("Review transaction was already closed.");
         }
         if (transaction.getStatus() != TransactionStatus.NEEDS_REVIEW) {
             throw new IllegalStateException("Only NEEDS_REVIEW transactions can be dismissed.");
