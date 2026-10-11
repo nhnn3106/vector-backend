@@ -581,10 +581,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     // Recovery scans dispatcher_orders, not manifests. A whole-order cancellation
     // can arrive while the order is still WAITING_FOR_DRIVER and therefore has no
     // stops to clean up; terminalize that retry record before the early return.
+    // Chạy trong khoá ghi chuyến: một chuyến đang được ghi hoặc đã ghi xong
+    // trước (bước dưới sẽ huỷ nó), hoặc thấy đơn đã CANCELED và bỏ qua.
     if (instruction.cancelWholeOrder) {
-      await this.orderRepo.update(
-        { orderId: instruction.orderId },
-        { dispatchStatus: 'CANCELED', waitingReason: null },
+      await this.withManifestPersistLock(() =>
+        this.orderRepo.update(
+          { orderId: instruction.orderId },
+          { dispatchStatus: 'CANCELED', waitingReason: null },
+        ),
       );
     }
 
@@ -2244,6 +2248,38 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       if (claimedBy) {
         this.logger.warn(
           `Skipping manifest plan for driver ${plan.driverId}: its order(s) already belong to ${claimedBy.manifestCode} (${claimedBy.status}).`,
+        );
+        return null;
+      }
+
+      // Một lượt điều phối có thể chạy vài giây (VRP, nới bán kính) sau khi đã
+      // gom đơn và tính danh sách loại trừ. Trong khoảng đó đơn có thể bị huỷ,
+      // hoặc tài xế được chào trước đó vừa từ chối (đơn được nhả ra nên kiểm
+      // trùng ở trên vẫn qua) — phải kiểm lại ngay trước khi ghi chuyến.
+      const planOrders = this.getSourceOrdersForPlan(plan.orderIds || [], orders);
+      const parentOrderIds = this.uniqueIds(
+        planOrders.map((order) => order.parentOrderId || order.orderId),
+      );
+      if (parentOrderIds.length > 0) {
+        const canceledOrders = await this.orderRepo.count({
+          where: { orderId: In(parentOrderIds), dispatchStatus: 'CANCELED' },
+        });
+        if (canceledOrders > 0) {
+          this.logger.warn(
+            `Skipping manifest plan for driver ${plan.driverId}: ${canceledOrders} of its order(s) were cancelled while planning.`,
+          );
+          return null;
+        }
+      }
+      const declinedByParent = await this.findRecentlyDeclinedOffers(planOrders);
+      const declinedByThisResource = [...declinedByParent.values()].some(
+        (declined) =>
+          declined.driverIds.has(plan.driverId) ||
+          declined.vehicleIds.has(plan.vehicleId),
+      );
+      if (declinedByThisResource) {
+        this.logger.warn(
+          `Skipping manifest plan for driver ${plan.driverId}: the driver declined one of its order(s) within the last ${this.declinedOfferCooldownMinutes} min.`,
         );
         return null;
       }
@@ -5856,6 +5892,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       typeof details === 'string' ? undefined : details?.evidenceImageUrl;
     const failureReason =
       typeof details === 'string' ? undefined : details?.failureReason;
+    if (driverId) await this.assertDriverMayUpdateStop(stopId, nextStatus);
     if (nextStatus === 'ARRIVED') {
       if (!driverId)
         throw new ForbiddenException(
@@ -6059,14 +6096,66 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /**
+   * Thao tác của tài xế chỉ hợp lệ trên chuyến đã nhận và còn đang chạy (chuyến
+   * mới được chào, đã từ chối, đã huỷ hay đã kết thúc thì không), và điểm giao
+   * chỉ được tới / giao / báo thất bại khi hàng của nó đã được lấy trên chính
+   * chuyến này. Luồng nội bộ (không có driverId) không đi qua đây.
+   */
+  private async assertDriverMayUpdateStop(
+    stopId: string,
+    nextStatus: string,
+  ): Promise<void> {
+    const stop = await this.stopRepo.findOne({ where: { id: stopId } });
+    if (!stop) throw new NotFoundException('Manifest stop not found.');
+    // Gửi lại đúng trạng thái hiện tại (app retry) để outbox trả kết quả cũ.
+    if (stop.status.toUpperCase() === nextStatus) return;
+    const manifest = await this.manifestRepo.findOne({
+      where: { id: stop.manifestId },
+    });
+    if (!manifest) throw new NotFoundException('Manifest not found.');
+    if (!['ASSIGNED', 'IN_PROGRESS'].includes(manifest.status)) {
+      throw new ConflictException(
+        `Manifest is ${manifest.status}; stops can only be updated on an accepted, active manifest.`,
+      );
+    }
+    if (
+      stop.stopType !== 'DELIVERY' ||
+      !['ARRIVED', 'COMPLETED', 'SUCCESS', 'FAILED'].includes(nextStatus)
+    ) {
+      return;
+    }
+    const units = new Set(stop.shipmentUnitIds ?? []);
+    const pickups = await this.stopRepo.find({
+      where: {
+        manifestId: stop.manifestId,
+        orderId: stop.orderId,
+        stopType: 'PICKUP',
+      },
+    });
+    const pickupPending = pickups.some(
+      (pickup) =>
+        (!units.size ||
+          !pickup.shipmentUnitIds?.length ||
+          pickup.shipmentUnitIds.some((unitId) => units.has(unitId))) &&
+        !['COMPLETED', 'SUCCESS'].includes(pickup.status.toUpperCase()),
+    );
+    if (pickupPending) {
+      throw new ConflictException(
+        'Phải lấy hàng xong trước khi tới điểm giao hoặc báo giao hàng.',
+      );
+    }
+  }
+
   private assertStopStatusTransition(
     previousStatus: string,
     nextStatus: string,
     stopType?: string,
   ): void {
+    // Hoàn tất (POD) chỉ từ ARRIVED: bỏ qua ARRIVED là bỏ qua luôn geofence.
     const allowedTransitions: Record<string, string[]> = {
-      PENDING: ['IN_PROGRESS', 'COMPLETED', 'FAILED', 'CANCELED'],
-      IN_PROGRESS: ['ARRIVED', 'COMPLETED', 'FAILED', 'CANCELED'],
+      PENDING: ['IN_PROGRESS', 'FAILED', 'CANCELED'],
+      IN_PROGRESS: ['ARRIVED', 'FAILED', 'CANCELED'],
       ARRIVED: ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'],
     };
     const terminalStatuses = ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'];
@@ -6074,18 +6163,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (previousStatus === nextStatus) {
       return;
     }
-    if (
-      stopType === 'PICKUP' &&
-      nextStatus === 'COMPLETED' &&
-      previousStatus !== 'ARRIVED'
-    ) {
-      throw new ConflictException(
-        'A PICKUP stop must be ARRIVED before it can be COMPLETED.',
-      );
-    }
     if (terminalStatuses.includes(previousStatus)) {
       throw new ConflictException(
         `Stop in ${previousStatus} status cannot be changed.`,
+      );
+    }
+    if (
+      (nextStatus === 'COMPLETED' || nextStatus === 'SUCCESS') &&
+      previousStatus !== 'ARRIVED'
+    ) {
+      throw new ConflictException(
+        `A ${stopType ?? 'manifest'} stop must be ARRIVED before it can be COMPLETED.`,
       );
     }
     if (!allowedTransitions[previousStatus]?.includes(nextStatus)) {

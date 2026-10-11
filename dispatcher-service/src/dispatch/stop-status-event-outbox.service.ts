@@ -108,9 +108,10 @@ export class StopStatusEventOutboxService {
         const previousStatus = stop.status.toUpperCase();
         if (previousStatus === input.status)
           return { stop, changed: false, previousStatus };
+        // Hoàn tất (POD) chỉ từ ARRIVED: bỏ qua ARRIVED là bỏ qua luôn geofence.
         const allowed: Record<string, string[]> = {
-          PENDING: ['IN_PROGRESS', 'COMPLETED', 'FAILED', 'CANCELED'],
-          IN_PROGRESS: ['ARRIVED', 'COMPLETED', 'FAILED', 'CANCELED'],
+          PENDING: ['IN_PROGRESS', 'FAILED', 'CANCELED'],
+          IN_PROGRESS: ['ARRIVED', 'FAILED', 'CANCELED'],
           ARRIVED: ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'],
         };
         if (!allowed[previousStatus]?.includes(input.status)) {
