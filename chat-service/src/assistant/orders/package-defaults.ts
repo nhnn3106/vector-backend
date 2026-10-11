@@ -99,3 +99,35 @@ export function unconfirmedPackageValues(pkg: PackageDefaults, userTexts: string
   }
   return unconfirmed;
 }
+
+/**
+ * Chỉ giữ các giá trị người dùng đã nói. Model hay điền thêm trường file vốn
+ * đã có cột (cân nặng, tên hàng...) — bỏ riêng các trường đó thay vì chặn cả
+ * thẻ. Trường bị bỏ mà file lại thiếu cột thì parseImportRows vẫn báo thiếu
+ * cột như cũ và AI phải hỏi lại, nên giá trị chưa nói không bao giờ được áp.
+ */
+export function confirmedPackageDefaults(
+  pkg: PackageDefaults,
+  userTexts: string[],
+): { pkg: PackageDefaults | undefined; dropped: string[] } {
+  const kept: PackageDefaults = {};
+  const dropped: string[] = [];
+  for (const field of NUMBER_FIELDS) {
+    if (pkg[field] === undefined) continue;
+    const [problem] = unconfirmedPackageValues({ [field]: pkg[field] }, userTexts);
+    if (problem) dropped.push(problem);
+    else kept[field] = pkg[field];
+  }
+  // Kích thước là một bộ: thiếu một chiều đã nói thì bỏ cả bộ.
+  if (kept.lengthCm === undefined || kept.widthCm === undefined || kept.heightCm === undefined) {
+    delete kept.lengthCm;
+    delete kept.widthCm;
+    delete kept.heightCm;
+  }
+  if (pkg.itemName) {
+    const [problem] = unconfirmedPackageValues({ itemName: pkg.itemName }, userTexts);
+    if (problem) dropped.push(problem);
+    else kept.itemName = pkg.itemName;
+  }
+  return { pkg: Object.keys(kept).length ? kept : undefined, dropped };
+}

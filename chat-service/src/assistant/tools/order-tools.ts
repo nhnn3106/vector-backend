@@ -11,7 +11,7 @@ import {
   pickupInputOf,
 } from '../orders/order-action';
 import { ColumnMapping, IMPORT_COLUMNS, MAX_IMPORT_ROWS, sanitizeColumnMapping } from '../orders/order-import';
-import { packageDefaultProblems, packageDefaultsOf, unconfirmedPackageValues } from '../orders/package-defaults';
+import { confirmedPackageDefaults, packageDefaultProblems, packageDefaultsOf } from '../orders/package-defaults';
 import type { AssistantActionType } from '../actions/assistant-action.schema';
 import type { AssistantTool, ToolContext } from './assistant-tools';
 
@@ -220,7 +220,8 @@ const draftOrdersFromFileTool: AssistantTool = {
           type: 'object',
           description:
             'Quy cách kiện chung áp cho các dòng file thiếu cột hoặc để trống ô (số kiện, cân nặng, kích thước, tên hàng). ' +
-            'CHỈ điền khi người dùng đã nói rõ trong cuộc trò chuyện (VD "tất cả 1 kiện 20x15x10cm"); chỉ điền đúng các con số họ nói. ' +
+            'CHỈ điền khi người dùng đã nói rõ trong cuộc trò chuyện (VD "tất cả 1 kiện 20x15x10cm"); chỉ điền đúng các con số họ nói, ' +
+            'và chỉ các phần file còn thiếu (needsPackageDefaults) — file đã có cột cân nặng/tên hàng thì bỏ trống các trường đó. ' +
             'Không suy ra từ tên hàng, không tự đặt giá trị phổ biến. Không có giá trị hàng/COD — tiền thu hộ luôn lấy từ file.',
           properties: {
             quantity: { type: 'integer', description: 'Số kiện mỗi dòng/đơn.' },
@@ -255,18 +256,18 @@ const draftOrdersFromFileTool: AssistantTool = {
         }
         mapping = checked.mapping;
       }
-      const packageDefaults = packageDefaultsOf(args.defaultPackage);
+      const requested = packageDefaultsOf(args.defaultPackage);
+      const { pkg: packageDefaults, dropped } = requested
+        ? confirmedPackageDefaults(requested, context.userTexts ?? [])
+        : { pkg: undefined, dropped: [] as string[] };
       if (packageDefaults) {
         const problems = packageDefaultProblems(packageDefaults);
         if (problems.length) return { error: 'Quy cách chung không hợp lệ, chưa soạn thẻ.', problems };
-        const unconfirmed = unconfirmedPackageValues(packageDefaults, context.userTexts ?? []);
-        if (unconfirmed.length) {
-          return {
-            error: 'Quy cách chung có giá trị người dùng chưa nói trong cuộc trò chuyện — không tự điền. Hỏi lại người dùng rồi gọi lại tool.',
-            problems: unconfirmed,
-          };
-        }
       }
+      // Giá trị người dùng chưa nói không bao giờ được áp; báo lại để model không khẳng định đã dùng.
+      const droppedNote = dropped.length
+        ? { ignoredPackageDefaults: dropped, ignoredNote: 'Đã bỏ qua các giá trị quy cách người dùng chưa nói — không nhắc lại như đã áp dụng.' }
+        : {};
       const draft = await draftFileOrders(
         caller(context),
         {
@@ -285,6 +286,7 @@ const draftOrdersFromFileTool: AssistantTool = {
         return {
           error: 'File chưa đọc được thành đơn.',
           problems: draft.fileErrors,
+          ...droppedNote,
           ...(needs.length
             ? {
                 needsPackageDefaults: needs,
@@ -297,7 +299,8 @@ const draftOrdersFromFileTool: AssistantTool = {
         };
       }
       if (!draft.orders.length) return { error: 'File không có dòng đơn hàng nào.' };
-      return saveDraft(context, 'CREATE_ORDERS_BATCH', draft);
+      const saved = await saveDraft(context, 'CREATE_ORDERS_BATCH', draft);
+      return dropped.length ? { ...saved, ...droppedNote } : saved;
     });
   },
 };

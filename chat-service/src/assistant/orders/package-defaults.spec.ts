@@ -1,6 +1,12 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { numbersMentioned, packageDefaultProblems, packageDefaultsOf, unconfirmedPackageValues } from './package-defaults';
+import {
+  confirmedPackageDefaults,
+  numbersMentioned,
+  packageDefaultProblems,
+  packageDefaultsOf,
+  unconfirmedPackageValues,
+} from './package-defaults';
 
 describe('packageDefaultsOf', () => {
   it('chỉ giữ trường quy cách, bỏ giá trị hàng/COD', () => {
@@ -42,5 +48,26 @@ describe('unconfirmedPackageValues — chống AI tự đặt quy cách', () => 
   it('đọc số dạng chữ và số thập phân', () => {
     const numbers = numbersMentioned(['hai kiện, 1,5 kg', '40×30×30']);
     for (const value of [2, 1.5, 40, 30]) assert.ok(numbers.has(value), String(value));
+  });
+});
+
+describe('confirmedPackageDefaults', () => {
+  it('bỏ riêng giá trị model tự thêm, giữ phần người dùng đã nói', () => {
+    const result = confirmedPackageDefaults(
+      { quantity: 1, lengthCm: 20, widthCm: 15, heightCm: 10, weightKg: 2, itemName: 'Quần áo' },
+      ['Tất cả mỗi đơn 1 kiện, kích thước 20x15x10cm.'],
+    );
+    assert.deepEqual(result.pkg, { quantity: 1, lengthCm: 20, widthCm: 15, heightCm: 10 });
+    assert.deepEqual(result.dropped, ['cân nặng 2', 'tên hàng "Quần áo"']);
+  });
+
+  it('số người dùng chưa nói ở bất kỳ đâu thì bỏ', () => {
+    assert.deepEqual(confirmedPackageDefaults({ weightKg: 3 }, ['1 kiện 20x15x10']).dropped, ['cân nặng 3']);
+  });
+
+  it('kích thước thiếu một chiều đã nói thì bỏ cả bộ', () => {
+    const result = confirmedPackageDefaults({ lengthCm: 20, widthCm: 15, heightCm: 12 }, ['20x15x10']);
+    assert.equal(result.pkg, undefined);
+    assert.deepEqual(result.dropped, ['chiều cao 12']);
   });
 });
