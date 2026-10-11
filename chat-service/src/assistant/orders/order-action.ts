@@ -97,6 +97,8 @@ export type OrderActionDraft = {
   source?: { kind?: 'TABLE' | 'DOCUMENT'; fileId: string; fileName: string; sheet?: string; mapping?: ColumnMapping };
   fileErrors: string[];
   notices: string[];
+  /** File thiếu cột kiện mà chưa có quy cách chung — chỉ dùng để AI hỏi lại, không lưu vào thẻ. */
+  missingPackageFields?: string[];
 };
 
 export type Blocker = { code: string; message: string; orderId?: string };
@@ -484,6 +486,7 @@ export async function draftFileOrders(
     source: { kind: 'TABLE', fileId: source.fileId, fileName: source.fileName, sheet: source.sheet, mapping: source.mapping },
     fileErrors: parsed.fileErrors,
     notices: [...source.notices, ...parsed.notices],
+    missingPackageFields: parsed.missingPackageFields,
   };
   if (draft.fileErrors.length) return draft;
   await geocodeOrders(draft.orders, draft.pickup);
