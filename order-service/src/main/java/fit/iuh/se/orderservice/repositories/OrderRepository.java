@@ -21,6 +21,17 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, JpaSpecific
     @EntityGraph(attributePaths = {"contact", "items"})
     Optional<Order> findById(UUID id);
 
+    /**
+     * Khoá dòng đơn tới hết transaction để huỷ đơn và các event trạng thái của
+     * cùng đơn chạy nối tiếp (không ghi đè lẫn nhau). Gọi TRƯỚC lần đọc đơn đầu
+     * tiên trong transaction. NO KEY UPDATE để insert có khoá ngoại tới orders
+     * ở transaction khác không bị chặn.
+     */
+    @Query(value = LOCK_FOR_STATUS_CHANGE_SQL, nativeQuery = true)
+    List<String> lockForStatusChange(@Param("id") UUID id);
+
+    String LOCK_FOR_STATUS_CHANGE_SQL = "SELECT CAST(id AS varchar) FROM orders WHERE id = :id FOR NO KEY UPDATE";
+
     @EntityGraph(attributePaths = {"contact", "items"})
     Optional<Order> findByOrderCode(String orderCode);
 
