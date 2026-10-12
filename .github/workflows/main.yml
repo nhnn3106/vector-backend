@@ -66,9 +66,16 @@ jobs:
             ai-routing-service: 'ai-routing-service/**'
             compose: ['docker-compose*.yml', 'deploy/**']
 
+      - name: Đăng nhập Docker Hub (để kiểm tra image đã có chưa)
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Lựa chọn danh sách service
         id: pick
         env:
+          REPO: ${{ vars.DOCKERHUB_REPO }}
           INPUT: ${{ github.event.inputs.services }}
           CHANGED: ${{ steps.filter.outputs.changes || '[]' }}
         run: |
@@ -82,6 +89,17 @@ jobs:
             # Lọc bỏ trigger 'compose' để chỉ lấy tên service
             list=$(jq -r '[.[] | select(. != "compose")] | join(" ")' <<< "$CHANGED")
           fi
+
+          # Service chưa từng có image trên Docker Hub (vd. lần deploy đầu) thì build luôn,
+          # nếu không EC2 sẽ không có image để chạy dù code service đó không đổi.
+          for s in $ALL_SERVICES; do
+            case " $list " in *" $s "*) continue;; esac
+            if ! docker manifest inspect "$REPO:$s-latest" >/dev/null 2>&1; then
+              echo "==> $s chưa có image $REPO:$s-latest trên Docker Hub -> build thêm"
+              list="$list $s"
+            fi
+          done
+          list=$(echo $list)
 
           # Kiểm tra tính hợp lệ của service
           for s in $list; do
