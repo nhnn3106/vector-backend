@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Triển khai backend trên EC2 bằng image build sẵn trên Docker Hub. GitHub Actions (deploy.yml) gọi
+# Triển khai backend trên EC2 bằng image build sẵn trên Docker Hub. GitHub Actions (main.yml) gọi
 # qua SSH sau khi đã build + push image; cũng chạy tay được.
 #
 #   bash deploy/deploy.sh <tag> [service ...]   # cập nhật các service lên <tag> (commit sha)

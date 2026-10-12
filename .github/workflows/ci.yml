@@ -1,6 +1,6 @@
 # CI: chạy unit test của các service có thay đổi.
 # - Push / PR vào develop, main: chỉ test service bị đụng (lọc theo thư mục).
-# - deploy.yml gọi lại workflow này (workflow_call) với all=true trước khi build image.
+# - Có thể gọi lại workflow này (workflow_call) với all=true.
 name: CI
 
 on:
