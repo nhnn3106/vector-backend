@@ -1,0 +1,141 @@
+# Postgres + Mongo chạy NGAY TRÊN EC2 (thay RDS / Atlas / Neon cho đỡ tốn tiền).
+# Thêm file này vào COMPOSE_FILES trong deploy/ec2.env, sau docker-compose.images.yml:
+#   COMPOSE_FILES="docker-compose.yml docker-compose.images.yml docker-compose.db.yml docker-compose.prod.yml"
+# Tài khoản đặt trong vector-backend/.env trên máy chủ: VECTOR_PG_USER, VECTOR_PG_PASSWORD,
+# VECTOR_MONGO_USER, VECTOR_MONGO_PASSWORD. Mật khẩu chỉ dùng chữ + số (nằm trong URI kết nối).
+# User/mật khẩu chỉ được tạo ở LẦN ĐẦU volume còn trống; đổi sau đó phải đổi trong DB (ALTER USER...).
+# Dữ liệu nằm trong volume vector_pg_data / vector_mongo_data — `docker compose down` không mất,
+# chỉ mất khi chạy `down -v`. Nạp dữ liệu lần đầu: bash deploy/restore-db.sh <thư mục export>.
+# Cổng chỉ mở trên 127.0.0.1 của EC2: xem bằng pgAdmin/Compass qua SSH tunnel.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: vector_pg
+    mem_limit: 384m
+    command: postgres -c shared_buffers=96MB -c max_connections=150
+    environment:
+      - POSTGRES_USER=${VECTOR_PG_USER:?Đặt VECTOR_PG_USER trong .env}
+      - POSTGRES_PASSWORD=${VECTOR_PG_PASSWORD:?Đặt VECTOR_PG_PASSWORD trong .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - vector_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:7
+    container_name: vector_mongo
+    mem_limit: 512m
+    command: mongod --wiredTigerCacheSizeGB 0.25
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${VECTOR_MONGO_USER:?Đặt VECTOR_MONGO_USER trong .env}
+      - MONGO_INITDB_ROOT_PASSWORD=${VECTOR_MONGO_PASSWORD:?Đặt VECTOR_MONGO_PASSWORD trong .env}
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - vector_mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  iam-service:
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_USER=${VECTOR_PG_USER}
+      - DB_PASSWORD=${VECTOR_PG_PASSWORD}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://vector_pg:5432/iam-service
+      - SPRING_DATASOURCE_USERNAME=${VECTOR_PG_USER}
+      - SPRING_DATASOURCE_PASSWORD=${VECTOR_PG_PASSWORD}
+
+  fleet-service:
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_USERNAME=${VECTOR_PG_USER}
+      - DB_PASSWORD=${VECTOR_PG_PASSWORD}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://vector_pg:5432/vector-fleet
+      - SPRING_DATASOURCE_USERNAME=${VECTOR_PG_USER}
+      - SPRING_DATASOURCE_PASSWORD=${VECTOR_PG_PASSWORD}
+
+  order-service:
+    depends_on:
+      postgres: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_USERNAME=${VECTOR_PG_USER}
+      - DB_PASSWORD=${VECTOR_PG_PASSWORD}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://vector_pg:5432/order-service
+      - SPRING_DATASOURCE_USERNAME=${VECTOR_PG_USER}
+      - SPRING_DATASOURCE_PASSWORD=${VECTOR_PG_PASSWORD}
+      - SPRING_DATA_MONGODB_URI=mongodb://${VECTOR_MONGO_USER}:${VECTOR_MONGO_PASSWORD}@vector_mongo:27017/vector-order?authSource=admin
+
+  payment-service:
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_USER=${VECTOR_PG_USER}
+      - DB_PASSWORD=${VECTOR_PG_PASSWORD}
+      - DB_PARAMS=
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://vector_pg:5432/payment-service
+      - SPRING_DATASOURCE_USERNAME=${VECTOR_PG_USER}
+      - SPRING_DATASOURCE_PASSWORD=${VECTOR_PG_PASSWORD}
+
+  dispatcher-service:
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      - DB_HOST=vector_pg
+      - DB_PORT=5432
+      - DB_USER=${VECTOR_PG_USER}
+      - DB_PASSWORD=${VECTOR_PG_PASSWORD}
+      - DB_SSL=false
+
+  # MONGODB_HOST không chứa "mongodb.net"/"cluster" => service NestJS dựng
+  # mongodb://user:pass@host:port/db?authSource=admin (xem app.module.ts).
+  location-service:
+    depends_on:
+      mongo: { condition: service_healthy }
+    environment:
+      - MONGODB_HOST=vector_mongo
+      - MONGODB_PORT=27017
+      - MONGODB_USER=${VECTOR_MONGO_USER}
+      - MONGODB_PASSWORD=${VECTOR_MONGO_PASSWORD}
+
+  notification-service:
+    depends_on:
+      mongo: { condition: service_healthy }
+    environment:
+      - MONGODB_HOST=vector_mongo
+      - MONGODB_PORT=27017
+      - MONGODB_USER=${VECTOR_MONGO_USER}
+      - MONGODB_PASSWORD=${VECTOR_MONGO_PASSWORD}
+
+  chat-service:
+    depends_on:
+      mongo: { condition: service_healthy }
+    environment:
+      - MONGODB_HOST=vector_mongo
+      - MONGODB_PORT=27017
+      - MONGODB_USER=${VECTOR_MONGO_USER}
+      - MONGODB_PASSWORD=${VECTOR_MONGO_PASSWORD}
+
+volumes:
+  vector_pg_data:
+  vector_mongo_data:
