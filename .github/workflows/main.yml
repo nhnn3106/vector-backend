@@ -1,0 +1,155 @@
+name: CI/CD Backend to EC2
+
+on:
+  push:
+    branches: [main, feature/ci-cd-ec2]
+  workflow_dispatch:
+    inputs:
+      services:
+        description: 'Danh sách service cần build & deploy ("all" để build tất cả, hoặc nhập vd: "iam-service order-service")'
+        default: 'all'
+        required: true
+
+concurrency:
+  group: deploy-ec2-backend
+  cancel-in-progress: false
+
+env:
+  ALL_SERVICES: iam-service fleet-service order-service payment-service storage-service dispatcher-service location-service notification-service chat-service api-gateway ai-routing-service
+
+jobs:
+  plan:
+    name: 🔍 Xác định service cần build
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.pick.outputs.services }}
+      matrix: ${{ steps.pick.outputs.matrix }}
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Kiểm tra các thư mục thay đổi
+        id: filter
+        if: github.event_name == 'push'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            iam-service: 'iam-service/**'
+            fleet-service: 'fleet-service/**'
+            order-service: 'order-service/**'
+            payment-service: 'payment-service/**'
+            storage-service: 'storage-service/**'
+            dispatcher-service: 'dispatcher-service/**'
+            location-service: 'location-service/**'
+            notification-service: 'notification-service/**'
+            chat-service: 'chat-service/**'
+            api-gateway: 'api-gateway/**'
+            ai-routing-service: 'ai-routing-service/**'
+            compose: ['docker-compose*.yml', 'deploy/**']
+
+      - name: Lựa chọn danh sách service
+        id: pick
+        env:
+          INPUT: ${{ github.event.inputs.services }}
+          CHANGED: ${{ steps.filter.outputs.changes || '[]' }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "$INPUT" = "all" ]; then
+              list="$ALL_SERVICES"
+            else
+              list="$INPUT"
+            fi
+          else
+            # Lọc bỏ trigger 'compose' để chỉ lấy tên service
+            list=$(jq -r '[.[] | select(. != "compose")] | join(" ")' <<< "$CHANGED")
+          fi
+
+          # Kiểm tra tính hợp lệ của service
+          for s in $list; do
+            grep -qw "$s" <<< "$ALL_SERVICES" || { echo "::error::Service không tồn tại: $s"; exit 1; }
+          done
+
+          # Lấy 7 ký tự đầu của commit sha làm tag
+          TAG="${GITHUB_SHA::7}"
+
+          echo "services=$list" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(jq -cn --arg l "$list" '$l | split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "==> Service cần build: ${list:-'(Không có image mới - chỉ cập nhật cấu hình compose)'}"
+          echo "==> Tag: $TAG"
+
+  build-and-push:
+    name: 🐳 Build & Push ${{ matrix.service }}
+    needs: plan
+    if: ${{ needs.plan.outputs.matrix != '[]' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Thiết lập Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Đăng nhập Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build và Push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          push: true
+          tags: |
+            ${{ vars.DOCKERHUB_REPO }}:${{ matrix.service }}-${{ needs.plan.outputs.tag }}
+            ${{ vars.DOCKERHUB_REPO }}:${{ matrix.service }}-latest
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  deploy:
+    name: 🚀 Deploy lên AWS EC2
+    needs: [plan, build-and-push]
+    # Chạy deploy khi build thành công, hoặc khi chỉ sửa file compose/config mà không cần build image
+    if: ${{ always() && needs.plan.result == 'success' && (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: SSH vào EC2 và thực thi Deploy
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          BRANCH: ${{ github.ref_name }}
+          DEPLOY_DIR: ${{ vars.EC2_DEPLOY_DIR }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SERVICES: ${{ needs.plan.outputs.services }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 30m
+          envs: BRANCH,DEPLOY_DIR,TAG,SERVICES,DOCKERHUB_USERNAME,DOCKERHUB_TOKEN
+          script: |
+            set -e
+            echo "--- Bắt đầu triển khai trên EC2 (nhánh: $BRANCH) ---"
+            cd "$DEPLOY_DIR"
+
+            # Cập nhật mã nguồn git trên EC2 theo đúng nhánh đang kích hoạt
+            git fetch --quiet origin "$BRANCH"
+            git checkout "$BRANCH" || git checkout -b "$BRANCH" "origin/$BRANCH"
+            git pull origin "$BRANCH"
+
+            # Chạy deploy.sh
+            if [ -n "$SERVICES" ]; then
+              echo "Deploy các service: $SERVICES với tag: $TAG"
+              bash deploy/deploy.sh "$TAG" $SERVICES
+            else
+              echo "Không có service thay đổi, áp dụng lại cấu hình compose..."
+              bash deploy/deploy.sh apply
+            fi
+            echo "--- Deploy hoàn tất thành công! ---"
