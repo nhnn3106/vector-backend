@@ -1,8 +1,26 @@
 name: CI/CD Backend to EC2
 
+# Chỉ chạy khi push / merge vào main hoặc feature/ci-cd-ec2 (nhánh thử deploy) VÀ có thay đổi
+# code service hoặc cấu hình deploy. Sửa tài liệu (*.md), test-evidence... không tốn runner.
 on:
   push:
     branches: [main, feature/ci-cd-ec2]
+    paths:
+      - 'iam-service/**'
+      - 'fleet-service/**'
+      - 'order-service/**'
+      - 'payment-service/**'
+      - 'storage-service/**'
+      - 'dispatcher-service/**'
+      - 'location-service/**'
+      - 'notification-service/**'
+      - 'chat-service/**'
+      - 'api-gateway/**'
+      - 'ai-routing-service/**'
+      - 'docker-compose*.yml'
+      - 'deploy/**'
+      - '.github/workflows/main.yml'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
     inputs:
       services:
@@ -79,9 +97,17 @@ jobs:
           echo "==> Service cần build: ${list:-'(Không có image mới - chỉ cập nhật cấu hình compose)'}"
           echo "==> Tag: $TAG"
 
+  test:
+    name: 🧪 Test
+    needs: plan
+    if: ${{ needs.plan.outputs.matrix != '[]' }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      all: ${{ github.event_name == 'workflow_dispatch' }}
+
   build-and-push:
     name: 🐳 Build & Push ${{ matrix.service }}
-    needs: plan
+    needs: [plan, test]
     if: ${{ needs.plan.outputs.matrix != '[]' }}
     runs-on: ubuntu-latest
     strategy:
@@ -114,9 +140,10 @@ jobs:
 
   deploy:
     name: 🚀 Deploy lên AWS EC2
-    needs: [plan, build-and-push]
-    # Chạy deploy khi build thành công, hoặc khi chỉ sửa file compose/config mà không cần build image
-    if: ${{ always() && needs.plan.result == 'success' && (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'skipped') }}
+    needs: [plan, test, build-and-push]
+    # Chạy deploy khi test + build thành công, hoặc khi chỉ sửa file compose/config (không có
+    # image mới nên test và build đều skipped). Test đỏ => không deploy.
+    if: ${{ always() && needs.plan.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
       - name: SSH vào EC2 và thực thi Deploy

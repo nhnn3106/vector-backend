@@ -1,13 +1,26 @@
 # CI: chạy unit test của các service có thay đổi.
-# - Push / PR vào develop, main: chỉ test service bị đụng (lọc theo thư mục).
-# - Có thể gọi lại workflow này (workflow_call) với all=true.
+# - Pull request vào main / feature/ci-cd-ec2: chỉ test service bị đụng (lọc theo thư mục),
+#   và chỉ khi PR có sửa code service (đổi tài liệu, ảnh... không chạy runner).
+# - Push (merge) vào main / feature/ci-cd-ec2 không chạy file này trực tiếp: main.yml gọi
+#   lại nó (workflow_call) làm bước test trước khi build + deploy, tránh test 2 lần.
 name: CI
 
 on:
-  push:
-    branches: [develop]
   pull_request:
-    branches: [develop, main]
+    branches: [main, feature/ci-cd-ec2]
+    paths:
+      - 'iam-service/**'
+      - 'fleet-service/**'
+      - 'order-service/**'
+      - 'payment-service/**'
+      - 'storage-service/**'
+      - 'dispatcher-service/**'
+      - 'location-service/**'
+      - 'notification-service/**'
+      - 'chat-service/**'
+      - 'api-gateway/**'
+      - 'ai-routing-service/**'
+      - '.github/workflows/ci.yml'
   workflow_call:
     inputs:
       all:
