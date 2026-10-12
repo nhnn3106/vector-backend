@@ -1,0 +1,139 @@
+# CD: push vào main -> test -> build image các service thay đổi, đẩy Docker Hub
+# -> SSH vào EC2 chạy deploy/deploy.sh (pull + up + chờ healthy, lỗi thì tự quay về bản trước).
+#
+# Cần cấu hình trong GitHub repo (Settings -> Secrets and variables -> Actions):
+#   Secrets:   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN (Access Token, quyền Read & Write)
+#              EC2_HOST, EC2_USER, EC2_SSH_KEY (private key dạng PEM)
+#   Variables: DOCKERHUB_REPO (vd nhnn3106/vector), EC2_DEPLOY_DIR (vd /home/ubuntu/vector/vector-backend)
+#   Environment "production" (tuỳ chọn): bật Required reviewers nếu muốn duyệt tay trước khi deploy.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      services:
+        description: 'Service cần deploy, cách nhau bởi dấu cách ("all" = tất cả, dùng cho lần đầu)'
+        default: all
+        required: true
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  ALL_SERVICES: iam-service fleet-service order-service payment-service storage-service dispatcher-service location-service notification-service chat-service api-gateway ai-routing-service
+
+jobs:
+  plan:
+    name: Xác định service cần deploy
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.pick.outputs.services }}
+      matrix: ${{ steps.pick.outputs.matrix }}
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        if: github.event_name == 'push'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            iam-service: 'iam-service/**'
+            fleet-service: 'fleet-service/**'
+            order-service: 'order-service/**'
+            payment-service: 'payment-service/**'
+            storage-service: 'storage-service/**'
+            dispatcher-service: 'dispatcher-service/**'
+            location-service: 'location-service/**'
+            notification-service: 'notification-service/**'
+            chat-service: 'chat-service/**'
+            api-gateway: 'api-gateway/**'
+            ai-routing-service: 'ai-routing-service/**'
+            compose: ['docker-compose.yml', 'docker-compose.images.yml', 'docker-compose.prod.yml', 'deploy/**']
+      - id: pick
+        env:
+          INPUT: ${{ github.event.inputs.services }}
+          CHANGED: ${{ steps.filter.outputs.changes || '[]' }}
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            [ "$INPUT" = all ] && list="$ALL_SERVICES" || list="$INPUT"
+          else
+            list=$(jq -r '[.[] | select(. != "compose")] | join(" ")' <<<"$CHANGED")
+          fi
+          for s in $list; do
+            grep -qw "$s" <<<"$ALL_SERVICES" || { echo "::error::Service không tồn tại: $s"; exit 1; }
+          done
+          echo "services=$list" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(jq -cn --arg l "$list" '$l | split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "Deploy: ${list:-"(không có image mới — chỉ áp lại cấu hình compose)"} @ ${GITHUB_SHA::7}"
+
+  test:
+    name: Test
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+    with:
+      all: ${{ github.event_name == 'workflow_dispatch' }}
+
+  build:
+    name: Build ${{ matrix.service }}
+    needs: [plan, test]
+    if: ${{ needs.plan.outputs.matrix != '[]' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        service: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.service }}
+          push: true
+          # Một repo Docker Hub, tag theo service (gói miễn phí chỉ có 1 repo private).
+          tags: |
+            ${{ vars.DOCKERHUB_REPO }}:${{ matrix.service }}-${{ needs.plan.outputs.tag }}
+            ${{ vars.DOCKERHUB_REPO }}:${{ matrix.service }}-latest
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  deploy:
+    name: Deploy lên EC2
+    needs: [plan, build]
+    # Không có service nào đổi (chỉ sửa compose/deploy) thì build bị bỏ qua nhưng vẫn deploy.
+    if: ${{ always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: SSH vào EC2 và chạy deploy/deploy.sh
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          DEPLOY_DIR: ${{ vars.EC2_DEPLOY_DIR }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SERVICES: ${{ needs.plan.outputs.services }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 30m
+          envs: DEPLOY_DIR,TAG,SERVICES,DOCKERHUB_USERNAME,DOCKERHUB_TOKEN
+          script: |
+            set -e
+            cd "$DEPLOY_DIR"
+            # Lấy compose/deploy.sh mới; chỉ fast-forward, máy chủ có sửa tay thì dừng để người xem.
+            git fetch --quiet origin main
+            git merge --ff-only origin/main
+            if [ -n "$SERVICES" ]; then
+              bash deploy/deploy.sh "$TAG" $SERVICES
+            else
+              bash deploy/deploy.sh apply
+            fi

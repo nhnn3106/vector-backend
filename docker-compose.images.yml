@@ -1,0 +1,33 @@
+# Override cho máy chủ (EC2): chạy image đã build sẵn trên Docker Hub thay vì
+# build tại chỗ. Khối `build:` trong docker-compose.yml vẫn giữ để dev local
+# build như cũ; trên máy chủ luôn chạy kèm `--no-build`.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.images.yml pull|up ...
+#
+# Mọi service nằm chung MỘT repo Docker Hub (gói miễn phí chỉ có 1 repo private),
+# phân biệt bằng tag "<service>-<commit sha>", vd nhnn3106/vector:payment-service-1a2b3c4.
+# IMAGE_REPO đặt trong deploy/ec2.env; tag từng service do deploy/deploy.sh ghi ở
+# deploy/tags.env (mặc định "latest" -> "<service>-latest").
+services:
+  iam-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:iam-service-${IAM_SERVICE_TAG:-latest}
+  fleet-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:fleet-service-${FLEET_SERVICE_TAG:-latest}
+  order-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:order-service-${ORDER_SERVICE_TAG:-latest}
+  payment-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:payment-service-${PAYMENT_SERVICE_TAG:-latest}
+  storage-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:storage-service-${STORAGE_SERVICE_TAG:-latest}
+  dispatcher-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:dispatcher-service-${DISPATCHER_SERVICE_TAG:-latest}
+  location-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:location-service-${LOCATION_SERVICE_TAG:-latest}
+  notification-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:notification-service-${NOTIFICATION_SERVICE_TAG:-latest}
+  chat-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:chat-service-${CHAT_SERVICE_TAG:-latest}
+  api-gateway:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:api-gateway-${API_GATEWAY_TAG:-latest}
+  ai-routing-service:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:ai-routing-service-${AI_ROUTING_SERVICE_TAG:-latest}

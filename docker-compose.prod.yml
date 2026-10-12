@@ -1,0 +1,14 @@
+# Override cho máy chủ có IP công khai: không publish cổng hạ tầng ra mọi địa chỉ.
+# Chỉ Nginx trên chính máy chủ gọi gateway (127.0.0.1:8080). Cần Docker Compose >= 2.24 (!override).
+services:
+  redis:
+    ports: !override
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+  rabbitmq:
+    ports: !override
+      - "127.0.0.1:15672:15672"   # trang quản lý, xem qua SSH tunnel
+  notification-service:
+    ports: !override []           # socket đã đi qua gateway: /notification/socket.io
+  api-gateway:
+    ports: !override
+      - "127.0.0.1:8080:8080"
