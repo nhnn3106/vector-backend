@@ -312,6 +312,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.publisherReconnectTimer = null;
       void this.ensureRabbitPublisherChannel();
     }, 5_000);
+    // Không giữ tiến trình sống chỉ vì timer thử lại (vd. Jest không thoát được khi không có RabbitMQ).
+    this.publisherReconnectTimer.unref?.();
   }
 
   /**

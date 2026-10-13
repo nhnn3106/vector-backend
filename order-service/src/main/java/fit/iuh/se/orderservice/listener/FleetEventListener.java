@@ -177,7 +177,17 @@ public class FleetEventListener {
             // trùng và timeline không bao giờ có mốc "tài xế đã đến điểm giao".
             // Vẫn ghi một dòng DRIVER_ARRIVED; id theo eventId nên gửi lại không nhân đôi.
             boolean arrivalOnly = !statusAdvances && !driverChanges && "ARRIVED".equals(event.getNewStatus());
-            if (!statusAdvances && !driverChanges && !arrivalOnly && !pickupProgressAdvances) {
+            // Bàn giao sau tai nạn: tài xế thay thế lấy kiện đã IN_TRANSIT tại chỗ
+            // sự cố. Kiện đã đứng tên họ từ lúc nhận chuyến (giữ ký quỹ) và không
+            // đổi trạng thái/tiến trình, nên trước đây mốc này bị bỏ như event trùng:
+            // không ai biết hàng đã sang tay tài xế mới (web cần nó để thôi cho
+            // liên lạc tài xế cũ). Chỉ ghi timeline, như arrivalOnly.
+            boolean handoffPickupOnly = !statusAdvances && !driverChanges && !pickupProgressAdvances
+                    && "PICKUP".equalsIgnoreCase(event.getTaskType())
+                    && isPickupDone(event.getNewStatus())
+                    && (unit.getStatus() == ShipmentUnitStatus.PICKED_UP
+                        || unit.getStatus() == ShipmentUnitStatus.IN_TRANSIT);
+            if (!statusAdvances && !driverChanges && !arrivalOnly && !handoffPickupOnly && !pickupProgressAdvances) {
                 continue;
             }
 
@@ -197,7 +207,7 @@ public class FleetEventListener {
             if (pickupProgressAdvances) {
                 unit.setPickupProgress(nextPickupProgress);
             }
-            if (arrivalOnly) {
+            if (arrivalOnly || handoffPickupOnly) {
                 arrivalRecorded = true;
             } else {
                 changed = true;
@@ -227,6 +237,8 @@ public class FleetEventListener {
                                     ? "Shipment unit " + unit.getUnitCode() + " status changed to " + event.getNewStatus()
                                     : arrivalOnly
                                     ? describeArrival(event.getTaskType())
+                                    : handoffPickupOnly
+                                    ? "Tài xế mới đã nhận bàn giao kiện " + unit.getUnitCode() + "."
                                     : driverChanges
                                     ? "Kiện " + unit.getUnitCode() + " được bàn giao cho tài xế khác."
                                     : "Kiện " + unit.getUnitCode() + " cập nhật tiến trình lấy hàng.")
@@ -1071,6 +1083,10 @@ public class FleetEventListener {
      * pickup state backwards. UNKNOWN is lower than NOT_STARTED, but no event
      * maps to UNKNOWN, so a late ambiguous signal can never erase known state.
      */
+    private static boolean isPickupDone(String taskStatus) {
+        return "SUCCESS".equalsIgnoreCase(taskStatus) || "COMPLETED".equalsIgnoreCase(taskStatus);
+    }
+
     static PickupProgress nextPickupProgress(PickupProgress current, TaskStatusChangedEvent event) {
         PickupProgress safeCurrent = current == null ? PickupProgress.UNKNOWN : current;
         if (event == null || !"PICKUP".equalsIgnoreCase(event.getTaskType()) || event.getNewStatus() == null) {

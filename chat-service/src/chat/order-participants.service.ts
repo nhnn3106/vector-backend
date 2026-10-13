@@ -1,4 +1,5 @@
 import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { contactableDriverIds, isOrderClosed } from './order-contact';
 
 export type OrderParticipants = {
   orderId: string;
@@ -6,8 +7,13 @@ export type OrderParticipants = {
   customerId: string;
   /** Tên người gửi trên đơn — tên hiển thị khi doanh nghiệp gọi thoại cho tài xế (không dùng senderLabel: alias sổ địa chỉ là dữ liệu riêng của doanh nghiệp). */
   senderName?: string;
-  /** Fleet driverId của mọi tài xế đang giữ kiện của đơn (một đơn có thể tách kiện cho nhiều tài xế). */
+  /**
+   * Fleet driverId của các tài xế còn giữ kiện chưa chốt của đơn (một đơn có
+   * thể tách kiện cho nhiều tài xế). Rỗng khi đơn đã kết thúc — xem order-contact.ts.
+   */
   driverIds: string[];
+  /** Đơn đã giao xong / hoàn / huỷ: hội thoại chỉ còn để đọc lại. */
+  closed: boolean;
 };
 
 const SUPPORT_ROLES = new Set(['SUPER_ADMIN', 'DISPATCHER']);
@@ -42,8 +48,9 @@ export class OrderParticipantsService {
         id?: string;
         orderCode?: string;
         customerId?: string;
+        status?: string;
         contact?: { senderName?: string };
-        shipmentUnits?: Array<{ driverId?: string }>;
+        shipmentUnits?: Array<{ driverId?: string; status?: string }>;
         histories?: Array<{ driverId?: string; createdAt?: string }>;
       };
     };
@@ -52,30 +59,14 @@ export class OrderParticipantsService {
       throw new NotFoundException(`Order ${orderId} was not found.`);
     }
 
-    // Cùng cách xác định với web doanh nghiệp (getAssignedDriverIdsForOrder):
-    // tài xế theo từng kiện, đơn cũ chưa tách kiện thì lấy tài xế gán gần nhất.
-    const unitDriverIds = [
-      ...new Set((order.shipmentUnits ?? []).map((unit) => unit.driverId).filter((id): id is string => !!id)),
-    ];
-    const latestDriverId = this.latestAssignedDriverId(order.histories ?? []);
-    const driverIds = unitDriverIds.length ? unitDriverIds : latestDriverId ? [latestDriverId] : [];
     return {
       orderId,
       orderCode: order.orderCode,
       customerId: order.customerId,
       senderName: order.contact?.senderName,
-      driverIds,
+      driverIds: contactableDriverIds(order),
+      closed: isOrderClosed(order),
     };
-  }
-
-  /** Tai xe hien tai la nguoi co driverId khong rong gan nhat theo thoi gian tao history. */
-  private latestAssignedDriverId(histories: Array<{ driverId?: string; createdAt?: string }>): string | undefined {
-    const withDriver = histories.filter((h) => !!h.driverId);
-    if (!withDriver.length) {
-      return undefined;
-    }
-    withDriver.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime());
-    return withDriver[0].driverId;
   }
 
   /** Tai khoan DRIVER chi duoc xac nhan neu Fleet xac nhan ho dung la tai xe cua don (chinh minh). */
@@ -120,6 +111,21 @@ export class OrderParticipantsService {
       return !!driverId && participants.driverIds.includes(driverId);
     }
     return false;
+  }
+
+  /**
+   * Được gửi tin mới không (khác với đọc lại lịch sử): doanh nghiệp chỉ nhắn khi
+   * còn tài xế trả lời được; tài xế phải còn giữ kiện; điều phối viên luôn được.
+   */
+  async canSendMessage(user: { id: string; roles: string[] }, participants: OrderParticipants): Promise<boolean> {
+    const roles = user.roles.map((role) => role.replace(/^ROLE_/, ''));
+    if (roles.some((role) => SUPPORT_ROLES.has(role))) {
+      return true;
+    }
+    if (user.id === participants.customerId) {
+      return participants.driverIds.length > 0;
+    }
+    return this.canAccessOrderRoom(user, participants);
   }
 
   /**

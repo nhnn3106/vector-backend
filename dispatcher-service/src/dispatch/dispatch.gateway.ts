@@ -40,9 +40,6 @@ export class DispatchGateway
   @WebSocketServer() server: Server;
   private logger: Logger = new Logger('DispatchGateway');
 
-  // Map driverId to socketId (simple in-memory for this POC)
-  private driverSockets: Map<string, string> = new Map();
-
   constructor(@Inject('REDIS_CLIENT') private readonly redisClient: Redis) {}
 
   /**
@@ -107,7 +104,7 @@ export class DispatchGateway
   handleConnection(client: AuthenticatedSocket, ...args: any[]) {
     const driverId = client.data.driverId;
     if (driverId) {
-      this.driverSockets.set(driverId, client.id);
+      void client.join(this.driverRoom(driverId));
       this.logger.log(`Client connected: ${client.id} - DriverId: ${driverId}`);
     } else {
       this.logger.log(`Client connected without driverId: ${client.id}`);
@@ -115,23 +112,43 @@ export class DispatchGateway
   }
 
   handleDisconnect(client: Socket) {
+    // socket.io tự rời mọi room khi ngắt; các socket khác của cùng tài xế vẫn ở lại.
     this.logger.log(`Client disconnected: ${client.id}`);
-    // Remove from map
-    for (const [driverId, socketId] of this.driverSockets.entries()) {
-      if (socketId === client.id) {
-        this.driverSockets.delete(driverId);
-        break;
-      }
+  }
+
+  /**
+   * Một tài xế có thể có nhiều socket cùng lúc (điện thoại + driver-simulator
+   * dùng simulator-token, hoặc socket cũ chưa kịp ngắt khi app kết nối lại).
+   * Trước đây map driverId -> MỘT socketId nên thiết bị kết nối sau giành hết
+   * offer của thiết bị kia, và khi nó ngắt thì xoá luôn tài xế khỏi map dù
+   * thiết bị kia còn kết nối. Room gửi tới tất cả socket của tài xế.
+   */
+  private driverRoom(driverId: string): string {
+    return `driver:${driverId}`;
+  }
+
+  /** Số socket đang kết nối của tài xế; 0 = không gửi được gì. */
+  private connectedSocketCount(driverId: string): number {
+    return (
+      this.server.sockets.adapter.rooms.get(this.driverRoom(driverId))?.size ??
+      0
+    );
+  }
+
+  private emitToDriver(driverId: string, event: string, payload: any): number {
+    const count = this.connectedSocketCount(driverId);
+    if (count > 0) {
+      this.server.to(this.driverRoom(driverId)).emit(event, payload);
     }
+    return count;
   }
 
   emitManifestOffered(driverId: string, payload: any) {
-    const socketId = this.driverSockets.get(driverId);
-    if (socketId) {
+    const count = this.emitToDriver(driverId, 'manifest.offered', payload);
+    if (count > 0) {
       this.logger.log(
-        `Emitting manifest.offered to driver ${driverId} (socket: ${socketId})`,
+        `Emitted manifest.offered to driver ${driverId} (${count} socket)`,
       );
-      this.server.to(socketId).emit('manifest.offered', payload);
     } else {
       this.logger.warn(
         `Driver ${driverId} is not connected to DispatchGateway`,
@@ -142,10 +159,7 @@ export class DispatchGateway
   }
 
   emitManifestAccepted(driverId: string, payload: any) {
-    const socketId = this.driverSockets.get(driverId);
-    if (socketId) {
-      this.server.to(socketId).emit('manifest.accepted', payload);
-    }
+    this.emitToDriver(driverId, 'manifest.accepted', payload);
     this.server.emit('manifest.status_changed', {
       ...payload,
       status: 'ASSIGNED',
@@ -153,10 +167,7 @@ export class DispatchGateway
   }
 
   emitManifestRejected(driverId: string, payload: any) {
-    const socketId = this.driverSockets.get(driverId);
-    if (socketId) {
-      this.server.to(socketId).emit('manifest.rejected', payload);
-    }
+    this.emitToDriver(driverId, 'manifest.rejected', payload);
     this.server.emit('manifest.status_changed', {
       ...payload,
       status: 'REJECTED',
@@ -164,12 +175,15 @@ export class DispatchGateway
   }
 
   emitManifestAddonOffered(driverId: string, payload: any) {
-    const socketId = this.driverSockets.get(driverId);
-    if (socketId) {
+    const count = this.emitToDriver(
+      driverId,
+      'manifest.addon.offered',
+      payload,
+    );
+    if (count > 0) {
       this.logger.log(
-        `Emitting manifest.addon.offered to driver ${driverId} (socket: ${socketId})`,
+        `Emitted manifest.addon.offered to driver ${driverId} (${count} socket)`,
       );
-      this.server.to(socketId).emit('manifest.addon.offered', payload);
     } else {
       this.logger.warn(
         `Driver ${driverId} is not connected to DispatchGateway for add-on offer`,
@@ -186,10 +200,7 @@ export class DispatchGateway
       | 'manifest.addon.superseded',
     payload: any,
   ) {
-    const socketId = this.driverSockets.get(driverId);
-    if (socketId) {
-      this.server.to(socketId).emit(event, payload);
-    }
+    this.emitToDriver(driverId, event, payload);
   }
 
   broadcastManualInterventionRequired(payload: {
@@ -212,10 +223,7 @@ export class DispatchGateway
   }
 
   emitManifestUpdated(driverId: string, payload: any) {
-    const socketId = this.driverSockets.get(driverId);
-    if (socketId) {
-      this.server.to(socketId).emit('manifest.updated', payload);
-    }
+    this.emitToDriver(driverId, 'manifest.updated', payload);
   }
 
   emitIncidentAlert(payload: any) {
@@ -225,12 +233,15 @@ export class DispatchGateway
 
   /** Pushes the "are you OK?" prompt to a single driver's socket — this one must never go to every client. */
   emitAccidentCheckRequired(driverId: string, payload: any) {
-    const socketId = this.driverSockets.get(driverId);
-    if (socketId) {
+    const count = this.emitToDriver(
+      driverId,
+      'accident.check_required',
+      payload,
+    );
+    if (count > 0) {
       this.logger.warn(
-        `Emitting accident.check_required to driver ${driverId} (socket: ${socketId})`,
+        `Emitted accident.check_required to driver ${driverId} (${count} socket)`,
       );
-      this.server.to(socketId).emit('accident.check_required', payload);
     } else {
       this.logger.warn(
         `Driver ${driverId} is not connected to DispatchGateway for accident.check_required`,
