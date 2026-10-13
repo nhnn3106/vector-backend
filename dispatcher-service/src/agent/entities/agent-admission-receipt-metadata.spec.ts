@@ -71,14 +71,15 @@ describe('AgentAdmissionReceipt offline metadata', () => {
         ])
         .sort(),
     ).toEqual([
+      ['admitted_generation', 'generation'],
       ['case_id', 'case_id'],
       ['run_id', 'id'],
     ]);
     expect(
       run.uniques
-        .find((key) => key.name === 'uq_agent_runs_case_id')
+        .find((key) => key.name === 'uq_agent_runs_case_id_generation')
         ?.columns.map((column) => column.databaseName),
-    ).toEqual(['case_id', 'id']);
+    ).toEqual(['case_id', 'id', 'generation']);
     expect(
       meta.foreignKeys.find(
         (key) => key.name === 'fk_agent_admission_receipts_case',
@@ -90,6 +91,55 @@ describe('AgentAdmissionReceipt offline metadata', () => {
     expect(
       meta.columns.filter((column) => column.databaseName === 'case_id'),
     ).toHaveLength(1);
+  });
+  it('binds all three positional pairs and detects independently reordered targets', () => {
+    const fk = source
+      .getMetadata(AgentAdmissionReceipt)
+      .foreignKeys.find(
+        (key) => key.name === 'fk_agent_admission_receipts_case_run',
+      )!;
+    const expectedTarget: Record<string, string> = {
+      case_id: 'case_id',
+      run_id: 'id',
+      admitted_generation: 'generation',
+    };
+    const matchesBinding = (targets: string[]) =>
+      targets.length === 3 &&
+      fk.columns.length === 3 &&
+      fk.columns.every(
+        (column, index) =>
+          targets[index] === expectedTarget[column.databaseName],
+      );
+    const targets = fk.referencedColumns.map((column) => column.databaseName);
+    expect(matchesBinding(targets)).toBe(true);
+    expect(matchesBinding([...targets].reverse())).toBe(false);
+    expect(matchesBinding(targets.slice(0, 2))).toBe(false);
+    expect(fk.columns.map((column) => column.databaseName).sort()).toEqual([
+      'admitted_generation',
+      'case_id',
+      'run_id',
+    ]);
+  });
+  it('reuses the declared nonnull bigint generation column without coercion or defaults', () => {
+    const meta = source.getMetadata(AgentAdmissionReceipt);
+    const fk = meta.foreignKeys.find(
+      (key) => key.name === 'fk_agent_admission_receipts_case_run',
+    )!;
+    const column = meta.findColumnWithPropertyName('admittedGeneration')!;
+    expect(fk.columns).toContain(column);
+    expect(
+      meta.columns.filter(
+        (candidate) => candidate.databaseName === 'admitted_generation',
+      ),
+    ).toEqual([column]);
+    expect(column).toMatchObject({
+      type: 'bigint',
+      isNullable: false,
+      isGenerated: false,
+      isUpdate: false,
+    });
+    expect(column.transformer).toBeUndefined();
+    expect(column.default).toBeUndefined();
   });
   it('has no nullable FK component or cascade/eager relationship', () => {
     const meta = source.getMetadata(AgentAdmissionReceipt);

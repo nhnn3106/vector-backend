@@ -1,6 +1,7 @@
 import asyncio
 
 from fastapi import APIRouter, HTTPException, Header, Depends
+from fastapi.responses import JSONResponse
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from hmac import compare_digest
@@ -231,6 +232,12 @@ async def optimize_vrp(request: OptimizeVrpRequest):
     try:
         return await vrp_service.optimize_routes(request)
     except Exception as e:
+        provenance = getattr(e, "vrp_provenance", None)
+        if provenance is not None:
+            return JSONResponse(status_code=500, content={
+                "detail": f"VRP optimization failed: {str(e)}",
+                "provenance": provenance.model_dump(mode="json"),
+            })
         raise HTTPException(status_code=500, detail=f"VRP optimization failed: {str(e)}")
 
 

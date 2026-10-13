@@ -70,12 +70,55 @@ describe('C2 final offline readiness assessment', () => {
     expect(source.migrations).toEqual([]);
     expect(source.subscribers).toEqual([]);
   });
-  it('declares ten named PKs, twelve FKs, seventy-three checks and twenty-seven indexes', () => {
+  it('declares ten named PKs, twelve FKs, eighty-one checks and twenty-seven indexes', () => {
     const metas = source.entityMetadatas;
     expect(metas.flatMap((meta) => meta.primaryColumns)).toHaveLength(10);
     expect(metas.flatMap((meta) => meta.foreignKeys)).toHaveLength(12);
-    expect(metas.flatMap((meta) => meta.checks)).toHaveLength(73);
+    expect(metas.flatMap((meta) => meta.uniques)).toHaveLength(10);
+    expect(metas.flatMap((meta) => meta.checks)).toHaveLength(81);
     expect(metas.flatMap((meta) => meta.indices)).toHaveLength(27);
+  });
+  it('strengthens receipt generation binding while retaining the audit case/run key', () => {
+    const run = source.getMetadata(AgentRun);
+    const receipt = source.getMetadata(AgentAdmissionReceipt);
+    const fk = receipt.foreignKeys.find(
+      (key) => key.name === 'fk_agent_admission_receipts_case_run',
+    )!;
+    expect(
+      fk.columns
+        .map((column, index) => [
+          column.databaseName,
+          fk.referencedColumns[index].databaseName,
+        ])
+        .sort(),
+    ).toEqual([
+      ['admitted_generation', 'generation'],
+      ['case_id', 'case_id'],
+      ['run_id', 'id'],
+    ]);
+    expect(fk.referencedEntityMetadata).toBe(run);
+    expect(fk.onDelete).toBe('RESTRICT');
+    const receiptKey = run.uniques.find(
+      (key) => key.name === 'uq_agent_runs_case_id_generation',
+    )!;
+    expect(receiptKey.columns.map((column) => column.databaseName)).toEqual([
+      'case_id',
+      'id',
+      'generation',
+    ]);
+    const audit = source
+      .getMetadata(AgentAuditLog)
+      .foreignKeys.find((key) => key.name === 'fk_agent_audit_log_case_run')!;
+    expect(
+      audit.referencedColumns.map((column) => column.databaseName).sort(),
+    ).toEqual(['case_id', 'id']);
+    expect(
+      run.uniques
+        .find((key) => key.name === 'uq_agent_runs_case_id')
+        ?.columns.map((column) => column.databaseName),
+    ).toEqual(['case_id', 'id']);
+    expect(source.isInitialized).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
   });
   it('all FK targets exist and are backed by a complete nonpartial primary/unique key', () => {
     for (const meta of source.entityMetadatas)
@@ -174,7 +217,7 @@ describe('C2 final offline readiness assessment', () => {
           isCascadeRemove: false,
         });
   });
-  it('AppModule source has explicit business-only entity/migration registration; does not import it', () => {
+  it('AppModule keeps business-only ORM registration and permits only the explicit opt-in Agent host module', () => {
     const file = join(__dirname, '../../app.module.ts');
     const ast = ts.createSourceFile(
       file,
@@ -183,9 +226,22 @@ describe('C2 final offline readiness assessment', () => {
       true,
     );
     const modules: ts.CallExpression[] = [];
+    let agentHosts = 0;
     const walk = (node: ts.Node) => {
-      if (ts.isImportDeclaration(node))
-        expect(node.moduleSpecifier.getText(ast)).not.toMatch(/\/agent\//);
+      if (
+        ts.isImportDeclaration(node) &&
+        /\/agent\//.test(node.moduleSpecifier.getText(ast))
+      ) {
+        expect(ts.isStringLiteral(node.moduleSpecifier)).toBe(true);
+        expect((node.moduleSpecifier as ts.StringLiteral).text).toBe(
+          './agent/host/agent.module',
+        );
+        expect(node.importClause?.name).toBeUndefined();
+        expect(node.importClause?.namedBindings?.getText(ast)).toBe(
+          '{ AgentModule }',
+        );
+        agentHosts++;
+      }
       if (
         ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&
@@ -195,6 +251,7 @@ describe('C2 final offline readiness assessment', () => {
       ts.forEachChild(node, walk);
     };
     walk(ast);
+    expect(agentHosts).toBe(1);
     const root = modules.find(
       (node) =>
         ts.isPropertyAccessExpression(node.expression) &&

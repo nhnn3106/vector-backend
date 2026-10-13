@@ -101,6 +101,11 @@ export class AgentAdmissionReceipt {
       referencedColumnName: 'id',
       foreignKeyConstraintName: 'fk_agent_admission_receipts_case_run',
     },
+    {
+      name: 'admitted_generation',
+      referencedColumnName: 'generation',
+      foreignKeyConstraintName: 'fk_agent_admission_receipts_case_run',
+    },
   ])
   run?: AgentRun;
 

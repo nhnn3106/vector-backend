@@ -84,6 +84,170 @@ const fixtures = () => [
   },
 ];
 describe('AgentAuditLog pure privacy/integrity mapping', () => {
+  // Backend fixtures remain offline; these do not execute the SQL CHECK expressions.
+  it.each(fixtures())(
+    'rejects every missing mandatory detail for $eventCode',
+    (input) => {
+      for (const key of Object.keys(input.details)) {
+        const details: Record<string, unknown> = { ...input.details };
+        delete details[key];
+        expect(
+          AgentAuditLogSnapshotSchema.safeParse({ ...input, details }).success,
+        ).toBe(false);
+      }
+    },
+  );
+  it.each(fixtures())(
+    'rejects wrong JSON primitive types for $eventCode',
+    (input) => {
+      for (const [key, sample] of Object.entries(input.details)) {
+        const invalid =
+          typeof sample === 'number'
+            ? String(sample)
+            : sample === null
+              ? false
+              : 42;
+        expect(
+          AgentAuditLogSnapshotSchema.safeParse({
+            ...input,
+            details: { ...input.details, [key]: invalid },
+          }).success,
+        ).toBe(false);
+      }
+    },
+  );
+  it.each(fixtures())(
+    'rejects JSON null for every nonnullable detail in $eventCode',
+    (input) => {
+      const nullable =
+        input.eventCode === 'MODEL_ATTEMPT_RECORDED'
+          ? [
+              'actualModel',
+              'actualProvider',
+              'reason',
+              'inputTokens',
+              'outputTokens',
+              'totalTokens',
+              'costUsd',
+            ]
+          : [];
+      for (const key of Object.keys(input.details).filter(
+        (key) => !nullable.includes(key),
+      )) {
+        expect(
+          AgentAuditLogSnapshotSchema.safeParse({
+            ...input,
+            details: { ...input.details, [key]: null },
+          }).success,
+        ).toBe(false);
+      }
+    },
+  );
+  it.each([
+    ['0', true],
+    ['9007199254740991', true],
+    ['9007199254740992', false],
+    ['01', false],
+    ['-1', false],
+    ['1.0', false],
+  ])('validates admitted generation boundary %s (%s)', (generation, valid) => {
+    expect(
+      AgentAuditLogSnapshotSchema.safeParse({
+        ...fixtures()[1],
+        details: { generation, trigger: 'PROACTIVE' },
+      }).success,
+    ).toBe(valid);
+  });
+  it.each([
+    ['2000-02-29', true],
+    ['0000-02-29', true],
+    ['1900-02-29', false],
+    ['2026-02-29', false],
+    ['2026-04-31', false],
+    ['2026-1-01', false],
+  ])('validates audit calendar boundary %s (%s)', (utcDay, valid) => {
+    const input = fixtures()[3];
+    expect(
+      AgentAuditLogSnapshotSchema.safeParse({
+        ...input,
+        details: { ...input.details, utcDay },
+      }).success,
+    ).toBe(valid);
+  });
+  it.each([
+    [0, 0, 0, true],
+    [1000000, 1000000, 2000000, true],
+    [1000001, 0, 1000001, false],
+    [1, 2, 4, false],
+    [0.5, 0.5, 1, false],
+    [null, 0, 0, false],
+  ])(
+    'validates usage boundaries %s/%s/%s (%s)',
+    (inputTokens, outputTokens, totalTokens, valid) => {
+      const input = fixtures()[4];
+      expect(
+        AgentAuditLogSnapshotSchema.safeParse({
+          ...input,
+          details: { ...input.details, inputTokens, outputTokens, totalTokens },
+        }).success,
+      ).toBe(valid);
+    },
+  );
+  it('accepts a completed attempt without actual provider, usage or cost', () => {
+    const input = fixtures()[4];
+    const row = agentAuditLogFromSnapshot(
+      {
+        ...input,
+        details: {
+          ...input.details,
+          actualModel: null,
+          actualProvider: null,
+          inputTokens: null,
+          outputTokens: null,
+          totalTokens: null,
+          costUsd: null,
+        },
+      },
+      binding,
+    );
+    expect(agentAuditLogToSnapshot(row, binding).details).toMatchObject({
+      outcome: 'COMPLETED',
+      inputTokens: null,
+    });
+  });
+  it.each(['99999999.999999999999', '100000000', '0.0000000000001', '1e-12'])(
+    'validates lexical policy-failure cost %s without numeric coercion',
+    (costUsd) => {
+      const input = fixtures()[4];
+      expect(
+        AgentAuditLogSnapshotSchema.safeParse({
+          ...input,
+          details: {
+            ...input.details,
+            outcome: 'PROVIDER_ERROR',
+            reason: 'COST_POLICY_VIOLATION',
+            costUsd,
+          },
+        }).success,
+      ).toBe(costUsd === '99999999.999999999999');
+    },
+  );
+  it.each(fixtures())(
+    'rejects UTF-8 sensitive/unknown fields in $eventCode without truncation',
+    (input) => {
+      const injected = {
+        ...input,
+        details: { ...input.details, rawPrompt: '🔒'.repeat(2049) },
+      };
+      expect(
+        Buffer.byteLength(JSON.stringify(injected), 'utf8'),
+      ).toBeGreaterThan(AUDIT_ENVELOPE_MAX_BYTES);
+      expect(AgentAuditLogSnapshotSchema.safeParse(injected).success).toBe(
+        false,
+      );
+      expect(injected.details.rawPrompt).toHaveLength(4098);
+    },
+  );
   it.each(fixtures())(
     'round trips $eventCode with bounded strict details',
     (input) => {
@@ -509,5 +673,221 @@ describe('AgentAuditLog pure privacy/integrity mapping', () => {
         },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('G3 case-scoped retention audit mapping', () => {
+  const retention = () => ({
+    ...base(),
+    eventCode: 'RETENTION_ACTION',
+    runId: null,
+    details: {
+      operationId: id,
+      action: 'CONTENT_PURGE',
+      target: 'EVIDENCE',
+      evidenceCount: 1,
+      attemptCount: 0,
+      deletedRowCount: 0,
+    },
+  });
+  const combinations = ['CONTENT_PURGE', 'HISTORY_DELETE'].flatMap((action) =>
+    ['EVIDENCE', 'MODEL_INPUT', 'RUN_HISTORY'].flatMap((target) =>
+      [0, 1].flatMap((evidenceCount) =>
+        [0, 1].flatMap((attemptCount) =>
+          [0, 1].map((deletedRowCount) => ({
+            action,
+            target,
+            evidenceCount,
+            attemptCount,
+            deletedRowCount,
+          })),
+        ),
+      ),
+    ),
+  );
+  it.each(combinations)(
+    'validates action/target/count tuple $action/$target/$evidenceCount/$attemptCount/$deletedRowCount',
+    (details) => {
+      const valid =
+        (details.action === 'CONTENT_PURGE' &&
+          details.deletedRowCount === 0 &&
+          ((details.target === 'EVIDENCE' &&
+            details.evidenceCount === 1 &&
+            details.attemptCount === 0) ||
+            (details.target === 'MODEL_INPUT' &&
+              details.attemptCount === 1 &&
+              details.evidenceCount === 0))) ||
+        (details.action === 'HISTORY_DELETE' &&
+          details.target === 'RUN_HISTORY' &&
+          details.deletedRowCount === 1 &&
+          details.evidenceCount === 0 &&
+          details.attemptCount === 0);
+      expect(
+        AgentAuditLogSnapshotSchema.safeParse({
+          ...retention(),
+          details: { operationId: id, ...details },
+        }).success,
+      ).toBe(valid);
+    },
+  );
+  it.each([
+    ['CONTENT_PURGE', 'EVIDENCE', 'evidenceCount'],
+    ['CONTENT_PURGE', 'MODEL_INPUT', 'attemptCount'],
+    ['HISTORY_DELETE', 'RUN_HISTORY', 'deletedRowCount'],
+  ])(
+    'round trips %s/%s with upper boundary and unchanged retention clock',
+    (action, target, key) => {
+      const input = {
+        ...retention(),
+        details: {
+          operationId: id,
+          action,
+          target,
+          evidenceCount: 0,
+          attemptCount: 0,
+          deletedRowCount: 0,
+          [key]: 1000,
+        },
+      };
+      const row = agentAuditLogFromSnapshot(input);
+      expect(agentAuditLogToSnapshot(row)).toEqual(input);
+      expect(row.historyExpiresAt.getTime() - row.occurredAt.getTime()).toBe(
+        AUDIT_HISTORY_MS,
+      );
+      expect(agentAuditLogToSnapshot(row).historyExpiresAt).toBe(
+        input.historyExpiresAt,
+      );
+    },
+  );
+  it.each(['evidenceCount', 'attemptCount', 'deletedRowCount'])(
+    'rejects invalid %s values without coercion',
+    (key) => {
+      for (const value of [
+        -1,
+        1001,
+        0.5,
+        '1',
+        null,
+        true,
+        {},
+        [],
+        NaN,
+        Infinity,
+      ])
+        expect(
+          AgentAuditLogSnapshotSchema.safeParse({
+            ...retention(),
+            details: { ...retention().details, [key]: value },
+          }).success,
+        ).toBe(false);
+    },
+  );
+  it.each([
+    'operationId',
+    'action',
+    'target',
+    'evidenceCount',
+    'attemptCount',
+    'deletedRowCount',
+  ])('rejects missing/null/wrong primitive %s', (key) => {
+    const details: Record<string, unknown> = { ...retention().details };
+    delete details[key];
+    expect(
+      AgentAuditLogSnapshotSchema.safeParse({ ...retention(), details })
+        .success,
+    ).toBe(false);
+    for (const value of [null, {}, [], true])
+      expect(
+        AgentAuditLogSnapshotSchema.safeParse({
+          ...retention(),
+          details: { ...retention().details, [key]: value },
+        }).success,
+      ).toBe(false);
+  });
+  it.each([
+    'rawPayload',
+    'prompt',
+    'response',
+    'address',
+    'gps',
+    'jwt',
+    'apiKey',
+    'exception',
+    'reason',
+  ])('rejects unknown/sensitive field %s', (key) => {
+    expect(
+      AgentAuditLogSnapshotSchema.safeParse({
+        ...retention(),
+        details: { ...retention().details, [key]: 'synthetic forbidden field' },
+      }).success,
+    ).toBe(false);
+  });
+  it.each([undefined, null, 'invalid'])(
+    'requires case identity %s',
+    (caseId) => {
+      expect(
+        AgentAuditLogSnapshotSchema.safeParse({ ...retention(), caseId })
+          .success,
+      ).toBe(false);
+    },
+  );
+  it.each([undefined, runId, 'invalid'])(
+    'requires explicit NULL run, rejects %s',
+    (runId) => {
+      expect(
+        AgentAuditLogSnapshotSchema.safeParse({ ...retention(), runId })
+          .success,
+      ).toBe(false);
+    },
+  );
+  it.each(['invalid', caseId, '', null])(
+    'rejects invalid or mismatched operation UUID %s',
+    (operationId) => {
+      expect(
+        AgentAuditLogSnapshotSchema.safeParse({
+          ...retention(),
+          details: { ...retention().details, operationId },
+        }).success,
+      ).toBe(false);
+    },
+  );
+  it('compares UUID identity case-insensitively without numeric conversion', () => {
+    const uuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    expect(
+      AgentAuditLogSnapshotSchema.safeParse({
+        ...retention(),
+        id: uuid,
+        details: { ...retention().details, operationId: uuid.toUpperCase() },
+      }).success,
+    ).toBe(true);
+  });
+  it('rejects run binding and invalid persisted rows on deserialization', () => {
+    expect(() => agentAuditLogFromSnapshot(retention(), binding)).toThrow(
+      'AUDIT_UNEXPECTED_RUN_BINDING',
+    );
+    const row = agentAuditLogFromSnapshot(retention());
+    row.details.operationId = caseId;
+    expect(() => agentAuditLogToSnapshot(row)).toThrow();
+  });
+  it('rejects replay expiry extension, schema changes and top-level payloads', () => {
+    for (const patch of [
+      { historyExpiresAt: '2027-01-09T00:00:00.000Z' },
+      { schemaVersion: 2 },
+      { rawPayload: 'forbidden' },
+    ])
+      expect(
+        AgentAuditLogSnapshotSchema.safeParse({ ...retention(), ...patch })
+          .success,
+      ).toBe(false);
+  });
+  it('preserves append-only semantic validation for retention events', () => {
+    const previous = agentAuditLogFromSnapshot(retention());
+    const next = agentAuditLogFromSnapshot({
+      ...retention(),
+      details: { ...retention().details, evidenceCount: 2 },
+    });
+    expect(() => validateAgentAuditLogUnchanged(previous, next)).toThrow(
+      'AUDIT_APPEND_ONLY',
+    );
   });
 });

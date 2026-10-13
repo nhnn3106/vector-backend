@@ -1,5 +1,67 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict, model_serializer, model_validator
 from typing import List, Optional, Literal
+from datetime import datetime
+from uuid import UUID
+
+
+class ProvenanceModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SolverProvenance(ProvenanceModel):
+    engine: Literal["ORTOOLS", "HEURISTIC", "NONE"] = "NONE"
+    outcome: Literal["SOLUTION", "NO_SOLUTION", "ERROR", "NOT_RUN"] = "NOT_RUN"
+
+
+class MatrixProvenance(ProvenanceModel):
+    distanceSource: Literal["OSRM", "HAVERSINE", "MIXED", "NONE", "UNKNOWN"] = "NONE"
+    durationSource: Literal["OSRM", "SPEED_ESTIMATE", "MIXED", "NONE", "UNKNOWN"] = "NONE"
+    complete: bool = False
+
+
+class MetricProvenance(ProvenanceModel):
+    distanceSource: Literal["OSRM", "HAVERSINE", "MIXED", "NONE", "UNKNOWN"] = "UNKNOWN"
+    durationSource: Literal["SPEED_PLUS_HANDLING_ESTIMATE", "NONE", "UNKNOWN"] = "UNKNOWN"
+
+
+class CoverageProvenance(ProvenanceModel):
+    status: Literal["COMPLETE", "PARTIAL", "INVALID", "UNKNOWN"]
+    inputCount: int = Field(ge=0)
+    assignedCount: int = Field(ge=0)
+    unassignedCount: int = Field(ge=0)
+    physicalUnitCoverage: Literal["UNKNOWN"] = "UNKNOWN"
+    pendingStopsPreserved: Literal["YES", "NO", "UNKNOWN"]
+
+
+ProvenanceReason = Literal[
+    "ORTOOLS_UNAVAILABLE", "SOLVER_ERROR", "NO_SOLUTION", "HEURISTIC_FALLBACK",
+    "MATRIX_FALLBACK", "MATRIX_INCOMPLETE", "ESTIMATED_DURATION", "INPUT_INCOMPLETE",
+    "PHYSICAL_UNIT_UNKNOWN", "COVERAGE_INVALID", "COVERAGE_PARTIAL", "PENDING_STOPS_LOST",
+    "PACKING_REPAIR_LIMIT", "PACKING_FAILED", "PACKING_UNKNOWN", "EXECUTION_FAILED",
+    "NO_PLANS", "METRICS_INVALID",
+]
+
+
+class VrpProvenance(ProvenanceModel):
+    version: Literal[1] = 1
+    executionId: UUID
+    startedAt: datetime
+    completedAt: datetime
+    inputFingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    solver: SolverProvenance
+    matrix: MatrixProvenance
+    returnedMetrics: MetricProvenance
+    coverage: CoverageProvenance
+    inputsComplete: bool
+    finalPacking: Literal["PASS", "FAIL", "UNKNOWN"]
+    quality: Literal["VERIFIED", "DEGRADED", "UNKNOWN", "FAILED"]
+    reasonCodes: List[ProvenanceReason] = Field(max_length=18)
+
+    @model_validator(mode="after")
+    def reject_unsupported_verification(self):
+        if self.quality == "VERIFIED":
+            raise ValueError("Version 1 cannot verify physical-unit coverage or returned estimated duration")
+        return self
 
 
 class LocationPoint(BaseModel):
@@ -97,6 +159,15 @@ class OptimizeVrpResponse(BaseModel):
     totalManifests: int
     unassignedOrders: List[str] = []
     manifests: List[ManifestPlanResponse]
+    provenance: Optional[VrpProvenance] = None
+
+    @model_serializer(mode="wrap")
+    def serialize_response(self, handler):
+        # Preserve legacy wire shape, including other null fields, when omitted.
+        result = handler(self)
+        if self.provenance is None:
+            result.pop("provenance", None)
+        return result
 
 
 class ServiceMinutes(BaseModel):

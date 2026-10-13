@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto';
 
 type ClaimedEvent = {
   id: string;
+  event_type: string;
   payload: object;
   lease_token: string;
   attempt_count: number;
@@ -77,7 +78,7 @@ export class StopStatusEventPublisher {
       SET status = 'PROCESSING', attempt_count = attempt_count + 1,
           lease_token = $1, lease_until = now() + interval '30 seconds'
       FROM due WHERE event.id = due.id
-      RETURNING event.id, event.payload, event.lease_token, event.attempt_count`,
+      RETURNING event.id, event.event_type, event.payload, event.lease_token, event.attempt_count`,
       [token],
     );
     const records: ClaimedEvent[] =
@@ -86,6 +87,13 @@ export class StopStatusEventPublisher {
   }
 
   private async publishConfirmed(event: ClaimedEvent): Promise<void> {
+    if (
+      !['task.status.changed', 'dispatch.redispatch_exhausted.v1'].includes(
+        event.event_type,
+      )
+    ) {
+      throw new Error('Unsupported outbox event type');
+    }
     const host = process.env.RABBITMQ_HOST || 'localhost';
     const port = process.env.RABBITMQ_PORT || '5672';
     const user = process.env.RABBITMQ_USERNAME || 'admin';
@@ -105,7 +113,7 @@ export class StopStatusEventPublisher {
         new Promise<void>((resolve, reject) => {
           channel!.publish(
             'vector.events',
-            'task.status.changed',
+            event.event_type,
             Buffer.from(JSON.stringify(event.payload)),
             {
               persistent: true,
@@ -125,7 +133,7 @@ export class StopStatusEventPublisher {
       ]);
       if (returned)
         throw new Error(
-          'RabbitMQ returned unroutable task.status.changed event',
+          `RabbitMQ returned unroutable ${event.event_type} event`,
         );
     } finally {
       await channel?.close().catch(() => undefined);

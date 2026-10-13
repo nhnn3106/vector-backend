@@ -38,6 +38,36 @@ const run = { runId: UuidSchema };
 export const AgentAuditLogSnapshotSchema = z
   .discriminatedUnion('eventCode', [
     base.extend({
+      eventCode: z.literal('RETENTION_ACTION'),
+      runId: z.null(),
+      details: z.discriminatedUnion('target', [
+        z.strictObject({
+          operationId: UuidSchema,
+          action: z.literal('CONTENT_PURGE'),
+          target: z.literal('EVIDENCE'),
+          evidenceCount: z.int().min(1).max(1000),
+          attemptCount: z.literal(0),
+          deletedRowCount: z.literal(0),
+        }),
+        z.strictObject({
+          operationId: UuidSchema,
+          action: z.literal('CONTENT_PURGE'),
+          target: z.literal('MODEL_INPUT'),
+          evidenceCount: z.literal(0),
+          attemptCount: z.int().min(1).max(1000),
+          deletedRowCount: z.literal(0),
+        }),
+        z.strictObject({
+          operationId: UuidSchema,
+          action: z.literal('HISTORY_DELETE'),
+          target: z.literal('RUN_HISTORY'),
+          evidenceCount: z.literal(0),
+          attemptCount: z.literal(0),
+          deletedRowCount: z.int().min(1).max(1000),
+        }),
+      ]),
+    }),
+    base.extend({
       eventCode: z.literal('CASE_REGISTERED'),
       runId: z.null(),
       details: z.strictObject({
@@ -209,6 +239,14 @@ export const AgentAuditLogSnapshotSchema = z
     }),
   ])
   .superRefine((value, context) => {
+    if (
+      value.eventCode === 'RETENTION_ACTION' &&
+      value.details.operationId.toLowerCase() !== value.id.toLowerCase()
+    )
+      context.addIssue({
+        code: 'custom',
+        message: 'RETENTION_OPERATION_ID_MISMATCH',
+      });
     if (
       Date.parse(value.createdAt) < Date.parse(value.occurredAt) ||
       Date.parse(value.historyExpiresAt) - Date.parse(value.occurredAt) !==

@@ -74,7 +74,25 @@ describe('AgentRun offline metadata declarations', () => {
     ).toEqual([
       ['uq_agent_runs_case_generation', ['case_id', 'generation']],
       ['uq_agent_runs_case_id', ['case_id', 'id']],
+      ['uq_agent_runs_case_id_generation', ['case_id', 'id', 'generation']],
     ]);
+  });
+  it('keeps the complete named receipt target unique with required bigint generation', () => {
+    const key = metadata.uniques.find(
+      (unique) => unique.name === 'uq_agent_runs_case_id_generation',
+    )!;
+    expect(key.columns.map((column) => column.databaseName)).toEqual([
+      'case_id',
+      'id',
+      'generation',
+    ]);
+    for (const column of key.columns) {
+      expect(column.isNullable).toBe(false);
+      expect(column.isGenerated).toBe(false);
+      expect(column.default).toBeUndefined();
+      expect(column.transformer).toBeUndefined();
+    }
+    expect(key.columns[2].type).toBe('bigint');
   });
   it('keeps retry-wait active and excludes terminal runs from active uniqueness', () => {
     expect(

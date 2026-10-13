@@ -17,6 +17,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:8083';
   private readonly locationServiceUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
   private readonly dispatcherServiceUrl = process.env.DISPATCHER_SERVICE_URL || 'http://localhost:8086';
+  private readonly dispatcherAgentServiceUrl = process.env.DISPATCHER_AGENT_SERVICE_URL || this.dispatcherServiceUrl;
   private readonly aiRoutingServiceUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
   private readonly paymentServiceUrl = process.env.PAYMENT_SERVICE_URL || 'http://localhost:8084';
   private readonly chatServiceUrl = process.env.CHAT_SERVICE_URL || 'http://localhost:8089';
@@ -80,6 +81,10 @@ export class ProxyMiddleware implements NestMiddleware {
 
   private readonly dispatcherProxy = createProxyMiddleware({
     target: this.dispatcherServiceUrl,
+    changeOrigin: true,
+  });
+  private readonly dispatcherAgentProxy = createProxyMiddleware({
+    target: this.dispatcherAgentServiceUrl,
     changeOrigin: true,
   });
 
@@ -180,6 +185,11 @@ export class ProxyMiddleware implements NestMiddleware {
     // Nest's route matcher can strip a prefix. Preserve the complete path for
     // every downstream service and for pathRewrite rules below.
     req.url = req.originalUrl;
+
+    // Agent is an authenticated Dispatcher surface; match a complete segment.
+    if (/^\/api\/v1\/agent(?:\/|$)/.test(pathname)) {
+      return this.dispatcherAgentProxy(req, res, next);
+    }
 
     // The QA Swagger UI and Storage spec are available only when explicitly
     // enabled in the local stack. Production returns 404 before generic routes.

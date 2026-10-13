@@ -24,6 +24,7 @@ import { StopStatusEventOutbox1760000000000 } from './migrations/1760000000000-S
 import { ArrivalExceptionRequest1760000000001 } from './migrations/1760000000001-ArrivalExceptionRequest';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
+import { AgentModule } from './agent/host/agent.module';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
@@ -110,6 +111,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     ]),
     RedisModule,
     DemandModule,
+    AgentModule,
   ],
   controllers: [AppController, DispatchController],
   providers: [

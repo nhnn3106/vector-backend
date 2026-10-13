@@ -15,6 +15,7 @@ import { AgentCase } from './agent-case.entity';
 @Entity('agent_runs')
 @Unique('uq_agent_runs_case_generation', ['caseId', 'generation'])
 @Unique('uq_agent_runs_case_id', ['caseId', 'id'])
+@Unique('uq_agent_runs_case_id_generation', ['caseId', 'id', 'generation'])
 @Index('uq_agent_runs_active_case', ['caseId'], {
   unique: true,
   where: "\"status\" IN ('QUEUED', 'RUNNING', 'RETRY_WAIT')",
