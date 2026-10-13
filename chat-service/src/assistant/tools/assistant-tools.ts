@@ -7,6 +7,7 @@ import { FILE_TOOLS } from './file-tools';
 import { ORDER_WRITE_TOOLS } from './order-tools';
 import { FINANCE_TOOLS } from './finance-tools';
 import { WALLET_WRITE_TOOLS } from './wallet-tools';
+import { formatVietnamTime } from '../finance/statement-api';
 
 /** Ngữ cảnh của một lượt gọi tool: tool luôn chạy với chính token của người hỏi. */
 export type ToolContext = {
@@ -15,6 +16,8 @@ export type ToolContext = {
   /** Header Authorization nguyên vẹn; quyền truy cập do service đích tự kiểm tra. */
   authorization: string;
   conversationId?: string;
+  /** Lời người dùng trong hội thoại (cả lượt này) — để tool đối chiếu con số model truyền vào với điều người dùng thật sự nói. */
+  userTexts?: string[];
   services?: { files: AssistantFilesService; actions: AssistantActionsService };
   /** Thẻ thao tác / file tải về sinh ra trong lượt này — gắn vào tin trả lời để giao diện hiển thị. */
   createdActionIds?: string[];
@@ -229,7 +232,7 @@ const pendingWithdrawalsTool: AssistantTool = {
         netAmount: item.netAmount,
         bankName: item.bankName,
         source: item.source,
-        requestedAt: item.requestedAt,
+        requestedAt: formatVietnamTime(item.requestedAt),
       })),
     };
   },

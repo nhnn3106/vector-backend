@@ -48,4 +48,20 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
     boolean existsByOrderIdAndReferenceIdAndTransactionTypeAndStatus(
             String orderId, String referenceId, TransactionType transactionType,
             fit.iuh.se.paymentservice.entity.TransactionStatus status);
+
+    /** Tổng tiền giữ phí ship (PAYMENT PENDING) của một đơn trong một ví. */
+    @Query(value = """
+            SELECT COALESCE(SUM(amount), 0) FROM payment_transactions
+            WHERE wallet_id = :walletId AND order_id = :orderId
+              AND transaction_type = 'PAYMENT' AND status = 'PENDING'
+            """, nativeQuery = true)
+    java.math.BigDecimal sumPrepaidHeld(@Param("walletId") Long walletId, @Param("orderId") String orderId);
+
+    /** Tổng đã tất toán (PAYMENT SUCCESS) + đã hoàn (REFUND SUCCESS) phí ship của một đơn trong một ví. */
+    @Query(value = """
+            SELECT COALESCE(SUM(amount), 0) FROM payment_transactions
+            WHERE wallet_id = :walletId AND order_id = :orderId
+              AND transaction_type IN ('PAYMENT', 'REFUND') AND status = 'SUCCESS'
+            """, nativeQuery = true)
+    java.math.BigDecimal sumPrepaidReleased(@Param("walletId") Long walletId, @Param("orderId") String orderId);
 }

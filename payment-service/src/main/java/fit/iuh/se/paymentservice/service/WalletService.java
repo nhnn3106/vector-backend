@@ -291,7 +291,7 @@ public class WalletService {
 
     public List<PaymentTransaction> getTransactionsByUserId(String userId) {
         Wallet wallet = getOrCreateWallet(userId);
-        return transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId());
+        return PrepaidHoldStates.annotate(transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId()));
     }
 
 
@@ -321,7 +321,31 @@ public class WalletService {
 
     @Transactional
     public boolean releaseFunds(String userId, BigDecimal amount, String action, String orderId, String orderCode) {
-        Wallet wallet = getOrCreateWallet(userId);
+        String walletUserId = walletKeyResolver.canonical(userId);
+        walletRepository.insertIfAbsent(walletUserId);
+        // Khoá ví: hai lời hoàn cùng một đơn (huỷ đơn + event huỷ từ dispatcher) chạy
+        // song song thì lời sau phải thấy dòng hoàn của lời trước.
+        Wallet wallet = walletRepository.findByUserIdWithLock(walletUserId)
+                .orElseThrow(() -> new IllegalStateException("Wallet could not be locked: " + walletUserId));
+
+        // hold_balance là tổng gộp của mọi đơn: trước đây một đơn bị hoàn hai lần
+        // vẫn qua được kiểm tra dưới, lấy mất tiền giữ của đơn khác (đơn đó huỷ
+        // xong không hoàn được và kẹt HELD). Giới hạn theo phần còn giữ của ĐÚNG đơn.
+        if (orderId != null) {
+            BigDecimal held = transactionRepository.sumPrepaidHeld(wallet.getId(), orderId);
+            if (held.signum() > 0) {
+                BigDecimal open = held.subtract(transactionRepository.sumPrepaidReleased(wallet.getId(), orderId));
+                if (open.signum() <= 0) {
+                    log.warn("Bỏ qua {} {} đơn {}: tiền giữ của đơn đã được tất toán/hoàn hết.",
+                            action, amount, orderCode != null ? orderCode : orderId);
+                    return false;
+                }
+                if (amount.compareTo(open) > 0) {
+                    throw new IllegalStateException("Amount exceeds the remaining hold of order "
+                            + (orderCode != null ? orderCode : orderId) + ": " + open);
+                }
+            }
+        }
 
         if (wallet.getHoldBalance().compareTo(amount) < 0) {
             throw new IllegalStateException("Insufficient hold balance.");

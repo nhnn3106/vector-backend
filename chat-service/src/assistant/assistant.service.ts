@@ -169,6 +169,7 @@ export class AssistantService {
       scope,
       authorization,
       conversationId: String(conversation._id),
+      userTexts: [...history.filter((message) => message.role !== 'assistant').map((message) => message.content), content],
       services: { files: this.files, actions: this.actions },
       createdActionIds: [],
       generatedFiles: [],

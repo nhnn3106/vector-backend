@@ -10,3 +10,4 @@ Dockerfile
 .dockerignore
 npm-debug.log*
 *.log
+.spec-dist
