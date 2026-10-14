@@ -91,6 +91,16 @@ public class DriversServiceImpl implements DriversService {
     }
 
     @Override
+    public List<java.util.Map<String, UUID>> notificationRecipients() {
+        return driversRepository
+                .findByVerifyStatusAndAccountLockedAtIsNullAndUserIdIsNotNull(
+                        iuh.fit.se.fleetservice.enums.DriverVerifyStatus.APPROVED)
+                .stream()
+                .map(driver -> java.util.Map.of("driverId", driver.getId(), "userId", driver.getUserId()))
+                .toList();
+    }
+
+    @Override
     public DriverResponse updateStatus(UUID id, DriverStatusUpdateRequest request) {
         Drivers driver = getDriver(id);
         if (driver.getStatus() == DriverStatus.INCIDENT) {

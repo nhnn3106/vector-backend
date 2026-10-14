@@ -12,6 +12,9 @@ import iuh.fit.se.fleetservice.entity.Drivers;
 
 public interface DriversRepository extends JpaRepository<Drivers, UUID> {
     Optional<Drivers> findByUserId(UUID userId);
+    /** Tài xế đã duyệt hồ sơ và không bị admin khoá — người nhận thông báo chung (vd. đổi bảng giá). */
+    java.util.List<Drivers> findByVerifyStatusAndAccountLockedAtIsNullAndUserIdIsNotNull(
+            iuh.fit.se.fleetservice.enums.DriverVerifyStatus verifyStatus);
     Optional<Drivers> findByCurrentVehicleId(UUID currentVehicleId);
     long countByStatus(iuh.fit.se.fleetservice.enums.DriverStatus status);
 

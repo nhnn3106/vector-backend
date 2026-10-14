@@ -15,6 +15,8 @@ import fit.iuh.se.orderservice.repositories.DriverRatingRepository;
 import fit.iuh.se.orderservice.repositories.DriverTierRepository;
 import fit.iuh.se.orderservice.repositories.EnterpriseTierRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.service.feepolicy.FeePolicy;
+import fit.iuh.se.orderservice.service.feepolicy.FeePolicyService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -39,6 +41,10 @@ import java.util.UUID;
  * Xét hạng thành viên mỗi tuần và tra hạng / quyền lợi hiện hành.
  * Hạng là ảnh chụp: giữa hai lần xét, điểm sao và hạng hiển thị không đổi dù
  * có thêm đánh giá mới.
+ *
+ * <p>Mức giảm cước / phí nền tảng của từng hạng lấy từ chính sách phí
+ * ({@link FeePolicyService}, admin hẹn đổi trên web) chứ không từ cột tỉ lệ chép
+ * vào bảng hạng lúc xét — cột đó chỉ còn để tham khảo.
  */
 @Slf4j
 @Service
@@ -51,6 +57,7 @@ public class TierService {
     private final DriverTierRepository driverTierRepository;
     private final EnterpriseTierRepository enterpriseTierRepository;
     private final OrderRepository orderRepository;
+    private final FeePolicyService feePolicyService;
 
     public record RecomputeSummary(
             int drivers,
@@ -136,6 +143,7 @@ public class TierService {
             int timed = (int) outcomes.stream().filter(o -> o.getOnTime() != null).count();
             int onTime = (int) outcomes.stream().filter(o -> Boolean.TRUE.equals(o.getOnTime())).count();
 
+            FeePolicy fees = feePolicyService.current().policy();
             TierPolicy.DriverEvaluation evaluation = policy.evaluateDriver(
                     new TierPolicy.DriverStats(sumStars, ratings.size(), success, failed, onTime, timed));
             driverTierRepository.save(DriverTier.builder()
@@ -146,7 +154,7 @@ public class TierService {
                     .successRate(evaluation.successRate())
                     .onTimeRate(evaluation.onTimeRate())
                     .deliveryCount(evaluation.deliveryCount())
-                    .platformFeeRate(evaluation.platformFeeRate())
+                    .platformFeeRate(fees.platformFeeRate(evaluation.tier()))
                     .evaluatedAt(evaluatedAt)
                     .build());
         }
@@ -156,6 +164,7 @@ public class TierService {
     private int recomputeEnterprises(LocalDateTime evaluatedAt) {
         LocalDateTime since = evaluatedAt.minusDays(properties.getEnterprise().getWindowDays());
         List<Object[]> rows = orderRepository.countDeliveredOrdersByEnterpriseSince(since);
+        FeePolicy fees = feePolicyService.current().policy();
         for (Object[] row : rows) {
             UUID enterpriseId = (UUID) row[0];
             UUID ownerUserId = (UUID) row[1];
@@ -166,7 +175,7 @@ public class TierService {
                     .ownerUserId(ownerUserId)
                     .tier(level.getTier())
                     .deliveredOrders(delivered)
-                    .discountRate(level.getDiscountRate())
+                    .discountRate(fees.discountRate(level.getTier()))
                     .evaluatedAt(evaluatedAt)
                     .build());
         }
@@ -175,24 +184,41 @@ public class TierService {
 
     // ------------------------------------------------------------------ tra cứu
 
-    /** Phí nền tảng chốt cho một lần tất toán đơn — hạng hiện hành, hoặc mặc định khi chưa xét. */
+    /**
+     * Phí nền tảng cho một lần tất toán: hạng hiện hành của tài xế (chưa xét =
+     * hạng thấp nhất) theo chính sách phí đang áp dụng. Dùng cho đơn tạo trước khi
+     * có chính sách phí theo đơn; đơn mới dùng {@link #platformFeeRateFor(UUID, UUID)}.
+     */
     public BigDecimal platformFeeRateFor(UUID driverId) {
-        if (driverId == null) {
-            return properties.getDriver().getDefaultPlatformFeeRate();
-        }
-        return driverTierRepository.findById(driverId)
-                .map(DriverTier::getPlatformFeeRate)
-                .orElse(properties.getDriver().getDefaultPlatformFeeRate());
+        return feePolicyService.current().policy().platformFeeRate(driverTierOf(driverId));
     }
 
-    /** Tỉ lệ giảm cước theo hạng doanh nghiệp; 0 khi chưa xét hạng. */
+    /** Phí nền tảng theo chính sách phí lưu trên đơn lúc tạo (null = mặc định) và hạng hiện hành của tài xế. */
+    public BigDecimal platformFeeRateFor(UUID driverId, UUID feePolicyId) {
+        return feePolicyService.policyFor(feePolicyId).platformFeeRate(driverTierOf(driverId));
+    }
+
+    /** Tỉ lệ giảm cước theo hạng doanh nghiệp, theo chính sách phí đang áp dụng. */
     public BigDecimal discountRateForEnterprise(UUID enterpriseId) {
+        return feePolicyService.current().policy().discountRate(enterpriseTierOf(enterpriseId));
+    }
+
+    public MembershipTier enterpriseTierOf(UUID enterpriseId) {
         if (enterpriseId == null) {
-            return BigDecimal.ZERO;
+            return policy.lowestEnterpriseLevel().getTier();
         }
         return enterpriseTierRepository.findById(enterpriseId)
-                .map(EnterpriseTier::getDiscountRate)
-                .orElse(BigDecimal.ZERO);
+                .map(EnterpriseTier::getTier)
+                .orElse(policy.lowestEnterpriseLevel().getTier());
+    }
+
+    public MembershipTier driverTierOf(UUID driverId) {
+        if (driverId == null) {
+            return policy.lowestDriverLevel().getTier();
+        }
+        return driverTierRepository.findById(driverId)
+                .map(DriverTier::getTier)
+                .orElse(policy.lowestDriverLevel().getTier());
     }
 
     public Optional<EnterpriseTier> enterpriseTierForOwner(UUID ownerUserId) {
@@ -224,7 +250,7 @@ public class TierService {
                             .tierLabel(lowest.getTier().getLabel())
                             .deliveredOrders(0)
                             .windowDays(properties.getEnterprise().getWindowDays())
-                            .discountRate(lowest.getDiscountRate())
+                            .discountRate(currentFees().discountRate(lowest.getTier()))
                             .nextTier(nextEnterprise(lowest.getTier()))
                             .build();
                 });
@@ -242,7 +268,7 @@ public class TierService {
                 .onTimeRate(BigDecimal.ONE.setScale(4))
                 .deliveryCount(0)
                 .windowDays(properties.getDriver().getOutcomeWindowDays())
-                .platformFeeRate(properties.getDriver().getDefaultPlatformFeeRate())
+                .platformFeeRate(currentFees().platformFeeRate(lowest.getTier()))
                 .nextTier(nextDriver(lowest.getTier()))
                 .build();
     }
@@ -258,7 +284,7 @@ public class TierService {
                 .onTimeRate(tier.getOnTimeRate())
                 .deliveryCount(tier.getDeliveryCount())
                 .windowDays(properties.getDriver().getOutcomeWindowDays())
-                .platformFeeRate(tier.getPlatformFeeRate())
+                .platformFeeRate(currentFees().platformFeeRate(tier.getTier()))
                 .evaluatedAt(tier.getEvaluatedAt())
                 .nextTier(nextDriver(tier.getTier()))
                 .build();
@@ -271,10 +297,14 @@ public class TierService {
                 .tierLabel(tier.getTier().getLabel())
                 .deliveredOrders(tier.getDeliveredOrders())
                 .windowDays(properties.getEnterprise().getWindowDays())
-                .discountRate(tier.getDiscountRate())
+                .discountRate(currentFees().discountRate(tier.getTier()))
                 .evaluatedAt(tier.getEvaluatedAt())
                 .nextTier(nextEnterprise(tier.getTier()))
                 .build();
+    }
+
+    private FeePolicy currentFees() {
+        return feePolicyService.current().policy();
     }
 
     private DriverTierResponse.NextLevel nextDriver(MembershipTier current) {
@@ -286,7 +316,7 @@ public class TierService {
                         .minSuccessRate(level.getMinSuccessRate())
                         .minOnTimeRate(level.getMinOnTimeRate())
                         .minDeliveries(level.getMinDeliveries())
-                        .platformFeeRate(level.getPlatformFeeRate())
+                        .platformFeeRate(currentFees().platformFeeRate(level.getTier()))
                         .build())
                 .orElse(null);
     }
@@ -297,7 +327,7 @@ public class TierService {
                         .tier(level.getTier())
                         .tierLabel(level.getTier().getLabel())
                         .minDeliveredOrders(level.getMinDeliveredOrders())
-                        .discountRate(level.getDiscountRate())
+                        .discountRate(currentFees().discountRate(level.getTier()))
                         .build())
                 .orElse(null);
     }

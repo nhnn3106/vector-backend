@@ -6,3 +6,4 @@ python-dotenv
 ortools>=9.8.3296
 numpy
 websockets
+pika

@@ -52,6 +52,14 @@ public class Order {
     @Column(name = "tier_discount_rate", precision = 5, scale = 4)
     private BigDecimal tierDiscountRate;
 
+    /**
+     * Lịch chính sách phí (fee_policy_schedules) hiệu lực lúc tạo đơn; null = mặc
+     * định. Phí nền tảng và phí hoàn của đơn tính theo chính sách này, kể cả khi
+     * giao / hoàn sau ngày đổi — đúng như đã báo trước 30 ngày.
+     */
+    @Column(name = "fee_policy_id")
+    private java.util.UUID feePolicyId;
+
     @Column(name = "tier_discount_amount")
     private BigDecimal tierDiscountAmount;
 
