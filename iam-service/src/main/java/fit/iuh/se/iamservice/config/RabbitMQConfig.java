@@ -32,6 +32,10 @@ public class RabbitMQConfig {
     /** Admin khoá/mở khoá tài khoản (UserAccountLockChangedEvent) - fleet-service nghe để chặn nhận chuyến. */
     public static final String USER_ACCOUNT_LOCK_CHANGED_ROUTING_KEY = "user.account.lock_changed";
 
+    /** Lô thông báo chung (notification-service lo chuông/push); iam gửi email nếu lô yêu cầu. */
+    public static final String NOTIFICATION_BROADCAST_ROUTING_KEY = "notification.broadcast";
+    public static final String NOTIFICATION_EMAIL_QUEUE = "iam.notification-email.queue";
+
     public static final String DRIVER_EXCHANGE = "driver.exchange";
     public static final String DRIVER_SETUP_QUEUE = "driver.setup.queue";
     public static final String DRIVER_SETUP_ROUTING_KEY = "driver.setup.completed";
@@ -61,6 +65,16 @@ public class RabbitMQConfig {
     @Bean
     public Binding driverSetupBinding(Queue driverSetupQueue, TopicExchange driverExchange) {
         return BindingBuilder.bind(driverSetupQueue).to(driverExchange).with(DRIVER_SETUP_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue notificationEmailQueue() {
+        return new Queue(NOTIFICATION_EMAIL_QUEUE, true);
+    }
+
+    @Bean
+    public Binding notificationEmailBinding(Queue notificationEmailQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(notificationEmailQueue).to(eventExchange).with(NOTIFICATION_BROADCAST_ROUTING_KEY);
     }
 
     // --- Dispatcher Queues & Bindings ---

@@ -101,3 +101,26 @@ def require_super_admin(
         display_name=display_name if isinstance(display_name, str) and display_name.strip() else None,
         roles=roles,
     )
+
+
+def require_user(
+    authorization: Optional[str] = Header(default=None),
+) -> AdminIdentity:
+    """Dependency FastAPI: mọi người dùng đã đăng nhập (DN, tài xế, admin) — 401 nếu không."""
+    secret = os.environ.get("JWT_SECRET")
+    if not secret:
+        raise HTTPException(status_code=503, detail="ai-routing-service chưa cấu hình JWT_SECRET.")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Thiếu header Authorization: Bearer.")
+    try:
+        claims = verify_access_token(authorization[7:].strip(), secret)
+    except AccessTokenError as error:
+        raise HTTPException(status_code=401, detail=str(error)) from error
+    raw_roles = claims.get("roles")
+    roles = tuple(role for role in raw_roles if isinstance(role, str)) if isinstance(raw_roles, list) else ()
+    display_name = claims.get("display_name")
+    return AdminIdentity(
+        user_id=claims["sub"],
+        display_name=display_name if isinstance(display_name, str) and display_name.strip() else None,
+        roles=roles,
+    )

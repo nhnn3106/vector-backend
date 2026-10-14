@@ -145,6 +145,30 @@ public class RabbitMQConfig {
         return BindingBuilder.bind(dispatchAttentionQueue).to(eventExchange).with(DISPATCH_ATTENTION_ROUTING_KEY);
     }
 
+    // --- Đổi bảng giá (ai-routing-service phát), order-service soạn thông báo theo hạng ---
+    public static final String PRICING_CHANGE_NOTICE_ROUTING_KEY = "pricing.change.notice";
+    public static final String PRICING_CHANGE_QUEUE = "order.pricing-change.queue";
+
+    @Bean
+    public Queue pricingChangeQueue() {
+        // Lỗi (iam/fleet tạm chết) thử lại vài lần rồi sang DLQ, không mất mốc thông báo.
+        return QueueBuilder.durable(PRICING_CHANGE_QUEUE).deadLetterExchange(EXCHANGE_NAME)
+                .deadLetterRoutingKey("order.pricing-change.failed").build();
+    }
+
+    @Bean
+    public Binding pricingChangeBinding(Queue pricingChangeQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(pricingChangeQueue).to(eventExchange).with(PRICING_CHANGE_NOTICE_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue pricingChangeDeadLetterQueue() { return QueueBuilder.durable("order.pricing-change.dlq").build(); }
+
+    @Bean
+    public Binding pricingChangeDeadLetterBinding(Queue pricingChangeDeadLetterQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(pricingChangeDeadLetterQueue).to(eventExchange).with("order.pricing-change.failed");
+    }
+
     @Bean
     public MessageConverter jsonMessageConverter() {
         ObjectMapper objectMapper = new ObjectMapper();

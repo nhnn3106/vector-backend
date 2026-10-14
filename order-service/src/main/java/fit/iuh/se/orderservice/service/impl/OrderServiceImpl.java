@@ -44,6 +44,7 @@ import fit.iuh.se.orderservice.service.EnterpriseOwnershipResolver;
 import fit.iuh.se.orderservice.service.CancellationPolicyService;
 import fit.iuh.se.orderservice.service.CancellationRequestClaimService;
 import fit.iuh.se.orderservice.exception.ForbiddenException;
+import fit.iuh.se.orderservice.service.feepolicy.FeePolicyService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -88,6 +89,7 @@ public class OrderServiceImpl implements OrderService {
     private final DriverEscrowService driverEscrowService;
     private final EnterpriseOwnershipResolver enterpriseOwnershipResolver;
     private final TierService tierService;
+    private final FeePolicyService feePolicyService;
     private final fit.iuh.se.orderservice.geo.OrderAreaTagger orderAreaTagger;
     private final fit.iuh.se.orderservice.service.QuotedPriceService quotedPriceService;
     private final org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
@@ -109,8 +111,9 @@ public class OrderServiceImpl implements OrderService {
     public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request, UUID callerUserId) {
         // Lưu lại để tạo đơn trong vài phút tới giữ đúng giá này (xem QuotedPriceService).
         PricingQuoteResponse quote = quotedPriceService.quote(request, callerUserId);
+        // Mức giảm theo chính sách phí đang áp dụng (admin hẹn đổi trước 30 ngày).
         tierService.enterpriseTierForOwner(callerUserId).ifPresentOrElse(
-                tier -> applyTierDiscount(quote, tier.getDiscountRate(), tier.getTier()),
+                tier -> applyTierDiscount(quote, tierService.discountRateForEnterprise(tier.getEnterpriseId()), tier.getTier()),
                 () -> applyTierDiscount(quote, BigDecimal.ZERO, null));
         quote.setLoyaltyVoucherAmount(BigDecimal.ZERO);
         if (request.getLoyaltyVoucherId() != null) {
@@ -183,9 +186,13 @@ public class OrderServiceImpl implements OrderService {
                 request.getQuoteId(), request.getCustomerId(),
                 buildPricingQuoteRequest(request, order.getServiceType()));
         order.setPricingQuoteId(quote.getQuoteId());
-        // Ưu đãi hạng tính theo đúng doanh nghiệp của đơn (đã xác minh chủ ở trên).
-        BigDecimal discountRate = tierService.discountRateForEnterprise(request.getEnterpriseId());
+        // Ưu đãi hạng tính theo đúng doanh nghiệp của đơn (đã xác minh chủ ở trên),
+        // theo chính sách phí đang áp dụng — chính sách đó được chốt vào đơn để phí
+        // nền tảng / phí hoàn lúc giao, hoàn vẫn theo mức của ngày đặt.
+        FeePolicyService.Effective fees = feePolicyService.current();
+        BigDecimal discountRate = fees.policy().discountRate(tierService.enterpriseTierOf(request.getEnterpriseId()));
         applyTierDiscount(quote, discountRate, null);
+        order.setFeePolicyId(fees.scheduleId());
         order.setBaseShippingFee(quote.getBaseShippingFee());
         order.setTierDiscountRate(quote.getTierDiscountRate());
         order.setTierDiscountAmount(quote.getTierDiscountAmount());

@@ -14,5 +14,7 @@ public interface DriversService {
     List<DriverResponse> findAll();
     DriverResponse findById(UUID id);
     DriverResponse findByUserId(UUID userId);
+    /** (driverId, userId) của mọi tài xế đã duyệt, không bị khoá. */
+    List<java.util.Map<String, UUID>> notificationRecipients();
     DriverResponse updateStatus(UUID id, DriverStatusUpdateRequest request);
 }

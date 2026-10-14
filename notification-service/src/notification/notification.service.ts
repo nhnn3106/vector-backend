@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { isValidObjectId, Model } from 'mongoose';
 import { Notification } from './schemas/notification.schema';
 import { DeviceToken } from './schemas/device-token.schema';
 import { ExpoPushService, PushOptions } from '../push/expo-push.service';
@@ -10,6 +10,7 @@ export type CreateNotificationInput = {
   userId: string;
   title: string;
   body: string;
+  detail?: string;
   type: string;
   messageKey?: string;
   messageParams?: Record<string, string | number>;
@@ -53,6 +54,7 @@ export class NotificationService {
         userId: input.userId,
         title: input.title,
         body: input.body,
+        detail: input.detail,
         type: input.type,
         messageKey: input.messageKey,
         messageParams: input.messageParams ?? {},
@@ -69,7 +71,14 @@ export class NotificationService {
     const tokens = await this.deviceTokenModel.find({ userId: input.userId }).exec();
     await Promise.all(
       tokens.map((device) =>
-        this.expoPush.send(device.expoPushToken, input.title, input.body, input.data, input.push),
+        // notificationId để app mở đúng màn chi tiết khi bấm vào push.
+        this.expoPush.send(
+          device.expoPushToken,
+          input.title,
+          input.body,
+          { ...(input.data ?? {}), notificationId: String(notification._id) },
+          input.push,
+        ),
       ),
     );
 
@@ -88,18 +97,24 @@ export class NotificationService {
     return { items, page, limit, total };
   }
 
-  async unreadCount(userId: string): Promise<number> {
-    return this.notificationModel.countDocuments({ userId, read: false }).exec();
-  }
-
-  async markAsRead(id: string, userId: string): Promise<Notification> {
-    const notification = await this.notificationModel.findById(id).exec();
+  /** Một thông báo của chính người gọi (màn chi tiết). */
+  async findForUser(id: string, userId: string): Promise<Notification> {
+    const notification = isValidObjectId(id) ? await this.notificationModel.findById(id).exec() : null;
     if (!notification) {
       throw new NotFoundException('Notification not found.');
     }
     if (notification.userId !== userId) {
       throw new ForbiddenException('This notification does not belong to you.');
     }
+    return notification;
+  }
+
+  async unreadCount(userId: string): Promise<number> {
+    return this.notificationModel.countDocuments({ userId, read: false }).exec();
+  }
+
+  async markAsRead(id: string, userId: string): Promise<Notification> {
+    const notification = await this.findForUser(id, userId);
     notification.read = true;
     await notification.save();
     return notification;
