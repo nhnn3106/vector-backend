@@ -78,6 +78,9 @@ public class FleetEventListener {
     // Không qua constructor: test dựng listener bằng mock/constructor không cần biết tới nó.
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
+    /** Phí hoàn theo chính sách phí chốt trên đơn; thiếu (test) thì dùng app.return-fee-rate. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private fit.iuh.se.orderservice.service.feepolicy.FeePolicyService feePolicyService;
 
     @RabbitListener(queues = RabbitMQConfig.TASK_STATUS_QUEUE)
     @Transactional
@@ -616,7 +619,7 @@ public class FleetEventListener {
             // nhiều tài xế, giữ nguyên hành vi cũ.
             if (order.getStatus() == OrderStatus.RETURNED) {
                 publishReturnedEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee,
-                        ReturnCause.DELIVERY_FAILED.name().equals(order.getReturnCause()) ? returnFeeFor(shippingFee) : BigDecimal.ZERO);
+                        ReturnCause.DELIVERY_FAILED.name().equals(order.getReturnCause()) ? returnFeeFor(order, shippingFee) : BigDecimal.ZERO);
             } else {
                 publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee, null);
             }
@@ -663,7 +666,7 @@ public class FleetEventListener {
                                 failedUnits.size(), units.size(), driverCount);
                 publishReturnedEvent(order, driverId, declared, fare,
                         driverShare(baseShippingFee, declared, totalDeclaredValue, returnedUnits.size(), units.size(), driverCount),
-                        failedUnits.isEmpty() ? BigDecimal.ZERO : returnFeeFor(failedFare));
+                        failedUnits.isEmpty() ? BigDecimal.ZERO : returnFeeFor(order, failedFare));
             }
         }
     }
@@ -717,7 +720,7 @@ public class FleetEventListener {
                     bucket.get(driver).baseFare = bucket.get(driver).baseFare.add(amount));
             if (isReturned && failedDelivery(unit)) {
                 Map<UUID, Double> back = HandoffFareSplit.returnWeights(unitHandoffs, pickup, dropoff, carrier);
-                HandoffFareSplit.allocate(returnFeeFor(fare), back).forEach((driver, amount) -> {
+                HandoffFareSplit.allocate(returnFeeFor(order, fare), back).forEach((driver, amount) -> {
                     DriverSettlement settlement = bucket.computeIfAbsent(driver, id -> new DriverSettlement());
                     settlement.returnFee = settlement.returnFee.add(amount);
                 });
@@ -803,10 +806,28 @@ public class FleetEventListener {
 
     /** Phí hoàn trên phần cước doanh nghiệp thực trả của các kiện hoàn, làm tròn tới đồng. */
     BigDecimal returnFeeFor(BigDecimal shippingFee) {
-        if (shippingFee == null || shippingFee.signum() <= 0 || returnFeeRate == null || returnFeeRate.signum() <= 0) {
+        return returnFeeFor(null, shippingFee);
+    }
+
+    /** Như trên, theo tỉ lệ phí hoàn của chính sách phí chốt lúc tạo đơn. */
+    BigDecimal returnFeeFor(Order order, BigDecimal shippingFee) {
+        BigDecimal rate = order != null && order.getFeePolicyId() != null && feePolicyService != null
+                ? feePolicyService.policyFor(order.getFeePolicyId()).returnFeeRate()
+                : returnFeeRate;
+        if (shippingFee == null || shippingFee.signum() <= 0 || rate == null || rate.signum() <= 0) {
             return BigDecimal.ZERO;
         }
-        return shippingFee.multiply(returnFeeRate).setScale(0, RoundingMode.HALF_UP);
+        return shippingFee.multiply(rate).setScale(0, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * Phí nền tảng chốt cho một lần tất toán: tỉ lệ theo hạng hiện hành của tài xế,
+     * trong chính sách phí của ngày đặt đơn (đơn cũ chưa có thì theo chính sách hiện hành).
+     */
+    private BigDecimal platformFeeRate(Order order, UUID driverId) {
+        return order.getFeePolicyId() == null
+                ? tierService.platformFeeRateFor(driverId)
+                : tierService.platformFeeRateFor(driverId, order.getFeePolicyId());
     }
 
     private void publishReturnedEvent(Order order, UUID driverId, BigDecimal declaredValue,
@@ -831,7 +852,7 @@ public class FleetEventListener {
                     .shippingFee(shippingFee)
                     .baseShippingFee(baseShippingFee)
                     .returnFee(returnFee)
-                    .platformFeeRate(tierService.platformFeeRateFor(driverId))
+                    .platformFeeRate(platformFeeRate(order, driverId))
                     .returnedAt(java.time.LocalDateTime.now())
                     .build());
         } catch (Exception e) {
@@ -972,7 +993,7 @@ public class FleetEventListener {
                     .baseShippingFee(baseShippingFee)
                     // Chốt phí nền tảng theo hạng tài xế ngay lúc giao — hạng
                     // đổi sau đó không làm lệch khoản đã tất toán.
-                    .platformFeeRate(tierService.platformFeeRateFor(driverId))
+                    .platformFeeRate(platformFeeRate(order, driverId))
                     .fareCollectorDriverId(fareCollectorDriverId)
                     .deliveredAt(java.time.LocalDateTime.now())
                     .build();

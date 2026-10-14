@@ -15,6 +15,10 @@ export class Notification extends Document {
   @Prop({ required: true })
   body: string;
 
+  /** Nội dung đầy đủ (nhiều dòng) cho màn chi tiết; ``body`` chỉ là tóm tắt hiện ở chuông/push. */
+  @Prop()
+  detail?: string;
+
   @Prop({ required: true })
   type: string;
 
