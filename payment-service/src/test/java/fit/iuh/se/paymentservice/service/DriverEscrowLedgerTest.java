@@ -146,10 +146,12 @@ class DriverEscrowLedgerTest {
     void releaseHoldsUndoesAFailedAcceptanceAndFreesTheKeyForANewOffer() {
         fund("500000", "0");
         DriverEscrowLedger.HoldRequest request = hold("order-a", "300000");
-        ledger.holdBatch(DRIVER, List.of(request));
+        String operation = java.util.UUID.randomUUID().toString();
+        var receipt = ledger.holdBatch(DRIVER, operation, List.of(request));
+        var release = new DriverEscrowLedger.ReleaseRequest(request.holdKey(), receipt.reservations().getFirst().reservationId());
 
-        ledger.releaseHolds(DRIVER, List.of(request.holdKey()));
-        ledger.releaseHolds(DRIVER, List.of(request.holdKey()));
+        ledger.releaseHolds(DRIVER, operation, List.of(release));
+        ledger.releaseHolds(DRIVER, operation, List.of(release));
 
         assertMoney("500000", wallet().getBalance());
         assertMoney("0", wallet().getHoldBalance());
@@ -157,7 +159,7 @@ class DriverEscrowLedgerTest {
                 .filter(tx -> tx.getTransactionType() == TransactionType.DRIVER_ESCROW_REFUND).count());
 
         // Một offer ghép đơn mới cho cùng chuyến + đơn (cùng holdKey) giữ lại được.
-        ledger.holdBatch(DRIVER, List.of(request));
+        ledger.holdBatch(DRIVER, java.util.UUID.randomUUID().toString(), List.of(request));
         assertMoney("200000", wallet().getBalance());
         assertMoney("300000", ledger.available(DRIVER, "order-a"));
     }

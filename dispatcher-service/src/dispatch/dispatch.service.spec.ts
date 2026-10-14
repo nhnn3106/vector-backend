@@ -1,5 +1,17 @@
 import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { offlineEscrowStore } from './escrow-acceptance.fixture';
+import { Manifest } from '../entities/manifest.entity';
+import { ManifestStop } from '../entities/manifest-stop.entity';
+import { ManifestAddonOffer } from '../entities/manifest-addon-offer.entity';
+import { EscrowAcceptanceOperation } from '../entities/escrow-acceptance-operation.entity';
 import { DispatchService } from './dispatch.service';
+
+jest.mock('uuid', () => ({
+  v4: () => jest.requireActual<typeof import('crypto')>('crypto').randomUUID(),
+}));
+jest.mock('amqplib', () => ({
+  connect: jest.fn().mockRejectedValue(new Error('Offline test: broker disabled')),
+}));
 
 /**
  * First spec file for dispatcher-service (P1/P6 debt). Focuses on the manual
@@ -48,6 +60,11 @@ function buildService() {
     exceptionMaxDistance: 300,
   };
   const stopStatusEventOutbox = { transition: jest.fn() };
+  (manifestRepo as any).manager = {
+    transaction: jest.fn(async (work: any) => work({
+      getRepository: (entity: any) => entity === Manifest ? manifestRepo : stopRepo,
+    })),
+  };
   const service = new DispatchService(
     manifestRepo as any,
     stopRepo as any,
@@ -58,6 +75,7 @@ function buildService() {
     arrivalGeofenceService as any,
     stopStatusEventOutbox as any,
   );
+  jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue(null);
   return {
     service,
     manifestRepo,
@@ -190,6 +208,7 @@ describe('DispatchService — manual dispatch helpers', () => {
     it('sums the whole order (item × quantity) with null unit ids when no units are selected', () => {
       const { service } = buildService();
       const order = {
+        status: 'CREATED',
         orderCode: 'ORD-1',
         items: [ITEM({ quantity: 3 })],
         shipmentUnits: [],
@@ -208,6 +227,7 @@ describe('DispatchService — manual dispatch helpers', () => {
     it('only counts the selected shipment units and carries their ids', () => {
       const { service } = buildService();
       const order = {
+        status: 'CREATED',
         orderCode: 'ORD-1',
         items: [
           ITEM(),
@@ -228,6 +248,7 @@ describe('DispatchService — manual dispatch helpers', () => {
     it('rejects a unit that is not found on the order', () => {
       const { service } = buildService();
       const order = {
+        status: 'CREATED',
         orderCode: 'ORD-1',
         items: [ITEM()],
         shipmentUnits: [UNIT()],
@@ -240,6 +261,7 @@ describe('DispatchService — manual dispatch helpers', () => {
     it('rejects a unit that has already left the CREATED state', () => {
       const { service } = buildService();
       const order = {
+        status: 'CREATED',
         orderCode: 'ORD-1',
         items: [ITEM()],
         shipmentUnits: [UNIT({ status: 'ASSIGNED' })],
@@ -254,6 +276,7 @@ describe('DispatchService — manual dispatch helpers', () => {
     it('maps each selected unit to a routing order that keeps the parent order id', () => {
       const { service } = buildService();
       const order = {
+        status: 'CREATED',
         id: 'order-uuid',
         orderCode: 'ORD-1',
         customerId: 'biz-1',
@@ -286,6 +309,7 @@ describe('DispatchService — manual dispatch helpers', () => {
     it('falls back to a single order-level routing input for legacy orders without units', () => {
       const { service } = buildService();
       const order = {
+        status: 'CREATED',
         id: 'order-uuid',
         orderCode: 'ORD-1',
         contact: {
@@ -386,6 +410,7 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
     boxHeight: 200,
   };
   const ORDER = {
+    status: 'CREATED',
     id: 'order-uuid',
     orderCode: 'ORD-1',
     customerId: 'biz-1',
@@ -408,6 +433,8 @@ describe('DispatchService — manualAssignOrder (drop onto a vehicle)', () => {
       const u = String(url);
       if (u.includes('/orders/'))
         return { ok: true, json: async () => order } as any;
+      if (u.includes('/locations/internal/drivers/')) return { ok: true, json: async () => ({ data: { driverId: vehicle.currentDriverId, latitude: 10.8, longitude: 106.7, lastSeenAt: new Date().toISOString(), ageSeconds: 0, isStale: false } }) } as any;
+      if (u.includes('/drivers/')) return { ok: true, json: async () => ({ id: vehicle.currentDriverId, verifyStatus: 'APPROVED', status: 'AVAILABLE', accountLocked: false, currentVehicleId: vehicle.id }) } as any;
       if (u.includes('/vehicles/'))
         return { ok: true, json: async () => vehicle } as any;
       if (u.includes('/routing/check-packing') && packing)
@@ -1418,6 +1445,7 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
     manifestRepo.find.mockResolvedValue([]); // no active manifests
     addonOfferRepo.find.mockResolvedValue([]); // no pending add-on offers
     const order = {
+      status: 'CREATED',
       id: 'order-1',
       orderCode: 'ORD-1',
       customerId: 'cust-1',
@@ -1475,6 +1503,7 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
     addonOfferRepo.find.mockResolvedValue([]);
     orderRepo.find.mockResolvedValue([]); // no handoff record for this order
     const delayedOrder = {
+      status: 'DELAYED',
       id: 'order-2',
       orderCode: 'ORD-2',
       customerId: 'cust-1',
@@ -1536,6 +1565,7 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
     addonOfferRepo.find.mockResolvedValue([]);
     orderRepo.find.mockResolvedValue([]);
     const delayedOrder = {
+      status: 'DELAYED',
       id: 'order-3',
       orderCode: 'ORD-3',
       customerId: 'cust-1',
@@ -1597,6 +1627,7 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
       },
     ]);
     const delayedOrder = {
+      status: 'DELAYED',
       id: 'order-4',
       orderCode: 'ORD-4',
       customerId: 'cust-1',
@@ -1841,6 +1872,7 @@ describe('DispatchService — one order never gets two open manifests (BUG-5)', 
   afterEach(() => jest.restoreAllMocks());
 
   const order = {
+    status: 'CREATED',
     orderId: 'unit-1',
     parentOrderId: 'order-1',
     orderCode: 'ORD-1',
@@ -2285,13 +2317,13 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
             data: [
               {
                 driverId: 'drv-exp',
-                latitude: 10.8,
+                lastSeenAt: new Date().toISOString(), ageSeconds: 0, latitude: 10.8,
                 longitude: 106.7,
                 distanceKm: 1,
               },
               {
                 driverId: 'drv-std',
-                latitude: 10.8,
+                lastSeenAt: new Date().toISOString(), ageSeconds: 0, latitude: 10.8,
                 longitude: 106.7,
                 distanceKm: 2,
               },
@@ -2364,8 +2396,8 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
             ok: true,
             json: async () => ({
               data: [
-                { driverId: 'drv-rich', latitude: 10.8, longitude: 106.7, distanceKm: 2 },
-                { driverId: 'drv-poor', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+                { driverId: 'drv-rich', lastSeenAt: new Date().toISOString(), ageSeconds: 0, latitude: 10.8, longitude: 106.7, distanceKm: 2 },
+                { driverId: 'drv-poor', lastSeenAt: new Date().toISOString(), ageSeconds: 0, latitude: 10.8, longitude: 106.7, distanceKm: 1 },
               ],
             }),
           } as any;
@@ -2477,13 +2509,13 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
             data: [
               {
                 driverId: 'drv-ok',
-                latitude: 10.8,
+                lastSeenAt: new Date().toISOString(), ageSeconds: 0, latitude: 10.8,
                 longitude: 106.7,
                 distanceKm: 1,
               },
               {
                 driverId: 'drv-rej',
-                latitude: 10.8,
+                lastSeenAt: new Date().toISOString(), ageSeconds: 0, latitude: 10.8,
                 longitude: 106.7,
                 distanceKm: 1,
               },
@@ -2575,8 +2607,8 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
           ok: true,
           json: async () => ({
             data: [
-              { driverId: 'drv-ok', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
-              { driverId: 'drv-locked', latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+              { driverId: 'drv-ok', lastSeenAt: new Date().toISOString(), ageSeconds: 0, latitude: 10.8, longitude: 106.7, distanceKm: 1 },
+              { driverId: 'drv-locked', lastSeenAt: new Date().toISOString(), ageSeconds: 0, latitude: 10.8, longitude: 106.7, distanceKm: 1 },
             ],
           }),
         } as any;
@@ -2662,12 +2694,14 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
   it('marks the manifest of a manually assigned EXPRESS order as EXPRESS', async () => {
     const { service, manifestRepo } = buildService();
     global.fetch = jest.fn(async (url: any) => {
+      if (String(url).includes('/locations/internal/drivers/')) return { ok: true, json: async () => ({ data: { driverId: 'drv-1', latitude: 10.8, longitude: 106.7, lastSeenAt: new Date().toISOString(), ageSeconds: 0, isStale: false } }) } as any;
+      if (String(url).includes('/drivers/')) return { ok: true, json: async () => ({ id: 'drv-1', verifyStatus: 'APPROVED', status: 'AVAILABLE', currentVehicleId: 'veh-1' }) } as any;
       if (String(url).includes('/orders/')) {
         return {
           ok: true,
           json: async () => ({
             id: 'order-uuid',
-            orderCode: 'ORD-EXP',
+            orderCode: 'ORD-EXP', status: 'CREATED',
             serviceType: 'EXPRESS',
             contact: {
               senderLat: 10.8,
@@ -2826,7 +2860,6 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
 });
 
 describe('acceptAddonOffer escrow hold', () => {
-  const TRANSACTION_REACHED = new Error('transaction reached');
 
   const addonOffer = (over: Partial<any> = {}) => ({
     id: 'offer-1',
@@ -2869,56 +2902,65 @@ describe('acceptAddonOffer escrow hold', () => {
   const setup = (offer: any) => {
     const built = buildService();
     built.addonOfferRepo.findOne.mockResolvedValue(offer);
-    const transaction = jest.fn(async () => {
-      throw TRANSACTION_REACHED;
-    });
-    (built.manifestRepo as any).manager = { transaction };
-    return { ...built, transaction };
+    const manifest = { id: 'mnf-1', driverId: 'drv-1', status: 'IN_PROGRESS', version: 1 };
+    built.manifestRepo.findOne.mockResolvedValue(manifest);
+    const store = offlineEscrowStore([manifest], [offer]);
+    store.control.failTransaction = 2; // claim succeeds; local acceptance fails after Payment.
+    (built.manifestRepo as any).manager = store.manager;
+    jest.spyOn(built.service as any, 'assertAcceptancePrerequisites').mockResolvedValue(undefined);
+    jest.spyOn(built.service as any, 'assertOrderStopsEligible').mockResolvedValue(undefined);
+    jest.spyOn(built.service as any, 'assertAddonOrdersEligible').mockResolvedValue(undefined);
+    return { ...built, store };
   };
 
-  const paymentReplying = (status: number) => jest.fn(async () => ({ ok: status < 400, status })) as any;
+  const paymentReplying = (status: number) => jest.fn(async (_url: string, options: any) => {
+    const body = JSON.parse(options.body);
+    return { ok: status < 400, status, json: async () => ({ operationId: body.operationId,
+      reservations: body.holds.map((h: any, index: number) => ({ holdKey: h.holdKey, reservationId: index + 1, ownerOperationId: body.operationId })),
+    }) };
+  }) as any;
   const callsTo = (path: string) =>
     (global.fetch as jest.Mock).mock.calls.filter(([url]) => String(url).includes(path));
 
   it('refuses the add-on when payment-service cannot hold the new pickups', async () => {
-    const { service, transaction } = setup(addonOffer());
+    const { service, store } = setup(addonOffer());
+    store.control.failTransaction = 0;
     global.fetch = paymentReplying(409);
 
     await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toThrow(
-      /Số dư không đủ để ký quỹ tiền hàng \(cần 200\.000đ\)/,
+      /Escrow hold failed/,
     );
-    expect(transaction).not.toHaveBeenCalled();
+    expect(store.rows(EscrowAcceptanceOperation)[0].state).toBe('COMPENSATING');
   });
 
   it('holds only the newly added orders, keyed by manifest + order, and releases them when acceptance fails', async () => {
-    const { service, transaction } = setup(addonOffer());
+    const { service, store } = setup(addonOffer());
     global.fetch = paymentReplying(200);
 
-    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toBe(
-      TRANSACTION_REACHED,
-    );
-    expect(transaction).toHaveBeenCalledTimes(1);
+    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toThrow('transaction reached');
+    expect(store.rows(EscrowAcceptanceOperation)[0].state).toBe('CANCELLED');
 
     const [holdCall] = callsTo('/driver-escrow/hold-batch');
     expect(JSON.parse(holdCall[1].body)).toEqual({
-      driverId: 'drv-1',
+      driverId: 'drv-1', operationId: expect.any(String),
       holds: [{ orderId: 'order-new', orderCode: null, amount: 200_000, holdKey: 'ESCROW-HOLD:mnf-1:order-new' }],
     });
     const [releaseCall] = callsTo('/driver-escrow/release-holds');
     expect(JSON.parse(releaseCall[1].body)).toEqual({
-      driverId: 'drv-1',
-      holds: [{ holdKey: 'ESCROW-HOLD:mnf-1:order-new' }],
+      driverId: 'drv-1', operationId: JSON.parse(holdCall[1].body).operationId,
+      holds: [{ orderId: 'order-new', orderCode: null, amount: 200_000, holdKey: 'ESCROW-HOLD:mnf-1:order-new', reservationId: 1 }],
     });
   });
 
   it('fails closed when payment-service is unreachable', async () => {
-    const { service, transaction } = setup(addonOffer());
+    const { service, store } = setup(addonOffer());
+    store.control.failTransaction = 0;
     global.fetch = jest.fn(async () => { throw new Error('ECONNREFUSED'); }) as any;
 
     await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toThrow(
-      'Không giữ được ký quỹ tiền hàng lúc này, vui lòng thử lại.',
+      'Không xử lý được ký quỹ tiền hàng lúc này, vui lòng thử lại.',
     );
-    expect(transaction).not.toHaveBeenCalled();
+    expect(store.rows(EscrowAcceptanceOperation)[0].state).toBe('COMPENSATING');
   });
 
   it('skips the wallet call when the new orders carry no declared value', async () => {
@@ -2937,23 +2979,19 @@ describe('acceptAddonOffer escrow hold', () => {
     const { service } = setup(offer);
     global.fetch = jest.fn() as any;
 
-    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toBe(
-      TRANSACTION_REACHED,
-    );
+    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toThrow('transaction reached');
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it('leaves invalid offers to the existing transaction checks', async () => {
-    const { service, transaction } = setup(
+  it('rejects another driver before claim or Payment', async () => {
+    const { service, store } = setup(
       addonOffer({ driverId: 'someone-else' }),
     );
     global.fetch = jest.fn() as any;
 
-    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toBe(
-      TRANSACTION_REACHED,
-    );
+    await expect(service.acceptAddonOffer('offer-1', 'drv-1')).rejects.toThrow('belongs to another driver');
     expect(global.fetch).not.toHaveBeenCalled();
-    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(store.rows(EscrowAcceptanceOperation)).toHaveLength(0);
   });
 });
 
@@ -3067,37 +3105,210 @@ describe('acceptManifest holds escrow synchronously', () => {
   const setup = (affected: number) => {
     const built = buildService();
     built.manifestRepo.findOne.mockResolvedValue(offered());
-    const execute = jest.fn(async () => ({ affected }));
-    built.manifestRepo.createQueryBuilder.mockReturnValue({
-      update: () => ({ set: () => ({ where: () => ({ execute }) }) }),
-    });
+    const snapshot = offered();
+    const store = offlineEscrowStore([snapshot], [], snapshot.stops.map(stop => ({ ...stop, manifestId: snapshot.id })));
+    store.control.affected = affected;
+    (built.manifestRepo as any).manager = store.manager;
     jest.spyOn(built.service as any, 'assertAcceptancePrerequisites').mockResolvedValue(undefined);
-    return { ...built, execute };
+    jest.spyOn(built.service as any, 'assertOrderStopsEligible').mockResolvedValue(undefined);
+    return { ...built, store };
   };
 
   it('holds every order with a declared value before the offer is taken, and refuses when it cannot', async () => {
-    const { service, execute } = setup(1);
+    const { service, store } = setup(1);
     global.fetch = jest.fn(async () => ({ ok: false, status: 409 })) as any;
 
-    await expect(service.acceptManifest('mnf-1')).rejects.toThrow(/Số dư không đủ/);
+    await expect(service.acceptManifest('mnf-1')).rejects.toThrow(/Escrow hold failed/);
 
-    expect(execute).not.toHaveBeenCalled();
+    expect(store.rows(Manifest)[0].status).toBe('OFFERED');
     const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
     expect(body).toEqual({
-      driverId: 'drv-1',
+      driverId: 'drv-1', operationId: expect.any(String),
       holds: [{ orderId: 'order-a', orderCode: 'ORD-A', amount: 400_000, holdKey: 'ESCROW-HOLD:mnf-1:order-a' }],
     });
   });
 
-  it('releases the holds when another acceptance won the race', async () => {
+  it('compensates its own receipt when final acceptance CAS loses', async () => {
     const { service } = setup(0);
-    global.fetch = jest.fn(async () => ({ ok: true, status: 200 })) as any;
+    global.fetch = jest.fn(async (_url: string, options: any) => {
+      const body = JSON.parse(options.body);
+      return { ok: true, status: 200, json: async () => ({ operationId: body.operationId, reservations: body.holds.map((h: any) => ({ holdKey: h.holdKey, reservationId: 1, ownerOperationId: body.operationId })) }) };
+    }) as any;
 
     await expect(service.acceptManifest('mnf-1')).rejects.toThrow('Manifest offer is no longer available');
 
     const urls = (global.fetch as jest.Mock).mock.calls.map(([url]) => String(url));
     expect(urls[0]).toContain('/driver-escrow/hold-batch');
     expect(urls[1]).toContain('/driver-escrow/release-holds');
+  });
+});
+
+describe('C3 acceptance service integration with offline repositories', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => { global.fetch = originalFetch; jest.restoreAllMocks(); });
+
+  function setup(kind: 'INITIAL' | 'ADDON', addonPatch: any = {}) {
+    const built = buildService();
+    const initialStops = [{ id: 'old-stop', manifestId: 'manifest', orderId: 'old', orderCode: 'OLD',
+      stopType: 'PICKUP', declaredValue: 200, status: kind === 'INITIAL' ? 'PENDING' : 'COMPLETED', sequenceOrder: 1 }];
+    const manifest = { id: 'manifest', manifestCode: 'MF', driverId: 'driver', vehicleId: 'vehicle',
+      status: kind === 'INITIAL' ? 'OFFERED' : 'IN_PROGRESS', version: 1,
+      offerExpiresAt: new Date(Date.now() + 60_000), stops: initialStops };
+    const offer = { id: 'offer', manifestId: 'manifest', driverId: 'driver', status: 'PENDING',
+      expiresAt: new Date(Date.now() + 60_000), baseManifestVersion: 1, newOrderIds: ['new'],
+      proposedStops: [
+        { orderId: 'new', type: 'PICKUP', sequence: 2, declaredValue: 300, lat: 1, lng: 1 },
+        { orderId: 'new', type: 'DELIVERY', sequence: 3, lat: 1, lng: 1 },
+      ], proposedMetrics: { totalWeightKg: 1, totalVolumeCbm: 1, totalDistanceKm: 1, estimatedMinutes: 1 } };
+    Object.assign(offer, addonPatch);
+    const store = offlineEscrowStore([manifest], [offer], initialStops);
+    (built.manifestRepo as any).manager = store.manager;
+    built.manifestRepo.findOne.mockImplementation(store.repo(Manifest).findOne);
+    built.manifestRepo.findOneOrFail = jest.fn(store.repo(Manifest).findOneOrFail);
+    built.addonOfferRepo.findOne.mockImplementation(store.repo(ManifestAddonOffer).findOne);
+    const prerequisites = jest.spyOn(built.service as any, 'assertAcceptancePrerequisites').mockResolvedValue(undefined);
+    jest.spyOn(built.service as any, 'assertOrderStopsEligible').mockResolvedValue(undefined);
+    jest.spyOn(built.service as any, 'assertAddonOrdersEligible').mockResolvedValue(undefined);
+    jest.spyOn(built.service as any, 'synchronizeFleetDriverStatus').mockResolvedValue(undefined);
+    const assignmentEvents = () => store.rows('assignment_event_outbox');
+    jest.spyOn(built.service as any, 'startPickupStops').mockImplementation(async (value: any) => value);
+    jest.spyOn(built.service as any, 'recordPlannedEtas').mockImplementation(() => undefined);
+    jest.spyOn(built.service as any, 'redispatchAddonOrders').mockImplementation(() => undefined);
+    let notify!: () => void; let resume!: () => void;
+    const started = new Promise<void>(resolve => { notify = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const requests: any[] = [];
+    global.fetch = jest.fn(async (url: any, options: any) => {
+      expect(store.control.inTransaction).toBe(false);
+      const payload = JSON.parse(options.body); requests.push({ url: String(url), payload });
+      if (String(url).endsWith('hold-batch')) { notify(); await gate; }
+      return { ok: true, status: 200, json: async () => ({ operationId: payload.operationId,
+        reservations: payload.holds.map((h: any, i: number) => ({ holdKey: h.holdKey, reservationId: i + 1, ownerOperationId: payload.operationId })),
+      }) } as Response;
+    }) as any;
+    const accept = () => kind === 'INITIAL' ? built.service.acceptManifest('manifest') : built.service.acceptAddonOffer('offer', 'driver');
+    return { ...built, store, prerequisites, assignmentEvents, started, resume, requests, accept };
+  }
+
+  it.each(['INITIAL', 'ADDON'] as const)('%s uses durable ownership and replays without another hold or event', async kind => {
+    const f = setup(kind); const winner = f.accept(); await f.started;
+    await expect(f.accept()).rejects.toThrow('still pending');
+    f.resume(); await winner;
+    expect(f.store.rows(EscrowAcceptanceOperation)[0].state).toBe('COMPLETED');
+    expect(f.store.rows(kind === 'INITIAL' ? Manifest : ManifestAddonOffer)[0].status).toBe(kind === 'INITIAL' ? 'ASSIGNED' : 'ACCEPTED');
+    await f.accept();
+    expect(f.requests).toHaveLength(1); expect(f.assignmentEvents()).toHaveLength(2);
+    const hold = f.requests[0].payload;
+    expect(hold.operationId).toBe(f.store.rows(EscrowAcceptanceOperation)[0].id);
+    expect(hold.holds).toHaveLength(1);
+    expect(hold.holds[0].orderId).toBe(kind === 'INITIAL' ? 'old' : 'new');
+  });
+
+  it.each(['INITIAL', 'ADDON'] as const)('%s lost acceptance commit response retains outbox without escrow compensation', async kind => {
+    const f = setup(kind); f.store.control.loseCommitResponse = 2;
+    const attempt = f.accept(); await f.started; f.resume(); await attempt;
+    const eventIds = f.assignmentEvents().map((event: any) => event.id);
+    expect(eventIds).toHaveLength(2);
+    expect(f.store.rows(EscrowAcceptanceOperation)[0].state).toBe('COMPLETED');
+    await f.accept();
+    expect(f.requests).toHaveLength(1);
+    expect(f.assignmentEvents().map((event: any) => event.id)).toEqual(eventIds);
+  });
+
+  it.each(['INITIAL', 'ADDON'] as const)('%s outbox insert failure rolls back acceptance and compensates owned escrow', async kind => {
+    const f = setup(kind);
+    const originalQuery = f.store.manager.query.bind(f.store.manager);
+    let inserts = 0;
+    f.store.manager.query = jest.fn(async (...args: any[]) => {
+      if (++inserts === 2) throw new Error('outbox insert failed');
+      return originalQuery(args[0], args[1]);
+    });
+    const attempt = f.accept(); const failed = expect(attempt).rejects.toThrow('outbox insert failed');
+    await f.started; f.resume(); await failed;
+    expect(f.assignmentEvents()).toHaveLength(0);
+    expect(f.store.rows(kind === 'INITIAL' ? Manifest : ManifestAddonOffer)[0].status).toBe(kind === 'INITIAL' ? 'OFFERED' : 'PENDING');
+    expect(f.store.rows(EscrowAcceptanceOperation)[0].state).toBe('CANCELLED');
+    expect(f.requests).toHaveLength(2);
+    expect(f.requests[1].payload.operationId).toBe(f.requests[0].payload.operationId);
+  });
+
+  const pickup = (parent: string, units: string[], value: any, extra: any = {}) => ({
+    orderId: parent, shipmentUnitIds: units, type: 'PICKUP', sequence: 2, declaredValue: value, lat: 1, lng: 1, ...extra,
+  });
+  const mappingPatch = (ids: string[], pickups: any[]) => ({
+    newOrderIds: ids,
+    newOrderSnapshots: pickups.filter(stop => !stop.stopId).flatMap(stop => (stop.shipmentUnitIds.length
+      ? stop.shipmentUnitIds.map((unit: string) => ({ orderId: unit, shipmentUnitId: unit, parentOrderId: stop.orderId }))
+      : [{ orderId: stop.orderId }])),
+    proposedStops: [...pickups, { orderId: 'old', type: 'DELIVERY', sequence: 99, lat: 1, lng: 1, declaredValue: 99999 }],
+  });
+
+  it.each([
+    ['single unit', ['u1'], [pickup('parent', ['u1'], 120)], [['parent', 120]]],
+    ['merged units same parent', ['u1', 'u2'], [pickup('parent', ['u1', 'u2'], 350)], [['parent', 350]]],
+    ['separate pickups same parent', ['u1', 'u2'], [pickup('parent', ['u1'], 120), pickup('parent', ['u2'], '230')], [['parent', 350]]],
+    ['multiple parents', ['u1', 'u2'], [pickup('p1', ['u1'], 120), pickup('p2', ['u2'], 230)], [['p1', 120], ['p2', 230]]],
+    ['mixed parent/unit IDs', ['p1', 'u2'], [pickup('p1', [], 120), pickup('p2', ['u2'], 230)], [['p1', 120], ['p2', 230]]],
+  ])('addon mapping: %s, then completed retry without double hold', async (_name, ids, pickups, expected) => {
+    const f = setup('ADDON', mappingPatch(ids as string[], pickups as any[]));
+    const accepted = f.accept(); await f.started; f.resume(); await accepted;
+    const request = f.requests[0].payload;
+    expect(request.holds.map((hold: any) => [hold.orderId, hold.amount])).toEqual(expected);
+    for (const hold of request.holds) expect(hold.holdKey).toBe(`ESCROW-HOLD:manifest:${hold.orderId}`);
+    expect(request.operationId).toBe(f.store.rows(EscrowAcceptanceOperation)[0].id);
+    const assignmentEvents = f.assignmentEvents().filter((event: any) => event.routingKey === 'driver.assigned');
+    expect(assignmentEvents.map((event: any) => event.payload.orderId)).toEqual((expected as any[]).map(([parent]) => parent));
+    for (const event of assignmentEvents) {
+      const units = (pickups as any[]).filter(stop => stop.orderId === event.payload.orderId).flatMap(stop => stop.shipmentUnitIds);
+      expect(event.payload.shipmentUnitIds).toEqual([...new Set(units)]);
+      expect(event.payload.orderId).not.toBe('old');
+    }
+    const eventIds = f.assignmentEvents().map((event: any) => event.id);
+    await f.accept(); expect(f.requests).toHaveLength(1);
+    expect(f.assignmentEvents().map((event: any) => event.id)).toEqual(eventIds);
+    expect(f.store.rows(ManifestAddonOffer)[0].status).toBe('ACCEPTED');
+  });
+
+  it('C4 selector excludes old pickup on same parent even when new snapshots reference that parent', () => {
+    const { service } = buildService();
+    const offer = mappingPatch(['u1'], [pickup('parent', ['u1'], 120), pickup('parent', ['old-unit'], 900, { stopId: 'old-stop' })]);
+    const selected = (service as any).addonPickupStops(offer);
+    expect((service as any).escrowHoldsFor('manifest', selected)).toEqual([
+      { orderId: 'parent', orderCode: null, amount: 120, holdKey: 'ESCROW-HOLD:manifest:parent' },
+    ]);
+  });
+
+  it('mapped units compensate the same grouped parent receipt on addon version conflict', async () => {
+    const f = setup('ADDON', mappingPatch(['u1', 'u2'], [pickup('parent', ['u1'], 120), pickup('parent', ['u2'], 230)]));
+    const accepted = f.accept(); const rejected = expect(accepted).rejects.toThrow(); await f.started;
+    await f.store.repo(Manifest).save(f.store.rows(Manifest)[0]); f.resume(); await rejected;
+    expect(f.requests).toHaveLength(2);
+    expect(f.requests[0].payload.holds).toEqual([{ orderId: 'parent', orderCode: null, amount: 350, holdKey: 'ESCROW-HOLD:manifest:parent' }]);
+    expect(f.requests[1].payload.operationId).toBe(f.requests[0].payload.operationId);
+    expect(f.requests[1].payload.holds).toEqual([expect.objectContaining({ holdKey: 'ESCROW-HOLD:manifest:parent', reservationId: 1 })]);
+    expect(f.store.rows(EscrowAcceptanceOperation)[0].state).toBe('CANCELLED');
+    expect(f.store.rows(ManifestAddonOffer)[0].status).toBe('SUPERSEDED');
+  });
+
+  it('zero/null declared value produces no monetary hold and remains idempotent', async () => {
+    const f = setup('ADDON', mappingPatch(['u1', 'u2'], [pickup('parent', ['u1'], 0), pickup('parent', ['u2'], null)]));
+    await f.accept(); await f.accept(); expect(f.requests).toEqual([]);
+    expect(f.store.rows(EscrowAcceptanceOperation)[0].holds).toEqual([]);
+    expect(f.store.rows(ManifestAddonOffer)[0].status).toBe('ACCEPTED');
+  });
+
+  it('addon version conflict commits SUPERSEDED and compensates only its new-order reservation', async () => {
+    const f = setup('ADDON'); const attempt = f.accept();
+    const failure = expect(attempt).rejects.toThrow('Lộ trình đã thay đổi');
+    await f.started;
+    const manifest = f.store.rows(Manifest)[0];
+    await f.store.repo(Manifest).save(manifest); // competing route transition advances version
+    f.resume(); await failure;
+    expect(f.store.rows(ManifestAddonOffer)[0].status).toBe('SUPERSEDED');
+    expect(f.store.rows(EscrowAcceptanceOperation)[0].state).toBe('CANCELLED');
+    expect(f.store.rows(ManifestStop)).toHaveLength(1); expect(f.assignmentEvents()).toHaveLength(0);
+    expect(f.requests[1].payload).toMatchObject({ operationId: f.requests[0].payload.operationId,
+      holds: [{ orderId: 'new', holdKey: 'ESCROW-HOLD:manifest:new', reservationId: 1 }] });
   });
 });
 
@@ -3289,5 +3500,439 @@ describe('DispatchService — declined offers are not re-offered to the same dri
     await service.planAutoDispatch({ orders: [unit('u-B1', 'parent-B')] } as any);
 
     expect(helper).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('C1/C2/C4 trusted dispatch eligibility (offline)', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => { global.fetch = originalFetch; jest.restoreAllMocks(); });
+
+  function eligibilitySetup(addon = false) {
+    const built = buildService();
+    const driver = { id: 'driver', verifyStatus: 'APPROVED', accountLocked: false,
+      status: addon ? 'BUSY' : 'AVAILABLE', currentVehicleId: 'vehicle' };
+    const vehicle = { id: 'vehicle', currentDriverId: 'driver', status: 'ACTIVE',
+      maxWeight: 1000, boxLength: 200, boxWidth: 200, boxHeight: 200 };
+    const location: any = { driverId: 'driver', latitude: 10.8, longitude: 106.7,
+      lastSeenAt: new Date().toISOString(), ageSeconds: 0, isStale: false };
+    const order: any = { id: 'order', status: 'CREATED', orderCode: 'ORDER', shippingFee: 100,
+      contact: { senderAddress: 'A', receiverAddress: 'B', senderLat: 10.8, senderLng: 106.7,
+        receiverLat: 10.7, receiverLng: 106.6 }, items: [ITEM()], shipmentUnits: [UNIT()] };
+    const stops = [{ id: 'pickup', manifestId: 'manifest', orderId: 'order', stopType: 'PICKUP',
+      shipmentUnitIds: ['unit-1'], status: 'PENDING', sequenceOrder: 1, declaredValue: 100,
+      lat: 10.8, lng: 106.7 }];
+    const manifest: any = { id: 'manifest', manifestCode: 'MF', driverId: 'driver', vehicleId: 'vehicle',
+      status: addon ? 'IN_PROGRESS' : 'OFFERED', serviceType: 'STANDARD', version: 1,
+      offerExpiresAt: new Date(Date.now() + 60_000), stops: addon ? [] : stops };
+    const offer: any = { id: 'offer', manifestId: 'manifest', driverId: 'driver', vehicleId: 'vehicle',
+      status: 'PENDING', baseManifestVersion: 1, expiresAt: new Date(Date.now() + 60_000),
+      newOrderIds: ['order'], newOrderSnapshots: [{ orderId: 'unit-1', parentOrderId: 'order', shipmentUnitId: 'unit-1' }],
+      proposedStops: [{ orderId: 'order', shipmentUnitIds: ['unit-1'], type: 'PICKUP', sequence: 1,
+        lat: 10.8, lng: 106.7, declaredValue: 100 },
+        { orderId: 'order', shipmentUnitIds: ['unit-1'], type: 'DELIVERY', sequence: 2, lat: 10.7, lng: 106.6 }],
+      proposedMetrics: { totalOrders: 1, totalWeightKg: 10, totalVolumeCbm: 0.008,
+        totalDistanceKm: 1, estimatedMinutes: 1, additionalMinutes: 1, additionalDistanceKm: 1 } };
+    built.manifestRepo.find.mockResolvedValue(addon ? [manifest] : []);
+    built.manifestRepo.findOne.mockResolvedValue(null);
+    built.orderRepo.findOne.mockResolvedValue(null);
+    built.addonOfferRepo.find.mockResolvedValue([]);
+    built.addonOfferRepo.findOne.mockResolvedValue(null);
+    const requests: string[] = [];
+    global.fetch = jest.fn(async (url: any, options?: any) => {
+      const path = String(url); requests.push(path);
+      let data: any;
+      if (path.includes('/locations/')) data = { data: location };
+      else if (path.includes('/drivers/')) data = driver;
+      else if (path.includes('/vehicles/')) data = vehicle;
+      else if (path.includes('/orders/')) data = { data: order };
+      else if (path.includes('/driver-escrow/')) {
+        const body = JSON.parse(options.body);
+        data = { operationId: body.operationId, reservations: body.holds.map((hold: any) => ({
+          holdKey: hold.holdKey, reservationId: 1, ownerOperationId: body.operationId })) };
+      } else throw new Error(`Unexpected offline request ${path}`);
+      return { ok: true, json: async () => data } as Response;
+    }) as any;
+    for (const method of ['synchronizeFleetDriverStatus', 'announceManifestOffer',
+      'announceAddonOffer', 'recordPlannedEtas', 'redispatchAddonOrders'])
+      jest.spyOn(built.service as any, method).mockImplementation(async () => undefined);
+    jest.spyOn(built.service as any, 'startPickupStops').mockImplementation(async (value: any) => value);
+    const store = offlineEscrowStore([manifest], addon ? [offer] : [], addon ? [] : stops);
+    (built.manifestRepo as any).manager = store.manager;
+    const acceptance = () => {
+      built.manifestRepo.findOne.mockImplementation(store.repo(Manifest).findOne);
+      built.manifestRepo.findOneOrFail = jest.fn(store.repo(Manifest).findOneOrFail);
+      built.addonOfferRepo.findOne.mockImplementation(store.repo(ManifestAddonOffer).findOne);
+      return addon ? built.service.acceptAddonOffer('offer', 'driver') : built.service.acceptManifest('manifest');
+    };
+    return { ...built, driver, vehicle, location, order, manifest, offer, requests, store, acceptance };
+  }
+
+  it.each([
+    ['KYC', { verifyStatus: 'PENDING' }], ['locked', { accountLocked: true }],
+    ['offline', { status: 'OFFLINE' }], ['busy initial', { status: 'BUSY' }],
+    ['wrong pairing', { currentVehicleId: 'another' }], ['missing identity', { id: 'ghost' }],
+  ])('manual initial rejects %s before OFFERED', async (_name, patch) => {
+    const f = eligibilitySetup(); Object.assign(f.driver, patch);
+    await expect(f.service.manualAssignOrder('order', 'vehicle')).rejects.toBeInstanceOf(ConflictException);
+    expect(f.manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it.each(['INACTIVE', 'MAINTENANCE'])('manual rejects vehicle %s', async status => {
+    const f = eligibilitySetup(); f.vehicle.status = status;
+    await expect(f.service.manualAssignOrder('order', 'vehicle')).rejects.toBeInstanceOf(ConflictException);
+    expect(f.manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('manual rejects explicit driver mismatched to vehicle', async () => {
+    const f = eligibilitySetup();
+    await expect(f.service.manualAssignOrder('order', 'vehicle', 'other')).rejects.toBeInstanceOf(ConflictException);
+    expect(f.manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('manual retains capacity enforcement after driver validation', async () => {
+    const f = eligibilitySetup(); f.vehicle.maxWeight = 1;
+    await expect(f.service.manualAssignOrder('order', 'vehicle')).rejects.toBeInstanceOf(BadRequestException);
+    expect(f.manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('manual rejects a conflicting live driver or vehicle manifest', async () => {
+    const f = eligibilitySetup(); f.manifestRepo.find.mockResolvedValue([{ ...f.manifest, id: 'other' }]);
+    await expect(f.service.manualAssignOrder('order', 'vehicle')).rejects.toBeInstanceOf(ConflictException);
+    expect(f.manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('manual initial rejects stale GPS before creating an offer', async () => {
+    const f = eligibilitySetup(); f.location.isStale = true;
+    await expect(f.service.manualAssignOrder('order', 'vehicle')).rejects.toBeInstanceOf(ConflictException);
+    expect(f.manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it.each(['order cancellation', 'account lock'])('manual revalidates %s after packing', async change => {
+    const f = eligibilitySetup(); f.order.shipmentUnits.push(UNIT({ id: 'unit-2' }));
+    jest.spyOn(f.service as any, 'findUnpackableParcels').mockImplementation(async () => {
+      if (change === 'order cancellation') f.order.status = 'CANCELED'; else f.driver.accountLocked = true;
+      return [];
+    });
+    await expect(f.service.manualAssignOrder('order', 'vehicle')).rejects.toBeInstanceOf(ConflictException);
+    expect(f.manifestRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('manual whole order offers only remaining CREATED units of a partial parent', async () => {
+    const f = eligibilitySetup(); f.order.status = 'PARTIALLY_DELIVERED';
+    f.order.shipmentUnits.push(UNIT({ id: 'done', status: 'DELIVERED' }));
+    const result = await f.service.manualAssignOrder('order', 'vehicle');
+    expect(result.status).toBe('OFFERED');
+    const savedStops = result.stops;
+    expect(savedStops.every((stop: any) => stop.shipmentUnitIds.join() === 'unit-1')).toBe(true);
+    expect(result.totalWeight).toBe(10);
+  });
+
+  it.each(['CANCELED', 'CANCELLED', 'DELIVERED', 'RETURNED', 'ASSIGNED', 'IN_TRANSIT', 'PAYMENT_PENDING'])
+    ('manual full and subset reject parent %s', async status => {
+      const f = eligibilitySetup(); f.order.status = status;
+      for (const units of [undefined, ['unit-1']])
+        await expect(f.service.manualAssignOrder('order', 'vehicle', undefined, units)).rejects.toBeInstanceOf(ConflictException);
+      expect(f.manifestRepo.save).not.toHaveBeenCalled();
+    });
+
+  it.each(['INITIAL', 'ADDON'] as const)('%s acceptance succeeds with real eligibility checks', async kind => {
+    const f = eligibilitySetup(kind === 'ADDON'); await f.acceptance();
+    expect(f.store.rows(Manifest)[0].status).toBe(kind === 'INITIAL' ? 'ASSIGNED' : 'IN_PROGRESS');
+    if (kind === 'ADDON') expect(f.store.rows(ManifestAddonOffer)[0].status).toBe('ACCEPTED');
+    expect(f.requests.filter(path => path.includes('/orders/order'))).toHaveLength(2);
+    expect(f.requests.filter(path => path.includes('hold-batch'))).toHaveLength(1);
+  });
+
+  describe.each(['INITIAL', 'ADDON'] as const)('%s acceptance', kind => {
+    it.each([
+      ['stale flag', { isStale: true }], ['expired heartbeat', { lastSeenAt: new Date(Date.now() - 61_000).toISOString() }],
+      ['missing timestamp', { lastSeenAt: undefined }], ['invalid timestamp', { lastSeenAt: 'invalid' }],
+      ['contradicting age', { ageSeconds: 61 }], ['wrong driver GPS', { driverId: 'other' }],
+    ])('rejects %s before any hold', async (_name, patch) => {
+      const f = eligibilitySetup(kind === 'ADDON'); Object.assign(f.location, patch);
+      await expect(f.acceptance()).rejects.toBeInstanceOf(ConflictException);
+      expect(f.requests.some(path => path.includes('hold-batch'))).toBe(false);
+      expect(f.store.rows(Manifest)[0].status).toBe(kind === 'INITIAL' ? 'OFFERED' : 'IN_PROGRESS');
+    });
+
+    it('rejects newly locked account', async () => {
+      const f = eligibilitySetup(kind === 'ADDON'); f.driver.accountLocked = true;
+      await expect(f.acceptance()).rejects.toBeInstanceOf(ConflictException);
+      expect(f.requests.some(path => path.includes('hold-batch'))).toBe(false);
+    });
+
+    it('rejects terminal order without claiming escrow', async () => {
+      const f = eligibilitySetup(kind === 'ADDON'); f.order.status = 'DELIVERED';
+      await expect(f.acceptance()).rejects.toBeInstanceOf(ConflictException);
+      expect(f.requests.some(path => path.includes('hold-batch'))).toBe(false);
+    });
+
+    it('compensates owned receipt if order turns terminal during hold', async () => {
+      const f = eligibilitySetup(kind === 'ADDON'); const fetcher = global.fetch;
+      global.fetch = jest.fn(async (url: any, options: any) => {
+        const response = await fetcher(url, options);
+        if (String(url).includes('hold-batch')) f.order.status = 'CANCELED';
+        return response;
+      }) as any;
+      await expect(f.acceptance()).rejects.toBeInstanceOf(ConflictException);
+      expect(f.requests.filter(path => path.includes('release-holds'))).toHaveLength(1);
+      expect(f.store.rows(Manifest)[0].status).toBe(kind === 'INITIAL' ? 'OFFERED' : 'IN_PROGRESS');
+      expect(f.store.rows(EscrowAcceptanceOperation)[0].state).toBe('CANCELLED');
+    });
+  });
+
+  it.each(['INITIAL', 'ADDON'] as const)('%s compensates if Fleet locks the account while hold is in flight', async kind => {
+    const f = eligibilitySetup(kind === 'ADDON'); const fetcher = global.fetch;
+    global.fetch = jest.fn(async (url: any, options: any) => {
+      const response = await fetcher(url, options);
+      if (String(url).includes('hold-batch')) f.driver.accountLocked = true;
+      return response;
+    }) as any;
+    await expect(f.acceptance()).rejects.toBeInstanceOf(ConflictException);
+    expect(f.requests.filter(path => path.includes('release-holds'))).toHaveLength(1);
+    expect(f.store.rows(Manifest)[0].status).toBe(kind === 'INITIAL' ? 'OFFERED' : 'IN_PROGRESS');
+  });
+
+  it.each(['ASSIGNED', 'DELIVERED', 'CANCELED', 'RETURNED'])('manual subset and acceptance reject unit %s', async status => {
+    const f = eligibilitySetup(); f.order.shipmentUnits[0].status = status;
+    await expect(f.service.manualAssignOrder('order', 'vehicle', undefined, ['unit-1'])).rejects.toBeInstanceOf(ConflictException);
+    await expect(f.acceptance()).rejects.toBeInstanceOf(ConflictException);
+    expect(f.requests.some(path => path.includes('hold-batch'))).toBe(false);
+  });
+
+  it('addon allows only its own active manifest, rejecting another vehicle reservation', async () => {
+    const f = eligibilitySetup(true);
+    f.manifestRepo.find.mockResolvedValue([f.manifest, { ...f.manifest, id: 'other', driverId: 'other-driver' }]);
+    await expect(f.acceptance()).rejects.toBeInstanceOf(ConflictException);
+    expect(f.requests.some(path => path.includes('hold-batch'))).toBe(false);
+  });
+
+  it.each([false, true])('automatic candidates reject stale nearest GPS (addon=%s)', async addon => {
+    const f = eligibilitySetup(addon); const fetcher = global.fetch;
+    global.fetch = jest.fn(async (url: any, options: any) => {
+      const path = String(url);
+      if (path.includes('/locations/nearest')) return { ok: true, json: async () => ({ data: [{ ...f.location, isStale: true, distanceKm: 1 }] }) } as Response;
+      if (path.endsWith('/drivers')) return { ok: true, json: async () => [f.driver] } as Response;
+      if (path.endsWith('/vehicles')) return { ok: true, json: async () => [f.vehicle] } as Response;
+      return fetcher(url, options);
+    }) as any;
+    const candidates = await (f.service as any).gatherAvailableVehicles({}, 106.7, 10.8, 15, [], [], addon ? 'BUSY' : 'IDLE');
+    expect(candidates).toEqual([]);
+  });
+
+  it('addon unit identity checks the parent and only new units, preserving existing BUSY work', async () => {
+    const f = eligibilitySetup(true); f.order.status = 'PARTIALLY_ASSIGNED';
+    f.order.shipmentUnits.push(UNIT({ id: 'existing', status: 'IN_TRANSIT' }));
+    f.offer.newOrderIds = ['unit-1'];
+    const pickups = (f.service as any).addonPickupStops(f.offer);
+    await (f.service as any).assertAddonOrdersEligible(f.offer.newOrderIds, pickups);
+    expect(f.requests.filter(path => path.includes('/orders/order'))).toHaveLength(1);
+    expect(f.requests.some(path => path.includes('/orders/unit-1'))).toBe(false);
+  });
+
+  it('manual addon retains BUSY semantics and rejects stale GPS without merchant fallback', async () => {
+    const f = eligibilitySetup(true); f.manifestRepo.findOne.mockResolvedValue(f.manifest);
+    f.location.isStale = true;
+    const insert = jest.spyOn(f.service as any, 'callAiRoutingInsert');
+    await expect(f.service.manualAppendToManifest('manifest', 'order')).rejects.toBeInstanceOf(ConflictException);
+    expect(insert).not.toHaveBeenCalled(); expect(f.addonOfferRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('manual addon with a valid BUSY manifest retains routing insertion and creates PENDING offer', async () => {
+    const f = eligibilitySetup(true); f.manifestRepo.findOne.mockResolvedValue(f.manifest);
+    const insert = jest.spyOn(f.service as any, 'callAiRoutingInsert').mockResolvedValue({ plan: {}, acceptedOrderIds: ['unit-1'] });
+    jest.spyOn(f.service as any, 'buildInsertionOffer').mockReturnValue(f.offer);
+    const result = await f.service.manualAppendToManifest('manifest', 'order', ['unit-1']);
+    expect(result.status).toBe('PENDING');
+    expect(insert).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ driverId: 'driver' }), { maxAdditionalMin: null });
+  });
+
+  it('incident-aborted uncollected pickup remains eligible before Order DELAYED event arrives', async () => {
+    const f = eligibilitySetup(); f.order.status = 'PICKING_UP'; f.order.shipmentUnits[0].status = 'ASSIGNED';
+    const stop = { orderId: 'order', stopType: 'PICKUP', shipmentUnitIds: ['unit-1'], status: 'CANCELED', lat: 10.8, lng: 106.7 };
+    f.manifestRepo.find.mockResolvedValue([{ id: 'aborted', status: 'ABORTED_INCIDENT', stops: [stop] }]);
+    await expect((f.service as any).assertOrderStopsEligible([stop])).resolves.toBeUndefined();
+    f.manifestRepo.find.mockResolvedValue([]);
+    await expect((f.service as any).assertOrderStopsEligible([stop])).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('a persisted accident handoff retains nonterminal recovery eligibility but cannot bypass a terminal parent', async () => {
+    const f = eligibilitySetup(); f.order.status = 'IN_TRANSIT'; f.order.shipmentUnits[0].status = 'IN_TRANSIT';
+    f.orderRepo.findOne.mockResolvedValue({ handoffLat: 10.8, handoffLng: 106.7 });
+    const pickups = [{ orderId: 'order', shipmentUnitIds: ['unit-1'], lat: 10.8, lng: 106.7 }];
+    await expect((f.service as any).assertOrderStopsEligible(pickups)).resolves.toBeUndefined();
+    await expect((f.service as any).assertOrderStopsEligible([{ ...pickups[0], lat: 11 }])).rejects.toBeInstanceOf(ConflictException);
+    f.order.status = 'DELIVERED';
+    await expect((f.service as any).assertOrderStopsEligible(pickups)).rejects.toBeInstanceOf(ConflictException);
+  });
+});
+
+
+describe('C6 atomic manifest/stops persistence (offline transactional state)', () => {
+  afterEach(() => jest.restoreAllMocks());
+  function setup(kind: 'AUTO' | 'MANUAL', failure?: string) {
+    const f = buildService();
+    let committed: any[] = []; let staged: any[] = [];
+    const state = { inTransaction: false, committed: false, rollback: false, writes: 0 };
+    const save = (entity: any) => async (input: any) => {
+      expect(state.inTransaction).toBe(true);
+      const outputs: any[] = [];
+      for (const value of Array.isArray(input) ? input : [input]) {
+        state.writes++;
+        if ((failure === 'manifest' && entity === Manifest)
+          || (failure === 'stop' && state.writes === 3)) throw new Error('write failed');
+        if (failure === 'constraint' && state.writes === 3) throw Object.assign(new Error('unique constraint'), { code: '23505' });
+        const row = { ...value, id: value.id || `row-${state.writes}` };
+        staged.push({ entity: entity.name, row: structuredClone(row) }); outputs.push(row);
+      }
+      return Array.isArray(input) ? outputs : outputs[0];
+    };
+    const repositories = new Map<any, any>([[Manifest, { save: save(Manifest) }],
+      [ManifestStop, { create: (value: any) => value, save: save(ManifestStop) }]]);
+    const transaction = jest.fn(async (work: any) => {
+      staged = structuredClone(committed); state.inTransaction = true;
+      try {
+        const result = await work({ getRepository: (entity: any) => repositories.get(entity) });
+        if (failure === 'commit') throw new Error('commit failed');
+        committed = structuredClone(staged); state.committed = true; return result;
+      } catch (error) { staged = []; state.rollback = true; throw error; }
+      finally { state.inTransaction = false; }
+    });
+    (f.manifestRepo as any).manager = { transaction };
+    // Global repositories must never receive writes from either operation.
+    f.manifestRepo.save.mockImplementation(() => { throw new Error('global manifest write'); });
+    f.stopRepo.save.mockImplementation(() => { throw new Error('global stop write'); });
+    f.manifestRepo.find.mockResolvedValue([]); f.manifestRepo.findOne.mockResolvedValue(null);
+    f.orderRepo.count.mockResolvedValue(0); f.addonOfferRepo.find.mockResolvedValue([]);
+    jest.spyOn(f.service as any, 'assertAcceptancePrerequisites').mockImplementation(async () => { expect(state.inTransaction).toBe(false); });
+    jest.spyOn(f.service as any, 'assertOrderStopsEligible').mockImplementation(async () => { expect(state.inTransaction).toBe(false); });
+    jest.spyOn(f.service as any, 'findRecentlyDeclinedOffers').mockResolvedValue(new Map());
+    const order = { id: 'order', orderId: 'order', status: 'CREATED', orderCode: 'ORD', items: [ITEM()],
+      contact: { senderAddress: 'A', receiverAddress: 'B', senderLat: 10.8, senderLng: 106.7, receiverLat: 10.7, receiverLng: 106.6 } };
+    const vehicle = { id: 'vehicle', currentDriverId: 'driver', status: 'ACTIVE', maxWeight: 100,
+      boxLength: 200, boxWidth: 200, boxHeight: 200 };
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn(async (url: any) => {
+      expect(state.inTransaction).toBe(false);
+      return { ok: true, json: async () => String(url).includes('/orders/') ? order : vehicle } as Response;
+    }) as any;
+    const snapshots = [{ orderId: 'order', sequence: 1, type: 'PICKUP', lat: 10.8, lng: 106.7 },
+      { orderId: 'order', sequence: 2, type: 'DELIVERY', lat: 10.7, lng: 106.6 }];
+    jest.spyOn(f.service as any, 'buildStopSnapshots').mockReturnValue(snapshots);
+    const socket = f.gateway.emitManifestOffered.mockImplementation(() => {
+      expect(state.inTransaction).toBe(false); expect(state.committed).toBe(true); expect(committed).toHaveLength(3);
+    });
+    const event = jest.spyOn(f.service as any, 'announceManifestOffer').mockImplementation(() => {
+      expect(state.inTransaction).toBe(false); expect(state.committed).toBe(true);
+    });
+    const run = async () => {
+      try {
+        if (kind === 'MANUAL') return await f.service.manualAssignOrder('order', 'vehicle');
+        const result = await (f.service as any).persistNewManifest({ driverId: 'driver', vehicleId: 'vehicle', orderIds: ['order'] },
+          [order], [], {}, { attempt: 1, excludedDriverIds: [], excludedVehicleIds: [] });
+        if (result) (f.service as any).notifyCommittedManifestOffer(result);
+        return result;
+      } finally { global.fetch = originalFetch; }
+    };
+    return { ...f, state, socket, event, run, transaction, rows: () => committed };
+  }
+
+  describe.each(['AUTO', 'MANUAL'] as const)('%s', kind => {
+    it('commits manifest and all stops through the same transactional manager', async () => {
+      const f = setup(kind); const result = await f.run();
+      expect(result.stops).toHaveLength(2); expect(f.rows()).toHaveLength(3);
+      expect(f.transaction).toHaveBeenCalledTimes(1);
+      expect(f.manifestRepo.save).not.toHaveBeenCalled(); expect(f.stopRepo.save).not.toHaveBeenCalled();
+      expect(f.socket).toHaveBeenCalledTimes(1); expect(f.event).toHaveBeenCalledTimes(1);
+    });
+    it.each(['manifest', 'stop', 'commit', 'constraint'])('rolls back %s failure without orphan/partial rows or side effects', async failure => {
+      const f = setup(kind, failure);
+      if (kind === 'AUTO' && failure === 'constraint') await expect(f.run()).resolves.toBeNull();
+      else await expect(f.run()).rejects.toThrow();
+      expect(f.state.rollback).toBe(true); expect(f.rows()).toEqual([]);
+      if (failure === 'stop' || failure === 'constraint') expect(f.state.writes).toBe(3);
+      expect(f.socket).not.toHaveBeenCalled(); expect(f.event).not.toHaveBeenCalled();
+    });
+    it('socket failure after commit preserves rows and still attempts offer publication', async () => {
+      const f = setup(kind); f.socket.mockImplementation(() => { throw new Error('socket unavailable'); });
+      const error = jest.spyOn((f.service as any).logger, 'error').mockImplementation(() => undefined);
+      await expect(f.run()).resolves.toBeTruthy(); expect(f.rows()).toHaveLength(3);
+      expect(f.state.rollback).toBe(false); expect(f.event).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('committed; post-commit socket failed'));
+    });
+    it('offer publication failure after commit never reports a DB rollback', async () => {
+      const f = setup(kind); f.event.mockImplementation(() => { throw new Error('publisher unavailable'); });
+      const error = jest.spyOn((f.service as any).logger, 'error').mockImplementation(() => undefined);
+      await expect(f.run()).resolves.toBeTruthy(); expect(f.rows()).toHaveLength(3);
+      expect(f.state.rollback).toBe(false);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('committed; post-commit offer event failed'));
+    });
+  });
+});
+
+
+describe('C5 fail-closed local VRP fallback', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => { global.fetch = originalFetch; jest.restoreAllMocks(); });
+  const order = (extra: any = {}) => ({ orderId: 'unit', parentOrderId: 'parent', shipmentUnitId: 'unit',
+    weightKg: 10, volumeCbm: 0.008, lengthCm: 20, widthCm: 20, heightCm: 20,
+    pickup: { lat: 10.8, lng: 106.7 }, delivery: { lat: 10.7, lng: 106.6 }, ...extra });
+  const vehicle = { vehicleId: 'vehicle', driverId: 'driver', maxWeightKg: 100, maxVolumeCbm: 1,
+    boxLengthM: 1, boxWidthM: 1, boxHeightM: 1, currentLocation: { lat: 10.8, lng: 106.7 } };
+
+  it('returns authoritative successful VRP result and supplies an HTTP timeout', async () => {
+    const { service } = buildService(); const result = { success: true, manifests: [], unassignedOrders: ['unit'] };
+    global.fetch = jest.fn(async () => ({ ok: true, json: async () => result })) as any;
+    await expect((service as any).callAiRoutingVrp([order()], [vehicle])).resolves.toBe(result);
+    expect((global.fetch as jest.Mock).mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it.each(['timeout', 'unavailable', 'malformed reply'])('VRP %s never invokes the unverified solver', async failure => {
+    const { service } = buildService();
+    global.fetch = jest.fn(async () => {
+      if (failure === 'timeout') throw new Error('TimeoutError');
+      return { ok: failure === 'malformed reply', status: 503, json: async () => { throw new Error('Invalid JSON'); } };
+    }) as any;
+    const solver = jest.spyOn(service as any, 'solveLocalVrpFallback');
+    await expect((service as any).callAiRoutingVrp([order()], [vehicle])).rejects.toMatchObject({ status: 503 });
+    expect(solver).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['oversize parcel', [order({ lengthCm: 200 })]],
+    ['packing infeasible despite volume', [order(), order({ orderId: 'u2', lengthCm: 90, widthCm: 90, heightCm: 90 })]],
+    ['missing dimensions', [order({ lengthCm: undefined, widthCm: undefined, heightCm: undefined })]],
+    ['valid-looking time window', [order({ pickupTimeWindow: { startMin: 0, endMin: 60 }, deliveryTimeWindow: { startMin: 0, endMin: 120 } })]],
+    ['impossible time window', [order({ pickupTimeWindow: { startMin: 120, endMin: 130 }, deliveryTimeWindow: { startMin: 0, endMin: 1 } })]],
+    ['valid-looking physical data', [order()]],
+  ])('auto planning rejects unverified fallback: %s without persistence or offer/attention side effects', async (_name, orders) => {
+    const f = buildService();
+    jest.spyOn(f.service as any, 'gatherCandidateOrders').mockResolvedValue(orders);
+    jest.spyOn(f.service as any, 'findRecentlyDeclinedOffers').mockResolvedValue(new Map());
+    jest.spyOn(f.service as any, 'parentOrdersOnLiveManifests').mockResolvedValue(new Set());
+    jest.spyOn(f.service as any, 'groupExpressOrdersByParent').mockReturnValue([]);
+    jest.spyOn(f.service as any, 'clusterOrdersByPickup').mockReturnValue([]);
+    jest.spyOn(f.service as any, 'offerAddonInsertions').mockResolvedValue({ offers: [], acceptedOrderIds: new Set() });
+    jest.spyOn(f.service as any, 'gatherAvailableVehicles').mockResolvedValue([vehicle]);
+    const persist = jest.spyOn(f.service as any, 'persistNewManifest');
+    const announce = jest.spyOn(f.service as any, 'announceManifestOffer');
+    const attention = jest.spyOn(f.service as any, 'notifyManualInterventionRequired');
+    global.fetch = jest.fn(async () => ({ ok: false, status: 503 })) as any;
+    await expect(f.service.planAutoDispatch({ orders } as any)).rejects.toMatchObject({ status: 503 });
+    expect(persist).not.toHaveBeenCalled(); expect(f.manifestRepo.save).not.toHaveBeenCalled();
+    expect(f.stopRepo.save).not.toHaveBeenCalled(); expect(f.addonOfferRepo.save).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled(); expect(f.gateway.emitManifestOffered).not.toHaveBeenCalled();
+    expect(attention).not.toHaveBeenCalled();
+    expect((global.fetch as jest.Mock).mock.calls.every(([url]: any[]) => String(url).includes('optimize-vrp'))).toBe(true);
+  });
+
+  it('diagnostic local solver output is fenced at the persistence boundary', async () => {
+    const f = buildService();
+    const diagnostic = (f.service as any).solveLocalVrpFallback([order()], [vehicle]);
+    expect(diagnostic.manifests).toHaveLength(1);
+    await expect((f.service as any).persistNewManifest(diagnostic.manifests[0], [order()], [vehicle], {}, {})).rejects.toMatchObject({ status: 503 });
+    expect((f.manifestRepo as any).manager.transaction).not.toHaveBeenCalled();
+    expect(f.manifestRepo.save).not.toHaveBeenCalled(); expect(f.stopRepo.save).not.toHaveBeenCalled();
   });
 });

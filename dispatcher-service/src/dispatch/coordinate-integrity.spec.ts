@@ -136,7 +136,7 @@ describe('Coordinate Integrity', () => {
       // Mocked out to simulate fetch from order-service
       const mappedOrders = (service as any).buildUnitOrderInputs(
         {
-          orderCode: 'ord',
+          orderCode: 'ord', status: 'CREATED',
           contact: {
             senderLat: null,
             senderLng: null,

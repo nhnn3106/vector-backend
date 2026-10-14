@@ -75,7 +75,37 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue driverAssignedQueue() {
-        return new Queue(DRIVER_ASSIGNED_QUEUE, true);
+        return QueueBuilder.durable(DRIVER_ASSIGNED_QUEUE).deadLetterExchange(EXCHANGE_NAME)
+                .deadLetterRoutingKey("order.driver-assigned.failed").build();
+    }
+
+    @Bean
+    public Queue assignmentDeadLetterQueue() { return QueueBuilder.durable("order.driver-assigned.dlq").build(); }
+
+    @Bean
+    public Binding assignmentDeadLetterBinding(Queue assignmentDeadLetterQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(assignmentDeadLetterQueue).to(eventExchange).with("order.driver-assigned.failed");
+    }
+
+    @Bean
+    public org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory assignmentListenerFactory(
+            ConnectionFactory connectionFactory, MessageConverter jsonMessageConverter) {
+        var factory = new org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory();
+        factory.setConnectionFactory(connectionFactory);
+        factory.setMessageConverter(jsonMessageConverter);
+        factory.setAcknowledgeMode(AcknowledgeMode.AUTO);
+        factory.setDefaultRequeueRejected(false);
+        factory.setAdviceChain(org.springframework.amqp.rabbit.config.RetryInterceptorBuilder.stateless()
+                .configureRetryPolicy(policy -> policy.maxRetries(2).delay(java.time.Duration.ofMillis(500))
+                        .multiplier(2).maxDelay(java.time.Duration.ofSeconds(2))
+                        .predicate(failure -> {
+                            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                                if (cause instanceof org.springframework.amqp.AmqpRejectAndDontRequeueException) return false;
+                            }
+                            return true;
+                        }))
+                .recoverer(new org.springframework.amqp.rabbit.retry.RejectAndDontRequeueRecoverer()).build());
+        return factory;
     }
 
     @Bean

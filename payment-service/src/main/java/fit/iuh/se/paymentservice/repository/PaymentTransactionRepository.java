@@ -16,6 +16,8 @@ import java.util.Optional;
 
 @Repository
 public interface PaymentTransactionRepository extends JpaRepository<PaymentTransaction, Long> {
+    List<PaymentTransaction> findByWalletAndReferenceTypeAndStatus(
+            Wallet wallet, String referenceType, fit.iuh.se.paymentservice.entity.TransactionStatus status);
     List<PaymentTransaction> findByWalletId(Long walletId);
     List<PaymentTransaction> findByWalletIdOrderByCreatedAtDesc(Long walletId);
     Optional<PaymentTransaction> findByReferenceCode(String referenceCode);

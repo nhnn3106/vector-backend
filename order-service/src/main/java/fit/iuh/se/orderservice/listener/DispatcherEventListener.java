@@ -22,6 +22,13 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
+import java.nio.charset.StandardCharsets;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.AmqpRejectAndDontRequeueException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Slf4j
 @Component
@@ -34,37 +41,53 @@ public class DispatcherEventListener {
     private final OrderHistoryRepository orderHistoryRepository;
     private final SimpMessagingTemplate messagingTemplate;
 
-    @RabbitListener(queues = RabbitMQConfig.DRIVER_ASSIGNED_QUEUE)
-    public void handleDriverAssigned(DriverAssignedEvent event) {
-        if (orderRepository.findById(event.getOrderId())
-                .map(order -> order.getStatus() == OrderStatus.PAYMENT_PENDING).orElse(false)) return;
-        log.info("Received DriverAssignedEvent for order: {}", event.getOrderCode());
+    private final JdbcTemplate jdbcTemplate;
+    private final PlatformTransactionManager transactionManager;
 
-        try {
-            UpdateOrderStatusRequest updateReq = UpdateOrderStatusRequest.builder()
-                    .status(OrderStatus.ASSIGNED)
-                    .driverId(event.getDriverId())
-                    .description("Đã tìm thấy tài xế từ chuyến " + event.getManifestCode())
-                    .build();
-
-            orderService.updateOrderStatus(event.getOrderId(), updateReq);
-            log.info("Successfully updated order {} to ASSIGNED with driver {}", event.getOrderId(), event.getDriverId());
-        } catch (Exception e) {
-            log.error("Failed to update order status for order {}: {}", event.getOrderId(), e.getMessage());
+    @RabbitListener(queues = RabbitMQConfig.DRIVER_ASSIGNED_QUEUE, containerFactory = "assignmentListenerFactory")
+    public void handleDriverAssigned(DriverAssignedEvent event, Message message) {
+        if (event == null || event.getOrderId() == null || event.getDriverId() == null || event.getManifestId() == null) {
+            throw new AmqpRejectAndDontRequeueException("Invalid assignment identity");
         }
-
-        // Giữ ký quỹ cho CHÍNH tài xế này, kể cả khi đơn đã ASSIGNED từ tài xế
-        // trước (đơn chia nhiều tài xế) — updateOrderStatus bỏ qua trường hợp đó.
-        try {
-            orderRepository.findById(event.getOrderId()).ifPresent(order ->
-                    driverEscrowService.holdForAssignment(
-                            order, event.getDriverId(), event.getManifestId(), event.getShipmentUnitIds()));
-        } catch (Exception e) {
-            log.error("Failed to hold driver escrow for order {} driver {}: {}",
-                    event.getOrderId(), event.getDriverId(), e.getMessage(), e);
+        if (event.getShipmentUnitIds() != null && event.getShipmentUnitIds().stream().anyMatch(Objects::isNull)) {
+            throw new AmqpRejectAndDontRequeueException("Invalid assignment unit identity");
         }
+        UUID eventId = assignmentEventId(event, message);
+        if (Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM processed_assignment_events WHERE event_id = ?)", Boolean.class, eventId))) return;
+        Order before = orderRepository.findById(event.getOrderId())
+                .orElseThrow(() -> new IllegalStateException("Assignment order not available: " + event.getOrderId()));
+        // Payment uses the existing stable hold key. Never retain a local DB transaction over HTTP.
+        if (before.getStatus() != OrderStatus.PAYMENT_PENDING && !before.getStatus().isTerminal()) {
+            driverEscrowService.ensureAssignmentEscrow(before, event.getDriverId(), event.getManifestId(), event.getShipmentUnitIds());
+        }
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            // Concurrent duplicate inserts wait for the winner; its rollback permits a retry to claim the ID.
+            int inserted = jdbcTemplate.update("INSERT INTO processed_assignment_events (event_id) VALUES (?) ON CONFLICT (event_id) DO NOTHING", eventId);
+            if (inserted == 0) return;
+            orderRepository.lockForStatusChange(event.getOrderId());
+            Order order = orderRepository.findById(event.getOrderId()).orElseThrow();
+            if (order.getStatus() == OrderStatus.PAYMENT_PENDING || order.getStatus().isTerminal()) return;
+            orderService.updateOrderStatus(event.getOrderId(), UpdateOrderStatusRequest.builder()
+                    .status(OrderStatus.ASSIGNED).driverId(event.getDriverId())
+                    .description("Driver assigned from manifest " + event.getManifestCode()).build());
+            driverEscrowService.applyAssignmentUnits(order, event.getDriverId(), event.getShipmentUnitIds());
+            applyPickupHandoffIfProvided(event);
+        });
+        // AUTO acknowledgment is possible only after transaction commit returns successfully.
+    }
 
-        applyPickupHandoffIfProvided(event);
+    static UUID assignmentEventId(DriverAssignedEvent event, Message message) {
+        String id = message.getMessageProperties().getMessageId();
+        if (id != null && !id.isBlank()) {
+            try { return UUID.fromString(id); }
+            catch (IllegalArgumentException invalid) { throw new AmqpRejectAndDontRequeueException("Invalid assignment messageId", invalid); }
+        }
+        // Rolling upgrade compatibility for legacy messages lacking AMQP metadata.
+        String units = event.getShipmentUnitIds() == null ? "" : event.getShipmentUnitIds().stream()
+                .map(UUID::toString).sorted().distinct().collect(java.util.stream.Collectors.joining(","));
+        return UUID.nameUUIDFromBytes(("legacy-assignment:" + event.getManifestId() + ":" + event.getOrderId()
+                + ":" + event.getDriverId() + ":" + units).getBytes(StandardCharsets.UTF_8));
     }
 
     /**
@@ -136,7 +159,7 @@ public class DispatcherEventListener {
             orderRepository.save(orderOpt.get());
             log.info("Synced pickup handoff address for order {} from manifest {}", event.getOrderId(), event.getManifestCode());
         } catch (Exception e) {
-            log.error("Failed to sync pickup handoff for order {}: {}", event.getOrderId(), e.getMessage());
+            throw new IllegalStateException("Failed to sync pickup handoff for order " + event.getOrderId(), e);
         }
     }
 

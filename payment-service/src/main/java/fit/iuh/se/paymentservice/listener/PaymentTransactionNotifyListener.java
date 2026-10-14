@@ -80,6 +80,8 @@ public class PaymentTransactionNotifyListener {
     }
 
     private void publish(PaymentTransaction tx) {
+        // Durable C3 fencing entries move no money and must not notify the driver.
+        if ("ESCROW_ACCEPTANCE_OPERATION".equals(tx.getReferenceType())) return;
         TransactionStatus status = tx.getStatus();
         if (status == null || rabbitTemplate == null) {
             return;

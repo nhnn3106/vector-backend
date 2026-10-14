@@ -104,6 +104,41 @@ public class DriverEscrowService {
         }
     }
 
+    /** Payment compatibility check outside the inbox transaction; failures must retry, never ACK. */
+    public void ensureAssignmentEscrow(Order order, UUID driverId, UUID manifestId, List<UUID> unitIds) {
+        List<ShipmentUnit> all = shipmentUnitRepository.findForAssignmentEscrow(order.getId());
+        List<ShipmentUnit> selected = assignmentUnits(all, unitIds);
+        BigDecimal amount = all.isEmpty() ? computeTotalDeclaredValue(order) : selected.stream()
+                .map(DriverEscrowService::unitDeclaredValue).reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (amount.signum() <= 0) return;
+        String holdKey = "ESCROW-HOLD:" + manifestId + ":" + order.getId();
+        String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/hold?driverId=" + driverId
+                + "&orderId=" + order.getId() + "&orderCode=" + order.getOrderCode() + "&amount=" + amount + "&holdKey=" + holdKey;
+        // Listener owns bounded retry/DLQ policy. No history or unit writes before the local commit.
+        try {
+            restTemplate.postForEntity(url, null, String.class);
+        } catch (org.springframework.web.client.HttpClientErrorException failure) {
+            if (failure.getStatusCode().value() == 400 || failure.getStatusCode().value() == 422) {
+                throw new org.springframework.amqp.AmqpRejectAndDontRequeueException("Invalid assignment escrow request", failure);
+            }
+            throw failure;
+        }
+    }
+
+    public void applyAssignmentUnits(Order order, UUID driverId, List<UUID> unitIds) {
+        List<ShipmentUnit> units = assignmentUnits(shipmentUnitRepository.findByOrderId(order.getId()), unitIds);
+        units.forEach(unit -> unit.setDriverId(driverId));
+        shipmentUnitRepository.saveAll(units);
+    }
+
+    private static List<ShipmentUnit> assignmentUnits(List<ShipmentUnit> all, List<UUID> unitIds) {
+        Set<UUID> wanted = unitIds == null || unitIds.isEmpty() ? all.stream().map(ShipmentUnit::getId).collect(Collectors.toSet()) : new HashSet<>(unitIds);
+        if (!all.stream().map(ShipmentUnit::getId).collect(Collectors.toSet()).containsAll(wanted)) {
+            throw new org.springframework.amqp.AmqpRejectAndDontRequeueException("Assignment units do not belong to parent order");
+        }
+        return all.stream().filter(unit -> wanted.contains(unit.getId()) && !unit.getStatus().isTerminal()).toList();
+    }
+
     /**
      * Hoàn ký quỹ khi huỷ đơn cho TỪNG tài xế đang đứng tên kiện — payment-service
      * tính số hoàn theo đúng các kiện của tài xế đó (COD contract), nên đơn chia
