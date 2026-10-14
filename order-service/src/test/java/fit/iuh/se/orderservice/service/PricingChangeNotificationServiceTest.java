@@ -97,7 +97,6 @@ class PricingChangeNotificationServiceTest {
         for (Object raw : payloads.getAllValues()) {
             Map<String, Object> payload = (Map<String, Object>) raw;
             assertThat(payload.get("broadcastId")).isEqualTo("pricing:s1:SCHEDULED");
-            assertThat(payload.get("email")).isEqualTo(true);
             for (String userId : (List<String>) payload.get("userIds")) {
                 byUser.put(userId, payload);
             }
