@@ -7,7 +7,8 @@ const path = require('path');
 // bien moi truong nua, nen tu nap file .env dung chung o goc vector-backend -
 // cung file ma iam-service dang doc INTERNAL_API_KEY, tranh phai set tay moi
 // lan mo terminal moi.
-require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+// .env rieng cua simulator (vd tro gateway EC2) uu tien, roi moi toi .env chung.
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 // Expo's driver app runs Metro on 9090, so keep the simulator UI on its own
 // default port. Override with PORT when a different port is required.

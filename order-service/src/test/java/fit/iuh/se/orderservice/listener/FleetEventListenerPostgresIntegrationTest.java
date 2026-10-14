@@ -9,6 +9,7 @@ import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.repositories.ShipmentUnitHandoffRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
 import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
@@ -49,6 +50,7 @@ class FleetEventListenerPostgresIntegrationTest {
     @Mock private DriverEscrowService driverEscrowService;
     @Mock private DeliveryOutcomeService deliveryOutcomeService;
     @Mock private TierService tierService;
+    @Mock private ShipmentUnitHandoffRepository shipmentUnitHandoffRepository;
     @Mock private SimpMessagingTemplate messagingTemplate;
 
     private JdbcTemplate realJdbcTemplate;
@@ -84,6 +86,7 @@ class FleetEventListenerPostgresIntegrationTest {
                 realJdbcTemplate,
                 deliveryOutcomeService,
                 tierService,
+                shipmentUnitHandoffRepository,
                 messagingTemplate
         );
     }

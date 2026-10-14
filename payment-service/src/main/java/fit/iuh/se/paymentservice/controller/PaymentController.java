@@ -108,19 +108,22 @@ public class PaymentController {
      * không đủ — không đơn nào bị giữ, chuyến vẫn ở trạng thái chào.
      */
     @PostMapping("/driver-escrow/hold-batch")
-    public ResponseEntity<String> holdDriverEscrowBatch(
+    public ResponseEntity<?> holdDriverEscrowBatch(
             @RequestBody DriverEscrowHoldBatchDto request,
             Authentication authentication) {
         assertInternal(authentication);
-        if (request == null || request.getDriverId() == null || request.getHolds() == null) {
+        if (request == null || request.getDriverId() == null || request.getHolds() == null
+                || request.getHolds().stream().anyMatch(java.util.Objects::isNull)) {
             return ResponseEntity.badRequest().body("driverId and holds are required.");
         }
         try {
-            walletService.holdDriverEscrowBatch(request.getDriverId(), request.getHolds().stream()
+            var receipt = walletService.holdDriverEscrowBatch(request.getDriverId(), request.getOperationId(), request.getHolds().stream()
                     .map(hold -> new DriverEscrowLedger.HoldRequest(
                             hold.getOrderId(), hold.getOrderCode(), hold.getAmount(), hold.getHoldKey()))
                     .toList());
-            return ResponseEntity.ok("Driver escrow held successfully");
+            return ResponseEntity.ok(receipt);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(e.getMessage());
         } catch (IllegalStateException e) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(e.getMessage());
         }
@@ -131,14 +134,19 @@ public class PaymentController {
             @RequestBody DriverEscrowHoldBatchDto request,
             Authentication authentication) {
         assertInternal(authentication);
-        if (request == null || request.getDriverId() == null || request.getHolds() == null) {
+        if (request == null || request.getDriverId() == null || request.getHolds() == null
+                || request.getHolds().stream().anyMatch(java.util.Objects::isNull)) {
             return ResponseEntity.badRequest().body("driverId and holds are required.");
         }
-        walletService.releaseDriverEscrowHolds(request.getDriverId(), request.getHolds().stream()
-                .map(DriverEscrowHoldBatchDto.Hold::getHoldKey)
-                .filter(java.util.Objects::nonNull)
-                .toList());
-        return ResponseEntity.ok("Driver escrow holds released");
+        try {
+            walletService.releaseDriverEscrowHolds(request.getDriverId(), request.getOperationId(), request.getHolds().stream()
+                    .map(hold -> new DriverEscrowLedger.ReleaseRequest(hold.getHoldKey(), hold.getReservationId())).toList());
+            return ResponseEntity.ok("Driver escrow holds released");
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(e.getMessage());
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(e.getMessage());
+        }
     }
 
     @PostMapping("/driver-escrow/refund")

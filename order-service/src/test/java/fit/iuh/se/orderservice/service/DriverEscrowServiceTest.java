@@ -110,4 +110,53 @@ class DriverEscrowServiceTest {
         assertThat(urls.getAllValues()).anyMatch(url -> url.contains("driverId=" + driverA));
         assertThat(urls.getAllValues()).anyMatch(url -> url.contains("driverId=" + driverB));
     }
+
+    @Test void inboxEscrowCheckDoesNotBindUnitsOrWriteHistoryBeforeTransaction() {
+        prepareInboxRead();
+        driverEscrowService.ensureAssignmentEscrow(order, driverA, manifestA, List.of(unit1.getId()));
+        ArgumentCaptor<String> urls = ArgumentCaptor.forClass(String.class);
+        verify(restTemplate).postForEntity(urls.capture(), any(), eq(String.class));
+        assertThat(urls.getValue()).contains("amount=300000", "holdKey=ESCROW-HOLD:" + manifestA + ":" + order.getId());
+        assertThat(unit1.getDriverId()).isNull();
+        verify(shipmentUnitRepository, never()).saveAll(any());
+        verify(orderHistoryRepository, never()).save(any());
+        driverEscrowService.applyAssignmentUnits(order, driverA, List.of(unit1.getId()));
+        assertThat(unit1.getDriverId()).isEqualTo(driverA);
+        assertThat(unit2.getDriverId()).isNull();
+    }
+
+    @Test void inboxEscrowCheckAggregatesOnlySelectedNonterminalUnitsAndKeepsRetryKey() {
+        prepareInboxRead();
+        driverEscrowService.ensureAssignmentEscrow(order, driverA, manifestA, List.of(unit1.getId(), unit2.getId()));
+        driverEscrowService.ensureAssignmentEscrow(order, driverA, manifestA, List.of(unit2.getId(), unit1.getId()));
+        ArgumentCaptor<String> urls = ArgumentCaptor.forClass(String.class);
+        verify(restTemplate, times(2)).postForEntity(urls.capture(), any(), eq(String.class));
+        assertThat(urls.getAllValues().get(0)).contains("amount=1000000");
+        assertThat(urls.getAllValues().get(1)).isEqualTo(urls.getAllValues().get(0));
+    }
+
+    @Test void inboxEscrowCheckRejectsForeignUnitAndPropagatesPaymentFailure() {
+        prepareInboxRead();
+        org.junit.jupiter.api.Assertions.assertThrows(org.springframework.amqp.AmqpRejectAndDontRequeueException.class,
+                () -> driverEscrowService.ensureAssignmentEscrow(order, driverA, manifestA, List.of(UUID.randomUUID())));
+        verify(restTemplate, never()).postForEntity(anyString(), any(), eq(String.class));
+        when(restTemplate.postForEntity(anyString(), any(), eq(String.class))).thenThrow(new IllegalStateException("Payment down"));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> driverEscrowService.ensureAssignmentEscrow(order, driverA, manifestA, List.of(unit1.getId())));
+        verify(shipmentUnitRepository, never()).saveAll(any());
+    }
+
+    @Test void inboxZeroValueOrTerminalUnitsNeedNoPaymentHold() {
+        prepareInboxRead();
+        unit1.setStatus(ShipmentUnitStatus.DELIVERED);
+        unit2.getOrderItem().setDeclaredValue(BigDecimal.ZERO);
+        driverEscrowService.ensureAssignmentEscrow(order, driverA, manifestA, List.of(unit1.getId(), unit2.getId()));
+        verify(restTemplate, never()).postForEntity(anyString(), any(), eq(String.class));
+    }
+
+    private void prepareInboxRead() {
+        org.mockito.Mockito.reset(shipmentUnitRepository);
+        when(shipmentUnitRepository.findForAssignmentEscrow(order.getId())).thenReturn(List.of(unit1, unit2));
+        org.mockito.Mockito.lenient().when(shipmentUnitRepository.findByOrderId(order.getId())).thenReturn(List.of(unit1, unit2));
+    }
 }

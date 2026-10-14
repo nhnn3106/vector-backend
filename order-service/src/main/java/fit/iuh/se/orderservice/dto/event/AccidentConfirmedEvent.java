@@ -27,4 +27,7 @@ public class AccidentConfirmedEvent implements Serializable {
     private List<UUID> orderIds;
     private String description;
     private LocalDateTime timestamp;
+    /** Toạ độ tai nạn từ báo cáo của tài xế; null khi tự phát hiện tài xế im lặng. */
+    private Double lat;
+    private Double lng;
 }

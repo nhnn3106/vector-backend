@@ -80,6 +80,8 @@ public class PaymentTransactionNotifyListener {
     }
 
     private void publish(PaymentTransaction tx) {
+        // Durable C3 fencing entries move no money and must not notify the driver.
+        if ("ESCROW_ACCEPTANCE_OPERATION".equals(tx.getReferenceType())) return;
         TransactionStatus status = tx.getStatus();
         if (status == null || rabbitTemplate == null) {
             return;
@@ -153,6 +155,7 @@ public class PaymentTransactionNotifyListener {
             case SHIPPING_FEE_PAYOUT -> "Đã nhận phí vận chuyển";
             case SHIPPING_FEE_CHARGE -> "Đã trừ cước đơn giao không thành công";
             case RETURN_FEE_CHARGE -> "Đã trừ phí hoàn hàng";
+            case HANDOFF_FARE_TRANSFER -> "Đã chuyển phần cước cho tài xế bàn giao";
             // Lịch sử — không code nào còn tạo 3 loại này (xem TransactionType).
             case COD_COLLECTED -> "Đã ghi nhận thu hộ tiền hàng";
             case COD_SETTLEMENT -> "Đã quyết toán tiền thu hộ";

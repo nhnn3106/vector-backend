@@ -13,6 +13,7 @@ import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.repositories.ShipmentUnitHandoffRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
@@ -52,6 +53,7 @@ class FleetEventListenerReturnTest {
     @Mock private JdbcTemplate jdbcTemplate;
     @Mock private DeliveryOutcomeService deliveryOutcomeService;
     @Mock private TierService tierService;
+    @Mock private ShipmentUnitHandoffRepository shipmentUnitHandoffRepository;
 
     @InjectMocks private FleetEventListener listener;
 

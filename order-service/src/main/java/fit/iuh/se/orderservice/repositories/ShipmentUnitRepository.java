@@ -10,5 +10,9 @@ import java.util.UUID;
 public interface ShipmentUnitRepository extends JpaRepository<ShipmentUnit, UUID> {
     List<ShipmentUnit> findByOrderId(UUID orderId);
 
+    /** Materialize declared values before the consumer leaves JPA to call Payment. */
+    @org.springframework.data.jpa.repository.Query("select unit from ShipmentUnit unit join fetch unit.orderItem where unit.order.id = :orderId")
+    List<ShipmentUnit> findForAssignmentEscrow(@org.springframework.data.repository.query.Param("orderId") UUID orderId);
+
     List<ShipmentUnit> findByIdIn(Collection<UUID> ids);
 }

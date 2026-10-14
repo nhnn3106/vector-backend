@@ -2,6 +2,13 @@ name: CI/CD Backend to EC2
 
 # Chỉ chạy khi push / merge vào main hoặc feature/ci-cd-ec2 (nhánh thử deploy) VÀ có thay đổi
 # code service hoặc cấu hình deploy. Sửa tài liệu (*.md), test-evidence... không tốn runner.
+# paths-filter gọi GitHub API lấy danh sách file đổi của PR: cần pull-requests: read
+# (token mặc định của repo đang ở chế độ hạn chế). main.yml gọi lại ci.yml nên
+# phải cấp ở cả hai, workflow được gọi không xin quyền vượt workflow gọi.
+permissions:
+  contents: read
+  pull-requests: read
+
 on:
   push:
     branches: [main, feature/ci-cd-ec2]

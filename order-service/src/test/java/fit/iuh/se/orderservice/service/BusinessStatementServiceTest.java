@@ -10,6 +10,7 @@ import fit.iuh.se.orderservice.entities.OrderItem;
 import fit.iuh.se.orderservice.entities.PricingQuote;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.ReturnCause;
 import fit.iuh.se.orderservice.enums.ServiceType;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.exception.BadRequestException;
@@ -213,7 +214,7 @@ class BusinessStatementServiceTest {
     @Test
     void returnedOrderWithoutReturnFeeIsFlagged() {
         Order order = order(OrderStatus.RETURNED, "PREPAID", 26_000, 0, 0);
-        unit(order, 0, ShipmentUnitStatus.RETURNED, UUID.randomUUID());
+        unit(order, 0, ShipmentUnitStatus.RETURNED, UUID.randomUUID()).setReturnCause(ReturnCause.DELIVERY_FAILED.name());
 
         OrderLine line = BusinessStatementService.toLine(order, order.getShipmentUnits(), null,
                 ledger(26_000, 26_000, 0, 0, 0, 0), RETURN_FEE_RATE);
@@ -221,6 +222,17 @@ class BusinessStatementServiceTest {
         assertEquals(List.of("RETURN_FEE_MISSING"), line.getFlags());
         assertTrue(BusinessStatementService.toLine(order, order.getShipmentUnits(), null,
                 ledger(26_000, 26_000, 0, 0, 0, 0), BigDecimal.ZERO).getFlags().isEmpty());
+    }
+
+    @Test
+    void returnAfterEnterpriseCancellationOwesNoReturnFee() {
+        Order order = order(OrderStatus.RETURNED, "PREPAID", 26_000, 0, 0);
+        unit(order, 0, ShipmentUnitStatus.RETURNED, UUID.randomUUID());
+
+        OrderLine line = BusinessStatementService.toLine(order, order.getShipmentUnits(), null,
+                ledger(26_000, 26_000, 0, 0, 0, 0), RETURN_FEE_RATE);
+
+        assertTrue(line.getFlags().isEmpty());
     }
 
     @Test
