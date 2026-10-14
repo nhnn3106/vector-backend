@@ -1,3 +1,4 @@
+import { enqueueAssignmentEvents } from './assignment-event-outbox';
 import {
   BadRequestException,
   ConflictException,
@@ -24,6 +25,7 @@ import {
 import { ArrivalExceptionRequest } from '../entities/arrival-exception-request.entity';
 import {
   AutoDispatchPlanRequest,
+  HttpAutoDispatchPlanRequest,
   OrderInputDto,
   VehicleInputDto,
   ManifestStopInputDto,
@@ -36,6 +38,8 @@ import { ManifestEtaService } from './manifest-eta.service';
 import { haversineKm, isValidCoordinate } from './geo.util';
 import { readServiceDurationSeconds } from './service-time';
 import { StopStatusEventOutboxService } from './stop-status-event-outbox.service';
+import { EscrowAcceptance } from './escrow-acceptance';
+import { EscrowAcceptanceOperation, EscrowReceipt } from '../entities/escrow-acceptance-operation.entity';
 import { shippingFeeShare } from './shipping-fee-share';
 
 /**
@@ -93,6 +97,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private isShuttingDown = false;
   private fleetStatusReconciliationRunning = false;
   private isRecoveringUnassignedOrders = false;
+  private escrowRecoveryRunning = false;
   private readonly dispatchAttentionNotifiedAt = new Map<string, number>();
   /** Populated by the last gatherAvailableVehicles() call; used to classify why a batch has no vehicle. */
   private lastVehicleSearchDiagnostics: {
@@ -176,6 +181,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly aiRoutingInsertTimeoutMs = this.readPositiveIntegerEnv(
     'AI_ROUTING_INSERT_TIMEOUT_MS',
     8_000,
+  );
+
+  private readonly aiRoutingVrpTimeoutMs = this.readPositiveIntegerEnv(
+    'AI_ROUTING_VRP_TIMEOUT_MS',
+    30_000,
   );
 
   constructor(
@@ -481,6 +491,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(
         `Failed to publish dispatch.offer.created: ${error.message}`,
       );
+    }
+  }
+
+  /** DB is already committed here; notification errors cannot undo persistence (C8). */
+  private notifyCommittedManifestOffer(manifest: Manifest): void {
+    const driverId = manifest.driverId;
+    if (!driverId) return;
+    for (const [name, notify] of [
+      ['socket', () => this.dispatchGateway.emitManifestOffered(driverId, manifest)],
+      ['offer event', () => this.announceManifestOffer(manifest)],
+    ] as const) {
+      try { notify(); } catch (error: any) {
+        this.logger.error(`Manifest ${manifest.id} committed; post-commit ${name} failed: ${error.message}. Event reliability remains C8.`);
+      }
     }
   }
 
@@ -909,104 +933,125 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(status);
   }
 
-  private async assertAcceptancePrerequisites(
-    manifest: Manifest,
-    isAddon = false,
-  ): Promise<void> {
-    if (!manifest.driverId || !manifest.vehicleId) {
-      throw new ConflictException(
-        'Manifest is missing its Fleet driver or vehicle.',
-      );
-    }
+  private fleetEligibilityError(driver: any, vehicle: any, isAddon: boolean): string | null {
+    if (!driver || driver.verifyStatus !== 'APPROVED' || driver.accountLocked) return 'DRIVER_NOT_ELIGIBLE';
+    if (driver.status !== (isAddon ? 'BUSY' : 'AVAILABLE')) return 'DRIVER_NOT_AVAILABLE';
+    if (!vehicle || vehicle.status !== 'ACTIVE') return 'VEHICLE_NOT_ACTIVE';
+    if (driver.currentVehicleId !== vehicle.id || vehicle.currentDriverId !== driver.id) return 'DRIVER_VEHICLE_PAIRING_CHANGED';
+    return null;
+  }
 
+  /** Location dispatch contract: server heartbeat freshness is 60 seconds, not tracking retention. */
+  private freshDispatchLocation(location: any, driverId: string): { lat: number; lng: number } | null {
+    if (!location || location.driverId !== driverId || location.isStale === true || typeof location.lastSeenAt !== 'string') return null;
+    const age = Date.now() - Date.parse(location.lastSeenAt);
+    if (!Number.isFinite(age) || age < 0 || age > 60_000) return null;
+    if (location.ageSeconds != null && (typeof location.ageSeconds !== 'number'
+      || !Number.isFinite(location.ageSeconds) || location.ageSeconds < 0 || location.ageSeconds > 60)) return null;
+    if (location.latitude == null || location.longitude == null || location.latitude === '' || location.longitude === '') return null;
+    const lat = Number(location.latitude); const lng = Number(location.longitude);
+    return isValidCoordinate(lat, lng) ? { lat, lng } : null;
+  }
+
+  private async assertAcceptancePrerequisites(manifest: Manifest, isAddon = false): Promise<void> {
+    if (!manifest.driverId || !manifest.vehicleId) throw new ConflictException('Manifest is missing its Fleet driver or vehicle.');
+    if (isAddon && (!['ASSIGNED', 'IN_PROGRESS'].includes(manifest.status) || manifest.serviceType === 'EXPRESS'))
+      throw new ConflictException('Manifest is not eligible for an addon');
+    let driver: any; let vehicle: any;
     try {
-      const response = await fetch(
-        `${this.fleetServiceUrl}/api/v1/drivers/${manifest.driverId}`,
-        { headers: this.internalHeaders() },
-      );
-      if (!response.ok) throw new Error('DEPENDENCY_UNAVAILABLE');
-      const driver = await response.json();
-
-      if (driver.verifyStatus !== 'APPROVED') {
-        throw new ConflictException({ code: 'DRIVER_NOT_ELIGIBLE', message: 'Driver KYC is not approved.' });
-      }
-      const expectedStatus = isAddon ? 'BUSY' : 'AVAILABLE';
-      if (driver.status !== expectedStatus) {
-        throw new ConflictException({ code: 'DRIVER_NOT_AVAILABLE', message: `Driver is no longer ${expectedStatus}.` });
-      }
-      if (driver.currentVehicleId !== manifest.vehicleId) {
-        throw new ConflictException({ code: 'DRIVER_VEHICLE_PAIRING_CHANGED', message: 'Driver is no longer paired with this vehicle.' });
-      }
-    } catch (error: any) {
-      if (error instanceof ConflictException) throw error;
-      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Fleet driver validation failed.' });
+      const [driverResponse, vehicleResponse] = await Promise.all([
+        fetch(`${this.fleetServiceUrl}/api/v1/drivers/${manifest.driverId}`, { headers: this.internalHeaders(), signal: AbortSignal.timeout(this.fleetRequestTimeoutMs) }),
+        fetch(`${this.fleetServiceUrl}/api/v1/vehicles/${manifest.vehicleId}`, { headers: this.internalHeaders(), signal: AbortSignal.timeout(this.fleetRequestTimeoutMs) }),
+      ]);
+      if (!driverResponse.ok || !vehicleResponse.ok) throw new Error('Fleet unavailable');
+      [driver, vehicle] = await Promise.all([driverResponse.json(), vehicleResponse.json()]);
+    } catch {
+      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Fleet eligibility validation failed.' });
     }
+    if (driver?.id !== manifest.driverId || vehicle?.id !== manifest.vehicleId)
+      throw new ConflictException({ code: 'DRIVER_VEHICLE_PAIRING_CHANGED', message: 'Fleet identity does not match the assignment.' });
+    const error = this.fleetEligibilityError(driver, vehicle, isAddon);
+    if (error) throw new ConflictException({ code: error, message: 'Driver/vehicle is no longer eligible for this assignment.' });
+    const live = (await this.manifestRepo.find({ where: [
+      { driverId: manifest.driverId, status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
+      { vehicleId: manifest.vehicleId, status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
+    ] })) || [];
+    if (live.some(m => m.id !== manifest.id && (m.driverId === manifest.driverId || m.vehicleId === manifest.vehicleId)))
+      throw new ConflictException({ code: 'ACTIVE_MANIFEST_CONFLICT', message: 'Driver/vehicle belongs to another live manifest.' });
+    if (!(await this.fetchDriverCurrentLocation(manifest.driverId)))
+      throw new ConflictException({ code: 'NO_FRESH_LOCATION', message: 'Driver has no verifiable fresh heartbeat/GPS.' });
+  }
 
-    try {
-      const response = await fetch(
-        `${this.fleetServiceUrl}/api/v1/vehicles/${manifest.vehicleId}`,
-        { headers: this.internalHeaders() },
-      );
-      if (!response.ok) throw new Error('DEPENDENCY_UNAVAILABLE');
-      const vehicle = await response.json();
+  private isDispatchOrderEligible(order: any, handoff = false): boolean {
+    if (['CREATED', 'DELAYED'].includes(order?.status)) return true;
+    if ((PARTIALLY_DISPATCHED_ORDER_STATUSES as readonly string[]).includes(order?.status))
+      return Array.isArray(order.shipmentUnits) && order.shipmentUnits.length > 0;
+    return handoff && ['ASSIGNED', 'PICKING_UP', 'PICKED_UP', 'IN_TRANSIT', 'RETURNING'].includes(order?.status);
+  }
 
-      if (vehicle.status !== 'ACTIVE') {
-        throw new ConflictException({ code: 'VEHICLE_NOT_ACTIVE', message: 'Vehicle is not ACTIVE.' });
-      }
-      if (vehicle.currentDriverId !== manifest.driverId) {
-        throw new ConflictException({ code: 'DRIVER_VEHICLE_PAIRING_CHANGED', message: 'Vehicle is no longer paired with this driver.' });
-      }
-    } catch (error: any) {
-      if (error instanceof ConflictException) throw error;
-      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Fleet vehicle validation failed.' });
-    }
+  private assertManualOrderEligible(order: any): void {
+    if (order?.status === 'PAYMENT_PENDING') throw new ConflictException('ORDER_PAYMENT_PENDING');
+    if (!this.isDispatchOrderEligible(order)) throw new ConflictException({ code: 'ORDER_NOT_ELIGIBLE', message: 'Order is not eligible for a new pickup.' });
+  }
 
-    const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
-    try {
-      const response = await fetch(
-        `${locationUrl}/api/v1/locations/drivers/${encodeURIComponent(manifest.driverId)}`,
-        { headers: this.internalHeaders() },
-      );
-      if (!response.ok) {
-        if (response.status === 404) {
-          throw new ConflictException({ code: 'NO_FRESH_LOCATION', message: 'Driver has no fresh location.' });
-        }
-        throw new Error('DEPENDENCY_UNAVAILABLE');
+  private async assertOrderStopsEligible(stops: { orderId: string; shipmentUnitIds?: string[] | null; lat?: number | null; lng?: number | null }[]): Promise<void> {
+    const parents = this.uniqueIds(stops.map(stop => stop.orderId.split('_PART_')[0]));
+    for (const id of parents) {
+      let order: any;
+      try {
+        const response = await fetch(`${this.orderServiceUrl}/api/v1/orders/${id}`, {
+          headers: this.internalHeaders(), signal: AbortSignal.timeout(this.fleetRequestTimeoutMs),
+        });
+        if (!response.ok) throw new Error('Order unavailable');
+        const payload = await response.json(); order = payload?.data ?? payload;
+      } catch {
+        throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: `Order validation failed for ${id}.` });
       }
-      const payload = await response.json();
-      const location = payload?.data ?? payload;
-      const lat = Number(location?.latitude);
-      const lng = Number(location?.longitude);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-        throw new ConflictException({ code: 'NO_FRESH_LOCATION', message: 'Driver has no fresh location.' });
+      if (order?.id !== id) throw new ConflictException('ORDER_IDENTITY_MISMATCH');
+      const handoff = await this.orderRepo.findOne({ where: { orderId: id } });
+      const parentStops = stops.filter(stop => stop.orderId.split('_PART_')[0] === id);
+      const hasHandoff = handoff?.handoffLat != null && handoff?.handoffLng != null
+        && parentStops.every(stop => stop.lat != null && stop.lng != null
+          && Math.abs(Number(stop.lat) - Number(handoff.handoffLat)) < 0.000001
+          && Math.abs(Number(stop.lng) - Number(handoff.handoffLng)) < 0.000001);
+      const allUnits: any[] = order.shipmentUnits || [];
+      const requested = this.uniqueIds(parentStops.flatMap(stop => stop.shipmentUnitIds || []));
+      if (requested.length && requested.some(unitId => !allUnits.some(unit => unit.id === unitId))) throw new ConflictException('ORDER_UNIT_NOT_FOUND');
+      const selected = requested.length ? allUnits.filter(unit => requested.includes(unit.id)) : allUnits;
+      // Accident events may precede Order's DELAYED update. Preserve an uncollected
+      // pickup only when the persisted incident-aborted route proves its provenance.
+      let abortedPickup = false;
+      if (!hasHandoff && ['ASSIGNED', 'PICKING_UP', ...PARTIALLY_DISPATCHED_ORDER_STATUSES].includes(order.status)
+        && selected.every(unit => ['CREATED', 'ASSIGNED', 'PICKING_UP'].includes(unit.status))) {
+        const aborted = (await this.manifestRepo.find({ where: { status: 'ABORTED_INCIDENT' }, relations: { stops: true } })) || [];
+        abortedPickup = parentStops.every(stop => aborted.some(manifest => manifest.status === 'ABORTED_INCIDENT' && (manifest.stops || []).some(old =>
+          old.orderId === id && old.stopType === 'PICKUP' && old.status === 'CANCELED'
+          && stop.lat != null && stop.lng != null && old.lat != null && old.lng != null
+          && Math.abs(Number(stop.lat) - Number(old.lat)) < 0.000001
+          && Math.abs(Number(stop.lng) - Number(old.lng)) < 0.000001
+          && (!old.shipmentUnitIds?.length || (stop.shipmentUnitIds?.length
+            && stop.shipmentUnitIds.every(unitId => old.shipmentUnitIds!.includes(unitId)))))));
       }
-    } catch (error: any) {
-      if (error instanceof ConflictException) throw error;
-      throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: 'Location validation failed.' });
+      if (!this.isDispatchOrderEligible(order, hasHandoff || abortedPickup))
+        throw new ConflictException({ code: 'ORDER_NOT_ELIGIBLE', message: `Order ${id} is no longer eligible.` });
+      if (selected.some(unit => !(abortedPickup && ['ASSIGNED', 'PICKING_UP'].includes(unit.status)) && unit.status !== 'CREATED' && !((order.status === 'DELAYED' || hasHandoff)
+        && ['ASSIGNED', 'PICKING_UP', 'PICKED_UP', 'IN_TRANSIT', 'DELAYED'].includes(unit.status))
+        && !(hasHandoff && unit.status === 'RETURNING'))) throw new ConflictException('ORDER_UNIT_NOT_ELIGIBLE');
+      if (order.status === 'RETURNING' && selected.some(unit => unit.status !== 'RETURNING')) throw new ConflictException('ORDER_UNIT_NOT_ELIGIBLE');
     }
   }
 
-  private async assertAddonOrdersEligible(orderIds: string[]): Promise<void> {
-    const parentOrderIds = [...new Set(orderIds.map(id => id.split('_PART_')[0]))];
+  private addonPickupStops(offer: ManifestAddonOffer) {
+    const parents = new Set((offer.newOrderSnapshots || []).map(order => order.parentOrderId || order.orderId));
+    const ids = new Set(offer.newOrderIds);
+    const pickups = offer.proposedStops.filter(stop => stop.type === 'PICKUP' && !stop.stopId
+      && (parents.has(stop.orderId) || ids.has(stop.orderId) || stop.shipmentUnitIds?.some(id => ids.has(id))));
+    if (!pickups.length && ids.size) throw new ConflictException('ADDON_ORDER_SNAPSHOT_MISSING');
+    return pickups;
+  }
 
-    for (const id of parentOrderIds) {
-      try {
-        const response = await fetch(
-          `${this.orderServiceUrl}/api/v1/orders/${id}`,
-          { headers: this.internalHeaders() },
-        );
-        if (!response.ok) throw new Error('DEPENDENCY_UNAVAILABLE');
-        const payload = await response.json();
-        const order = payload?.data ?? payload;
-
-        if (!['CREATED', 'DELAYED'].includes(order.status)) {
-           throw new ConflictException({ code: 'ORDER_NOT_ELIGIBLE', message: `Order ${id} is no longer eligible (${order.status}).` });
-        }
-      } catch (error: any) {
-        if (error instanceof ConflictException) throw error;
-        throw new ConflictException({ code: 'DEPENDENCY_UNAVAILABLE', message: `Order validation failed for ${id}.` });
-      }
-    }
+  private async assertAddonOrdersEligible(orderIds: string[], pickups?: { orderId: string; shipmentUnitIds?: string[] | null }[]): Promise<void> {
+    await this.assertOrderStopsEligible(pickups || orderIds.map(orderId => ({ orderId })));
   }
 
   /**
@@ -1082,29 +1127,43 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /**
-   * Huỷ đúng các lần giữ vừa làm khi nhận chuyến/đơn ghép không thành công
-   * sau khi đã giữ (người khác nhận trước, offer hết hạn / bị thay thế...).
-   * Lỗi chỉ ghi log: số tiền vẫn nằm đúng dòng ký quỹ của đơn và hiện ở báo
-   * cáo đối soát của payment-service.
-   */
-  private async releaseDriverEscrowHolds(
-    driverId: string | null,
-    holds: { holdKey: string }[],
-    context: string,
-  ): Promise<void> {
-    if (!holds.length || !driverId) return;
+  private get escrowAcceptance(): EscrowAcceptance {
+    return new EscrowAcceptance(this.manifestRepo.manager,
+      op => this.requestAcceptanceEscrow(op, false),
+      async op => { await this.requestAcceptanceEscrow(op, true); });
+  }
+
+  private async requestAcceptanceEscrow(op: EscrowAcceptanceOperation, release: boolean): Promise<EscrowReceipt> {
+    if (!op.holds.length) return { operationId: op.id, reservations: [] };
+    let response: Response;
     try {
-      const response = await fetch(`${this.paymentServiceUrl}/api/v1/payments/driver-escrow/release-holds`, {
-        method: 'POST',
-        headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ driverId, holds: holds.map((hold) => ({ holdKey: hold.holdKey })) }),
+      response = await fetch(`${this.paymentServiceUrl}/api/v1/payments/driver-escrow/${release ? 'release-holds' : 'hold-batch'}`, {
+        method: 'POST', headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+        signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({ driverId: op.driverId, operationId: op.id,
+          holds: op.holds.map(hold => ({ ...hold,
+            reservationId: op.receipt?.reservations.find(r => r.holdKey === hold.holdKey)?.reservationId,
+          })),
+        }),
       });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
     } catch (error: any) {
-      this.logger.error(`Could not release driver escrow holds for ${context}: ${error.message}`);
+      this.logger.warn(`Escrow operation ${op.id} RPC failed: ${error.message}`);
+      throw new ConflictException('Không xử lý được ký quỹ tiền hàng lúc này, vui lòng thử lại.');
+    }
+    if (!response.ok) throw new ConflictException(`Escrow ${release ? 'compensation' : 'hold'} failed (HTTP ${response.status}); retry later`);
+    return release ? { operationId: op.id, reservations: [] } : response.json();
+  }
+
+  @Cron('*/15 * * * * *')
+  async recoverEscrowAcceptances(): Promise<void> {
+    if (this.escrowRecoveryRunning) return;
+    this.escrowRecoveryRunning = true;
+    try {
+      await this.escrowAcceptance.recover();
+    } catch (error: any) {
+      this.logger.error(`Escrow acceptance recovery failed: ${error.message}`);
+    } finally {
+      this.escrowRecoveryRunning = false;
     }
   }
 
@@ -1445,9 +1504,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return clusters;
   }
 
-  /**
-   * Main Auto-Dispatch Optimization Endpoint Logic
-   */
+  /** Load eligible orders server-side before entering the internal snapshot workflow. */
+  async planAutoDispatchFromHttp(input: unknown) {
+    const request = HttpAutoDispatchPlanRequest.parse(input);
+    const orders = await this.gatherCandidateOrders(request);
+    if (!orders.length) {
+      return {
+        success: true,
+        message: 'No pending CREATED orders found to dispatch.',
+        totalManifests: 0,
+        manifests: [],
+      };
+    }
+    return this.planAutoDispatch({ ...request, orders });
+  }
+
+  /** Main internal auto-dispatch workflow, including trusted event/recovery snapshots. */
   async planAutoDispatch(
     request: AutoDispatchPlanRequest,
     blacklistedVehicleIds: string[] = [],
@@ -1727,6 +1799,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             );
           }
         } catch (err: any) {
+          if (err instanceof ServiceUnavailableException
+            && (err.getResponse() as any)?.code === 'VRP_VALIDATION_UNAVAILABLE') throw err;
           if (err.message === 'DEPENDENCY_UNAVAILABLE' || err.code === 'ECONNREFUSED' || err.status === 502 || err.status === 503 || err.status === 504) {
             dependencyError = true;
             break;
@@ -1911,13 +1985,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       savedManifests.push(savedManifest);
 
       // 5. Emit Socket Event to Driver and publish RabbitMQ
-      if (savedManifest.driverId) {
-        this.dispatchGateway.emitManifestOffered(
-          savedManifest.driverId,
-          savedManifest,
-        );
-        this.announceManifestOffer(savedManifest);
-      }
+      this.notifyCommittedManifestOffer(savedManifest);
 
       // Delay RMQ events until accepted? Actually we can publish manifest.offered to RMQ if needed.
       // For now, let's wait until accepted to publish driver.assigned.
@@ -2241,6 +2309,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     resolvedRetryContext: DispatchRetryContext,
     serviceType: 'STANDARD' | 'EXPRESS' = 'STANDARD',
   ): Promise<Manifest | null> {
+    if (plan.localFallbackUnverified) throw new ServiceUnavailableException({
+      code: 'VRP_VALIDATION_UNAVAILABLE', message: 'Local fallback plan has no authoritative constraint validation.',
+    });
     return this.withManifestPersistLock(async () => {
       const claimedBy = await this.findOpenManifestForUnits(
         plan.orderIds || [],
@@ -2321,9 +2392,39 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         weightUtilizationPercent: plan.weightUtilizationPercent,
         volumeUtilizationPercent: plan.volumeUtilizationPercent,
       });
-      let savedManifest: Manifest;
       try {
-        savedManifest = await this.manifestRepo.save(manifest);
+        return await this.manifestRepo.manager.transaction(async manager => {
+          const manifestRepository = manager.getRepository(Manifest);
+          const stopRepository = manager.getRepository(ManifestStop);
+          const savedManifest = await manifestRepository.save(manifest);
+
+          const stopsToSave = stopSnapshots.map((stop) =>
+            stopRepository.create({
+              manifestId: savedManifest.id,
+              orderId: stop.orderId,
+              shipmentUnitIds: stop.shipmentUnitIds || null,
+              orderCode: stop.orderCode || null,
+              sequenceOrder: stop.sequence,
+              stopType: stop.type,
+              address: stop.address || null,
+              lat: stop.lat,
+              lng: stop.lng,
+              weightKg: stop.weightKg || 0,
+              volumeCbm: stop.volumeCbm || 0,
+              shippingFee: stop.shippingFee || null,
+              paymentMethod: stop.paymentMethod || null,
+              declaredValue: stop.declaredValue || null,
+              businessUserId: stop.businessUserId || null,
+              customerName: stop.customerName || null,
+              customerPhone: stop.customerPhone || null,
+              status: 'PENDING',
+            }),
+          );
+
+          await stopRepository.save(stopsToSave);
+          savedManifest.stops = stopsToSave;
+          return savedManifest;
+        });
       } catch (error: any) {
         // Partial unique indexes make OFFERED/ASSIGNED/IN_PROGRESS a durable
         // lock even if two dispatch workers race after candidate selection.
@@ -2335,32 +2436,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         }
         throw error;
       }
-      const stopsToSave = stopSnapshots.map((stop) =>
-        this.stopRepo.create({
-          manifestId: savedManifest.id,
-          orderId: stop.orderId,
-          shipmentUnitIds: stop.shipmentUnitIds || null,
-          orderCode: stop.orderCode || null,
-          sequenceOrder: stop.sequence,
-          stopType: stop.type,
-          address: stop.address || null,
-          lat: stop.lat,
-          lng: stop.lng,
-          weightKg: stop.weightKg || 0,
-          volumeCbm: stop.volumeCbm || 0,
-          shippingFee: stop.shippingFee || null,
-          paymentMethod: stop.paymentMethod || null,
-          declaredValue: stop.declaredValue || null,
-          businessUserId: stop.businessUserId || null,
-          customerName: stop.customerName || null,
-          customerPhone: stop.customerPhone || null,
-          status: 'PENDING',
-        }),
-      );
 
-      await this.stopRepo.save(stopsToSave);
-      savedManifest.stops = stopsToSave;
-      return savedManifest;
     });
   }
 
@@ -2804,7 +2880,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           const handoffForReturn = handoffByOrderId.get(o.id);
           // Đơn RETURNING chỉ được điều lại khi biết hàng đang ở đâu (chỗ tai
           // nạn); RETURNING bình thường đang nằm trên một chuyến có điểm RETURN.
-          if (o.status === 'RETURNING' && !handoffForReturn) return [];
+          if (!this.isDispatchOrderEligible(o, !!handoffForReturn)) return [];
           const totalDeclaredValue = (o.items || []).reduce(
             (sum: number, item: any) =>
               sum + (item.declaredValue || 0) * (item.quantity || 0),
@@ -2853,7 +2929,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                   // Kiện đang hoàn chỉ điều lại khi đang chờ bàn giao ở chỗ tai nạn.
                   && (unit.status !== 'RETURNING' || !!handoffForReturn)
                   && (o.status !== 'RETURNING' || unit.status === 'RETURNING')
-                  && (!partialOrderIds.has(o.id) || unit.status === 'CREATED'),
+                  && (!partialOrderIds.has(o.id) || unit.status === 'CREATED')
+                  && (o.status === 'DELAYED' || !!handoffForReturn || unit.status === 'CREATED'),
               )
               .map((unit: any) => {
                 const item: any = itemById.get(unit.orderItemId) || {};
@@ -3125,7 +3202,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         freshLocationDrivers: eligibleDrivers.filter(
           (driver: any) =>
             (driver.status === 'AVAILABLE' || isAddonCandidate(driver)) &&
-            locationMap.has(driver.id),
+            !!this.freshDispatchLocation(locationMap.get(driver.id), driver.id),
         ).length,
       };
 
@@ -3149,7 +3226,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
           const driver = driverById.get(driverId);
           const location = locationMap.get(driverId);
-          if (!driver || driver.currentVehicleId !== vehicle.id || !location) {
+          if (this.fleetEligibilityError(driver, vehicle, mode === 'BUSY') || !this.freshDispatchLocation(location, driverId)) {
             return null;
           }
 
@@ -3184,6 +3261,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           if (mode === 'IDLE' && activeManifest) return null;
           if (mode === 'BUSY' && !activeManifest) return null;
           if (activeManifest?.serviceType === 'EXPRESS') return null;
+          if (activeManifest && activeManifest.vehicleId !== vehicle.id) return null;
+          if (lockedManifests.some(m => m.id !== activeManifest?.id && (m.vehicleId === vehicle.id || m.driverId === driverId) && ['ASSIGNED', 'IN_PROGRESS'].includes(m.status))) return null;
 
           const { currentWeightKg, currentVolumeCbm, pendingStops } =
             this.summarizeActiveManifest(activeManifest);
@@ -3241,7 +3320,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Call AI Routing Service VRP Endpoint with fallback to internal heuristic solver
+   * Call the authoritative VRP validator; unverified local plans cannot be committed.
    */
   private async callAiRoutingVrp(
     orders: OrderInputDto[],
@@ -3262,6 +3341,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             ...this.internalHeaders(),
           },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(this.aiRoutingVrpTimeoutMs),
         },
       );
 
@@ -3269,19 +3349,22 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         return await res.json();
       }
       this.logger.warn(
-        `AI Routing Service returned HTTP ${res.status}. Falling back to internal heuristic solver.`,
+        `AI Routing Service returned HTTP ${res.status}. Local fallback cannot verify mandatory routing constraints.`,
       );
     } catch (err: any) {
       this.logger.warn(
-        `Could not connect to AI Routing Service (${err.message}). Using internal heuristic solver.`,
+        `Could not connect to AI Routing Service (${err.message}). Local fallback persistence is disabled.`,
       );
     }
 
-    return this.solveLocalVrpFallback(orders, vehicles);
+    throw new ServiceUnavailableException({
+      code: 'VRP_VALIDATION_UNAVAILABLE',
+      message: 'Routing validation is unavailable; unverified local fallback cannot create offers.',
+    });
   }
 
   /**
-   * Local Nearest-Neighbor PDP Heuristic Fallback
+   * Local heuristic retained for diagnostics only; it does not prove packing/time constraints.
    */
   private solveLocalVrpFallback(
     orders: OrderInputDto[],
@@ -3404,6 +3487,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         const maxV = v.maxVolumeCbm || 6;
 
         manifests.push({
+          localFallbackUnverified: true,
           vehicleId: v.vehicleId,
           driverId: v.driverId,
           plateNumber: v.plateNumber || '51K-DEFAULT',
@@ -3433,100 +3517,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       unassignedOrders: pendingOrders.map((o) => o.orderId),
       manifests,
     };
-  }
-
-  /**
-   * Publish RabbitMQ Events for Orders and Fleet
-   */
-  private async publishDispatchEvents(
-    manifest: Manifest,
-    plan: any,
-    options: { publishManifestCreated?: boolean } = {},
-  ) {
-    const channel = await this.ensureRabbitPublisherChannel();
-    if (!channel) return;
-
-    try {
-      // Một đơn có thể có nhiều stop PICKUP trên cùng chuyến; phát trùng
-      // driver.assigned thì order-service sẽ giữ ký quỹ tiền hàng hai lần.
-      for (const orderId of [...new Set<string>(plan.orderIds)]) {
-        const orderStops = plan.stops?.filter(
-          (s: any) => s.orderId === orderId,
-        );
-        const orderCode = orderStops?.[0]?.orderCode || 'ORD';
-        // Đúng các kiện của đơn nằm trên chuyến này — đơn bị chia cho nhiều
-        // tài xế thì mỗi tài xế chỉ bị giữ ký quỹ phần kiện của mình.
-        const shipmentUnitIds = [
-          ...new Set<string>(
-            (orderStops || [])
-              .filter((s: any) => s.stopType === 'PICKUP')
-              .flatMap((s: any) => s.shipmentUnitIds || []),
-          ),
-        ];
-        // Đơn bị chia nhiều kiện thì mỗi kiện có thể có stop PICKUP riêng
-        // (vd. một phần đã bàn giao tại hiện trường sau tai nạn, phần khác
-        // vẫn lấy ở merchant gốc) — lấy stop theo sequenceOrder nhỏ nhất làm
-        // đại diện, đủ dùng để đồng bộ lại order_contacts phía order-service.
-        const pickupStop = orderStops
-          ?.filter((s: any) => s.stopType === 'PICKUP')
-          ?.sort((a: any, b: any) => a.sequenceOrder - b.sequenceOrder)[0];
-        const orderEvent = {
-          orderId: orderId,
-          orderCode: orderCode,
-          driverId: manifest.driverId,
-          manifestId: manifest.id,
-          manifestCode: manifest.manifestCode,
-          // Rỗng = đơn legacy không có kiện: order-service giữ theo cả đơn.
-          shipmentUnitIds,
-          assignedAt: new Date().toISOString(),
-          // Cho phép order-service đồng bộ lại "điểm lấy hàng" hiển thị cho
-          // doanh nghiệp theo đúng nơi tài xế THẬT SỰ sẽ tới — bình thường
-          // trùng địa chỉ merchant gốc (vô hại khi ghi đè lại chính nó), còn
-          // sau tai nạn thì đây chính là toạ độ + người liên hệ bàn giao tại
-          // hiện trường (xem splitAccidentStopsByPickupState), thứ mà trước
-          // đây không bao giờ được lan tới order-service.
-          pickupAddress: pickupStop?.address,
-          pickupLat: pickupStop?.lat,
-          pickupLng: pickupStop?.lng,
-          pickupContactName: pickupStop?.customerName,
-          pickupContactPhone: pickupStop?.customerPhone,
-        };
-
-        channel.publish(
-          'vector.events',
-          'driver.assigned',
-          Buffer.from(JSON.stringify(orderEvent)),
-        );
-      }
-
-      if (options.publishManifestCreated !== false) {
-        const manifestEvent = {
-          manifestId: manifest.id,
-          manifestCode: manifest.manifestCode,
-          driverId: manifest.driverId,
-          vehicleId: manifest.vehicleId,
-          totalOrders: manifest.totalOrders,
-          totalDistanceKm: manifest.totalDistanceKm,
-          estimatedDurationMinutes: manifest.estimatedDurationMinutes,
-          stops: manifest.stops,
-          createdAt: manifest.createdAt,
-        };
-
-        channel.publish(
-          'vector.events',
-          'manifest.created',
-          Buffer.from(JSON.stringify(manifestEvent)),
-        );
-      }
-
-      this.logger.log(
-        `[DispatchService] Published events for Manifest ${manifest.manifestCode}`,
-      );
-    } catch (e: any) {
-      this.logger.error(
-        `Failed to publish RMQ events for manifest ${manifest.manifestCode}: ${e.message}`,
-      );
-    }
   }
 
   /**
@@ -3569,42 +3559,44 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       relations: { stops: true },
     });
     if (!manifest) throw new NotFoundException('Manifest not found');
-    if (manifest.status !== 'OFFERED')
-      throw new ConflictException('Manifest is not in OFFERED status');
-    if (
-      manifest.offerExpiresAt &&
-      manifest.offerExpiresAt.getTime() <= Date.now()
-    ) {
-      await this.expireManifestOffer(id);
-      throw new ConflictException('Manifest offer has expired');
-    }
+    if (!manifest.driverId) throw new ConflictException('Manifest has no driver');
+    const coordinator = this.escrowAcceptance;
+    // All external eligibility checks happen before the short claim/finalization transactions.
+    // Completed retries return current state without another hold, event or stop transition.
+    const completed = await this.manifestRepo.manager.getRepository(EscrowAcceptanceOperation).findOne({
+      where: { kind: 'INITIAL', offerId: id, state: 'COMPLETED' },
+    });
+    if (completed) return manifest;
     await this.assertAcceptancePrerequisites(manifest);
-    const escrowHolds = this.escrowHoldsFor(
-      manifest.id,
-      manifest.stops.filter((stop) => stop.stopType === 'PICKUP'),
-    );
-    await this.holdDriverEscrow(
-      manifest.driverId,
-      escrowHolds,
-      `manifest ${manifest.manifestCode}`,
-    );
-
-    let accepted: { affected?: number | null };
-    try {
-      accepted = await this.manifestRepo
-        .createQueryBuilder()
-        .update(Manifest)
-        .set({ status: 'ASSIGNED' })
-        .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
-        .execute();
-    } catch (error) {
-      await this.releaseDriverEscrowHolds(manifest.driverId, escrowHolds, `manifest ${manifest.manifestCode}`);
-      throw error;
-    }
-    if (!accepted.affected) {
-      await this.releaseDriverEscrowHolds(manifest.driverId, escrowHolds, `manifest ${manifest.manifestCode}`);
-      throw new ConflictException('Manifest offer is no longer available');
-    }
+    const pickupOrders = manifest.stops.filter(stop => stop.stopType === 'PICKUP');
+    await this.assertOrderStopsEligible(pickupOrders);
+    const { operation, replay } = await coordinator.claim(id, id, 'INITIAL', manifest.driverId,
+      async (manager, locked) => {
+        if (locked.status !== 'OFFERED' || (locked.offerExpiresAt && locked.offerExpiresAt.getTime() <= Date.now()))
+          throw new ConflictException('Manifest offer is no longer available');
+        const stops = await manager.getRepository(ManifestStop).find({ where: { manifestId: id } });
+        return this.escrowHoldsFor(id, stops.filter(stop => stop.stopType === 'PICKUP'));
+      });
+    if (replay) return manifest;
+    const accepted = await coordinator.execute(operation, async manager => {
+      const locked = await manager.getRepository(Manifest).createQueryBuilder('manifest')
+        .setLock('pessimistic_write').where('manifest.id = :id', { id }).getOne();
+      if (!locked || locked.status !== 'OFFERED' || locked.driverId !== operation.driverId
+        || locked.version !== manifest.version
+        || (locked.offerExpiresAt && locked.offerExpiresAt.getTime() <= Date.now()))
+        throw new ConflictException('Manifest offer is no longer available');
+      const changed = await manager.getRepository(Manifest).createQueryBuilder().update(Manifest)
+        .set({ status: 'ASSIGNED' }).where('id = :id AND status = :offered', { id, offered: 'OFFERED' }).execute();
+      if (!changed.affected) throw new ConflictException('Manifest offer is no longer available');
+      locked.status = 'ASSIGNED';
+      locked.stops = await manager.getRepository(ManifestStop).find({ where: { manifestId: id } });
+      await enqueueAssignmentEvents(manager, operation.id, locked, locked.stops.filter(stop => stop.stopType === 'PICKUP'));
+      return locked;
+    }, () => true, async () => {
+      await this.assertAcceptancePrerequisites(manifest);
+      await this.assertOrderStopsEligible(pickupOrders);
+    });
+    if (!accepted) return this.manifestRepo.findOneOrFail({ where: { id }, relations: { stops: true } });
     manifest.status = 'ASSIGNED';
     await this.synchronizeFleetDriverStatus(
       manifest.driverId,
@@ -3616,16 +3608,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       ),
     );
 
-    // Publish assignment before operational stop transitions. Assignment and
-    // stop events use separate queues, so this gives Order Service the
-    // intended lifecycle ordering even when consumers run concurrently.
-    const plan = {
-      orderIds: manifest.stops
-        .filter((s) => s.stopType === 'PICKUP')
-        .map((s) => s.orderId),
-      stops: manifest.stops,
-    };
-    await this.publishDispatchEvents(manifest, plan);
+    // Durable assignment snapshots committed above; the outbox publisher owns delivery.
 
     // Once the driver accepts, activate only the first ready stop. Each
     // transition publishes task.status.changed so Order becomes PICKING_UP.
@@ -4238,31 +4221,26 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   async acceptAddonOffer(id: string, driverId: string): Promise<Manifest> {
-    // Kiem so du TRUOC transaction: goi HTTP sang payment-service trong luc
-    // dang khoa pessimistic_write offer/manifest se giu khoa qua lau. Offer
-    // khong hop le (sai tai xe, het han, da xu ly...) de transaction ben duoi
-    // bao loi nhu cu, o day chi kiem khi offer con cho nhan.
     const pendingOffer = await this.addonOfferRepo.findOne({ where: { id } });
-    let escrowHolds: ReturnType<DispatchService['escrowHoldsFor']> = [];
-    if (
-      pendingOffer &&
-      pendingOffer.driverId === driverId &&
-      pendingOffer.status === 'PENDING' &&
-      pendingOffer.expiresAt.getTime() > Date.now()
-    ) {
-      // Chỉ các đơn MỚI: đơn sẵn có trên chuyến đã được giữ lúc nhận chuyến.
-      const newOrderIds = new Set(pendingOffer.newOrderIds || []);
-      escrowHolds = this.escrowHoldsFor(
-        pendingOffer.manifestId,
-        (pendingOffer.proposedStops || [])
-          .filter((stop) => stop.type === 'PICKUP' && newOrderIds.has(stop.orderId)),
-      );
-      await this.holdDriverEscrow(driverId, escrowHolds, `add-on offer ${pendingOffer.id}`);
-    }
-    const releaseAddonHolds = () =>
-      this.releaseDriverEscrowHolds(driverId, escrowHolds, `add-on offer ${id}`);
-
-    const runAddonAcceptance = () => this.manifestRepo.manager.transaction(
+    if (!pendingOffer) throw new NotFoundException('Add-on offer not found');
+    if (pendingOffer.driverId !== driverId) throw new ForbiddenException('This add-on offer belongs to another driver');
+    const current = await this.manifestRepo.findOne({ where: { id: pendingOffer.manifestId }, relations: { stops: true } });
+    if (!current) throw new NotFoundException('Active manifest not found');
+    if (pendingOffer.status === 'ACCEPTED') return current;
+    await this.assertAcceptancePrerequisites(current, true);
+    await this.assertAddonOrdersEligible(pendingOffer.newOrderIds, this.addonPickupStops(pendingOffer));
+    const coordinator = this.escrowAcceptance;
+    const { operation, replay } = await coordinator.claim(pendingOffer.manifestId, id, 'ADDON', driverId,
+      async manager => {
+        const offer = await manager.getRepository(ManifestAddonOffer).findOne({ where: { id } });
+        if (!offer || offer.status !== 'PENDING' || offer.driverId !== driverId || offer.expiresAt.getTime() <= Date.now())
+          throw new ConflictException('Add-on offer is no longer available');
+        // Routing IDs may be unit IDs; persisted pickups carry parent order IDs.
+        // Reuse the C4 parent/unit mapping and exclude existing stop identities.
+        return this.escrowHoldsFor(offer.manifestId, this.addonPickupStops(offer));
+      });
+    if (replay) return current;
+    const runAddonAcceptance = () => coordinator.execute(operation,
       async (manager) => {
         const offerRepository = manager.getRepository(ManifestAddonOffer);
         const stopRepository = manager.getRepository(ManifestStop);
@@ -4323,8 +4301,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           };
         }
 
-        await this.assertAcceptancePrerequisites(manifest, true);
-        await this.assertAddonOrdersEligible(offer.newOrderIds);
+        if (manifest.driverId !== driverId || !['ASSIGNED', 'IN_PROGRESS'].includes(manifest.status)) {
+          throw new ConflictException('Active manifest is no longer eligible');
+        }
 
         // Offers from the insertion router carry stop ids and re-sequence the
         // existing stops in place; older offers (VRP) rebuild the pending stops.
@@ -4457,6 +4436,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
         offer.status = 'ACCEPTED';
         await offerRepository.save(offer);
+        await enqueueAssignmentEvents(manager, operation.id, savedManifest, this.addonPickupStops(offer));
         return {
           offer,
           expired: false,
@@ -4464,17 +4444,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           manifest: savedManifest,
         };
       },
+      result => !result.expired && !result.superseded && !!result.manifest,
+      async () => {
+        await this.assertAcceptancePrerequisites(current, true);
+        await this.assertAddonOrdersEligible(pendingOffer.newOrderIds, this.addonPickupStops(pendingOffer));
+      },
     );
-    let result: Awaited<ReturnType<typeof runAddonAcceptance>>;
-    try {
-      result = await runAddonAcceptance();
-    } catch (error) {
-      await releaseAddonHolds();
-      throw error;
-    }
+    const result = await runAddonAcceptance();
+    if (!result) return this.manifestRepo.findOneOrFail({ where: { id: pendingOffer.manifestId }, relations: { stops: true } });
 
     if (result.expired || result.superseded || !result.manifest) {
-      await releaseAddonHolds();
       if (result.expired) {
         this.dispatchGateway.emitManifestAddonResolved(
           result.offer.driverId,
@@ -4499,11 +4478,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           : 'Lộ trình đã thay đổi, đề xuất này không còn phù hợp. Vui lòng chờ đề xuất mới.',
       );
     }
-
-    await this.publishDispatchEvents(result.manifest, {
-      orderIds: result.offer.newOrderIds,
-      stops: result.manifest.stops,
-    });
 
     const activeManifest = await this.startPickupStops(result.manifest);
     // Stop cũ giữ ETA đã hứa; chỉ stop mới (chưa có ETA) được chốt ETA mới.
@@ -5015,6 +4989,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     // Cả đơn (unitIds = null) hay chỉ tập kiện được kéo — dùng chung một cách
     // tính để chặn cứng quá tải/quá khổ nhất quán giữa hai trường hợp.
+    await this.assertAcceptancePrerequisites({ driverId, vehicleId } as Manifest);
     const payload = this.resolveManualAssignUnits(order, shipmentUnitIds);
 
     // conflictingManifest ở trên chỉ bắt xe/tài xế đang bận — không bắt được
@@ -5139,9 +5114,63 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           : 0,
     });
 
+    await this.assertAcceptancePrerequisites({ driverId, vehicleId } as Manifest);
+    await this.assertOrderStopsEligible([{ orderId: order.id, shipmentUnitIds: payload.unitIds }]);
+
     let savedManifest: Manifest;
     try {
-      savedManifest = await this.manifestRepo.save(manifest);
+      savedManifest = await this.manifestRepo.manager.transaction(async manager => {
+        const manifestRepository = manager.getRepository(Manifest);
+        const stopRepository = manager.getRepository(ManifestStop);
+        const saved = await manifestRepository.save(manifest);
+
+        const stops = [
+          stopRepository.create({
+            manifestId: saved.id,
+            orderId: order.id,
+            shipmentUnitIds: payload.unitIds,
+            orderCode: order.orderCode,
+            sequenceOrder: 1,
+            stopType: 'PICKUP',
+            address: order.contact.senderAddress,
+            lat: order.contact.senderLat ?? null,
+            lng: order.contact.senderLng ?? null,
+            weightKg: totalWeightKg,
+            volumeCbm: totalVolumeCbm,
+            shippingFee: stopShippingFee,
+            paymentMethod: order.paymentMethod ?? null,
+            declaredValue: totalDeclaredValue,
+            businessUserId: order.customerId ?? null,
+            customerName: order.contact.senderName ?? null,
+            customerPhone: order.contact.senderPhone ?? null,
+            status: 'PENDING',
+          }),
+          stopRepository.create({
+            manifestId: saved.id,
+            orderId: order.id,
+            shipmentUnitIds: payload.unitIds,
+            orderCode: order.orderCode,
+            sequenceOrder: 2,
+            stopType: 'DELIVERY',
+            address: order.contact.receiverAddress,
+            lat: order.contact.receiverLat ?? null,
+            lng: order.contact.receiverLng ?? null,
+            weightKg: totalWeightKg,
+            volumeCbm: totalVolumeCbm,
+            shippingFee: stopShippingFee,
+            paymentMethod: order.paymentMethod ?? null,
+            declaredValue: totalDeclaredValue,
+            businessUserId: order.customerId ?? null,
+            customerName: order.contact.receiverName ?? null,
+            customerPhone: order.contact.receiverPhone ?? null,
+            status: 'PENDING',
+          }),
+        ];
+        await stopRepository.save(stops);
+        saved.stops = stops;
+        return saved;
+
+      });
     } catch (error: any) {
       if (error?.code === '23505') {
         throw new ConflictException(
@@ -5151,53 +5180,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       throw error;
     }
 
-    const stops = [
-      this.stopRepo.create({
-        manifestId: savedManifest.id,
-        orderId: order.id,
-        shipmentUnitIds: payload.unitIds,
-        orderCode: order.orderCode,
-        sequenceOrder: 1,
-        stopType: 'PICKUP',
-        address: order.contact.senderAddress,
-        lat: order.contact.senderLat ?? null,
-        lng: order.contact.senderLng ?? null,
-        weightKg: totalWeightKg,
-        volumeCbm: totalVolumeCbm,
-        shippingFee: stopShippingFee,
-        paymentMethod: order.paymentMethod ?? null,
-        declaredValue: totalDeclaredValue,
-        businessUserId: order.customerId ?? null,
-        customerName: order.contact.senderName ?? null,
-        customerPhone: order.contact.senderPhone ?? null,
-        status: 'PENDING',
-      }),
-      this.stopRepo.create({
-        manifestId: savedManifest.id,
-        orderId: order.id,
-        shipmentUnitIds: payload.unitIds,
-        orderCode: order.orderCode,
-        sequenceOrder: 2,
-        stopType: 'DELIVERY',
-        address: order.contact.receiverAddress,
-        lat: order.contact.receiverLat ?? null,
-        lng: order.contact.receiverLng ?? null,
-        weightKg: totalWeightKg,
-        volumeCbm: totalVolumeCbm,
-        shippingFee: stopShippingFee,
-        paymentMethod: order.paymentMethod ?? null,
-        declaredValue: totalDeclaredValue,
-        businessUserId: order.customerId ?? null,
-        customerName: order.contact.receiverName ?? null,
-        customerPhone: order.contact.receiverPhone ?? null,
-        status: 'PENDING',
-      }),
-    ];
-    await this.stopRepo.save(stops);
-    savedManifest.stops = stops;
-
-    this.dispatchGateway.emitManifestOffered(driverId, savedManifest);
-    this.announceManifestOffer(savedManifest);
+    this.notifyCommittedManifestOffer(savedManifest);
     this.logger.log(
       `Manual assign: order ${order.orderCode} -> vehicle ${vehicle.plateNumber} (manifest ${manifestCode}).`,
     );
@@ -5286,11 +5269,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Resolve tải trọng/thể tích/giá trị khai báo + danh sách kiện cho một lần gán
-   * thủ công. Kéo cả đơn (không truyền shipmentUnitIds) giữ hành vi cũ: tổng theo
-   * item × quantity, stop cấp đơn (`unitIds = null`). Kéo một tập kiện thì chỉ
-   * tính đúng các kiện đó và stop mang chính các kiện — nhờ đó `task.status.changed`
-   * và POD cập nhật đúng từng kiện ở order-service.
+   * Resolve the physical load and selected units for manual assignment.
+   * Unit-aware full orders select remaining CREATED units; legacy orders
+   * retain item times quantity totals and order-level stops.
    */
   /**
    * Checks dispatcher-service's own manifest/stop tables — not order-service's
@@ -5369,8 +5350,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     /** Mỗi phần tử là một kiện vật lý (item lặp theo quantity) — đầu vào xếp thùng. */
     parcels: any[];
   } {
-    if (order.status === 'PAYMENT_PENDING') {
-      throw new ConflictException('ORDER_PAYMENT_PENDING');
+    this.assertManualOrderEligible(order);
+    if ((!shipmentUnitIds || !shipmentUnitIds.length) && order.shipmentUnits?.length) {
+      const remaining = order.shipmentUnits.filter((unit: any) => unit.status === 'CREATED').map((unit: any) => unit.id);
+      if (!remaining.length) throw new ConflictException('ORDER_HAS_NO_ELIGIBLE_UNITS');
+      return this.resolveManualAssignUnits(order, remaining);
     }
     const items: any[] = order.items || [];
     const itemById = new Map<string, any>(
@@ -5458,9 +5442,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     order: any,
     shipmentUnitIds?: string[],
   ): OrderInputDto[] {
-    if (order.status === 'PAYMENT_PENDING') {
-      throw new ConflictException('ORDER_PAYMENT_PENDING');
-    }
+    this.assertManualOrderEligible(order);
     const items: any[] = order.items || [];
     const itemById = new Map<string, any>(
       items.map((item: any) => [item.id, item]),
@@ -5580,8 +5562,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return items.reduce((sum: number, item: any) => sum + (item.declaredValue || 0) * (item.quantity || 1), 0);
   }
 
-  /** Vị trí GPS hiện tại của một tài xế, dùng làm điểm xuất phát khi tính lại
-   * tuyến add-on. Không có thì trả null để bên gọi tự chọn điểm dự phòng. */
+  /** Returns a verified fresh heartbeat; missing GPS never permits a tracking fallback. */
   private async fetchDriverCurrentLocation(
     driverId: string,
   ): Promise<{ lat: number; lng: number } | null> {
@@ -5589,18 +5570,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
     try {
       const response = await fetch(
-        `${locationUrl}/api/v1/locations/drivers/${encodeURIComponent(driverId)}`,
+        `${locationUrl}/api/v1/locations/internal/drivers/${encodeURIComponent(driverId)}`,
         {
           headers: this.internalHeaders(),
+          signal: AbortSignal.timeout(this.fleetRequestTimeoutMs),
         },
       );
       if (!response.ok) return null;
       const payload = await response.json();
       const location = payload?.data ?? payload;
-      const lat = Number(location?.latitude);
-      const lng = Number(location?.longitude);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-      return { lat, lng };
+      return this.freshDispatchLocation(location, driverId);
     } catch {
       return null;
     }
@@ -5780,13 +5759,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const vehicle = await vehicleRes.json();
 
     const newOrderInputs = this.buildUnitOrderInputs(order, shipmentUnitIds);
-    const fallbackLocation = {
-      lat: order.contact.senderLat,
-      lng: order.contact.senderLng,
-    };
-    const currentLocation =
-      (await this.fetchDriverCurrentLocation(manifest.driverId)) ||
-      fallbackLocation;
+    const selectedUnitIds = newOrderInputs.map(input => input.shipmentUnitId).filter((id): id is string => !!id);
+    if (await this.findActiveManifestForOrderUnits(order.id, selectedUnitIds.length ? selectedUnitIds : null))
+      throw new ConflictException('ORDER_HAS_ACTIVE_MANIFEST');
+    await this.assertAcceptancePrerequisites(manifest, true);
+    const currentLocation = await this.fetchDriverCurrentLocation(manifest.driverId);
+    if (!currentLocation) throw new ConflictException('NO_FRESH_LOCATION');
     const vehicleInput = this.buildActiveVehicleInput(
       manifest,
       vehicle,
@@ -5824,6 +5802,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       newOrderInputs,
       this.manifestOfferTimeoutSeconds * 1_000,
     );
+
+    await this.assertAcceptancePrerequisites(manifest, true);
+    await this.assertAddonOrdersEligible(offer.newOrderIds, this.addonPickupStops(offer));
 
     let savedOffer: ManifestAddonOffer;
     try {

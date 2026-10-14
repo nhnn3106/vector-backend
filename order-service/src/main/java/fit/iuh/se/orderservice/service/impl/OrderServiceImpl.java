@@ -314,6 +314,7 @@ public class OrderServiceImpl implements OrderService {
 
         orderHistoryRepository.save(history);
 
+        Runnable notifyCommittedStatus = () -> {
         try {
             Map<String, String> payload = Map.of(
                 "orderId", id.toString(),
@@ -328,6 +329,16 @@ public class OrderServiceImpl implements OrderService {
             }
         } catch (Exception e) {
             log.error("Failed to push WebSocket event for order {}: {}", id, e.getMessage(), e);
+        }
+
+        };
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { notifyCommittedStatus.run(); }
+                    });
+        } else {
+            notifyCommittedStatus.run();
         }
 
         return orderMapper.toResponse(updatedOrder);

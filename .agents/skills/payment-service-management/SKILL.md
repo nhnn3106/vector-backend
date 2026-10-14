@@ -29,6 +29,15 @@ description: Maintain Payment wallet, Sepay, escrow, and COD settlement flows; u
 
 ## Interfaces and migrations
 
+- C3 internal escrow contract: `hold-batch` accepts a canonical UUID `operationId` and returns owner-aware reservation receipts; the legacy operation-less batch remains for pickup safeguards and grants no compensation ownership. Order Service's single-hold API and stable `ESCROW-HOLD:{manifestId}:{orderId}` remain unchanged.
+- `release-holds` requires `operationId`. A reservation ID alone is not authority. The endpoint cancels **all** reservations owned by that operation; supplied IDs must match the corresponding owned rows. Omit IDs only for an uncertain/lost hold response. Foreign-owned rows are never refunded.
+- No Payment schema/table is added. Existing `payment_transactions` stores a zero-value `ESCROW-ATTEMPT:{UUID}` marker (`referenceType=ESCROW_ACCEPTANCE_OPERATION`, `referenceId=SHA-256` of immutable batch inputs), and owned hold rows use `referenceType=DRIVER_ESCROW:{UUID}`. Canonical wallet ownership remains the wallet relation; monetary rows retain driver `referenceId`. Marker descriptions are display text, never matching keys.
+- Resolve Fleet-to-IAM identity before entering the ledger transaction. Lock canonical wallet before all reservation reads/writes; hold/release/fencing/refund are atomic. Cancellation marks the operation CANCELLED even when hold has not arrived, preventing delayed hold after compensation. Shortfall or reservation mismatch rolls the transaction back and leaves Dispatcher compensation durable for reconciliation.
+- Refunded hold rows are renamed `ESCROW-CANCELLED:{ledgerId}`, freeing the stable key. Old operation tombstones must be retained: delayed compensation cannot affect a newly owned reservation. Do not delete fencing markers as routine cleanup.
+- Nonmonetary markers remain in the ledger but are hidden from driver history and do not publish wallet notifications. Existing monetary `wallet.transaction.recorded` events are unchanged (registry no-op).
+- Deploy this Payment contract before Dispatcher C3, with a coordinated stop/drain of old acceptance requests: old key-only release requests now fail closed. Legacy owner-less holds require reconciliation, never ownership reassignment by a new attempt.
+- Offline tests exercise actual ledger methods with mocked repositories/transaction serialization; real PostgreSQL atomic rollback/concurrency remains unverified until an isolated DB run is separately approved.
+
 - Public Driver App API shape remains under `/api/v1/wallets/delivery-collection/*`; authorization compares JWT wallet access to `driverUserId` returned by Order.
 - Payment calls `GET /api/v1/orders/internal/{orderId}/cod-collection?fleetDriverId=...` with `X-Internal-Api-Key`.
 - Flyway uses baseline version `0`; `V1__create_cod_settlements.sql` must run on both clean databases and legacy non-empty schemas without history before Hibernate updates legacy entities.

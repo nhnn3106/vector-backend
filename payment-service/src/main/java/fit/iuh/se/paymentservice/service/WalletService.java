@@ -291,7 +291,9 @@ public class WalletService {
 
     public List<PaymentTransaction> getTransactionsByUserId(String userId) {
         Wallet wallet = getOrCreateWallet(userId);
-        return PrepaidHoldStates.annotate(transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId()));
+        // C3 fencing entries carry no money; retain them in the ledger, not driver transaction history.
+        return PrepaidHoldStates.annotate(transactionRepository.findByWalletIdOrderByCreatedAtDesc(wallet.getId()).stream()
+                .filter(tx -> !"ESCROW_ACCEPTANCE_OPERATION".equals(tx.getReferenceType())).toList());
     }
 
 
@@ -391,16 +393,19 @@ public class WalletService {
         return true;
     }
 
-    /** Giữ ký quỹ mọi đơn của một chuyến trong một giao dịch: đủ thì giữ hết, thiếu thì không giữ gì. */
-    @Transactional
-    public void holdDriverEscrowBatch(String driverId, List<DriverEscrowLedger.HoldRequest> holds) {
-        driverEscrowLedger.holdBatch(walletKeyResolver.canonical(driverId), holds);
+    public DriverEscrowLedger.BatchReceipt holdDriverEscrowBatch(String driverId, String operationId,
+                                                                List<DriverEscrowLedger.HoldRequest> holds) {
+        String canonical = walletKeyResolver.canonical(driverId);
+        if (operationId == null) {
+            driverEscrowLedger.holdBatch(canonical, holds);
+            return new DriverEscrowLedger.BatchReceipt(null, List.of());
+        }
+        return driverEscrowLedger.holdBatch(canonical, operationId, holds);
     }
 
-    /** Huỷ đúng các lần giữ (theo holdKey) khi nhận chuyến/đơn ghép không thành công. */
-    @Transactional
-    public void releaseDriverEscrowHolds(String driverId, List<String> holdKeys) {
-        driverEscrowLedger.releaseHolds(walletKeyResolver.canonical(driverId), holdKeys);
+    public void releaseDriverEscrowHolds(String driverId, String operationId,
+                                        List<DriverEscrowLedger.ReleaseRequest> holds) {
+        driverEscrowLedger.releaseHolds(walletKeyResolver.canonical(driverId), operationId, holds);
     }
 
     /**

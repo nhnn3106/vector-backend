@@ -22,6 +22,10 @@ import { StopStatusEventOutboxService } from './dispatch/stop-status-event-outbo
 import { StopStatusEventPublisher } from './dispatch/stop-status-event-publisher.service';
 import { StopStatusEventOutbox1760000000000 } from './migrations/1760000000000-StopStatusEventOutbox';
 import { ArrivalExceptionRequest1760000000001 } from './migrations/1760000000001-ArrivalExceptionRequest';
+import { EscrowAcceptanceOperation } from './entities/escrow-acceptance-operation.entity';
+import { EscrowAcceptanceOperations1760000000002 } from './migrations/1760000000002-EscrowAcceptanceOperations';
+import { AssignmentEventPublisher } from './dispatch/assignment-event-publisher.service';
+import { AssignmentEventOutbox1760000000003 } from './migrations/1760000000003-AssignmentEventOutbox';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
 import * as dotenv from 'dotenv';
@@ -74,12 +78,15 @@ import { ScheduleModule } from '@nestjs/schedule';
         ManifestStop,
         ManifestAddonOffer,
         ArrivalExceptionRequest,
+        EscrowAcceptanceOperation,
       ],
       subscribers: [ManifestStopPackageNamesSubscriber],
       synchronize: synchronizeSchema,
       migrations: [
         StopStatusEventOutbox1760000000000,
         ArrivalExceptionRequest1760000000001,
+        EscrowAcceptanceOperations1760000000002,
+        AssignmentEventOutbox1760000000003,
       ],
       migrationsRun: true,
       // Neon can briefly fail DNS/TLS or terminate an idle pooled socket. Bound
@@ -107,6 +114,7 @@ import { ScheduleModule } from '@nestjs/schedule';
       ManifestStop,
       ManifestAddonOffer,
       ArrivalExceptionRequest,
+      EscrowAcceptanceOperation,
     ]),
     RedisModule,
     DemandModule,
@@ -122,6 +130,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     ArrivalGeofenceService,
     StopStatusEventOutboxService,
     StopStatusEventPublisher,
+    AssignmentEventPublisher,
   ],
 })
 export class AppModule {}

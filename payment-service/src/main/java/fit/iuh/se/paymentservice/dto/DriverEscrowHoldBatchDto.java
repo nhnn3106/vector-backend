@@ -11,7 +11,7 @@ import java.util.List;
 /**
  * dispatcher-service giữ ký quỹ cho mọi đơn của một chuyến trong MỘT giao
  * dịch, ngay trước khi chấp nhận chuyến / đơn ghép (xem DriverEscrowLedger#holdBatch).
- * Cũng dùng để huỷ đúng các lần giữ đó (chỉ cần holdKey) khi nhận thất bại.
+ * Compensation requires operationId ownership; reservationId alone is not release authority.
  */
 @Data
 @NoArgsConstructor
@@ -20,6 +20,8 @@ import java.util.List;
 public class DriverEscrowHoldBatchDto {
     /** Id hồ sơ Fleet hoặc id người dùng IAM — payment-service tự chuẩn hoá. */
     private String driverId;
+    /** Durable Dispatcher acceptance attempt. Required for compensation. */
+    private String operationId;
     private List<Hold> holds;
 
     @Data
@@ -32,5 +34,7 @@ public class DriverEscrowHoldBatchDto {
         private BigDecimal amount;
         /** ESCROW-HOLD:{manifestId}:{orderId} — trùng khoá order-service dùng sau driver.assigned. */
         private String holdKey;
+        /** Exact Payment ledger row when its receipt is known; omit after a lost hold response. */
+        private Long reservationId;
     }
 }
