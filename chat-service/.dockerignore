@@ -10,3 +10,9 @@ Dockerfile
 .dockerignore
 npm-debug.log*
 *.log
+.spec-dist
+
+# Khoá bí mật không bao giờ được vào image (image đẩy lên Docker Hub)
+.env
+.env.*
+!.env.example

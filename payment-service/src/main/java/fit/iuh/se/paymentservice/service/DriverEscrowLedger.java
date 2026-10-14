@@ -62,7 +62,10 @@ public class DriverEscrowLedger {
      */
     @Transactional
     public void holdBatch(String driverUserId, List<HoldRequest> holds) {
-        Wallet wallet = lockWallet(driverUserId);
+        holdBatchLocked(lockWallet(driverUserId), driverUserId, holds, null);
+    }
+
+    private void holdBatchLocked(Wallet wallet, String driverUserId, List<HoldRequest> holds, String operationId) {
         List<HoldRequest> pending = holds.stream()
                 .filter(hold -> hold.amount() != null && hold.amount().signum() > 0)
                 .filter(hold -> hold.holdKey() == null
@@ -91,7 +94,7 @@ public class DriverEscrowLedger {
                     .orderId(hold.orderId())
                     .referenceCode(hold.holdKey())
                     .referenceId(driverUserId)
-                    .referenceType(REFERENCE_TYPE)
+                    .referenceType(operationId == null ? REFERENCE_TYPE : ownerType(operationId))
                     .transactionType(TransactionType.DRIVER_ESCROW_HOLD)
                     .status(TransactionStatus.PENDING)
                     .description("Giữ escrow lấy hàng đơn " + ref(hold.orderCode(), hold.orderId()))
@@ -100,40 +103,127 @@ public class DriverEscrowLedger {
         walletRepository.save(wallet);
     }
 
-    /**
-     * Huỷ đúng các lần giữ vừa làm — dùng khi nhận chuyến thất bại SAU khi đã
-     * giữ (người khác nhận trước, offer hết hạn...). Bút toán giữ được đổi
-     * referenceCode sang "…:R{id}" và chuyển CANCELLED, nên holdKey
-     * được giải phóng: một offer ghép đơn mới cho cùng chuyến + đơn (cùng
-     * holdKey) giữ lại được. Gọi lại lần hai thì không còn gì để huỷ.
-     */
+    public record Reservation(String holdKey, Long reservationId, String ownerOperationId) {}
+    public record BatchReceipt(String operationId, List<Reservation> reservations) {}
+    public record ReleaseRequest(String holdKey, Long reservationId) {}
+
+    /** Wallet lock serializes holds and cancellation, including cancellation arriving before hold. */
     @Transactional
-    public void releaseHolds(String driverUserId, List<String> holdKeys) {
-        for (String holdKey : holdKeys) {
-            Optional<PaymentTransaction> holdTx = transactionRepository.findByReferenceCode(holdKey);
-            if (holdTx.isEmpty()) {
-                continue;
+    public BatchReceipt holdBatch(String driverUserId, String operationId, List<HoldRequest> holds) {
+        validateOperation(operationId);
+        validateHolds(holds);
+        Wallet wallet = lockWallet(driverUserId);
+        PaymentTransaction attempt = attempt(wallet, driverUserId, operationId);
+        if (attempt.getStatus() == TransactionStatus.CANCELLED) {
+            throw new IllegalStateException("Escrow operation has been cancelled");
+        }
+        String fingerprint = fingerprint(holds);
+        if (attempt.getReferenceId() != null && !attempt.getReferenceId().equals(fingerprint)) {
+            throw new IllegalArgumentException("Operation input cannot change on retry");
+        }
+        attempt.setReferenceId(fingerprint);
+        transactionRepository.save(attempt);
+        holdBatchLocked(wallet, driverUserId, holds, operationId);
+        List<Reservation> reservations = new java.util.ArrayList<>();
+        for (HoldRequest hold : holds) {
+            PaymentTransaction tx = transactionRepository.findByReferenceCode(hold.holdKey()).orElseThrow();
+            if (tx.getTransactionType() != TransactionType.DRIVER_ESCROW_HOLD
+                    || tx.getStatus() != TransactionStatus.PENDING
+                    || !driverUserId.equals(tx.getWallet().getUserId())
+                    || !hold.orderId().equals(tx.getOrderId()) || hold.amount().compareTo(tx.getAmount()) != 0) {
+                throw new IllegalStateException("Existing reservation does not match requested escrow");
             }
-            PaymentTransaction held = holdTx.get();
-            Wallet wallet = lockWallet(driverUserId);
+            String owner = tx.getReferenceType() != null && tx.getReferenceType().startsWith(REFERENCE_TYPE + ":")
+                    ? tx.getReferenceType().substring(REFERENCE_TYPE.length() + 1) : null;
+            reservations.add(new Reservation(hold.holdKey(), tx.getId(), owner));
+        }
+        return new BatchReceipt(operationId, reservations);
+    }
+
+    /** Exact operation ownership is checked after the wallet lock, in the same transaction as refund. */
+    @Transactional
+    public void releaseHolds(String driverUserId, String operationId, List<ReleaseRequest> holds) {
+        validateOperation(operationId);
+        if (holds == null || holds.stream().anyMatch(h -> h == null || h.holdKey() == null)) {
+            throw new IllegalArgumentException("holdKey is required");
+        }
+        Wallet wallet = lockWallet(driverUserId);
+        PaymentTransaction attempt = attempt(wallet, driverUserId, operationId);
+        if (attempt.getStatus() == TransactionStatus.CANCELLED) return;
+        for (PaymentTransaction held : transactionRepository.findByWalletAndReferenceTypeAndStatus(
+                wallet, ownerType(operationId), TransactionStatus.PENDING)) {
+            ReleaseRequest request = holds.stream().filter(h -> h.holdKey().equals(held.getReferenceCode()))
+                    .findFirst().orElse(new ReleaseRequest(held.getReferenceCode(), null));
+            if (!driverUserId.equals(held.getWallet().getUserId())
+                    || held.getTransactionType() != TransactionType.DRIVER_ESCROW_HOLD
+                    || held.getStatus() != TransactionStatus.PENDING
+                    || (request.reservationId() != null && !request.reservationId().equals(held.getId()))) {
+                throw new IllegalStateException("Reservation identity mismatch");
+            }
             BigDecimal released = moveOut(wallet, held.getOrderId(), driverUserId, held.getAmount(), true);
-            // Giới hạn 100 ký tự: holdKey đã ~85 ký tự nên chỉ thêm hậu tố ngắn.
-            held.setReferenceCode(holdKey + ":R" + held.getId());
+            if (released.compareTo(held.getAmount()) != 0) {
+                throw new IllegalStateException("Escrow shortfall requires reconciliation");
+            }
+            held.setReferenceCode("ESCROW-CANCELLED:" + held.getId());
             held.setStatus(TransactionStatus.CANCELLED);
             transactionRepository.save(held);
-            if (released.signum() > 0) {
-                transactionRepository.save(PaymentTransaction.builder()
-                        .wallet(wallet)
-                        .amount(released)
-                        .orderId(held.getOrderId())
-                        .referenceId(driverUserId)
-                        .referenceType(REFERENCE_TYPE)
-                        .transactionType(TransactionType.DRIVER_ESCROW_REFUND)
-                        .status(TransactionStatus.SUCCESS)
-                        .description("Hoàn escrow do nhận chuyến không thành công")
-                        .build());
-            }
+            transactionRepository.save(PaymentTransaction.builder().wallet(wallet).amount(released)
+                    .orderId(held.getOrderId()).referenceId(driverUserId).referenceType(REFERENCE_TYPE)
+                    .transactionType(TransactionType.DRIVER_ESCROW_REFUND).status(TransactionStatus.SUCCESS)
+                    .description("Escrow acceptance compensation " + operationId).build());
         }
+        attempt.setStatus(TransactionStatus.CANCELLED);
+        transactionRepository.save(attempt);
+    }
+
+    /** Key-only compensation cannot prove ownership. Legacy single-hold calls remain supported. */
+    @Transactional
+    public void releaseHolds(String driverUserId, List<String> holdKeys) {
+        throw new IllegalArgumentException("operationId is required for escrow compensation");
+    }
+
+    private PaymentTransaction attempt(Wallet wallet, String driverUserId, String operationId) {
+        String key = "ESCROW-ATTEMPT:" + operationId;
+        PaymentTransaction attempt = transactionRepository.findByReferenceCode(key).orElse(null);
+        if (attempt != null) {
+            if (!driverUserId.equals(attempt.getWallet().getUserId())
+                    || !"ESCROW_ACCEPTANCE_OPERATION".equals(attempt.getReferenceType())) {
+                throw new IllegalStateException("Operation belongs to another wallet");
+            }
+            return attempt;
+        }
+        return transactionRepository.save(PaymentTransaction.builder().wallet(wallet).amount(BigDecimal.ZERO)
+                .referenceCode(key).referenceType("ESCROW_ACCEPTANCE_OPERATION")
+                .description("Escrow acceptance operation " + operationId)
+                .transactionType(TransactionType.DRIVER_ESCROW_HOLD).status(TransactionStatus.PENDING).build());
+    }
+
+    private static String ownerType(String operationId) { return REFERENCE_TYPE + ":" + operationId; }
+
+    private static void validateOperation(String operationId) {
+        if (operationId == null || !java.util.UUID.fromString(operationId).toString().equals(operationId)) {
+            throw new IllegalArgumentException("operationId must be a canonical UUID");
+        }
+    }
+
+    private static void validateHolds(List<HoldRequest> holds) {
+        if (holds == null) throw new IllegalArgumentException("holds are required");
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (HoldRequest h : holds) {
+            if (h == null || h.orderId() == null || h.orderId().isBlank() || h.holdKey() == null
+                    || !h.holdKey().startsWith("ESCROW-HOLD:") || h.holdKey().length() > 100
+                    || h.amount() == null || h.amount().signum() <= 0 || h.amount().scale() > 2
+                    || !keys.add(h.holdKey())) throw new IllegalArgumentException("Invalid or duplicate escrow hold");
+        }
+    }
+
+    private static String fingerprint(List<HoldRequest> holds) {
+        String input = holds.stream().map(h -> h.holdKey().length() + ":" + h.holdKey() + h.orderId().length() + ":" + h.orderId() + ":" + h.amount().stripTrailingZeros().toPlainString())
+                .sorted().collect(java.util.stream.Collectors.joining("\n"));
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(input.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
     /**

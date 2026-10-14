@@ -46,6 +46,7 @@ public class WithdrawalService {
     private final PaymentTransactionRepository transactionRepository;
     private final StringRedisTemplate stringRedisTemplate;
     private final WalletKeyResolver walletKeyResolver;
+    private final PlatformRevenueLedger platformRevenueLedger;
 
     @Value("${app.withdrawal.min-amount:50000}")
     private BigDecimal minAmount;
@@ -246,6 +247,7 @@ public class WithdrawalService {
         request.setProcessedBy(processedBy);
         request.setProcessedAt(LocalDateTime.now());
         withdrawalRequestRepository.save(request);
+        platformRevenueLedger.recordWithdrawalFee(request);
 
         settleTransaction(request, TransactionStatus.SUCCESS,
                 (request.getSource() == WithdrawalSource.COLLATERAL ? "Đã hoàn ký quỹ " : "Đã chuyển ")

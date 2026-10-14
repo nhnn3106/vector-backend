@@ -625,3 +625,36 @@ Source: `order-service/.../entities/ShipmentUnit.java`.
 - `order_items.declared_value` is a declared value **per physical package**, a claim/insurance cap. It must not contribute to `orders.total_amount`, `orders.final_amount`, or `cod_amount`.
 - With Payment Service out of scope, `orders.total_amount` and `orders.final_amount` record the current transport charge and equal `shipping_fee`; `cod_amount` remains the receiver collection amount.
 - `PricingQuoteRequest.packages` contains the same package measurements and quantity as the order request. Quote responses expose `packageCount`, `totalWeightKg`, and `totalVolumeCbm`; monetary package/weight/volume surcharges require an approved pricing policy before non-zero values are introduced.
+
+
+## C8 durable assignment transport extension (2026-10-13)
+
+Migration files are the physical-column source, not evidence of applied runtime schema. Exactly two new tables; no cross-service FK. Outbox is an immutable transport snapshot, never a second Order/Fleet master. No retention purge is introduced: deleting inbox IDs prematurely would allow old deliveries to replay business effects.
+
+### Dispatcher `assignment_event_outbox`
+Source: `dispatcher-service/src/migrations/1760000000003-AssignmentEventOutbox.ts`; writer `enqueueAssignmentEvents`, delivery `AssignmentEventPublisher`.
+
+| Column | Type / constraint / default | Owner and meaning |
+|---|---|---|
+| `id` | UUID primary key, application generated | Dispatcher stable event identity and AMQP messageId, unchanged on retries. |
+| `operation_id` | UUID required, local FK escrow_acceptance_operations(id) | C3 acceptance operation that owns the committed assignment intent; unique with event_key. |
+| `manifest_id` | UUID required, local FK manifests(id) | Accepted local manifest aggregate, not an Order ID. |
+| `event_key` | varchar(120) required | driver.assigned:{parent UUID} or manifest.created; unique per operation. |
+| `routing_key` | varchar(80) required, CHECK driver.assigned or manifest.created | Existing vector.events routing contract. |
+| `payload` | JSONB required | Immutable existing event JSON: parent order/unit/driver/manifest/pickup metadata, or full manifest/stops snapshot; frozen at acceptance, not live master data. |
+| `status` | varchar(20), required, PENDING default; CHECK PENDING/PROCESSING/RETRY_WAIT/PUBLISHED | Delivery lifecycle; PUBLISHED means broker confirm, not consumer completion. |
+| `attempt_count` | integer required, 0 default | Number of claimed publish attempts. |
+| `next_attempt_at` | timestamptz required, now default | Eligibility time for pending/retry publication; due index includes created_at. |
+| `lease_token` | UUID nullable | Attempt fencing identity checked atomically on publication/retry status update. |
+| `lease_until` | timestamptz nullable | Expired PROCESSING rows can be claimed after worker crash/restart. |
+| `created_at` | timestamptz required, now default | Local intent insertion time, not assignment business timestamp. |
+| `published_at` | timestamptz nullable | Local successful broker-confirm recording time. |
+| `last_error` | text nullable | Latest publish/confirm/status failure diagnostic, bounded by writer; no credentials stored. |
+
+### Order `processed_assignment_events`
+Source: `order-service/src/main/resources/db/migration/V8__processed_assignment_events.sql`; writer `DispatcherEventListener`.
+
+| Column | Type / constraint / default | Owner and meaning |
+|---|---|---|
+| `event_id` | UUID primary key | Order inbox identity from AMQP messageId; deterministic compatibility identity only for legacy messages missing metadata. Unique insert and all local assignment writes share one transaction. |
+| `processed_at` | timestamptz required, now default | Local inbox insertion time; row is visible to other transactions only after successful business commit. Not a broker ACK timestamp. |

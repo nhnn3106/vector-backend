@@ -4,7 +4,7 @@ import { DELIVERY_FAILURE_REASONS, StopStatusUpdateDto } from './dto/stop-status
 import { DispatchService } from './dispatch.service';
 import {
   AddonOfferDecisionDto,
-  AutoDispatchPlanRequest,
+  HttpAutoDispatchPlanRequest,
   ManualAssignRequest,
 } from './dto/dispatch.dto';
 import { DriverAuthGuard } from './driver-auth.guard';
@@ -46,6 +46,8 @@ export class DispatchController {
   ) {}
 
   @Post('dispatch/auto-plan')
+  @UseGuards(DispatcherAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Trigger AI Auto-Dispatch Optimization',
     description:
@@ -55,8 +57,11 @@ export class DispatchController {
     status: 200,
     description: 'Auto-dispatch plan successfully created.',
   })
-  async autoPlanDispatch(@Body() request: AutoDispatchPlanRequest) {
-    return this.dispatchService.planAutoDispatch(request);
+  @ApiResponse({ status: 401, description: 'Missing or invalid access token.' })
+  @ApiResponse({ status: 403, description: 'DISPATCHER or SUPER_ADMIN required.' })
+  @ApiResponse({ status: 400, description: 'Invalid fields or client-supplied business snapshots.' })
+  async autoPlanDispatch(@Body() request: HttpAutoDispatchPlanRequest) {
+    return this.dispatchService.planAutoDispatchFromHttp(request);
   }
 
   @Post('dispatch/manual-assign')

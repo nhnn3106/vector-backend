@@ -62,6 +62,8 @@ class RouteNode:
     order_code: Optional[str] = None
     address: Optional[str] = None
     unit_ids: Optional[FrozenSet[str]] = None
+    # Escrow the driver must hold for a new order (VND); set on its pickup node only.
+    escrow: int = 0
 
 
 @dataclass
@@ -348,17 +350,26 @@ class RouteInsertionSolver:
         new_orders: List[Tuple[int, int]],
         time_budget_ms: int,
         max_added_min: Optional[float] = None,
+        escrow_budget: Optional[int] = None,
     ) -> Tuple[List[int], List[Tuple[int, int]], Dict[int, str]]:
-        """Return (sequence, accepted (p, d) pairs, {pickup node: reject reason})."""
+        """Return (sequence, accepted (p, d) pairs, {pickup node: reject reason}).
+
+        ``escrow_budget`` (None = unlimited) caps the summed escrow of accepted
+        orders: the driver holds all of it at once when accepting the add-on.
+        """
         self.set_baseline(base_sequence)
         seq = list(base_sequence)
         remaining = list(new_orders)
         accepted: List[Tuple[int, int]] = []
         rejected: Dict[int, str] = {}
+        escrow_left = escrow_budget
 
         while remaining:
             options = []
             for p, d in remaining:
+                if escrow_left is not None and self.nodes[p].escrow > escrow_left:
+                    rejected[p] = "ESCROW"
+                    continue
                 found, reason = self.best_pair_insert(seq, p, d)
                 if found is None:
                     rejected[p] = reason
@@ -371,6 +382,8 @@ class RouteInsertionSolver:
             options.sort(key=lambda o: (o[0], o[1]))
             _, p, d, seq = options[0]
             accepted.append((p, d))
+            if escrow_left is not None:
+                escrow_left -= self.nodes[p].escrow
             remaining = [pair for pair in remaining if pair[0] != p and pair[0] not in rejected]
 
         if time_budget_ms > 0 and len(seq) > 1:
@@ -435,6 +448,7 @@ class RouteInsertionService:
                     f"new:{order.orderId}:P", order.orderId, "PICKUP",
                     order.pickup.lat, order.pickup.lng, _weight_of(order), volume,
                     is_new=True, order_code=order.orderCode, address=order.pickup.address,
+                    escrow=VrpService.get_escrow_demand(order),
                 )
             )
             p = len(nodes) - 1
@@ -466,6 +480,7 @@ class RouteInsertionService:
             [(p, d) for _, p, d in candidates],
             request.timeBudgetMs,
             request.maxAdditionalMin,
+            VrpService.get_escrow_capacity(vehicle),
         )
 
         by_pickup = {p: order for order, p, _ in candidates}

@@ -1,3 +1,7 @@
+jest.mock('uuid', () => ({
+  v4: () => jest.requireActual<typeof import('crypto')>('crypto').randomUUID(),
+}));
+
 import { isValidCoordinate } from './geo.util';
 import { DispatchService } from './dispatch.service';
 import { BadRequestException } from '@nestjs/common';
@@ -136,7 +140,7 @@ describe('Coordinate Integrity', () => {
       // Mocked out to simulate fetch from order-service
       const mappedOrders = (service as any).buildUnitOrderInputs(
         {
-          orderCode: 'ord',
+          orderCode: 'ord', status: 'CREATED',
           contact: {
             senderLat: null,
             senderLng: null,

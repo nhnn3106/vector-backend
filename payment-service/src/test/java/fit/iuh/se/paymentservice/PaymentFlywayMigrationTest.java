@@ -25,10 +25,10 @@ class PaymentFlywayMigrationTest {
         V4 return-fee transaction types
         V5 driver escrows
         V6 cod settlement collection kind
-        V7 prepaid hold idempotency
+        V7 prepaid hold idempotency, V8 platform revenue entries
         ).
      */
-    private static final int MIGRATION_COUNT = 7;
+    private static final int MIGRATION_COUNT = 8;
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
@@ -41,6 +41,7 @@ class PaymentFlywayMigrationTest {
 
         assertEquals(MIGRATION_COUNT, flyway.migrate().migrationsExecuted);
         assertTrue(tableExists(schema, "cod_settlements"));
+        assertTrue(tableExists(schema, "platform_revenue_entries"));
         assertEquals(0, flyway.migrate().migrationsExecuted);
         assertEquals(1, successfulVersionOneRows(schema));
     }
@@ -56,6 +57,7 @@ class PaymentFlywayMigrationTest {
         Flyway flyway = flyway(schema);
         assertEquals(MIGRATION_COUNT, flyway.migrate().migrationsExecuted);
         assertTrue(tableExists(schema, "cod_settlements"));
+        assertTrue(tableExists(schema, "platform_revenue_entries"));
         assertEquals(0, flyway.migrate().migrationsExecuted);
         assertEquals(1, successfulVersionOneRows(schema));
     }

@@ -1,3 +1,5 @@
+import { BadRequestException } from '@nestjs/common';
+
 export interface LocationDto {
   lat: number;
   lng: number;
@@ -88,8 +90,70 @@ export interface VehicleInputDto {
   currentWeightKg?: number;
   currentVolumeCbm?: number;
   pendingStops?: ManifestStopInputDto[];
+  /**
+   * Số dư khả dụng của tài xế (VND) — tổng declaredValue của các đơn MỚI giao
+   * cho xe không được vượt, vì tài xế phải ký quỹ hết lúc bấm nhận. Bỏ trống =
+   * không giới hạn (payment-service không trả lời; bước giữ lúc nhận vẫn chặn).
+   */
+  escrowCapacity?: number;
 }
 
+/** HTTP callers provide selection hints, never trusted business snapshots. */
+export class HttpAutoDispatchPlanRequest {
+  zoneId?: string;
+  maxOrders?: number;
+  orderIds?: string[];
+
+  static parse(input: unknown): HttpAutoDispatchPlanRequest {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new BadRequestException('Auto-plan body must be an object.');
+    }
+    const body = input as Record<string, unknown>;
+    const allowedFields = ['zoneId', 'maxOrders', 'orderIds'];
+    if (Object.keys(body).some((key) => !allowedFields.includes(key))) {
+      throw new BadRequestException(
+        'Only zoneId, maxOrders and orderIds are allowed.',
+      );
+    }
+    if (
+      body.zoneId !== undefined &&
+      (typeof body.zoneId !== 'string' || !body.zoneId.trim())
+    ) {
+      throw new BadRequestException('zoneId must be a non-empty string.');
+    }
+    if (
+      body.maxOrders !== undefined &&
+      (typeof body.maxOrders !== 'number' ||
+        !Number.isSafeInteger(body.maxOrders) ||
+        body.maxOrders <= 0)
+    ) {
+      throw new BadRequestException(
+        'maxOrders must be a positive safe integer.',
+      );
+    }
+    if (
+      body.orderIds !== undefined &&
+      (!Array.isArray(body.orderIds) ||
+        body.orderIds.some(
+          (id: unknown) => typeof id !== 'string' || !id.trim(),
+        ))
+    ) {
+      throw new BadRequestException(
+        'orderIds must be an array of non-empty strings.',
+      );
+    }
+    return {
+      zoneId: body.zoneId as string | undefined,
+      maxOrders: body.maxOrders as number | undefined,
+      orderIds:
+        body.orderIds === undefined
+          ? undefined
+          : [...(body.orderIds as string[])],
+    };
+  }
+}
+
+/** Internal callers may supply trusted event/recovery snapshots. Never use as an HTTP DTO. */
 export class AutoDispatchPlanRequest {
   zoneId?: string;
   maxOrders?: number;

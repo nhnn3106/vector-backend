@@ -6,6 +6,7 @@
 # Node.js
 node_modules/
 dist/
+.spec-dist/
 npm-debug.log
 
 # Java
@@ -37,3 +38,9 @@ bbbike_list.txt
 
 # Seed script output (contains live access tokens)
 scripts/.seed-output.json
+
+# Cấu hình / trạng thái deploy chỉ có trên máy chủ
+deploy/ec2.env
+deploy/tags.env
+deploy/tags.env.prev
+deploy/tags.env.tmp

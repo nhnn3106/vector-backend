@@ -21,6 +21,8 @@ public class OrderDeliveredEvent {
     private String manifestId;
     private String businessUserId;
     private String paymentMethod; // "COD", "PREPAID", "WALLET", etc.
+    /** STANDARD / EXPRESS — chỉ để ghi sổ doanh thu nền tảng; null với event cũ. */
+    private String serviceType;
     private BigDecimal declaredValue;
     private BigDecimal shippingFee;
     /** Phần cước GỐC (trước ưu đãi hạng doanh nghiệp) của tài xế này; null với event cũ / đơn không có ưu đãi. */

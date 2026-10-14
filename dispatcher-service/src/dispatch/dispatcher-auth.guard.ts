@@ -47,9 +47,12 @@ export class DispatcherAuthGuard implements CanActivate {
     }
 
     const claims = this.verifyToken(token);
-    if (!claims.sub || !this.hasDispatcherRole(claims.roles)) {
+    if (typeof claims.sub !== 'string' || !claims.sub.trim()) {
+      throw new UnauthorizedException('Access token has no valid subject.');
+    }
+    if (!this.hasDispatcherRole(claims.roles)) {
       throw new ForbiddenException(
-        'Only DISPATCHER or SUPER_ADMIN accounts can dispatch manually.',
+        'Only DISPATCHER or SUPER_ADMIN accounts can dispatch.',
       );
     }
 
@@ -77,14 +80,26 @@ export class DispatcherAuthGuard implements CanActivate {
       throw new UnauthorizedException('Malformed access token.');
     }
 
+    if (
+      !header ||
+      typeof header !== 'object' ||
+      Array.isArray(header) ||
+      !claims ||
+      typeof claims !== 'object' ||
+      Array.isArray(claims)
+    ) {
+      throw new UnauthorizedException('Malformed access token.');
+    }
+
     const algorithms: Record<string, string> = {
       HS256: 'sha256',
       HS384: 'sha384',
       HS512: 'sha512',
     };
-    const digest = header.alg ? algorithms[header.alg] : undefined;
+    const digest =
+      typeof header.alg === 'string' ? algorithms[header.alg] : undefined;
     const secret = process.env.JWT_SECRET;
-    if (!digest || !secret) {
+    if (typeof digest !== 'string' || !secret) {
       throw new UnauthorizedException(
         'Access-token verification is not configured.',
       );
@@ -100,7 +115,11 @@ export class DispatcherAuthGuard implements CanActivate {
     ) {
       throw new UnauthorizedException('Invalid access token signature.');
     }
-    if (typeof claims.exp !== 'number' || claims.exp * 1000 <= Date.now()) {
+    if (
+      typeof claims.exp !== 'number' ||
+      !Number.isFinite(claims.exp) ||
+      claims.exp * 1000 <= Date.now()
+    ) {
       throw new UnauthorizedException('Access token has expired.');
     }
     return claims;

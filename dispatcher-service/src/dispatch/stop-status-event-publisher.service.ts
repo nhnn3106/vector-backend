@@ -6,15 +6,22 @@ import { randomUUID } from 'crypto';
 
 type ClaimedEvent = {
   id: string;
-  event_type: string;
+  event_type?: string;
   payload: object;
+  routing_key?: string;
   lease_token: string;
   attempt_count: number;
 };
 
 @Injectable()
 export class StopStatusEventPublisher {
-  private readonly logger = new Logger(StopStatusEventPublisher.name);
+  private readonly logger = new Logger(this.constructor.name);
+  protected readonly outboxTable: string = 'stop_status_event_outbox';
+  protected readonly routingKeyProjection: string = "event.event_type AS routing_key";
+  protected readonly supportedRoutingKeys: readonly string[] = [
+    'task.status.changed',
+    'dispatch.redispatch_exhausted.v1',
+  ];
   private running = false;
 
   constructor(private readonly dataSource: DataSource) {}
@@ -30,7 +37,7 @@ export class StopStatusEventPublisher {
         try {
           await this.publishConfirmed(event);
           await this.dataSource.query(
-            `UPDATE stop_status_event_outbox
+            `UPDATE ${this.outboxTable}
             SET status = 'PUBLISHED', published_at = now(), lease_token = NULL,
                 lease_until = NULL, last_error = NULL
             WHERE id = $1 AND lease_token = $2`,
@@ -44,7 +51,7 @@ export class StopStatusEventPublisher {
             2 ** Math.min(event.attempt_count, 8),
           );
           await this.dataSource.query(
-            `UPDATE stop_status_event_outbox
+            `UPDATE ${this.outboxTable}
             SET status = 'RETRY_WAIT', next_attempt_at = now() + ($3 * interval '1 second'),
                 lease_token = NULL, lease_until = NULL, last_error = $4
             WHERE id = $1 AND lease_token = $2`,
@@ -69,16 +76,16 @@ export class StopStatusEventPublisher {
     const rows: ClaimedEvent[] = await this.dataSource.query(
       `
       WITH due AS (
-        SELECT id FROM stop_status_event_outbox
+        SELECT id FROM ${this.outboxTable}
         WHERE ((status IN ('PENDING', 'RETRY_WAIT') AND next_attempt_at <= now())
           OR (status = 'PROCESSING' AND lease_until < now()))
         ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED
       )
-      UPDATE stop_status_event_outbox event
+      UPDATE ${this.outboxTable} event
       SET status = 'PROCESSING', attempt_count = attempt_count + 1,
           lease_token = $1, lease_until = now() + interval '30 seconds'
       FROM due WHERE event.id = due.id
-      RETURNING event.id, event.event_type, event.payload, event.lease_token, event.attempt_count`,
+      RETURNING event.id, event.payload, event.lease_token, event.attempt_count, ${this.routingKeyProjection}`,
       [token],
     );
     const records: ClaimedEvent[] =
@@ -87,11 +94,8 @@ export class StopStatusEventPublisher {
   }
 
   private async publishConfirmed(event: ClaimedEvent): Promise<void> {
-    if (
-      !['task.status.changed', 'dispatch.redispatch_exhausted.v1'].includes(
-        event.event_type,
-      )
-    ) {
+    const routingKey = event.routing_key ?? event.event_type;
+    if (!routingKey || !this.supportedRoutingKeys.includes(routingKey)) {
       throw new Error('Unsupported outbox event type');
     }
     const host = process.env.RABBITMQ_HOST || 'localhost';
@@ -102,6 +106,7 @@ export class StopStatusEventPublisher {
       timeout: 5000,
     });
     let channel: ConfirmChannel | undefined;
+    let confirmTimeout: ReturnType<typeof setTimeout> | undefined;
     try {
       channel = await connection.createConfirmChannel();
       await channel.assertExchange('vector.events', 'topic', { durable: true });
@@ -113,7 +118,7 @@ export class StopStatusEventPublisher {
         new Promise<void>((resolve, reject) => {
           channel!.publish(
             'vector.events',
-            event.event_type,
+            routingKey,
             Buffer.from(JSON.stringify(event.payload)),
             {
               persistent: true,
@@ -125,7 +130,7 @@ export class StopStatusEventPublisher {
           );
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(
+          confirmTimeout = setTimeout(
             () => reject(new Error('RabbitMQ confirm timeout')),
             10000,
           ),
@@ -133,9 +138,10 @@ export class StopStatusEventPublisher {
       ]);
       if (returned)
         throw new Error(
-          `RabbitMQ returned unroutable ${event.event_type} event`,
+          `RabbitMQ returned unroutable ${routingKey} event`,
         );
     } finally {
+      clearTimeout(confirmTimeout);
       await channel?.close().catch(() => undefined);
       await connection.close().catch(() => undefined);
     }

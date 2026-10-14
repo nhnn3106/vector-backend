@@ -1,3 +1,4 @@
+import { formatVietnamTime } from '../finance/statement-api';
 import { call, dataOf } from '../orders/order-api';
 import {
   draftWithdrawal,
@@ -102,8 +103,9 @@ const myWithdrawalsTool: AssistantTool = {
         status: WITHDRAWAL_STATUS_LABELS[item.status] ?? item.status,
         bank: item.bankName,
         accountEnding: String(item.accountNumber ?? '').slice(-4),
-        requestedAt: item.requestedAt,
-        processedAt: item.processedAt ?? undefined,
+        // Giờ VN dạng "2026-10-11 22:16" — payment trả UTC (hậu tố Z), model không tự đổi múi giờ.
+        requestedAt: formatVietnamTime(item.requestedAt),
+        processedAt: formatVietnamTime(item.processedAt),
         rejectReason: item.rejectReason ?? undefined,
       })),
     };

@@ -36,25 +36,25 @@ public class CashflowAllocationService {
 
     /** Cấn trừ dòng tiền dùng tỉ lệ phí nền tảng mặc định, không có mã đơn cụ thể (vd. gọi test thủ công). */
     @Transactional
-    public void processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings) {
-        processTripGrossEarnings(driverId, tripId, null, grossEarnings, DEFAULT_PLATFORM_FEE_RATE);
+    public TripFareSplit processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings) {
+        return processTripGrossEarnings(driverId, tripId, null, grossEarnings, DEFAULT_PLATFORM_FEE_RATE);
     }
 
     /** Cấn trừ dòng tiền dùng tỉ lệ phí nền tảng tự chọn, không có mã đơn cụ thể (vd. endpoint test nội bộ). */
     @Transactional
-    public void processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
-        processTripGrossEarnings(driverId, tripId, null, grossEarnings, platformFeeRate);
+    public TripFareSplit processTripGrossEarnings(String driverId, String tripId, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
+        return processTripGrossEarnings(driverId, tripId, null, grossEarnings, platformFeeRate);
     }
 
     /** Cấn trừ dòng tiền dùng tỉ lệ phí nền tảng mặc định — xem {@link #processTripGrossEarnings(String, String, String, BigDecimal, BigDecimal)}. */
     @Transactional
-    public void processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings) {
-        processTripGrossEarnings(driverId, tripId, orderCode, grossEarnings, DEFAULT_PLATFORM_FEE_RATE);
+    public TripFareSplit processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings) {
+        return processTripGrossEarnings(driverId, tripId, orderCode, grossEarnings, DEFAULT_PLATFORM_FEE_RATE);
     }
 
     @Transactional
-    public void processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
-        processTripGrossEarnings(driverId, tripId, orderCode, grossEarnings, platformFeeRate, null);
+    public TripFareSplit processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings, BigDecimal platformFeeRate) {
+        return processTripGrossEarnings(driverId, tripId, orderCode, grossEarnings, platformFeeRate, null);
     }
 
     /**
@@ -66,8 +66,8 @@ public class CashflowAllocationService {
      * vừa đủ để nền tảng không lỗ trên đơn. {@code paidFare} null = không có ưu đãi.
      */
     @Transactional
-    public void processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings,
-                                         BigDecimal platformFeeRate, BigDecimal paidFare) {
+    public TripFareSplit processTripGrossEarnings(String driverId, String tripId, String orderCode, BigDecimal grossEarnings,
+                                                  BigDecimal platformFeeRate, BigDecimal paidFare) {
         log.info("Cấn trừ dòng tiền cho tài xế {}, chuyến {}, cước gộp {}", driverId, tripId, grossEarnings);
 
         // Không throw khi tài xế chưa từng có ví: hàm này chạy trong transaction
@@ -140,6 +140,7 @@ public class CashflowAllocationService {
 
         walletRepository.save(wallet);
         log.info("Cấn trừ xong cho tài xế {}. Thực nhận: {}", driverId, remainingNet);
+        return TripFareSplit.of(grossEarnings, paidFare != null ? paidFare : grossEarnings, platformFeeRate, split);
     }
 
     /**
@@ -156,7 +157,7 @@ public class CashflowAllocationService {
      * Không trừ nợ vay ký quỹ ở đây vì đơn này không cộng đồng nào vào ví.
      */
     @Transactional
-    public void settleCodCashFare(String driverId, String tripId, String orderCode, BigDecimal grossEarnings,
+    public TripFareSplit settleCodCashFare(String driverId, String tripId, String orderCode, BigDecimal grossEarnings,
                                   BigDecimal platformFeeRate, BigDecimal cashCollected) {
         BigDecimal collected = cashCollected != null ? cashCollected : grossEarnings;
         FareSplit split = splitFare(grossEarnings, platformFeeRate, collected);
@@ -165,7 +166,7 @@ public class CashflowAllocationService {
         if (platformShare.compareTo(BigDecimal.ZERO) <= 0) {
             log.info("Đơn COD {}: tài xế {} giữ trọn {} tiền mặt, không có phí nền tảng cần trừ.",
                     orderRef, driverId, collected);
-            return;
+            return TripFareSplit.of(grossEarnings, collected, platformFeeRate, split);
         }
 
         String canonicalDriverId = walletKeyResolver.canonical(driverId);
@@ -186,6 +187,20 @@ public class CashflowAllocationService {
                 TransactionType.PLATFORM_FEE_DEDUCTION, desc.toString());
         walletRepository.save(wallet);
         log.info("Đơn COD {}: trừ {} phí nền tảng khỏi ví tài xế {}.", orderRef, platformShare, driverId);
+        return TripFareSplit.of(grossEarnings, collected, platformFeeRate, split);
+    }
+
+    /**
+     * Kết quả chia cước của một tài xế trong một đơn — người gọi ghi vào sổ
+     * doanh thu nền tảng. {@code platformAmount = paidFare - driverShare}: phần
+     * nền tảng thực giữ lại sau khi đã chịu ưu đãi ({@code promotionSubsidy}).
+     */
+    public record TripFareSplit(BigDecimal grossFare, BigDecimal paidFare, BigDecimal feeRate,
+                                BigDecimal driverShare, BigDecimal promotionSubsidy, BigDecimal platformAmount) {
+        static TripFareSplit of(BigDecimal grossFare, BigDecimal paidFare, BigDecimal feeRate, FareSplit split) {
+            return new TripFareSplit(grossFare, paidFare, feeRate, split.driverShare(), split.promotionSubsidy(),
+                    paidFare.subtract(split.driverShare()).max(BigDecimal.ZERO));
+        }
     }
 
     /** Phần tài xế được hưởng trên một chuyến — dùng chung cho đơn trả trước và COD. */
