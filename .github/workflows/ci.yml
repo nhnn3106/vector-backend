@@ -5,6 +5,13 @@
 #   lại nó (workflow_call) làm bước test trước khi build + deploy, tránh test 2 lần.
 name: CI
 
+# paths-filter gọi GitHub API lấy danh sách file đổi của PR: cần pull-requests: read
+# (token mặc định của repo đang ở chế độ hạn chế). main.yml gọi lại ci.yml nên
+# phải cấp ở cả hai, workflow được gọi không xin quyền vượt workflow gọi.
+permissions:
+  contents: read
+  pull-requests: read
+
 on:
   pull_request:
     branches: [main, feature/ci-cd-ec2]
