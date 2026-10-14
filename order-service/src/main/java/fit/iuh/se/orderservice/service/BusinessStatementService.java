@@ -11,6 +11,7 @@ import fit.iuh.se.orderservice.entities.OrderContact;
 import fit.iuh.se.orderservice.entities.PricingQuote;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.enums.ReturnCause;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.exception.BadRequestException;
 import fit.iuh.se.orderservice.repositories.PricingQuoteRepository;
@@ -374,9 +375,13 @@ public class BusinessStatementService {
         if (cod && codCollected.subtract(codCredited).abs().compareTo(TOLERANCE) > 0) {
             flags.add(FLAG_COD_MISMATCH);
         }
+        // Chỉ hoàn vì không có người nhận mới thu phí hoàn; hoàn vì doanh nghiệp
+        // huỷ là dịch vụ hỗ trợ (xem FleetEventListener#failedDelivery).
+        String failed = ReturnCause.DELIVERY_FAILED.name();
         boolean hasReturnedUnits = units.isEmpty()
-                ? status == OrderStatus.RETURNED
-                : units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED);
+                ? status == OrderStatus.RETURNED && failed.equals(order.getReturnCause())
+                : units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED
+                        && failed.equals(unit.getReturnCause()));
         if (hasReturnedUnits && shippingFee.signum() > 0 && returnFee.signum() == 0
                 && returnFeeRate != null && returnFeeRate.signum() > 0) {
             flags.add(FLAG_RETURN_FEE_MISSING);
