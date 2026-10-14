@@ -115,12 +115,14 @@ public class OrderServiceImpl implements OrderService {
         quote.setLoyaltyVoucherAmount(BigDecimal.ZERO);
         if (request.getLoyaltyVoucherId() != null) {
             var voucher = loyalty.eligible(request.getLoyaltyVoucherId(), request.getEnterpriseId(),
-                    callerUserId, quote.getBaseShippingFee());
+                    callerUserId, quote.getBaseShippingFee(),
+                    request.getServiceType() == null ? null : request.getServiceType().name());
             // Selected enterprise, not an arbitrary owner's first tier, controls
             // the authoritative tier discount for this voucher quote.
             quote.setShippingFee(quote.getBaseShippingFee());
             applyTierDiscount(quote, tierService.discountRateForEnterprise(voucher.enterpriseId()), null);
-            BigDecimal applied = voucher.voucherAmount().min(quote.getShippingFee().max(BigDecimal.ZERO));
+            BigDecimal applied = fit.iuh.se.orderservice.service.EnterpriseLoyaltyService.discountFor(
+                    voucher, quote.getShippingFee());
             quote.setLoyaltyVoucherId(voucher.id());
             quote.setLoyaltyVoucherCode(voucher.code());
             quote.setLoyaltyVoucherAmount(applied);
@@ -515,6 +517,11 @@ public class OrderServiceImpl implements OrderService {
         // after both legacy and shipment-unit branches establish CANCELED, and
         // intentionally remains a no-op for RETURNING.
         refundPrepaidHoldIfApplicable(order);
+        // Huỷ cả đơn trước khi lấy hàng: trả voucher đã dùng lại cho doanh nghiệp
+        // (còn hạn thì dùng tiếp được). Đơn đã lên xe rồi hoàn về thì không trả.
+        if (order.getStatus() == OrderStatus.CANCELED) {
+            loyalty.releaseReservation(order);
+        }
 
         OrderHistory orderHistory = OrderHistory.builder()
                 .orderId(id)
