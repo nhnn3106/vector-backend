@@ -33,8 +33,8 @@ import java.util.function.Function;
  * enterprise_tiers / driver_tiers của service này (chưa xét hạng = hạng thấp nhất);
  * mức ưu đãi / phí của hạng lấy từ chính sách phí hiệu lực tại ngày áp dụng.
  * Mỗi nhóm (loại × hạng) một nội dung, chia lô {@value #BATCH_SIZE} người, phát
- * {@code notification.broadcast}: notification-service lo chuông + push, iam gửi
- * email. Mọi lô của một mốc dùng chung broadcastId nên bên nhận chống trùng theo
+ * {@code notification.broadcast}: notification-service lo chuông + push (email
+ * chưa làm, sẽ bổ sung sau). Mọi lô của một mốc dùng chung broadcastId nên bên nhận chống trùng theo
  * (broadcastId, userId) — event bị giao lại cũng không ai nhận hai lần.
  */
 @Slf4j
@@ -203,7 +203,6 @@ public class PricingChangeNotificationService {
         payload.put("detail", content.detail());
         payload.put("type", "PRICING_CHANGE");
         payload.put("data", data);
-        payload.put("email", true);
         return payload;
     }
 
