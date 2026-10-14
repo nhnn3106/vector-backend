@@ -84,7 +84,8 @@ class OrderCreationStateIntegrationTest {
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V3__order_creation_financial_safety.sql"),
                 new ClassPathResource("db/migration/V4__allow_payment_pending_order_status.sql")).execute(dataSource);
         jdbc.execute("ALTER TABLE orders DROP COLUMN loyalty_voucher_id, DROP COLUMN loyalty_voucher_code, DROP COLUMN loyalty_voucher_amount");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V5__enterprise_loyalty_vouchers.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V5__enterprise_loyalty_vouchers.sql"),
+                new ClassPathResource("db/migration/V10__promotion_campaigns.sql")).execute(dataSource);
     }
     @BeforeEach void resetCallbacks() {
         orderService = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(orderService);

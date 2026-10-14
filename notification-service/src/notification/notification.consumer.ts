@@ -196,7 +196,9 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
       eventId: payload.eventId,
       userId: payload.ownerUserId,
       title: 'Bạn có voucher mới',
-      body: `Voucher ${payload.voucherCode} trị giá ${amount.toLocaleString('vi-VN')}đ đã được cấp.`,
+      body: payload.campaignName
+        ? `Chương trình "${payload.campaignName}": voucher ${payload.voucherCode} giảm tối đa ${amount.toLocaleString('vi-VN')}đ đã được cấp.`
+        : `Voucher ${payload.voucherCode} trị giá ${amount.toLocaleString('vi-VN')}đ đã được cấp.`,
       type: 'LOYALTY_VOUCHER_ISSUED',
       messageKey: 'notifications.loyaltyVoucherIssued',
       messageParams: {
@@ -204,6 +206,7 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
         amount,
         minimum,
         expiresAt: payload.expiresAt,
+        campaignName: payload.campaignName ?? null,
       },
       data: { voucherId: payload.voucherId, href: '/dashboard/vouchers' },
     });

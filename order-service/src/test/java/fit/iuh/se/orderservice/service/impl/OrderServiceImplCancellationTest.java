@@ -63,6 +63,7 @@ class OrderServiceImplCancellationTest {
     @Mock private SimpMessagingTemplate messagingTemplate;
     @Mock private RestTemplate restTemplate;
     @Mock private DriverEscrowService driverEscrowService;
+    @Mock private fit.iuh.se.orderservice.service.EnterpriseLoyaltyService loyalty;
     @Mock private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
     @Mock private CancellationRequestRepository cancellationRequestRepository;
     @Mock private CancellationDecisionRepository cancellationDecisionRepository;
@@ -167,6 +168,20 @@ class OrderServiceImplCancellationTest {
         assertEquals(java.util.List.of(unitId), eventCaptor.getValue().getCancelShipmentUnitIds());
         assertEquals(java.util.List.of(), eventCaptor.getValue().getReturnShipmentUnitIds());
         verify(restTemplate, never()).postForEntity(any(String.class), any(), eq(String.class));
+        // Huỷ cả đơn trước khi lấy hàng: voucher đã dùng được trả lại cho doanh nghiệp.
+        verify(loyalty).releaseReservation(order);
+    }
+
+    @Test
+    void aVoucherIsNotReturnedOnceTheGoodsAreOnTheVehicle() {
+        UUID orderId = UUID.randomUUID();
+        Order order = orderWithUnit(orderId, OrderStatus.IN_TRANSIT, UUID.randomUUID(), ShipmentUnitStatus.IN_TRANSIT);
+        stubPersistence(order);
+
+        orderService.cancelOrder(orderId, "Merchant no longer needs the delivery", UUID.randomUUID());
+
+        assertEquals(OrderStatus.RETURNING, order.getStatus());
+        verify(loyalty, never()).releaseReservation(any());
     }
 
     @Test

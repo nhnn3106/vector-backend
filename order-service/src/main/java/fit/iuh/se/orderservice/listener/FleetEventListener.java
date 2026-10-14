@@ -75,6 +75,9 @@ public class FleetEventListener {
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
     private final SimpMessagingTemplate messagingTemplate;
+    // Không qua constructor: test dựng listener bằng mock/constructor không cần biết tới nó.
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
 
     @RabbitListener(queues = RabbitMQConfig.TASK_STATUS_QUEUE)
     @Transactional
@@ -425,6 +428,11 @@ public class FleetEventListener {
                 || (status == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
         if (settled && order.getDeliveredAt() == null) {
             order.setDeliveredAt(java.time.LocalDateTime.now());
+            // Chỉ đơn giao đủ (DELIVERED) mới được tính vào mốc khuyến mãi.
+            if (status == OrderStatus.DELIVERED && order.getEnterpriseId() != null && applicationEventPublisher != null) {
+                applicationEventPublisher.publishEvent(new fit.iuh.se.orderservice.service.promotion
+                        .EnterpriseOrderDeliveredEvent(order.getId(), order.getEnterpriseId(), order.getCustomerId()));
+            }
         }
     }
 
