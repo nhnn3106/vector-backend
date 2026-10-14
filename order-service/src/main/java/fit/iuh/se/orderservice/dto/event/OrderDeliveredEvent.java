@@ -28,5 +28,11 @@ public class OrderDeliveredEvent implements Serializable {
     private BigDecimal baseShippingFee;
     /** Phí nền tảng theo hạng tài xế lúc giao (vd. 0.08); payment-service dùng mặc định khi thiếu. */
     private BigDecimal platformFeeRate;
+    /**
+     * Đơn COD được bàn giao giữa đường: tài xế đã thu tiền mặt cước ở điểm giao
+     * (người cầm kiện tới cuối). Có giá trị khi tài xế của event này chỉ chở một
+     * đoạn rồi bàn giao — phần cước của họ phải lấy từ ví người đã thu tiền.
+     */
+    private UUID fareCollectorDriverId;
     private LocalDateTime deliveredAt;
 }

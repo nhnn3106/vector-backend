@@ -30,5 +30,11 @@ public class OrderDeliveredEvent {
     /** Phí nền tảng theo hạng tài xế, chốt bên order-service lúc giao (vd. 0.08). Thiếu thì dùng mặc định. */
     private BigDecimal platformFeeRate;
     private String currency;
+    /**
+     * Đơn COD được bàn giao giữa đường (tai nạn): tài xế đã thu tiền mặt cước ở
+     * điểm giao. Khác {@link #driverId} nghĩa là tài xế này chỉ chở một đoạn —
+     * phần cước của họ được chuyển từ ví người thu tiền. Null với event thường.
+     */
+    private String fareCollectorDriverId;
     private LocalDateTime deliveredAt;
 }

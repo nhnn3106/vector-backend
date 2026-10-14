@@ -25,10 +25,10 @@ class PaymentFlywayMigrationTest {
         V4 return-fee transaction types
         V5 driver escrows
         V6 cod settlement collection kind
-        V7 prepaid hold idempotency, V8 platform revenue entries
+        V7 prepaid hold idempotency, V8 platform revenue entries, V9 handoff fare transfer type
         ).
      */
-    private static final int MIGRATION_COUNT = 8;
+    private static final int MIGRATION_COUNT = 9;
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
