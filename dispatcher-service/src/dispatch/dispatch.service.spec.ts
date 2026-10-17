@@ -5,6 +5,16 @@ import { ManifestStop } from '../entities/manifest-stop.entity';
 import { ManifestAddonOffer } from '../entities/manifest-addon-offer.entity';
 import { EscrowAcceptanceOperation } from '../entities/escrow-acceptance-operation.entity';
 import { DispatchService } from './dispatch.service';
+import { RedispatchExhaustedEventSchema } from '../agent/contracts/agent-events';
+
+jest.mock('uuid', () => ({
+  v4: () => jest.requireActual<typeof import('crypto')>('crypto').randomUUID(),
+}));
+jest.mock('amqplib', () => ({
+  connect: jest
+    .fn()
+    .mockRejectedValue(new Error('Offline test: broker disabled')),
+}));
 
 jest.mock('uuid', () => ({
   v4: () => jest.requireActual<typeof import('crypto')>('crypto').randomUUID(),
@@ -698,6 +708,24 @@ describe('DispatchService — re-dispatch exhaustion releases the reservation', 
       stops: [{ stopType: 'PICKUP', orderId: 'o1', status: 'CANCELED' }],
     };
     const planSpy = jest.spyOn(service as any, 'planAutoDispatch');
+    const manager = {
+      findOne: jest.fn().mockResolvedValue(exhausted),
+      find: jest.fn().mockResolvedValue(exhausted.stops),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      query: jest.fn(),
+    };
+    (
+      manifestRepo as unknown as {
+        manager: {
+          transaction: (
+            work: (port: typeof manager) => Promise<unknown>,
+          ) => Promise<unknown>;
+        };
+      }
+    ).manager = {
+      transaction: (work: (port: typeof manager) => Promise<unknown>) =>
+        work(manager),
+    };
     // Keep the intervention notice from opening a real RabbitMQ connection.
     jest
       .spyOn(service as any, 'ensureRabbitPublisherChannel')
@@ -705,11 +733,288 @@ describe('DispatchService — re-dispatch exhaustion releases the reservation', 
 
     await (service as any).redispatchClosedManifestOffer(exhausted);
 
-    expect(manifestRepo.update).toHaveBeenCalledWith('mnf-4', {
-      offerResolution: 'RETRY_EXHAUSTED',
-    });
+    expect(manager.update).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: 'mnf-4', status: 'REJECTED', offerResolution: 'DRIVER_REJECTED' },
+      { offerResolution: 'RETRY_EXHAUSTED' },
+    );
+    expect(manager.query).not.toHaveBeenCalled(); // legacy non-UUID data cannot mint a C1 event
     expect(planSpy).not.toHaveBeenCalled(); // no fresh offer -> no lingering reservation
     expect(gateway.broadcastManualInterventionRequired).toHaveBeenCalled();
+  });
+});
+
+describe('durable exhaustion transaction (offline doubles)', () => {
+  const manifestId = '11111111-1111-4111-8111-111111111111';
+  const orderId = '22222222-2222-4222-8222-222222222222';
+  const now = new Date('2026-10-12T10:00:00.000Z');
+
+  function setup(overrides: Record<string, unknown> = {}) {
+    const built = buildService();
+    let row = {
+      id: manifestId,
+      manifestCode: 'MNF-4',
+      status: 'REJECTED',
+      driverId: 'drv-1',
+      vehicleId: 'veh-1',
+      zoneId: 'HCM-ALL',
+      offerAttempt: 4,
+      offerResolution: 'DRIVER_REJECTED',
+      ...overrides,
+    };
+    const stops = [1, 2].map(() => ({
+      stopType: 'PICKUP',
+      orderId,
+      status: 'CANCELED',
+    }));
+    const input = { ...row, offerAttempt: 4, stops };
+    const records: [string, string, string][] = [];
+    const manager = {
+      findOne: jest.fn(() => Promise.resolve({ ...row })),
+      find: jest.fn(() => Promise.resolve(stops)),
+      update: jest.fn(
+        (
+          _entity: unknown,
+          criteria: { status: string },
+          values: { offerResolution: string },
+        ) => {
+          if (
+            !row ||
+            row.status !== criteria.status ||
+            row.offerResolution === 'RETRY_EXHAUSTED'
+          )
+            return Promise.resolve({ affected: 0 });
+          row = { ...row, ...values };
+          return Promise.resolve({ affected: 1 });
+        },
+      ),
+      query: jest.fn((_sql: string, args: [string, string, string]) => {
+        records.push(args);
+        return Promise.resolve([]);
+      }),
+    };
+    // Models serialized row-lock ordering and rollback, not actual PostgreSQL isolation.
+    let tail = Promise.resolve();
+    const transaction = jest.fn(
+      (work: (port: typeof manager) => Promise<boolean>) => {
+        const pending = tail.then(async () => {
+          const before = { ...row };
+          const count = records.length;
+          try {
+            return await work(manager);
+          } catch (error) {
+            row = before;
+            records.splice(count);
+            throw error;
+          }
+        });
+        tail = pending.then(
+          () => undefined,
+          () => undefined,
+        );
+        return pending;
+      },
+    );
+    (
+      built.manifestRepo as unknown as {
+        manager: { transaction: typeof transaction };
+      }
+    ).manager = { transaction };
+    const core = built.service as unknown as {
+      maxManifestRedispatchAttempts: number;
+      redispatchClosedManifestOffer: (snapshot: typeof input) => Promise<void>;
+      notifyManualInterventionRequired: (notice: unknown) => Promise<void>;
+      planAutoDispatch: (...args: unknown[]) => Promise<unknown>;
+      gatherCandidateOrders: (request: unknown) => Promise<unknown[]>;
+    };
+    core.maxManifestRedispatchAttempts = 3;
+    const notice = jest
+      .spyOn(core, 'notifyManualInterventionRequired')
+      .mockResolvedValue(undefined);
+    const plan = jest.spyOn(core, 'planAutoDispatch');
+    return {
+      ...built,
+      core,
+      manager,
+      transaction,
+      notice,
+      plan,
+      input,
+      records,
+      row: () => row,
+    };
+  }
+
+  beforeEach(() => jest.useFakeTimers().setSystemTime(now));
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it.each(['DRIVER_REJECTED', 'OFFER_TIMEOUT'])(
+    'records %s exhaustion from persisted C1 evidence',
+    async (reason) => {
+      const f = setup({ offerResolution: reason });
+      f.input.offerResolution =
+        reason === 'DRIVER_REJECTED' ? 'OFFER_TIMEOUT' : 'DRIVER_REJECTED';
+      await f.core.redispatchClosedManifestOffer(f.input);
+      expect(f.transaction).toHaveBeenCalledTimes(1);
+      expect(f.manager.findOne).toHaveBeenCalledWith(expect.anything(), {
+        where: { id: manifestId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      expect(f.manager.find).toHaveBeenCalledWith(expect.anything(), {
+        where: { manifestId },
+      });
+      expect(f.manager.update).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          id: manifestId,
+          status: 'REJECTED',
+          offerResolution: reason,
+        },
+        { offerResolution: 'RETRY_EXHAUSTED' },
+      );
+      expect(f.records).toHaveLength(1);
+      expect(f.manager.query.mock.calls[0][0]).toContain(
+        'INSERT INTO stop_status_event_outbox',
+      );
+      const [eventId, aggregateId, payload] = f.records[0];
+      expect(RedispatchExhaustedEventSchema.parse(JSON.parse(payload))).toEqual(
+        {
+          eventId,
+          eventVersion: 1,
+          eventType: 'dispatch.redispatch_exhausted.v1',
+          aggregateType: 'Manifest',
+          manifestId: aggregateId,
+          parentOrderIds: [orderId],
+          offerAttempt: 4,
+          maxRedispatchAttempts: 3,
+          finalCloseReason: reason,
+          occurredAt: now.toISOString(),
+          correlationId: eventId,
+          causationId: null,
+        },
+      );
+      expect(f.row().offerResolution).toBe('RETRY_EXHAUSTED');
+      expect(f.manifestRepo.update).not.toHaveBeenCalled();
+      expect(f.plan).not.toHaveBeenCalled();
+      expect(f.stopRepo.update).not.toHaveBeenCalled();
+      expect(f.notice).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps the under-limit path and candidate exclusions unchanged', async () => {
+    const f = setup();
+    f.input.offerAttempt = 3;
+    jest
+      .spyOn(f.core, 'gatherCandidateOrders')
+      .mockResolvedValue([{ orderId: 'unit', parentOrderId: orderId }]);
+    f.plan.mockResolvedValue({});
+    await f.core.redispatchClosedManifestOffer(f.input);
+    expect(f.transaction).not.toHaveBeenCalled();
+    expect(f.plan).toHaveBeenCalledWith(expect.anything(), ['veh-1'], {
+      attempt: 4,
+      excludedVehicleIds: ['veh-1'],
+      excludedDriverIds: ['drv-1'],
+    });
+    expect(f.records).toHaveLength(0);
+  });
+
+  it('ignores sequential replay', async () => {
+    const f = setup();
+    const replay = { ...f.input };
+    await f.core.redispatchClosedManifestOffer(f.input);
+    await f.core.redispatchClosedManifestOffer(replay);
+    expect(f.records).toHaveLength(1);
+    expect(f.notice).toHaveBeenCalledTimes(1);
+  });
+
+  it('inserts once for concurrent callers under the mocked row lock', async () => {
+    const f = setup();
+    await Promise.all(
+      [1, 2].map(() => f.core.redispatchClosedManifestOffer({ ...f.input })),
+    );
+    expect(f.records).toHaveLength(1);
+    expect(f.manager.update).toHaveBeenCalledTimes(1);
+    expect(f.notice).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back INSERT failure without standalone fallback', async () => {
+    const f = setup();
+    f.manager.query.mockRejectedValueOnce(new Error('insert failed'));
+    await expect(f.core.redispatchClosedManifestOffer(f.input)).rejects.toThrow(
+      'insert failed',
+    );
+    expect(f.row().offerResolution).toBe('DRIVER_REJECTED');
+    expect(f.input.offerResolution).toBe('DRIVER_REJECTED');
+    expect(f.records).toHaveLength(0);
+    expect(f.manifestRepo.update).not.toHaveBeenCalled();
+    expect(f.notice).not.toHaveBeenCalled();
+    await f.core.redispatchClosedManifestOffer(f.input);
+    expect(f.records).toHaveLength(1);
+  });
+
+  it.each([
+    { offerAttempt: null },
+    { offerResolution: null },
+    { id: 'legacy-id' },
+  ])(
+    'preserves legacy exhaustion without fabricated C1 data: %j',
+    async (missing) => {
+      const f = setup(missing);
+      await f.core.redispatchClosedManifestOffer(f.input);
+      expect(f.row().offerResolution).toBe('RETRY_EXHAUSTED');
+      expect(f.manager.query).not.toHaveBeenCalled();
+      expect(f.notice).toHaveBeenCalledTimes(1);
+      expect(f.plan).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not substitute caller parent IDs for absent persisted pickup evidence', async () => {
+    const f = setup();
+    f.manager.find.mockResolvedValue([]);
+    await f.core.redispatchClosedManifestOffer(f.input);
+    expect(f.row().offerResolution).toBe('RETRY_EXHAUSTED');
+    expect(f.records).toHaveLength(0);
+    expect(f.notice).toHaveBeenCalledTimes(1);
+  });
+
+  it('records the persisted attempt instead of the caller attempt', async () => {
+    const f = setup({ offerAttempt: 5 });
+    await f.core.redispatchClosedManifestOffer(f.input);
+    expect(
+      RedispatchExhaustedEventSchema.parse(JSON.parse(f.records[0][2]))
+        .offerAttempt,
+    ).toBe(5);
+  });
+
+  it('does not infer an unavailable C1 retry limit from the attempt', async () => {
+    const f = setup();
+    f.core.maxManifestRedispatchAttempts = 0;
+    await f.core.redispatchClosedManifestOffer(f.input);
+    expect(f.row().offerResolution).toBe('RETRY_EXHAUSTED');
+    expect(f.records).toHaveLength(0);
+    expect(f.notice).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ status: 'OFFERED' }, { status: 'ACCEPTED' }, { offerAttempt: 3 }])(
+    'rejects incompatible current source: %j',
+    async (overrides) => {
+      const f = setup(overrides);
+      await f.core.redispatchClosedManifestOffer(f.input);
+      expect(f.manager.update).not.toHaveBeenCalled();
+      expect(f.records).toHaveLength(0);
+      expect(f.notice).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not INSERT when the conditional update loses', async () => {
+    const f = setup();
+    f.manager.update.mockResolvedValueOnce({ affected: 0 });
+    await f.core.redispatchClosedManifestOffer(f.input);
+    expect(f.records).toHaveLength(0);
+    expect(f.notice).not.toHaveBeenCalled();
   });
 });
 

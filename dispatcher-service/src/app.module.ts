@@ -28,6 +28,7 @@ import { AssignmentEventPublisher } from './dispatch/assignment-event-publisher.
 import { AssignmentEventOutbox1760000000003 } from './migrations/1760000000003-AssignmentEventOutbox';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
+import { AgentModule } from './agent/host/agent.module';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
@@ -118,6 +119,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     ]),
     RedisModule,
     DemandModule,
+    AgentModule,
   ],
   controllers: [AppController, DispatchController],
   providers: [
