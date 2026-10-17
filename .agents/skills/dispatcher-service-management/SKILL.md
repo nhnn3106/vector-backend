@@ -18,6 +18,36 @@ false; BLOCKED_LIVE_INFERENCE retained. Event Registry: no-op. Stop for review.
 
 # Dispatcher Service Management
 
+## Optional VRP advisory and reasoning integration (2026-10-17)
+
+This section supersedes earlier statements that simulation/reasoning are absent only
+for the reviewed optional runtime wiring. It does not authorize activation or database
+operations. `AgentVrpSimulation` reads one exhausted STANDARD parent and up to ten
+physical units, considers at most three alternative pairs, requires OR-Tools/OSRM
+provenance and packing, then re-reads eligibility/reservations before retaining a
+120-second advisory snapshot. It provides no dispatch writer or execution capability.
+
+`AgentReasoningRunner` uses the existing OpenRouter model/provider contract and strict
+local output validation. `AgentRunRepository` reserves budget and inserts an admitted
+attempt transactionally before HTTP under worker/run/day locks; unresolved attempts
+remain consumed. `AgentDecisionRepository` binds successful rankings to a completed
+attempt fingerprint and simulation evidence. Tests using transaction doubles do not
+prove PostgreSQL concurrency or real broker/service interoperability.
+
+Host simulation requires `AGENT_VRP_SIMULATION_ENABLED=true`, explicit Location/Routing
+origins and an internal API key. Reasoning additionally requires LLM enabled and
+`AGENT_LLM_LIVE_APPROVED=true`; the existing Agent/runtime opt-ins still apply. Defaults
+remain disabled, and the existing migration lists/automatic-execution settings are
+unchanged. No Human Approval or C1–C8 business dispatch behavior is changed.
+
+Gemini `gemini-3.5-flash-lite` is available only through the existing standalone smoke
+CLI and its internally built synthetic fixture, never production model admission.
+Dry-run reads no API key; live smoke needs separate approval and performs one request
+without retry. Gemini Free Tier is not ZDR, and OpenRouter privacy filters stay intact.
+See `docs/dispatcher-agent-llm-readiness.md` and
+`docs/dispatcher-agent-vrp-simulation-report.md` for configuration and limitations.
+RabbitMQ Event Registry: no-op; no event, consumer, exchange or binding is added.
+
 ## Agent C1 contracts (2026-10-10)
 
 `dispatcher-service/src/agent/` contains pure Zod 4.6.5 contracts and configuration only.

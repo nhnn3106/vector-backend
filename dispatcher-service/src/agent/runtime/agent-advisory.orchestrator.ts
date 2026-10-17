@@ -1,3 +1,6 @@
+import { AgentReasoningRunner } from './agent-reasoning.runner';
+import { AgentVrpSimulation } from './agent-vrp.simulation';
+import { OfflineDecisionResultSchema } from '../contracts/offline-decision.schemas';
 import { createHash, randomUUID } from 'node:crypto';
 import { createAgentExecutionContext } from '../contracts/agent-context';
 import {
@@ -20,7 +23,7 @@ import {
 } from '../decision/offline-decision';
 import { AgentDecisionRepository } from '../persistence/agent-decision.repository';
 import { AgentRunRepository } from '../persistence/agent-run.repository';
-import { UuidSchema } from '../contracts/agent.schemas';
+import { UuidSchema, ToolResultSchema } from '../contracts/agent.schemas';
 
 /** Implementations must use authenticated producer/backend reads, not message or
  * model claims. Runtime composition is deliberately separate from AppModule. */
@@ -39,6 +42,8 @@ export class AgentAdvisoryOrchestrator {
     private readonly ports: AgentAdvisoryPorts,
     private readonly owner: string,
     private readonly clock: () => string = () => new Date().toISOString(),
+    private readonly simulation?: AgentVrpSimulation,
+    private readonly reasoning?: AgentReasoningRunner,
   ) {
     this.owner = UuidSchema.parse(owner).toLowerCase();
   }
@@ -179,7 +184,7 @@ export class AgentAdvisoryOrchestrator {
           },
         }),
       );
-      const decision = decideOfflineDispatch(
+      let decision = decideOfflineDispatch(
         OfflineDecisionInputSchema.parse({
           snapshot: investigation.snapshot,
           investigation: entries,
@@ -188,8 +193,203 @@ export class AgentAdvisoryOrchestrator {
         context,
         { now: this.clock },
       );
+      let persistenceContext = context;
+      if (this.simulation) {
+        const evidenceRef = selection.fleetEvidenceRef;
+        const summary = await this.bounded(
+          this.simulation.simulate(
+            manifestId,
+            selection.parentOrderId,
+            evidenceRef,
+          ),
+          Math.max(
+            1,
+            Date.parse(run.runDeadlineAt!) - Date.parse(this.clock()) - 5000,
+          ),
+        );
+        const rawProjection = {
+          schemaVersion: 1 as const,
+          toolCallId: randomUUID(),
+          evidenceRefs: [evidenceRef],
+          status: 'OK' as const,
+          data: {
+            toolName: 'simulate_dispatch_options' as const,
+            caseRef,
+            options: summary.proposals.map((p) => ({
+              optionRef: `option_${p.proposalId.slice(0, 24)}`,
+              candidateRef: `candidate_${createHash('sha256').update(`${p.driverId}:${p.vehicleId}`).digest('hex').slice(0, 24)}`,
+              kind: 'NEW_MANIFEST' as const,
+              feasible: true,
+              quality: 'VERIFIED' as const,
+              metrics: {
+                totalDistanceKm: p.distanceKm,
+                estimatedMinutes: p.estimatedMinutes,
+                additionalDistanceKm: null,
+                additionalMinutes: null,
+                maxOldDeliveryDelayMin: null,
+                weightKg: null,
+                volumeCbm: null,
+              },
+              checks: p.verifiedConstraints.map((code) => ({
+                code,
+                result: 'PASS' as const,
+                mandatory: true,
+                evidenceRefs: [evidenceRef],
+              })),
+            })),
+            checks: [
+              ...summary.reasonCodes.map((code) => ({
+                code,
+                result: 'FAIL' as const,
+                mandatory: false,
+                evidenceRefs: [evidenceRef],
+              })),
+              {
+                code: 'VRP_SIMULATION_FEASIBLE',
+                result:
+                  summary.status === 'FEASIBLE'
+                    ? ('PASS' as const)
+                    : ('FAIL' as const),
+                mandatory: true,
+                evidenceRefs: [evidenceRef],
+              },
+            ],
+          },
+        };
+        persistenceContext = createAgentExecutionContext(
+          {
+            run,
+            references: {
+              caseRef,
+              orderRefs: [...context.references.orderRefs],
+              candidateRefs: [
+                ...new Set([
+                  ...context.references.candidateRefs,
+                  ...rawProjection.data.options.map((o) => o.candidateRef),
+                ]),
+              ],
+              optionRefs: rawProjection.data.options.map((o) => o.optionRef),
+              feasibleOptionRefs: rawProjection.data.options.map(
+                (o) => o.optionRef,
+              ),
+              evidenceRefs: [...context.references.evidenceRefs],
+            },
+          },
+          this.clock(),
+        );
+        const projection = ToolResultSchema.parse(
+          summary.status === 'UNAVAILABLE' || summary.status === 'INCOMPLETE'
+            ? {
+                schemaVersion: 1,
+                toolCallId: rawProjection.toolCallId,
+                evidenceRefs: [evidenceRef],
+                status: 'ERROR',
+                toolName: 'simulate_dispatch_options',
+                error: {
+                  code: summary.reasonCodes[0] ?? 'VRP_INPUT_INCOMPLETE',
+                  retryable: summary.status === 'UNAVAILABLE',
+                },
+              }
+            : rawProjection,
+        );
+        entries.push(
+          OfflineEvidenceEntrySchema.parse({
+            evidenceRef,
+            evidence: {
+              schemaVersion: 1,
+              evidenceId: randomUUID(),
+              runId: run.runId,
+              toolCallId: projection.toolCallId,
+              toolName: 'simulate_dispatch_options',
+              leaseToken: run.leaseToken,
+              observedAt: this.clock(),
+              sourceUpdatedAt: null,
+              inputFingerprint: summary.inputFingerprint,
+              outputFingerprint: createHash('sha256')
+                .update(JSON.stringify(projection))
+                .digest('hex'),
+              redactionVersion: 1,
+              durationMs: Math.max(
+                0,
+                Date.parse(this.clock()) - Date.parse(summary.snapshotAt),
+              ),
+              projection,
+            },
+          }),
+        );
+        // The existing immutable ADVISORY envelope stores validated, approval-pending
+        // alternatives without turning them into an execution capability.
+        decision = OfflineDecisionResultSchema.parse({
+          schemaVersion: 1,
+          caseRef,
+          kind: 'ADVISORY',
+          actionable: false,
+          reasoningMode: 'DETERMINISTIC',
+          executionAuthority: false,
+          persistent: false,
+          requiresHumanApproval: true,
+          liveInferenceGate: 'BLOCKED_LIVE_INFERENCE',
+          preparedAt: this.clock(),
+          evidenceRefs: entries.map((e) => e.evidenceRef),
+          missingFields: [],
+          unknownMandatoryConstraints: [],
+          vrpSimulation: summary,
+          reason:
+            summary.status === 'FEASIBLE'
+              ? 'VRP_PROPOSALS_AVAILABLE'
+              : summary.status === 'NO_FEASIBLE_PLAN'
+                ? 'VRP_NO_FEASIBLE_PLAN'
+                : summary.status === 'UNAVAILABLE'
+                  ? 'VRP_UNAVAILABLE'
+                  : 'VRP_INPUT_INCOMPLETE',
+        });
+      }
+      if (
+        this.reasoning &&
+        decision.kind === 'ADVISORY' &&
+        decision.vrpSimulation?.status === 'FEASIBLE'
+      ) {
+        const summary = decision.vrpSimulation;
+        const simulationProjection = entries.find(
+          (e) => e.evidence.toolName === 'simulate_dispatch_options',
+        )?.evidence.projection;
+        if (
+          simulationProjection &&
+          simulationProjection.status !== 'ERROR' &&
+          simulationProjection.data.toolName === 'simulate_dispatch_options'
+        ) {
+          const reasoning = await this.reasoning.rank(persistenceContext, {
+            schemaVersion: 1,
+            caseRef,
+            incidentSummary:
+              'RETRY_EXHAUSTED: no accepted offer after bounded dispatch retries',
+            snapshotAt: summary.snapshotAt,
+            expiresAt: summary.proposals[0].expiresAt,
+            evidenceRefs: [...decision.evidenceRefs],
+            options: simulationProjection.data.options,
+          });
+          const preparedAt = this.clock();
+          decision = OfflineDecisionResultSchema.parse({
+            ...decision,
+            liveInferenceGate: 'OPERATOR_APPROVED',
+            preparedAt,
+            reasoning:
+              reasoning.status === 'SUCCEEDED' &&
+              summary.proposals.some(
+                (p) => Date.parse(p.expiresAt) <= Date.parse(preparedAt),
+              )
+                ? {
+                    status: 'UNAVAILABLE',
+                    mode: 'LLM',
+                    completedAt: preparedAt,
+                    code: 'REASONING_PROPOSAL_EXPIRED',
+                  }
+                : reasoning,
+          });
+        }
+      }
       return await this.decisions.completeWithDecision(
-        context,
+        persistenceContext,
         decision,
         entries,
       );

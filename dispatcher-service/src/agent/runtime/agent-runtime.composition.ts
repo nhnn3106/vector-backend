@@ -1,3 +1,12 @@
+import { AgentReasoningRunner } from './agent-reasoning.runner';
+import {
+  createReasoningProvider,
+  type ReasoningProviderSettings,
+} from './agent-reasoning.provider';
+import {
+  AgentVrpSimulation,
+  type AgentSimulationHttp,
+} from './agent-vrp.simulation';
 import type { Channel } from 'amqplib';
 import type { DataSource } from 'typeorm';
 import { AgentConfigSchema, type AgentConfig } from '../agent-config';
@@ -20,6 +29,8 @@ export function composeAgentAdvisoryRuntime(input: {
   configuration: AgentConfig;
   producerRead: AgentBusinessRead;
   backendGet: AgentBackendGet;
+  simulationHttp?: AgentSimulationHttp;
+  reasoningSettings?: ReasoningProviderSettings;
   channel: Channel;
   owner: string;
   verifyRuntimeSafety: () => Promise<void>;
@@ -37,6 +48,20 @@ export function composeAgentAdvisoryRuntime(input: {
     decisions,
     ports,
     input.owner,
+    undefined,
+    input.simulationHttp
+      ? new AgentVrpSimulation(input.producerRead, input.simulationHttp)
+      : undefined,
+    input.reasoningSettings &&
+      config.llmEnabled &&
+      config.liveInferenceGate === 'OPERATOR_APPROVED'
+      ? new AgentReasoningRunner(
+          runs,
+          createReasoningProvider(input.reasoningSettings, { approved: true }),
+          input.reasoningSettings.model,
+          config.modelTimeoutMs,
+        )
+      : undefined,
   );
   const consumer = new AgentEventConsumer(
     input.channel,
