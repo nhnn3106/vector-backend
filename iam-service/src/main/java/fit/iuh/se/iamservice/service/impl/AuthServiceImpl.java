@@ -65,7 +65,6 @@ public class AuthServiceImpl implements AuthService {
     private final DriverRepository driverRepository;
     private final EnterpriseRepository enterpriseRepository;
     private final EnterpriseMessagePublisher enterpriseMessagePublisher;
-    private final String googleClientId;
     private final UserEventPublisherService userEventPublisherService;
     private final OtpService otpService;
     private final ResendEmailService resendEmailService;
@@ -83,7 +82,6 @@ public class AuthServiceImpl implements AuthService {
                            RoleRepository roleRepository, DriverRepository driverRepository,
                            EnterpriseRepository enterpriseRepository,
                            EnterpriseMessagePublisher enterpriseMessagePublisher,
-                           @org.springframework.beans.factory.annotation.Value("${app.google.client-id}") String googleClientId,
                            UserEventPublisherService userEventPublisherService,
                            OtpService otpService,
                            ResendEmailService resendEmailService,
@@ -98,7 +96,6 @@ public class AuthServiceImpl implements AuthService {
         this.driverRepository = driverRepository;
         this.enterpriseRepository = enterpriseRepository;
         this.enterpriseMessagePublisher = enterpriseMessagePublisher;
-        this.googleClientId = googleClientId;
         this.userEventPublisherService = userEventPublisherService;
         this.otpService = otpService;
         this.resendEmailService = resendEmailService;
@@ -372,6 +369,12 @@ public class AuthServiceImpl implements AuthService {
     @org.springframework.transaction.annotation.Transactional
     public AuthResponse registerEnterprise(EnterpriseRegisterRequest request) {
         log.info("Processing enterprise registration for email: {}", request.getEmail());
+        String verifiedPhone = otpService.getPhoneFromRegistrationToken(request.getPhoneVerificationToken());
+        if (verifiedPhone == null
+                || !verifiedPhone.equals(FirebasePhoneTokenVerifier.toNationalFormat(request.getPhoneNumber()))) {
+            return AuthResponse.builder().status(400)
+                    .message("Số điện thoại chưa được xác minh hoặc phiên xác minh đã hết hạn, vui lòng xác minh lại").build();
+        }
         
         User leftoverSocialUser = null;
         if (request.getEmail() != null && !request.getEmail().trim().isEmpty()) {
@@ -385,7 +388,7 @@ public class AuthServiceImpl implements AuthService {
         }
         
         final User reusable = leftoverSocialUser;
-        if (userRepository.findByPhoneNumber(request.getPhoneNumber())
+        if (userRepository.findByPhoneNumber(verifiedPhone)
                 .filter(u -> reusable == null || !u.getId().equals(reusable.getId())).isPresent()) {
             log.warn("Enterprise registration failed: Phone {} already exists", request.getPhoneNumber());
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
@@ -400,10 +403,10 @@ public class AuthServiceImpl implements AuthService {
         User user = leftoverSocialUser != null ? leftoverSocialUser : User.builder()
                 .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
                 .build();
-        user.setPhoneNumber(request.getPhoneNumber());
+        user.setPhoneNumber(verifiedPhone); // dang 0xxxxxxxxx nhu moi SDT trong DB
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
         user.setDisplayName(request.getCompanyLegalName()); // Map companyLegalName to displayName
-        user.setPhoneVerified(false);
+        user.setPhoneVerified(true);
         user.setLoginType(LoginType.LOCAL);
                 
         // Assign the business role to the enterprise account.
@@ -452,6 +455,9 @@ public class AuthServiceImpl implements AuthService {
                 .displayName(user.getDisplayName())
                 .build());
 
+        // Nhu registerDriver: token dung mot lan, xoa sau khi tao xong de loi giua chung
+        // (vd trung ma so thue) khong bat xac minh lai SDT.
+        otpService.deletePhoneRegistrationToken(request.getPhoneVerificationToken());
         log.info("Enterprise registered successfully: {}", enterprise.getId());
         return createTokensForUser(user);
     }
@@ -513,76 +519,10 @@ public class AuthServiceImpl implements AuthService {
         return AuthResponse.builder().status(200).message("Token refreshed successfully").data(tokenResponse).build();
     }
 
-    @Override
-    @org.springframework.transaction.annotation.Transactional
-    public AuthResponse socialLogin(SocialLoginRequest request) {
-        log.info("Processing social login for provider: {}", request.getProvider());
-        if (!"GOOGLE".equalsIgnoreCase(request.getProvider())) {
-            return AuthResponse.builder().status(400).message("Unsupported provider").build();
-        }
-
-        try {
-            com.google.api.client.googleapis.auth.oauth2.GoogleIdToken.Payload payload = verifyGoogleIdToken(request.getToken());
-            if (payload != null) {
-                String email = payload.getEmail();
-
-                // Google chi la cach dang nhap vao tai khoan web da co (doanh nghiep/admin),
-                // khong tu tao tai khoan: user tao o day khong co vai tro nen web day ve /login,
-                // va email do con chan luon dang ky doanh nghiep ("Email already exists").
-                // Tai khoan tai xe cung bi tu choi o day — dang nhap tiep se thu hoi phien
-                // tren app tai xe (createTokensForUser -> revokeAllSessions).
-                Optional<User> userOpt = userRepository.findByEmail(email);
-                if (userOpt.isEmpty() || !hasWebRole(userOpt.get())) {
-                    log.info("Social login refused: {} has no business/admin account", email);
-                    return AuthResponse.builder().status(404).message(SOCIAL_ACCOUNT_NOT_REGISTERED).build();
-                }
-
-                User user = userOpt.get();
-                if (user.getPhoneNumber() == null && request.getPhoneNumber() != null) {
-                    user.setPhoneNumber(request.getPhoneNumber());
-                    userRepository.save(user);
-                }
-                log.info("Existing user logged in via social login: {}", email);
-
-                if (user.getAdminLockedAt() != null) {
-                    log.warn("Social login refused: user {} is locked by an administrator", user.getId());
-                    return adminLockedResponse(user);
-                }
-                return createTokensForUser(user);
-            } else {
-                log.warn("Invalid ID token.");
-                return AuthResponse.builder().status(401).message("Invalid ID token").build();
-            }
-        } catch (Exception e) {
-            log.error("Failed to verify social token", e);
-            return AuthResponse.builder().status(500).message("Failed to verify social token").build();
-        }
-    }
-
-    /** Payload cua ID token Google hop le cho client id cua web, null neu khong hop le. */
-    com.google.api.client.googleapis.auth.oauth2.GoogleIdToken.Payload verifyGoogleIdToken(String token) throws Exception {
-        com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier verifier =
-            new com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier.Builder(
-                new com.google.api.client.http.javanet.NetHttpTransport(),
-                new com.google.api.client.json.gson.GsonFactory())
-            .setAudience(java.util.Collections.singletonList(googleClientId))
-            .build();
-        com.google.api.client.googleapis.auth.oauth2.GoogleIdToken idToken = verifier.verify(token);
-        return idToken != null ? idToken.getPayload() : null;
-    }
-
-    private static final String SOCIAL_ACCOUNT_NOT_REGISTERED = "Social account not registered";
-
-    private static final java.util.Set<RoleType> WEB_ROLES =
-            java.util.EnumSet.of(RoleType.BUSINESS, RoleType.SUPER_ADMIN, RoleType.DISPATCHER);
-
-    private static boolean hasWebRole(User user) {
-        return user.getRoles().stream().anyMatch(role -> WEB_ROLES.contains(role.getName()));
-    }
-
     /**
-     * User do dang nhap Google ban cu tu tao: khong vai tro, khong mat khau. Dang ky
-     * doanh nghiep bang email do thi dung lai dong nay thay vi bao "Email already exists".
+     * User do dang nhap Google (da go 2026-10-17) tu tao: khong vai tro, khong mat khau.
+     * Van con trong DB, nen dang ky doanh nghiep bang email do thi dung lai dong nay
+     * thay vi bao "Email already exists".
      */
     private static boolean isLeftoverSocialUser(User user) {
         return user.getRoles().isEmpty() && user.getPasswordHash() == null;
