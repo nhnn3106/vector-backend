@@ -101,7 +101,6 @@ class AuthServiceImplTest {
                 driverRepository,
                 enterpriseRepository,
                 enterpriseMessagePublisher,
-                "test-google-client-id",
                 userEventPublisherService,
                 otpService,
                 resendEmailService,
@@ -567,25 +566,6 @@ class AuthServiceImplTest {
         assertNotNull(user.getAdminLockedAt());
     }
 
-    private AuthServiceImpl serviceTrustingGoogleEmail(String email) {
-        return new AuthServiceImpl(userRepository, sessionRepository, tokenProvider, passwordEncoder,
-                roleRepository, driverRepository, enterpriseRepository, enterpriseMessagePublisher,
-                "test-google-client-id", userEventPublisherService, otpService, resendEmailService,
-                firebasePhoneTokenVerifier, redisTemplate, 1_800_000L) {
-            @Override
-            com.google.api.client.googleapis.auth.oauth2.GoogleIdToken.Payload verifyGoogleIdToken(String token) {
-                return new com.google.api.client.googleapis.auth.oauth2.GoogleIdToken.Payload().setEmail(email);
-            }
-        };
-    }
-
-    private fit.iuh.se.iamservice.dto.request.SocialLoginRequest googleLogin() {
-        fit.iuh.se.iamservice.dto.request.SocialLoginRequest request = new fit.iuh.se.iamservice.dto.request.SocialLoginRequest();
-        request.setProvider("GOOGLE");
-        request.setToken("google-id-token");
-        return request;
-    }
-
     private void sessionsSaveWithAnId() {
         when(sessionRepository.save(org.mockito.ArgumentMatchers.any(Session.class))).thenAnswer(invocation -> {
             Session saved = invocation.getArgument(0);
@@ -594,50 +574,12 @@ class AuthServiceImplTest {
         });
     }
 
-    @Test
-    void googleLoginWithAnUnknownEmailIsRefusedWithoutCreatingAUser() {
-        when(userRepository.findByEmail("new@gmail.com")).thenReturn(Optional.empty());
-
-        AuthResponse response = serviceTrustingGoogleEmail("new@gmail.com").socialLogin(googleLogin());
-
-        assertEquals(404, response.getStatus());
-        verify(userRepository, never()).save(org.mockito.ArgumentMatchers.any(User.class));
-        verify(sessionRepository, never()).save(org.mockito.ArgumentMatchers.any(Session.class));
-    }
-
-    @Test
-    void googleLoginToADriverAccountIsRefusedAndKeepsTheAppSession() {
-        User driver = User.builder().id(UUID.randomUUID()).email("driver@gmail.com")
-                .roles(new HashSet<>(Set.of(Role.builder().name(RoleType.DRIVER).build()))).build();
-        when(userRepository.findByEmail("driver@gmail.com")).thenReturn(Optional.of(driver));
-
-        AuthResponse response = serviceTrustingGoogleEmail("driver@gmail.com").socialLogin(googleLogin());
-
-        assertEquals(404, response.getStatus());
-        verify(sessionRepository, never()).findByUser_Id(driver.getId());
-    }
-
-    @Test
-    void googleLoginToABusinessAccountIssuesTokens() {
-        User business = User.builder().id(UUID.randomUUID()).email("shop@gmail.com").isRoleSelected(true)
-                .roles(new HashSet<>(Set.of(Role.builder().name(RoleType.BUSINESS).build()))).build();
-        when(userRepository.findByEmail("shop@gmail.com")).thenReturn(Optional.of(business));
-        when(sessionRepository.findByUser_Id(business.getId())).thenReturn(List.of());
-        sessionsSaveWithAnId();
-        when(tokenProvider.generateTokenFromUser(org.mockito.ArgumentMatchers.eq(business),
-                org.mockito.ArgumentMatchers.any(UUID.class))).thenReturn("access-token");
-
-        AuthResponse response = serviceTrustingGoogleEmail("shop@gmail.com").socialLogin(googleLogin());
-
-        assertEquals(200, response.getStatus());
-        assertInstanceOf(fit.iuh.se.iamservice.dto.response.TokenResponse.class, response.getData());
-    }
-
     private fit.iuh.se.iamservice.dto.request.EnterpriseRegisterRequest enterpriseRequest(String email) {
         fit.iuh.se.iamservice.dto.request.EnterpriseRegisterRequest request = new fit.iuh.se.iamservice.dto.request.EnterpriseRegisterRequest();
         request.setEmail(email);
         request.setPassword("VectorDemo123!");
         request.setPhoneNumber("0898111222");
+        request.setPhoneVerificationToken("phone-token");
         request.setCompanyLegalName("Cong ty Vector");
         request.setTaxCode("0310000001");
         return request;
@@ -648,6 +590,7 @@ class AuthServiceImplTest {
         UUID leftoverId = UUID.randomUUID();
         User leftover = User.builder().id(leftoverId).email("old@gmail.com")
                 .loginType(LoginType.GLOBAL).displayName("Google Name").build();
+        when(otpService.getPhoneFromRegistrationToken("phone-token")).thenReturn("0898111222");
         when(userRepository.findByEmail("old@gmail.com")).thenReturn(Optional.of(leftover));
         when(userRepository.findByPhoneNumber("0898111222")).thenReturn(Optional.empty());
         when(enterpriseRepository.findByTaxCode("0310000001")).thenReturn(Optional.empty());
@@ -666,12 +609,36 @@ class AuthServiceImplTest {
         assertEquals(LoginType.LOCAL, leftover.getLoginType());
         assertEquals("Cong ty Vector", leftover.getDisplayName());
         assertTrue(leftover.getRoles().stream().anyMatch(role -> role.getName() == RoleType.BUSINESS));
+        assertTrue(leftover.isPhoneVerified());
+        verify(otpService).deletePhoneRegistrationToken("phone-token");
+    }
+
+    @Test
+    void registerEnterpriseRejectsAPhoneThatWasNotVerified() {
+        when(otpService.getPhoneFromRegistrationToken("phone-token")).thenReturn(null);
+
+        AuthResponse response = authService.registerEnterprise(enterpriseRequest("shop@gmail.com"));
+
+        assertEquals(400, response.getStatus());
+        verify(userRepository, never()).save(org.mockito.ArgumentMatchers.any(User.class));
+    }
+
+    @Test
+    void registerEnterpriseRejectsATokenIssuedForAnotherPhone() {
+        when(otpService.getPhoneFromRegistrationToken("phone-token")).thenReturn("0898999999");
+
+        AuthResponse response = authService.registerEnterprise(enterpriseRequest("shop@gmail.com"));
+
+        assertEquals(400, response.getStatus());
+        verify(userRepository, never()).save(org.mockito.ArgumentMatchers.any(User.class));
+        verify(otpService, never()).deletePhoneRegistrationToken("phone-token");
     }
 
     @Test
     void registerEnterpriseStillRejectsTheEmailOfARealAccount() {
         User existing = User.builder().id(UUID.randomUUID()).email("shop@gmail.com").passwordHash("hash")
                 .roles(new HashSet<>(Set.of(Role.builder().name(RoleType.BUSINESS).build()))).build();
+        when(otpService.getPhoneFromRegistrationToken("phone-token")).thenReturn("0898111222");
         when(userRepository.findByEmail("shop@gmail.com")).thenReturn(Optional.of(existing));
 
         AuthResponse response = authService.registerEnterprise(enterpriseRequest("shop@gmail.com"));
