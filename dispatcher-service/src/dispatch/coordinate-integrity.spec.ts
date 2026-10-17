@@ -1,3 +1,7 @@
+jest.mock('uuid', () => ({
+  v4: () => jest.requireActual<typeof import('crypto')>('crypto').randomUUID(),
+}));
+
 import { isValidCoordinate } from './geo.util';
 import { DispatchService } from './dispatch.service';
 import { BadRequestException } from '@nestjs/common';

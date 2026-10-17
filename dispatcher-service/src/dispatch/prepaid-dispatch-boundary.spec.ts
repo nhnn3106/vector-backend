@@ -1,3 +1,7 @@
+jest.mock('uuid', () => ({
+  v4: () => jest.requireActual<typeof import('crypto')>('crypto').randomUUID(),
+}));
+
 import { ConflictException } from '@nestjs/common';
 import { DispatchService } from './dispatch.service';
 

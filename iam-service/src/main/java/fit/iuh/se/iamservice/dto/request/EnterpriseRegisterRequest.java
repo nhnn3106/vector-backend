@@ -20,6 +20,10 @@ public class EnterpriseRegisterRequest {
     @NotBlank(message = "Phone number is required")
     private String phoneNumber;
 
+    /** Lay tu POST /v1/auth/register/phone-verify - chung minh SDT da xac minh qua SMS (nhu tai xe). */
+    @NotBlank(message = "Vui lòng xác minh số điện thoại trước khi đăng ký")
+    private String phoneVerificationToken;
+
     @NotBlank(message = "Company legal name is required")
     @Size(max = 255, message = "Company legal name must not exceed 255 characters")
     private String companyLegalName;

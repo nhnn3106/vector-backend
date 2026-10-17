@@ -1,5 +1,11 @@
 import math
 import logging
+import json
+import hashlib
+from collections import Counter
+from contextvars import ContextVar
+from datetime import datetime, timezone
+from uuid import uuid4
 from typing import List, Dict, Any, Tuple, Optional, Set
 from app.models.vrp_schemas import (
     OptimizeVrpRequest,
@@ -8,6 +14,7 @@ from app.models.vrp_schemas import (
     ManifestStopResponse,
     OrderDispatchInput,
     VehicleDispatchInput,
+    VrpProvenance,
 )
 from app.services.osrm_service import OsrmService
 from app.services.bin_packing_service import BinPackingService
@@ -16,6 +23,175 @@ logger = logging.getLogger("vrp_service")
 
 # How many times a plan is re-solved after the packing check rejected items.
 MAX_PACKING_REPAIRS = 6
+
+# Context binding is task-local; each invocation owns a fresh trace and resets it.
+_execution_trace: ContextVar[Optional[dict]] = ContextVar("vrp_execution_trace", default=None)
+
+
+def _reason(code: str) -> None:
+    trace = _execution_trace.get()
+    if trace is not None and code not in trace["reasons"]:
+        trace["reasons"].append(code)
+
+
+def _observe_matrix(data: dict, size: int, ends: List[int]) -> None:
+    """Observe provider data without modifying the solver's existing matrix rules."""
+    trace = _execution_trace.get()
+    if trace is None:
+        return
+    def valid(values, i, j):
+        try:
+            value = values[i][j]
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 <= value < 9999
+        except (IndexError, TypeError):
+            return False
+    distances = data.get("distances_km", [])
+    durations = data.get("durations_min", [])
+    required = [(i, j) for i in range(size) for j in range(size) if i != j and j not in ends]
+    distance_ok = all(valid(distances, i, j) for i, j in required)
+    duration_ok = all(valid(durations, i, j) for i, j in required)
+    any_duration = any(valid(durations, i, j) for i, j in required)
+    trace["matrix"] = {"distanceSource": "OSRM" if distance_ok else "MIXED",
+                       "durationSource": "OSRM" if duration_ok else "MIXED" if any_duration else "SPEED_ESTIMATE",
+                       "complete": distance_ok and duration_ok}
+    if not distance_ok or not duration_ok:
+        _reason("MATRIX_INCOMPLETE")
+
+
+def _observe_packing(vehicle_id: str, evaluation: dict) -> None:
+    trace = _execution_trace.get()
+    if trace is not None:
+        trace["packing"][vehicle_id] = evaluation.get("is_feasible")
+
+
+def _observe_matrix_fallback() -> None:
+    _reason("MATRIX_FALLBACK")
+    trace = _execution_trace.get()
+    if trace is not None:
+        trace["matrix"] = {"distanceSource": "HAVERSINE", "durationSource": "SPEED_ESTIMATE", "complete": False}
+        trace["metric_distance"] = "HAVERSINE"
+
+
+def _input_fingerprint(request: OptimizeVrpRequest) -> str:
+    def normalize(value):
+        if isinstance(value, float) and not math.isfinite(value):
+            return {"nonFinite": str(value)}
+        if isinstance(value, dict):
+            return {key: normalize(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [normalize(item) for item in value]
+        return value
+    canonical = json.dumps(normalize(request.model_dump(mode="json")), sort_keys=True,
+                           separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _coverage(request: OptimizeVrpRequest, result: Optional[OptimizeVrpResponse]) -> dict:
+    inputs = [order.orderId for order in request.orders]
+    if result is None:
+        return {"status": "UNKNOWN", "inputCount": len(inputs), "assignedCount": 0,
+                "unassignedCount": 0, "pendingStopsPreserved": "UNKNOWN"}
+    ids = set(inputs)
+    vehicles = {v.vehicleId: v for v in request.vehicles}
+    invalid = len(ids) != len(inputs) or len(vehicles) != len(request.vehicles)
+    invalid |= any(not oid for oid in inputs) or any(not v.vehicleId or not v.driverId for v in request.vehicles)
+    invalid |= result.totalManifests != len(result.manifests)
+    assigned = Counter()
+    seen_vehicles = set()
+    pending_state = "YES"
+    for plan in result.manifests:
+        vehicle = vehicles.get(plan.vehicleId)
+        invalid |= vehicle is None or plan.vehicleId in seen_vehicles
+        seen_vehicles.add(plan.vehicleId)
+        if vehicle is not None:
+            invalid |= plan.driverId != vehicle.driverId
+        pending = vehicle.pendingStops if vehicle else []
+        pending_ids = {s.orderId for s in pending}
+        invalid |= len(plan.orderIds) != len(set(plan.orderIds))
+        invalid |= any(oid not in ids | pending_ids for oid in plan.orderIds)
+        for oid in plan.orderIds:
+            if oid not in ids:
+                continue
+            assigned[oid] += 1
+            stops = [s for s in plan.stops if s.orderId == oid]
+            if oid in pending_ids:
+                pending_state = "UNKNOWN"
+            else:
+                invalid |= [s.type for s in stops] != ["PICKUP", "DELIVERY"]
+        invalid |= any(s.orderId not in set(plan.orderIds) for s in plan.stops)
+        invalid |= [s.sequence for s in plan.stops] != list(range(1, len(plan.stops) + 1))
+    for vehicle in request.vehicles:
+        plans = [p for p in result.manifests if p.vehicleId == vehicle.vehicleId]
+        expected = Counter((s.orderId, s.type, s.stopId) for s in vehicle.pendingStops)
+        actual = Counter((s.orderId, s.type, s.stopId) for p in plans for s in p.stops)
+        if expected - actual:
+            pending_state = "NO"
+        pending_ids = {s.orderId for s in vehicle.pendingStops}
+        if not pending_ids & ids:
+            required_order = [(s.orderId, s.type, s.stopId) for s in vehicle.pendingStops]
+            actual_order = [(s.orderId, s.type, s.stopId) for p in plans for s in p.stops if s.orderId in pending_ids]
+            if required_order != actual_order:
+                pending_state = "NO"
+    leftovers = Counter(result.unassignedOrders)
+    invalid |= any(count != 1 for count in assigned.values())
+    invalid |= any(count != 1 for count in leftovers.values())
+    invalid |= bool(set(assigned) & set(leftovers)) or bool(set(leftovers) - ids)
+    invalid |= pending_state == "NO"
+    missing = ids - set(assigned) - set(leftovers)
+    status = "INVALID" if invalid else "UNKNOWN" if pending_state == "UNKNOWN" else "PARTIAL" if missing else "COMPLETE"
+    return {"status": status, "inputCount": len(inputs), "assignedCount": sum(assigned.values()),
+            "unassignedCount": sum(leftovers.values()), "pendingStopsPreserved": pending_state}
+
+
+def _inputs_complete(request: OptimizeVrpRequest) -> bool:
+    def positive(values):
+        return all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values)
+    return bool(request.orders and request.vehicles) and all(
+        {"weightKg", "volumeCbm", "lengthCm", "widthCm", "heightCm"} <= o.model_fields_set and
+        positive([o.weightKg, o.volumeCbm, o.lengthCm, o.widthCm, o.heightCm]) for o in request.orders
+    ) and all(
+        {"maxWeightKg", "maxVolumeCbm", "boxLengthM", "boxWidthM", "boxHeightM", "currentLocation", "currentWeightKg", "currentVolumeCbm"} <= v.model_fields_set and
+        v.currentLocation is not None and positive([v.maxWeightKg, v.maxVolumeCbm, v.boxLengthM, v.boxWidthM, v.boxHeightM])
+        and all(math.isfinite(x) and x >= 0 for x in [v.currentWeightKg, v.currentVolumeCbm])
+        for v in request.vehicles)
+
+
+def _finish_provenance(request, trace, result=None, failed=False):
+    coverage = _coverage(request, result)
+    _reason("PHYSICAL_UNIT_UNKNOWN")  # Request model has no physical-unit identity.
+    complete = _inputs_complete(request)
+    if not complete:
+        _reason("INPUT_INCOMPLETE")
+    if coverage["status"] == "INVALID":
+        _reason("COVERAGE_INVALID")
+    elif coverage["status"] == "PARTIAL":
+        _reason("COVERAGE_PARTIAL")
+    if coverage["pendingStopsPreserved"] == "NO":
+        _reason("PENDING_STOPS_LOST")
+    plans = result.manifests if result else []
+    packing_values = [trace["packing"].get(p.vehicleId) for p in plans]
+    packing = "FAIL" if trace["rejected"] or any(v is False for v in packing_values) else "PASS" if packing_values and all(v is True for v in packing_values) else "UNKNOWN"
+    if packing != "PASS":
+        _reason("PACKING_FAILED" if packing == "FAIL" else "PACKING_UNKNOWN")
+    metrics_invalid = any(not math.isfinite(value) or value < 0 for p in plans for value in
+                          [p.totalDistanceKm, p.estimatedMinutes, p.totalWeightKg, p.totalVolumeCbm])
+    if metrics_invalid:
+        _reason("METRICS_INVALID")
+    if failed:
+        _reason("EXECUTION_FAILED")
+    if plans:
+        _reason("ESTIMATED_DURATION")
+    else:
+        _reason("NO_PLANS")
+    quality = "FAILED" if failed or coverage["status"] == "INVALID" or metrics_invalid or packing == "FAIL" else "UNKNOWN" if not plans or coverage["status"] in ["PARTIAL", "UNKNOWN"] or not complete or packing == "UNKNOWN" or trace["metric_distance"] == "UNKNOWN" else "DEGRADED"
+    return VrpProvenance(
+        executionId=trace["id"], startedAt=trace["start"], completedAt=datetime.now(timezone.utc),
+        inputFingerprint=_input_fingerprint(request), solver=trace["solver"], matrix=trace["matrix"],
+        returnedMetrics={"distanceSource": trace["metric_distance"] if plans else "NONE",
+                         "durationSource": "SPEED_PLUS_HANDLING_ESTIMATE" if plans else "NONE"},
+        coverage=coverage, inputsComplete=complete, finalPacking=packing, quality=quality,
+        reasonCodes=trace["reasons"],
+    )
 
 # Try to import Google OR-Tools
 try:
@@ -89,6 +265,23 @@ class VrpService:
         return vehicle.maxVolumeCbm or 5.0
 
     async def optimize_routes(self, request: OptimizeVrpRequest) -> OptimizeVrpResponse:
+        trace = {"id": uuid4(), "start": datetime.now(timezone.utc), "reasons": [],
+                 "solver": {"engine": "NONE", "outcome": "NOT_RUN"},
+                 "matrix": {"distanceSource": "NONE", "durationSource": "NONE", "complete": False},
+                 "metric_distance": "UNKNOWN", "packing": {}, "rejected": False}
+        token = _execution_trace.set(trace)
+        try:
+            result = await self._optimize_routes(request)
+            result.provenance = _finish_provenance(request, trace, result)
+            return result
+        except Exception as error:
+            # Preserve the original exception/type/message for legacy HTTP handling.
+            error.vrp_provenance = _finish_provenance(request, trace, failed=True)
+            raise
+        finally:
+            _execution_trace.reset(token)
+
+    async def _optimize_routes(self, request: OptimizeVrpRequest) -> OptimizeVrpResponse:
         orders = list(request.orders)
         vehicles = list(request.vehicles)
 
@@ -112,10 +305,19 @@ class VrpService:
                 pinned: Dict[str, str] = {}
                 result = None
                 for attempt in range(MAX_PACKING_REPAIRS + 1):
+                    trace = _execution_trace.get()
+                    if trace is not None:
+                        trace["solver"] = {"engine": "ORTOOLS", "outcome": "NO_SOLUTION"}
+                        trace["packing"] = {}
                     result = await self._solve_with_ortools(orders, vehicles, forbidden, pinned)
                     if result is None:
                         break
                     rejected = self._packing_rejects(result, orders, vehicles)
+                    if trace is not None:
+                        trace["solver"]["outcome"] = "SOLUTION"
+                        trace["rejected"] = bool(rejected)
+                    if rejected and attempt == MAX_PACKING_REPAIRS:
+                        _reason("PACKING_REPAIR_LIMIT")
                     if not rejected:
                         break
                     logger.warning(
@@ -136,11 +338,27 @@ class VrpService:
                     logger.info(f"OR-Tools solver successfully optimized {result.totalManifests} manifests.")
                     return result
             except Exception as e:
+                _reason("SOLVER_ERROR")
                 logger.error(f"OR-Tools solver encountered error: {e}. Falling back to heuristic.", exc_info=True)
 
         # 2. Fallback to Nearest Neighbor Heuristic with Precedence & Capacity
         logger.info("Executing robust Nearest-Neighbor PDP Heuristic solver...")
-        return self._solve_with_heuristic(orders, vehicles)
+        trace = _execution_trace.get()
+        if trace is not None:
+            if not ORTOOLS_AVAILABLE:
+                _reason("ORTOOLS_UNAVAILABLE")
+            elif trace["solver"]["outcome"] == "NO_SOLUTION" and "SOLVER_ERROR" not in trace["reasons"]:
+                _reason("NO_SOLUTION")
+            _reason("HEURISTIC_FALLBACK")
+            trace["solver"] = {"engine": "HEURISTIC", "outcome": "ERROR"}
+            trace["matrix"] = {"distanceSource": "NONE", "durationSource": "NONE", "complete": False}
+            trace["metric_distance"] = "HAVERSINE"
+            trace["packing"] = {}
+            trace["rejected"] = False
+        result = self._solve_with_heuristic(orders, vehicles)
+        if trace is not None:
+            trace["solver"]["outcome"] = "SOLUTION"
+        return result
 
     # =========================================================================
     # GOOGLE OR-TOOLS SOLVER (VRP-PDP with Dual-Capacity Constraints & En-route)
@@ -276,6 +494,7 @@ class VrpService:
             osrm_coords = [(lon, lat) for lat, lon in node_locations]
             osrm_client = OsrmService()
             matrix_data = await osrm_client.get_distance_matrix(osrm_coords)
+            _observe_matrix(matrix_data, num_nodes, ends)
             osrm_distances = matrix_data.get("distances_km", [])
             osrm_durations = matrix_data.get("durations_min", [])
             
@@ -300,7 +519,11 @@ class VrpService:
                 distance_matrix.append(dist_row)
                 time_matrix.append(time_row)
             logger.info("Successfully fetched OSRM distance and time matrix.")
+            trace = _execution_trace.get()
+            if trace is not None:
+                trace["metric_distance"] = trace["matrix"]["distanceSource"]
         except Exception as e:
+            _observe_matrix_fallback()
             logger.warning(f"OSRM distance matrix failed: {e}. Falling back to Haversine.")
             distance_matrix = []
             time_matrix = []
@@ -634,6 +857,9 @@ class VrpService:
                             lng=node_locations[node_id][1]
                         )
                     
+                    # Solver schedule in minutes, including waiting. This is an estimate,
+                    # not a live traffic promise or an execution instruction.
+                    stop_res.etaMin = float(solution.Min(time_dimension.CumulVar(index)))
                     vehicle_stops.append(stop_res)
                     seq += 1
 
@@ -654,6 +880,7 @@ class VrpService:
                 unique_assigned_orders = {o.orderId: o for o in assigned_orders}.values()
                 
                 packing_eval = BinPackingService().evaluate_packing(list(unique_assigned_orders), vehicle_info)
+                _observe_packing(vehicle_info.vehicleId, packing_eval)
                 warnings = packing_eval.get("warnings", [])
 
                 manifest = ManifestPlanResponse(
@@ -794,6 +1021,7 @@ class VrpService:
 
             # Check 3D Bin Packing
             packing_eval = BinPackingService().evaluate_packing(assigned_orders, v)
+            _observe_packing(v.vehicleId, packing_eval)
             warnings = packing_eval.get("warnings", [])
 
             manifest = ManifestPlanResponse(

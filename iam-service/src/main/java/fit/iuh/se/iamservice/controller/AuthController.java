@@ -115,13 +115,6 @@ public class AuthController {
         return ResponseEntity.status(response.getStatus()).body(response);
     }
 
-    @PostMapping("/social")
-    public ResponseEntity<AuthResponse> socialLogin(@Valid @RequestBody SocialLoginRequest request) {
-        log.info("Received social login request for provider: {}", request.getProvider());
-        AuthResponse response = authService.socialLogin(request);
-        return ResponseEntity.status(response.getStatus()).body(response);
-    }
-
     @PostMapping("/simulator-token")
     public ResponseEntity<AuthResponse> issueSimulatorToken(
             @RequestHeader(value = "X-Internal-Api-Key", required = false) String providedKey,

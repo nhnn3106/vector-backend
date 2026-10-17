@@ -41,6 +41,7 @@ import { StopStatusEventOutboxService } from './stop-status-event-outbox.service
 import { EscrowAcceptance } from './escrow-acceptance';
 import { EscrowAcceptanceOperation, EscrowReceipt } from '../entities/escrow-acceptance-operation.entity';
 import { shippingFeeShare } from './shipping-fee-share';
+import { RedispatchExhaustedEventSchema } from '../agent/contracts/agent-events';
 
 /**
  * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
@@ -4042,9 +4043,75 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const nextAttempt = (manifest.offerAttempt || 1) + 1;
     const maxOfferAttempt = this.maxManifestRedispatchAttempts + 1;
     if (nextAttempt > maxOfferAttempt) {
-      await this.manifestRepo.update(manifest.id, {
-        offerResolution: 'RETRY_EXHAUSTED',
-      });
+      const changed = await this.manifestRepo.manager.transaction(
+        async (manager) => {
+          const source = await manager.findOne(Manifest, {
+            where: { id: manifest.id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          // Missing legacy facts may retain exhaustion behavior, but cannot mint
+          // a C1 event. Known current facts must still meet the retry boundary.
+          if (
+            !source ||
+            source.status !== 'REJECTED' ||
+            (source.offerResolution != null &&
+              !['DRIVER_REJECTED', 'OFFER_TIMEOUT'].includes(
+                source.offerResolution,
+              )) ||
+            (Number.isSafeInteger(source.offerAttempt) &&
+              source.offerAttempt > 0 &&
+              source.offerAttempt + 1 <= maxOfferAttempt)
+          )
+            return false;
+          const stops = await manager.find(ManifestStop, {
+            where: { manifestId: source.id },
+          });
+          const eventId = uuidv4();
+          const event = RedispatchExhaustedEventSchema.safeParse({
+            eventId,
+            eventVersion: 1,
+            eventType: 'dispatch.redispatch_exhausted.v1',
+            aggregateType: 'Manifest',
+            manifestId: source.id,
+            parentOrderIds: this.uniqueIds(
+              stops
+                .filter((stop) => stop.stopType === 'PICKUP')
+                .map((stop) => stop.orderId),
+            ),
+            offerAttempt: source.offerAttempt,
+            maxRedispatchAttempts: this.maxManifestRedispatchAttempts,
+            finalCloseReason: source.offerResolution,
+            occurredAt: new Date().toISOString(),
+            // This is a new server-originated event, not a claimed upstream cause.
+            correlationId: eventId,
+            causationId: null,
+          });
+          const result = await manager.update(
+            Manifest,
+            {
+              id: source.id,
+              status: 'REJECTED',
+              offerResolution: source.offerResolution ?? IsNull(),
+            },
+            { offerResolution: 'RETRY_EXHAUSTED' },
+          );
+          if (!result.affected) return false;
+          if (event.success) {
+            await manager.query(
+              `INSERT INTO stop_status_event_outbox
+             (id, aggregate_type, aggregate_id, event_type, payload)
+             VALUES ($1, 'Manifest', $2, 'dispatch.redispatch_exhausted.v1', $3::jsonb)`,
+              [eventId, source.id, JSON.stringify(event.data)],
+            );
+          } else {
+            this.logger.warn(
+              `Manifest ${source.id} exhausted without complete C1 event evidence.`,
+            );
+          }
+          return true;
+        },
+      );
+      if (!changed) return;
       manifest.offerResolution = 'RETRY_EXHAUSTED';
       const orderIds = this.uniqueIds(
         manifest.stops

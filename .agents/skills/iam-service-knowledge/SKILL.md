@@ -124,7 +124,6 @@ description: Knowledge about database tables, entities, controllers, and service
   - `POST /v1/auth/check-exists`
   - `POST /v1/auth/logout`
   - `POST /v1/auth/refresh`
-  - `POST /v1/auth/social`
   - `POST /v1/auth/role`
   - `GET /v1/auth/me`
 
@@ -194,7 +193,6 @@ description: Knowledge about database tables, entities, controllers, and service
   - `registerEnterprise`
   - `logout`
   - `refresh`
-  - `socialLogin`
   - `checkExists`
   - `setRole`
   - `getMe`

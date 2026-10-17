@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto';
 
 type ClaimedEvent = {
   id: string;
+  event_type?: string;
   payload: object;
   routing_key?: string;
   lease_token: string;
@@ -16,7 +17,11 @@ type ClaimedEvent = {
 export class StopStatusEventPublisher {
   private readonly logger = new Logger(this.constructor.name);
   protected readonly outboxTable: string = 'stop_status_event_outbox';
-  protected readonly routingKeyProjection: string = "'task.status.changed' AS routing_key";
+  protected readonly routingKeyProjection: string = "event.event_type AS routing_key";
+  protected readonly supportedRoutingKeys: readonly string[] = [
+    'task.status.changed',
+    'dispatch.redispatch_exhausted.v1',
+  ];
   private running = false;
 
   constructor(private readonly dataSource: DataSource) {}
@@ -89,6 +94,10 @@ export class StopStatusEventPublisher {
   }
 
   private async publishConfirmed(event: ClaimedEvent): Promise<void> {
+    const routingKey = event.routing_key ?? event.event_type;
+    if (!routingKey || !this.supportedRoutingKeys.includes(routingKey)) {
+      throw new Error('Unsupported outbox event type');
+    }
     const host = process.env.RABBITMQ_HOST || 'localhost';
     const port = process.env.RABBITMQ_PORT || '5672';
     const user = process.env.RABBITMQ_USERNAME || 'admin';
@@ -109,7 +118,7 @@ export class StopStatusEventPublisher {
         new Promise<void>((resolve, reject) => {
           channel!.publish(
             'vector.events',
-            event.routing_key || 'task.status.changed',
+            routingKey,
             Buffer.from(JSON.stringify(event.payload)),
             {
               persistent: true,
@@ -129,7 +138,7 @@ export class StopStatusEventPublisher {
       ]);
       if (returned)
         throw new Error(
-          `RabbitMQ returned unroutable ${event.routing_key || 'task.status.changed'} event`,
+          `RabbitMQ returned unroutable ${routingKey} event`,
         );
     } finally {
       clearTimeout(confirmTimeout);

@@ -14,7 +14,6 @@ public interface AuthService {
     AuthResponse registerEnterprise(EnterpriseRegisterRequest request);
     AuthResponse logout(LogoutRequest request);
     AuthResponse refresh(RefreshRequest request);
-    AuthResponse socialLogin(SocialLoginRequest request);
     AuthResponse checkExists(CheckExistsRequest request);
     AuthResponse getMe(java.util.UUID userId);
     AuthResponse issueSimulatorToken(SimulatorTokenRequest request);
