@@ -10,6 +10,7 @@ import fit.iuh.se.orderservice.dto.event.TaskStatusChangedEvent;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
+import fit.iuh.se.orderservice.entities.ShipmentUnitHandoff;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ReturnCause;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
@@ -17,9 +18,11 @@ import fit.iuh.se.orderservice.enums.PickupProgress;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
+import fit.iuh.se.orderservice.repositories.ShipmentUnitHandoffRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import fit.iuh.se.orderservice.service.DeliveryOutcomeService;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
+import fit.iuh.se.orderservice.service.HandoffFareSplit;
 import fit.iuh.se.orderservice.service.OrderRemainderCancelledEvent;
 import fit.iuh.se.orderservice.service.TierService;
 import static fit.iuh.se.orderservice.service.impl.OrderServiceImpl.computeTotalDeclaredValue;
@@ -36,6 +39,7 @@ import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.List;
@@ -57,6 +61,7 @@ public class FleetEventListener {
     private final JdbcTemplate jdbcTemplate;
     private final DeliveryOutcomeService deliveryOutcomeService;
     private final TierService tierService;
+    private final ShipmentUnitHandoffRepository shipmentUnitHandoffRepository;
     // Chỉ những mốc này mới đáng để báo khách hàng; các trạng thái nội bộ
     // (ASSIGNED, PICKING_UP, PARTIALLY_*...) sẽ làm spam thông báo vô ích.
     private static final java.util.Set<OrderStatus> CUSTOMER_NOTIFIABLE_STATUSES = java.util.Set.of(
@@ -70,6 +75,12 @@ public class FleetEventListener {
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
     private final SimpMessagingTemplate messagingTemplate;
+    // Không qua constructor: test dựng listener bằng mock/constructor không cần biết tới nó.
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
+    /** Phí hoàn theo chính sách phí chốt trên đơn; thiếu (test) thì dùng app.return-fee-rate. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private fit.iuh.se.orderservice.service.feepolicy.FeePolicyService feePolicyService;
 
     @RabbitListener(queues = RabbitMQConfig.TASK_STATUS_QUEUE)
     @Transactional
@@ -420,6 +431,11 @@ public class FleetEventListener {
                 || (status == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
         if (settled && order.getDeliveredAt() == null) {
             order.setDeliveredAt(java.time.LocalDateTime.now());
+            // Chỉ đơn giao đủ (DELIVERED) mới được tính vào mốc khuyến mãi.
+            if (status == OrderStatus.DELIVERED && order.getEnterpriseId() != null && applicationEventPublisher != null) {
+                applicationEventPublisher.publishEvent(new fit.iuh.se.orderservice.service.promotion
+                        .EnterpriseOrderDeliveredEvent(order.getId(), order.getEnterpriseId(), order.getCustomerId()));
+            }
         }
     }
 
@@ -602,14 +618,20 @@ public class FleetEventListener {
             // Đơn legacy (không có shipmentUnits) — không có khái niệm chia
             // nhiều tài xế, giữ nguyên hành vi cũ.
             if (order.getStatus() == OrderStatus.RETURNED) {
-                publishReturnedEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee);
+                publishReturnedEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee,
+                        ReturnCause.DELIVERY_FAILED.name().equals(order.getReturnCause()) ? returnFeeFor(order, shippingFee) : BigDecimal.ZERO);
             } else {
-                publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee);
+                publishDeliveredEvent(order, order.getDriverId(), computeTotalDeclaredValue(order), shippingFee, baseShippingFee, null);
             }
             return;
         }
 
         boolean perUnitDrivers = hasPerUnitDrivers(units);
+        List<ShipmentUnitHandoff> handoffs = shipmentUnitHandoffRepository.findByOrderIdOrderByCreatedAtAsc(order.getId());
+        if (handoffs != null && !handoffs.isEmpty()) {
+            settleWithHandoffs(order, units, perUnitDrivers, handoffs, shippingFee, baseShippingFee);
+            return;
+        }
         Map<UUID, List<ShipmentUnit>> unitsByDriver = units.stream()
                 .filter(unit -> carrierOf(order, unit, perUnitDrivers) != null)
                 .collect(Collectors.groupingBy(unit -> carrierOf(order, unit, perUnitDrivers)));
@@ -630,16 +652,153 @@ public class FleetEventListener {
                 BigDecimal declared = sumDeclaredValue(otherUnits);
                 publishDeliveredEvent(order, driverId, declared,
                         driverShare(shippingFee, declared, totalDeclaredValue, otherUnits.size(), units.size(), driverCount),
-                        driverShare(baseShippingFee, declared, totalDeclaredValue, otherUnits.size(), units.size(), driverCount));
+                        driverShare(baseShippingFee, declared, totalDeclaredValue, otherUnits.size(), units.size(), driverCount),
+                        null);
             }
             if (!returnedUnits.isEmpty()) {
                 BigDecimal declared = sumDeclaredValue(returnedUnits);
-                publishReturnedEvent(order, driverId, declared,
-                        driverShare(shippingFee, declared, totalDeclaredValue, returnedUnits.size(), units.size(), driverCount),
-                        driverShare(baseShippingFee, declared, totalDeclaredValue, returnedUnits.size(), units.size(), driverCount));
+                BigDecimal fare = driverShare(shippingFee, declared, totalDeclaredValue, returnedUnits.size(), units.size(), driverCount);
+                // Phí hoàn chỉ tính trên kiện giao không thành công (không có người
+                // nhận); hoàn vì doanh nghiệp huỷ là dịch vụ hỗ trợ, không thu phí hoàn.
+                List<ShipmentUnit> failedUnits = returnedUnits.stream().filter(FleetEventListener::failedDelivery).toList();
+                BigDecimal failedFare = failedUnits.size() == returnedUnits.size() ? fare
+                        : driverShare(shippingFee, sumDeclaredValue(failedUnits), totalDeclaredValue,
+                                failedUnits.size(), units.size(), driverCount);
+                publishReturnedEvent(order, driverId, declared, fare,
+                        driverShare(baseShippingFee, declared, totalDeclaredValue, returnedUnits.size(), units.size(), driverCount),
+                        failedUnits.isEmpty() ? BigDecimal.ZERO : returnFeeFor(order, failedFare));
             }
         }
     }
+
+    /**
+     * Tất toán đơn có kiện đổi tay giữa đường (tai nạn): mỗi kiện chia cước
+     * theo quãng đường chiều đi, phí hoàn (nếu giao không thành công) theo
+     * quãng đường chiều hoàn — xem {@link HandoffFareSplit}. Tiền hàng (ký quỹ /
+     * COD) vẫn chỉ thuộc người đang cầm kiện lúc kết thúc; ký quỹ của tài xế
+     * gặp tai nạn đã được hoàn lúc đó (refundEscrowForAccidentDriver), nên event
+     * của họ mang declaredValue = 0 và chỉ trả phần cước / phí hoàn.
+     */
+    private void settleWithHandoffs(Order order, List<ShipmentUnit> units, boolean perUnitDrivers,
+                                    List<ShipmentUnitHandoff> handoffs, BigDecimal shippingFee,
+                                    BigDecimal baseShippingFee) {
+        BigDecimal totalDeclaredValue = computeTotalDeclaredValue(order);
+        HandoffFareSplit.Point pickup = order.getContact() == null ? null
+                : new HandoffFareSplit.Point(order.getContact().getSenderLat(), order.getContact().getSenderLng());
+        HandoffFareSplit.Point dropoff = order.getContact() == null ? null
+                : new HandoffFareSplit.Point(order.getContact().getReceiverLat(), order.getContact().getReceiverLng());
+        Map<UUID, List<ShipmentUnitHandoff>> handoffsByUnit = handoffs.stream()
+                .collect(Collectors.groupingBy(ShipmentUnitHandoff::getShipmentUnitId));
+
+        Map<UUID, DriverSettlement> delivered = new LinkedHashMap<>();
+        Map<UUID, DriverSettlement> returned = new LinkedHashMap<>();
+        for (ShipmentUnit unit : units) {
+            UUID carrier = carrierOf(order, unit, perUnitDrivers);
+            if (carrier == null) {
+                continue;
+            }
+            boolean isReturned = unit.getStatus() == ShipmentUnitStatus.RETURNED;
+            Map<UUID, DriverSettlement> bucket = isReturned ? returned : delivered;
+            List<ShipmentUnitHandoff> unitHandoffs = handoffsByUnit.getOrDefault(unit.getId(), List.of());
+            BigDecimal fare = unitShare(shippingFee, unit, units, totalDeclaredValue);
+            BigDecimal baseFare = unitShare(baseShippingFee, unit, units, totalDeclaredValue);
+
+            DriverSettlement carrierSettlement = bucket.computeIfAbsent(carrier, id -> new DriverSettlement());
+            carrierSettlement.carriesUnit = true;
+            carrierSettlement.declaredValue = carrierSettlement.declaredValue.add(unitDeclaredValue(unit));
+
+            Map<UUID, Double> outbound = HandoffFareSplit.outboundWeights(unitHandoffs, pickup, dropoff, carrier);
+            HandoffFareSplit.allocate(fare, outbound).forEach((driver, amount) -> {
+                DriverSettlement settlement = bucket.computeIfAbsent(driver, id -> new DriverSettlement());
+                settlement.fare = settlement.fare.add(amount);
+                if (!driver.equals(carrier)) {
+                    // Cước COD do người cầm kiện tới cuối thu tiền mặt ở điểm giao.
+                    settlement.fareCollector = carrier;
+                }
+            });
+            HandoffFareSplit.allocate(baseFare, outbound).forEach((driver, amount) ->
+                    bucket.get(driver).baseFare = bucket.get(driver).baseFare.add(amount));
+            if (isReturned && failedDelivery(unit)) {
+                Map<UUID, Double> back = HandoffFareSplit.returnWeights(unitHandoffs, pickup, dropoff, carrier);
+                HandoffFareSplit.allocate(returnFeeFor(order, fare), back).forEach((driver, amount) -> {
+                    DriverSettlement settlement = bucket.computeIfAbsent(driver, id -> new DriverSettlement());
+                    settlement.returnFee = settlement.returnFee.add(amount);
+                });
+            }
+        }
+
+        delivered.forEach((driver, settlement) -> publishDeliveredEvent(order, driver, settlement.declaredValue,
+                settlement.fare, settlement.baseFare, settlement.carriesUnit ? null : settlement.fareCollector));
+        returned.forEach((driver, settlement) -> publishReturnedEvent(order, driver, settlement.declaredValue,
+                settlement.fare, settlement.baseFare, settlement.returnFee));
+    }
+
+    /** Phần tiền của đơn rơi vào một kiện: theo declaredValue, không khai giá trị thì theo số kiện. */
+    private BigDecimal unitShare(BigDecimal amount, ShipmentUnit unit, List<ShipmentUnit> units, BigDecimal totalDeclaredValue) {
+        if (units.size() == 1) {
+            return amount;
+        }
+        if (totalDeclaredValue.compareTo(BigDecimal.ZERO) > 0) {
+            return amount.multiply(unitDeclaredValue(unit)).divide(totalDeclaredValue, 2, RoundingMode.HALF_UP);
+        }
+        return amount.divide(BigDecimal.valueOf(units.size()), 2, RoundingMode.HALF_UP);
+    }
+
+    private static boolean failedDelivery(ShipmentUnit unit) {
+        return ReturnCause.DELIVERY_FAILED.name().equals(unit.getReturnCause());
+    }
+
+    /** Cộng dồn những gì một tài xế được tất toán trên một đơn có bàn giao. */
+    private static final class DriverSettlement {
+        BigDecimal declaredValue = BigDecimal.ZERO;
+        BigDecimal fare = BigDecimal.ZERO;
+        BigDecimal baseFare = BigDecimal.ZERO;
+        BigDecimal returnFee = BigDecimal.ZERO;
+        boolean carriesUnit;
+        UUID fareCollector;
+    }
+
+    /**
+     * Ghi điểm bàn giao cho các kiện tài xế gặp tai nạn đang chở trên xe. Phải
+     * chạy lúc tai nạn được xác nhận: khi tài xế mới nhận chuyến,
+     * {@link ShipmentUnit#getDriverId()} bị ghi đè và không còn biết ai đã chở
+     * đoạn trước. Kiện chưa lấy thì không có gì để chia — tài xế mới chở từ đầu.
+     */
+    private void recordHandoffs(Order order, AccidentConfirmedEvent event) {
+        UUID driverId = event.getDriverId();
+        if (driverId == null) {
+            return;
+        }
+        for (ShipmentUnit unit : shipmentUnitRepository.findByOrderId(order.getId())) {
+            UUID carrier = unit.getDriverId() != null ? unit.getDriverId() : order.getDriverId();
+            if (!driverId.equals(carrier) || unit.getStatus().isTerminal() || !onBoard(unit)
+                    || shipmentUnitHandoffRepository.existsByShipmentUnitIdAndFromDriverId(unit.getId(), driverId)) {
+                continue;
+            }
+            boolean returning = unit.getReturnCause() != null || unit.getStatus() == ShipmentUnitStatus.RETURNING;
+            shipmentUnitHandoffRepository.save(ShipmentUnitHandoff.builder()
+                    .shipmentUnitId(unit.getId())
+                    .orderId(order.getId())
+                    .fromDriverId(driverId)
+                    .direction(returning ? ShipmentUnitHandoff.Direction.RETURN : ShipmentUnitHandoff.Direction.OUTBOUND)
+                    .lat(event.getLat())
+                    .lng(event.getLng())
+                    .incidentId(event.getIncidentId())
+                    .build());
+            if (event.getLat() == null || event.getLng() == null) {
+                log.warn("Kiện {} đơn {} bàn giao sau tai nạn không có GPS — chiều này sẽ trả hết cho tài xế chở tới cuối.",
+                        unit.getUnitCode(), order.getId());
+            }
+        }
+    }
+
+    private static boolean onBoard(ShipmentUnit unit) {
+        return unit.getPickupProgress() == PickupProgress.COMPLETED
+                || unit.getStatus() == ShipmentUnitStatus.PICKED_UP
+                || unit.getStatus() == ShipmentUnitStatus.IN_TRANSIT
+                || unit.getStatus() == ShipmentUnitStatus.RETURNING;
+    }
+
 
     private BigDecimal sumDeclaredValue(List<ShipmentUnit> units) {
         return units.stream().map(this::unitDeclaredValue).reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -647,14 +806,32 @@ public class FleetEventListener {
 
     /** Phí hoàn trên phần cước doanh nghiệp thực trả của các kiện hoàn, làm tròn tới đồng. */
     BigDecimal returnFeeFor(BigDecimal shippingFee) {
-        if (shippingFee == null || shippingFee.signum() <= 0 || returnFeeRate == null || returnFeeRate.signum() <= 0) {
+        return returnFeeFor(null, shippingFee);
+    }
+
+    /** Như trên, theo tỉ lệ phí hoàn của chính sách phí chốt lúc tạo đơn. */
+    BigDecimal returnFeeFor(Order order, BigDecimal shippingFee) {
+        BigDecimal rate = order != null && order.getFeePolicyId() != null && feePolicyService != null
+                ? feePolicyService.policyFor(order.getFeePolicyId()).returnFeeRate()
+                : returnFeeRate;
+        if (shippingFee == null || shippingFee.signum() <= 0 || rate == null || rate.signum() <= 0) {
             return BigDecimal.ZERO;
         }
-        return shippingFee.multiply(returnFeeRate).setScale(0, RoundingMode.HALF_UP);
+        return shippingFee.multiply(rate).setScale(0, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * Phí nền tảng chốt cho một lần tất toán: tỉ lệ theo hạng hiện hành của tài xế,
+     * trong chính sách phí của ngày đặt đơn (đơn cũ chưa có thì theo chính sách hiện hành).
+     */
+    private BigDecimal platformFeeRate(Order order, UUID driverId) {
+        return order.getFeePolicyId() == null
+                ? tierService.platformFeeRateFor(driverId)
+                : tierService.platformFeeRateFor(driverId, order.getFeePolicyId());
     }
 
     private void publishReturnedEvent(Order order, UUID driverId, BigDecimal declaredValue,
-                                      BigDecimal shippingFee, BigDecimal baseShippingFee) {
+                                      BigDecimal shippingFee, BigDecimal baseShippingFee, BigDecimal returnFee) {
         if (driverId == null) {
             return;
         }
@@ -674,8 +851,8 @@ public class FleetEventListener {
                     .declaredValue(declaredValue)
                     .shippingFee(shippingFee)
                     .baseShippingFee(baseShippingFee)
-                    .returnFee(returnFeeFor(shippingFee))
-                    .platformFeeRate(tierService.platformFeeRateFor(driverId))
+                    .returnFee(returnFee)
+                    .platformFeeRate(platformFeeRate(order, driverId))
                     .returnedAt(java.time.LocalDateTime.now())
                     .build());
         } catch (Exception e) {
@@ -790,7 +967,7 @@ public class FleetEventListener {
     }
 
     private void publishDeliveredEvent(Order order, UUID driverId, BigDecimal declaredValue,
-                                       BigDecimal shippingFee, BigDecimal baseShippingFee) {
+                                       BigDecimal shippingFee, BigDecimal baseShippingFee, UUID fareCollectorDriverId) {
         if (driverId == null) {
             return;
         }
@@ -816,7 +993,8 @@ public class FleetEventListener {
                     .baseShippingFee(baseShippingFee)
                     // Chốt phí nền tảng theo hạng tài xế ngay lúc giao — hạng
                     // đổi sau đó không làm lệch khoản đã tất toán.
-                    .platformFeeRate(tierService.platformFeeRateFor(driverId))
+                    .platformFeeRate(platformFeeRate(order, driverId))
+                    .fareCollectorDriverId(fareCollectorDriverId)
                     .deliveredAt(java.time.LocalDateTime.now())
                     .build();
             orderEventPublisher.publishOrderDelivered(event);
@@ -1000,6 +1178,7 @@ public class FleetEventListener {
                 .updatedByUserId(event.getDriverId())
                 .build());
 
+        recordHandoffs(order, event);
         refundEscrowForAccidentDriver(order, event.getDriverId());
 
         try {

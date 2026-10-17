@@ -44,5 +44,11 @@ public enum TransactionType {
      * WalletService#settleOrderReturn. Được phép làm ví doanh nghiệp xuống âm.
      */
     RETURN_FEE_CHARGE,
-    SHIPPING_FEE_CHARGE
+    SHIPPING_FEE_CHARGE,
+    /**
+     * Đơn COD bàn giao giữa đường (tai nạn): trừ ví tài xế đã thu tiền mặt cước
+     * ở điểm giao phần cước của tài xế chở đoạn trước — xem
+     * WalletService#transferHandoffFare. Được phép làm ví xuống âm.
+     */
+    HANDOFF_FARE_TRANSFER
 }

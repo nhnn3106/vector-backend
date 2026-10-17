@@ -497,13 +497,27 @@ public class WalletService {
                 // cước gốc (nền tảng chịu ưu đãi), không vượt số thực trả.
                 BigDecimal base = event.getBaseShippingFee();
                 boolean discounted = base != null && base.compareTo(shippingFee) > 0;
-                // Đơn COD khai giá 0 có thể đã thu phí ship qua QR về tài khoản
-                // công ty: tài xế không cầm đồng nào nên trả cước như PREPAID.
-                boolean feePaidByQr = isCod
-                        && (declaredValue == null || declaredValue.signum() <= 0)
-                        && codSettlementService.settleShippingFeeOnDelivery(orderId, event.getDriverId());
+                // Đơn COD bàn giao giữa đường (tai nạn): tài xế này chỉ chở một
+                // đoạn, người chở tới cuối đã thu tiền mặt cả cước ở điểm giao.
+                String collector = event.getFareCollectorDriverId();
+                boolean handedOff = isCod && collector != null && !collector.equals(event.getDriverId());
+                boolean feePaidByQr;
+                if (handedOff) {
+                    // Cước trả qua QR thì đã về tài khoản công ty, không ai cầm
+                    // tiền mặt; không thì lấy phần của tài xế này từ ví người thu.
+                    feePaidByQr = codSettlementService.settleShippingFeeOnDelivery(orderId, collector);
+                    if (!feePaidByQr) {
+                        transferHandoffFare(collector, event.getDriverId(), orderId, event.getOrderCode(), shippingFee);
+                    }
+                } else {
+                    // Đơn COD khai giá 0 có thể đã thu phí ship qua QR về tài khoản
+                    // công ty: tài xế không cầm đồng nào nên trả cước như PREPAID.
+                    feePaidByQr = isCod
+                            && (declaredValue == null || declaredValue.signum() <= 0)
+                            && codSettlementService.settleShippingFeeOnDelivery(orderId, event.getDriverId());
+                }
                 CashflowAllocationService.TripFareSplit split;
-                if (isCod && !feePaidByQr) {
+                if (isCod && !feePaidByQr && !handedOff) {
                     // Đơn COD: tài xế đã thu tiền mặt TOÀN BỘ phí ship từ khách và
                     // doanh nghiệp không bị trừ ví, nên không cộng cước vào ví nữa
                     // (trước đây cộng NET_PAYOUT -> tài xế nhận 2 lần, nền tảng trả
@@ -610,6 +624,41 @@ public class WalletService {
     }
 
     /** Trừ ví doanh nghiệp, cho phép xuống âm. Khoá trùng theo (orderId, tài xế, loại bút toán). */
+    /**
+     * Chuyển phần cước của tài xế đã bàn giao kiện ({@code toDriverId}) ra khỏi
+     * ví người đã thu tiền mặt cước ở điểm giao ({@code collectorDriverId}). Tài
+     * xế bàn giao sau đó được trả phần này qua waterfall như đơn PREPAID. Được
+     * phép làm ví người thu xuống âm — họ đang cầm số tiền mặt đó.
+     */
+    private void transferHandoffFare(String collectorDriverId, String toDriverId, String orderId, String orderCode,
+                                     BigDecimal amount) {
+        if (amount == null || amount.signum() <= 0) {
+            return;
+        }
+        if (transactionRepository.findFirstByOrderIdAndReferenceIdAndTransactionType(
+                orderId, toDriverId, TransactionType.HANDOFF_FARE_TRANSFER).isPresent()) {
+            log.info("Đơn {} đã chuyển phần cước bàn giao cho tài xế {}, bỏ qua.", orderId, toDriverId);
+            return;
+        }
+        String orderRef = orderCode != null ? orderCode : orderId;
+        Wallet wallet = getOrCreateWallet(collectorDriverId);
+        BigDecimal before = wallet.getBalance();
+        wallet.setBalance(before.subtract(amount));
+        walletRepository.save(wallet);
+        transactionRepository.save(PaymentTransaction.builder()
+                .wallet(wallet)
+                .amount(amount)
+                .orderId(orderId)
+                .referenceId(toDriverId)
+                .referenceType("ORDER_HANDOFF")
+                .transactionType(TransactionType.HANDOFF_FARE_TRANSFER)
+                .status(TransactionStatus.SUCCESS)
+                .balanceBefore(before)
+                .balanceAfter(wallet.getBalance())
+                .description("Chuyển phần cước đơn " + orderRef + " cho tài xế chở đoạn trước khi bàn giao")
+                .build());
+    }
+
     private void chargeBusiness(String businessUserId, String driverId, String orderId, BigDecimal amount,
                                 TransactionType type, String description) {
         if (amount.signum() <= 0) {

@@ -162,6 +162,9 @@ services:
     # ports:
     #   - "8083:8083"
     environment:
+      # Uu dai & phi theo hang hen truoc cung so ngay voi bang gia cuoc.
+      - FEE_POLICY_NOTICE_DAYS=${PRICING_NOTICE_DAYS:-30}
+      - FEE_POLICY_REMINDER_DAYS=${PRICING_REMINDER_DAYS:-7}
       - JAVA_OPTS=-XX:MaxRAMPercentage=60.0 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - DB_HOST=${DB_HOST}
@@ -419,10 +422,22 @@ services:
       # PRICING_* o tren (PRICING_* van la mac dinh khi admin bam "khoi phuc").
       - JWT_SECRET=${JWT_SECRET}
       - PRICING_OVERRIDE_FILE=/app/data/pricing_admin.json
+      # Doi gia phai hen truoc (ngay ap dung >= hom nay + PRICING_NOTICE_DAYS),
+      # nhac lai PRICING_REMINDER_DAYS ngay truoc. Chi moi truong test moi ha
+      # PRICING_NOTICE_DAYS xuong (vd. 0) de khong phai cho 30 ngay that.
+      - PRICING_NOTICE_DAYS=${PRICING_NOTICE_DAYS:-30}
+      - PRICING_REMINDER_DAYS=${PRICING_REMINDER_DAYS:-7}
+      # Phat event pricing.change.notice (order-service soan thong bao theo hang).
+      - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
+      - RABBITMQ_PORT=${RABBITMQ_PORT:-5672}
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-admin}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
     volumes:
       - ai_routing_data:/app/data
     depends_on:
       osrm:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
     healthcheck:
       <<: *service-healthcheck

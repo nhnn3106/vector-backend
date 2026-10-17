@@ -86,7 +86,8 @@ class EnterpriseLoyaltyIssuanceIntegrationTest {
         jdbc.execute("ALTER TABLE orders DROP COLUMN IF EXISTS loyalty_voucher_id, DROP COLUMN IF EXISTS loyalty_voucher_code, DROP COLUMN IF EXISTS loyalty_voucher_amount");
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V5__enterprise_loyalty_vouchers.sql"),
-                new ClassPathResource("db/migration/V7__enterprise_loyalty_notification_outbox.sql"))
+                new ClassPathResource("db/migration/V7__enterprise_loyalty_notification_outbox.sql"),
+                new ClassPathResource("db/migration/V10__promotion_campaigns.sql"))
                 .execute(dataSource);
     }
 

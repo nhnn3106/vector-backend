@@ -16,6 +16,7 @@ import hmac
 import json
 import logging
 import time
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -347,8 +348,7 @@ def api(tmp_path, monkeypatch):
 
 ADMIN_CALLS = [
     ("get", "/api/v1/pricing/admin/config", None),
-    ("put", "/api/v1/pricing/admin/config", {"config": DEFAULTS.to_dict(), "expectedVersion": 0}),
-    ("post", "/api/v1/pricing/admin/config/reset", {"expectedVersion": 0}),
+    ("get", "/api/v1/pricing/admin/schedules", None),
     ("get", "/api/v1/pricing/admin/history", None),
     ("post", "/api/v1/pricing/admin/preview", {}),
 ]
@@ -396,89 +396,182 @@ def test_get_shows_effective_defaults_and_origin(api):
     assert data["limits"]["maxBaseFare"] == 1_000_000
 
 
-def test_put_applies_to_new_quotes_immediately(api):
-    client, _ = api
-    table = _table(baseFare=20000, ratePerKm=3000, peakWindows=[])
+FAR_FUTURE = "2099-01-01T00:00:00+07:00"
 
-    response = client.put(
-        "/api/v1/pricing/admin/config",
-        headers=_auth(display_name="Nguyễn Quản Trị"),
-        json={"config": table, "expectedVersion": 0, "reason": "  Điều chỉnh quý 4  "},
+
+def _schedule_body(**overrides):
+    body = {
+        "config": _table(baseFare=20000, ratePerKm=3000, peakWindows=[]),
+        "expectedVersion": 0,
+        "reason": "Điều chỉnh quý 4",
+        "effectiveAt": FAR_FUTURE,
+    }
+    body.update(overrides)
+    return body
+
+
+def test_there_is_no_way_to_change_the_live_table_directly(api):
+    client, provider = api
+
+    put = client.put("/api/v1/pricing/admin/config", headers=_auth(), json={"config": _table(baseFare=20000)})
+    reset = client.post("/api/v1/pricing/admin/config/reset", headers=_auth(), json={"expectedVersion": 0})
+
+    assert put.status_code in (404, 405) and reset.status_code in (404, 405)
+    assert provider.current() == DEFAULTS
+
+
+def test_scheduling_does_not_change_todays_quotes(api):
+    client, provider = api
+
+    response = client.post(
+        "/api/v1/pricing/admin/schedules", headers=_auth(display_name="Nguyễn Quản Trị"), json=_schedule_body()
     )
 
     assert response.status_code == 200
-    body = response.json()
-    assert body["changed"] is True
-    assert body["data"]["overridden"] is True and body["data"]["version"] == 1
-    assert body["data"]["updatedByName"] == "Nguyễn Quản Trị"
-    estimate = client.post(
-        "/api/v1/pricing/estimate", json={"distance_km": 10, "duration_minutes": 20}
-    ).json()
-    assert estimate["estimated_price"] == 50000
-    assert client.get("/api/v1/pricing/config").json()["data"]["baseFare"] == 20000
-
+    data = response.json()["data"]
+    assert data["schedule"]["status"] == "SCHEDULED"
+    assert data["schedule"]["createdByName"] == "Nguyễn Quản Trị"
+    assert data["config"]["pending"]["id"] == data["schedule"]["id"]
+    assert data["config"]["effective"] == DEFAULTS.to_dict() and data["config"]["version"] == 1
+    estimate = client.post("/api/v1/pricing/estimate", json={"distance_km": 10, "duration_minutes": 20}).json()
+    assert estimate["estimated_price"] == 30000  # vẫn giá cũ: 10.000 + 10 × 2.000
     history = client.get("/api/v1/pricing/admin/history", headers=_auth()).json()["data"]
-    assert history[0]["reason"] == "Điều chỉnh quý 4"
-    assert history[0]["changedByName"] == "Nguyễn Quản Trị"
+    assert history[0]["action"] == "SCHEDULE" and history[0]["reason"] == "Điều chỉnh quý 4"
 
 
-def test_an_invalid_put_is_400_and_never_persisted(api, tmp_path):
+def test_an_invalid_schedule_is_400_and_never_persisted(api, tmp_path):
     client, provider = api
 
-    response = client.put(
-        "/api/v1/pricing/admin/config",
-        headers=_auth(),
-        json={"config": _table(expressMultiplier=0), "expectedVersion": 0},
+    response = client.post(
+        "/api/v1/pricing/admin/schedules", headers=_auth(), json=_schedule_body(config=_table(expressMultiplier=0))
     )
 
     assert response.status_code == 400
     assert response.json()["detail"]["field"] == "expressMultiplier"
     assert "Hệ số EXPRESS" in response.json()["detail"]["message"]
     assert not (tmp_path / "pricing_admin.json").exists()
-    assert provider.current() == DEFAULTS
 
 
 @pytest.mark.parametrize(
-    "body",
+    "overrides, field",
     [
-        {"config": DEFAULTS.to_dict()},                                  # thiếu expectedVersion
-        {"config": DEFAULTS.to_dict(), "expectedVersion": "0"},
-        {"config": DEFAULTS.to_dict(), "expectedVersion": 0, "reason": "x" * 201},
-        {"expectedVersion": 0},                                          # thiếu config
+        ({"expectedVersion": None}, "expectedVersion"),
+        ({"expectedVersion": "0"}, "expectedVersion"),
+        ({"reason": None}, "reason"),
+        ({"reason": "   "}, "reason"),
+        ({"reason": "x" * 201}, "reason"),
+        ({"effectiveAt": None}, "effectiveAt"),
+        ({"effectiveAt": "2099-01-01"}, "effectiveAt"),               # thiếu giờ + múi giờ
+        ({"effectiveAt": "2020-01-01T00:00:00+07:00"}, "effectiveAt"),  # quá khứ
+        ({"config": None}, None),
     ],
 )
-def test_a_put_without_required_fields_is_400(api, body):
-    client, _ = api
-
-    assert client.put("/api/v1/pricing/admin/config", headers=_auth(), json=body).status_code == 400
-
-
-def test_a_put_on_a_stale_version_is_409(api):
+def test_a_schedule_without_required_fields_is_400(api, overrides, field):
     client, provider = api
-    _save(provider, _table(baseFare=12000))
 
-    response = client.put(
-        "/api/v1/pricing/admin/config",
+    response = client.post("/api/v1/pricing/admin/schedules", headers=_auth(), json=_schedule_body(**overrides))
+
+    assert response.status_code == 400
+    if field:
+        assert response.json()["detail"]["field"] == field
+    assert provider.snapshot().version == 0
+
+
+def test_a_schedule_less_than_the_notice_period_away_is_rejected(api):
+    client, provider = api
+    too_soon = (provider.minimum_effective_at() - timedelta(days=1)).isoformat()
+
+    response = client.post("/api/v1/pricing/admin/schedules", headers=_auth(), json=_schedule_body(effectiveAt=too_soon))
+
+    assert response.status_code == 400
+    assert "báo trước 30 ngày" in response.json()["detail"]["message"]
+    ok = client.post(
+        "/api/v1/pricing/admin/schedules",
         headers=_auth(),
-        json={"config": _table(baseFare=13000), "expectedVersion": 0},
+        json=_schedule_body(effectiveAt=provider.minimum_effective_at().isoformat()),
+    )
+    assert ok.status_code == 200
+
+
+def test_a_schedule_on_a_stale_version_is_409(api):
+    client, provider = api
+    assert client.post("/api/v1/pricing/admin/schedules", headers=_auth(), json=_schedule_body()).status_code == 200
+
+    response = client.post(
+        "/api/v1/pricing/admin/schedules", headers=_auth(), json=_schedule_body(expectedVersion=0)
     )
 
     assert response.status_code == 409
-    assert provider.current().base_fare == Decimal("12000")
 
 
-def test_reset_endpoint_restores_defaults(api):
+def test_scheduling_the_same_table_is_rejected(api):
+    client, _ = api
+
+    response = client.post(
+        "/api/v1/pricing/admin/schedules", headers=_auth(), json=_schedule_body(config=DEFAULTS.to_dict())
+    )
+
+    assert response.status_code == 400
+    assert "không có gì để đổi" in response.json()["detail"]["message"]
+
+
+def test_cancel_endpoint_cancels_the_pending_schedule(api):
+    client, provider = api
+    schedule = client.post("/api/v1/pricing/admin/schedules", headers=_auth(), json=_schedule_body()).json()["data"]
+    schedule_id = schedule["schedule"]["id"]
+
+    missing_reason = client.post(
+        "/api/v1/pricing/admin/schedules/{}/cancel".format(schedule_id), headers=_auth(), json={"expectedVersion": 1}
+    )
+    response = client.post(
+        "/api/v1/pricing/admin/schedules/{}/cancel".format(schedule_id),
+        headers=_auth(),
+        json={"expectedVersion": 1, "reason": "Nhập nhầm"},
+    )
+    again = client.post(
+        "/api/v1/pricing/admin/schedules/{}/cancel".format(schedule_id),
+        headers=_auth(),
+        json={"expectedVersion": 2, "reason": "Nhập nhầm"},
+    )
+
+    assert missing_reason.status_code == 400
+    assert response.status_code == 200
+    assert response.json()["data"]["schedule"]["status"] == "CANCELED"
+    assert response.json()["data"]["config"]["pending"] is None
+    assert again.status_code == 400
+    assert provider.current() == DEFAULTS
+
+
+def test_reset_can_be_scheduled_too(api):
     client, provider = api
     _save(provider, _table(baseFare=12000))
 
     response = client.post(
-        "/api/v1/pricing/admin/config/reset", headers=_auth(), json={"expectedVersion": 1}
+        "/api/v1/pricing/admin/schedules",
+        headers=_auth(),
+        json={"reset": True, "expectedVersion": 1, "reason": "Về giá gốc", "effectiveAt": FAR_FUTURE},
     )
 
     assert response.status_code == 200
-    assert response.json()["changed"] is True
-    assert response.json()["data"]["effective"] == DEFAULTS.to_dict()
-    assert provider.current() == DEFAULTS
+    assert response.json()["data"]["schedule"]["action"] == "RESET"
+    assert response.json()["data"]["schedule"]["after"] == DEFAULTS.to_dict()
+    assert provider.current().base_fare == Decimal("12000")
+
+
+def test_public_pricing_needs_login_but_any_role(api):
+    client, _ = api
+    client.post("/api/v1/pricing/admin/schedules", headers=_auth(), json=_schedule_body())
+
+    assert client.get("/api/v1/pricing/public").status_code == 401
+    response = client.get("/api/v1/pricing/public", headers=_auth(roles=("DRIVER",)))
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["current"] == DEFAULTS.to_dict()
+    assert data["upcoming"]["after"]["baseFare"] == 20000
+    assert data["upcoming"]["reason"] == "Điều chỉnh quý 4"
+    assert "createdByName" not in data["upcoming"]
+    assert data["samples"][0]["current"] == 26000 and data["samples"][0]["upcoming"] == 44000
 
 
 def test_preview_compares_current_and_proposed_without_saving(api, tmp_path):

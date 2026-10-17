@@ -51,6 +51,13 @@ export class NotificationController {
     return { success: true, data: { count } };
   }
 
+  @ApiOperation({ summary: 'Chi tiet 1 thong bao cua nguoi dung hien tai' })
+  @Get(':id')
+  async findOne(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
+    const notification = await this.notificationService.findForUser(id, request.user.id);
+    return { success: true, data: notification };
+  }
+
   @ApiOperation({ summary: 'Danh dau 1 thong bao la da doc' })
   @Patch(':id/read')
   async markAsRead(@Req() request: AuthenticatedRequest, @Param('id') id: string) {

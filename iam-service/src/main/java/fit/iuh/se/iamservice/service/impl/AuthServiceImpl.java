@@ -373,14 +373,20 @@ public class AuthServiceImpl implements AuthService {
     public AuthResponse registerEnterprise(EnterpriseRegisterRequest request) {
         log.info("Processing enterprise registration for email: {}", request.getEmail());
         
+        User leftoverSocialUser = null;
         if (request.getEmail() != null && !request.getEmail().trim().isEmpty()) {
-            if (userRepository.findByEmail(request.getEmail()).isPresent()) {
+            Optional<User> existing = userRepository.findByEmail(request.getEmail());
+            if (existing.isPresent() && isLeftoverSocialUser(existing.get())) {
+                leftoverSocialUser = existing.get();
+            } else if (existing.isPresent()) {
                 log.warn("Enterprise registration failed: Email {} already exists", request.getEmail());
                 return AuthResponse.builder().status(400).message("Email already exists").build();
             }
         }
         
-        if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+        final User reusable = leftoverSocialUser;
+        if (userRepository.findByPhoneNumber(request.getPhoneNumber())
+                .filter(u -> reusable == null || !u.getId().equals(reusable.getId())).isPresent()) {
             log.warn("Enterprise registration failed: Phone {} already exists", request.getPhoneNumber());
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
         }
@@ -391,14 +397,14 @@ public class AuthServiceImpl implements AuthService {
         }
 
         // 1. Create User
-        User user = User.builder()
-                .phoneNumber(request.getPhoneNumber())
+        User user = leftoverSocialUser != null ? leftoverSocialUser : User.builder()
                 .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
-                .passwordHash(passwordEncoder.encode(request.getPassword()))
-                .displayName(request.getCompanyLegalName()) // Map companyLegalName to displayName
-                .isPhoneVerified(false)
-                .loginType(LoginType.LOCAL)
                 .build();
+        user.setPhoneNumber(request.getPhoneNumber());
+        user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
+        user.setDisplayName(request.getCompanyLegalName()); // Map companyLegalName to displayName
+        user.setPhoneVerified(false);
+        user.setLoginType(LoginType.LOCAL);
                 
         // Assign the business role to the enterprise account.
         Optional<Role> roleOpt = roleRepository.findByName(RoleType.BUSINESS);
@@ -516,41 +522,27 @@ public class AuthServiceImpl implements AuthService {
         }
 
         try {
-            com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier verifier = 
-                new com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier.Builder(
-                    new com.google.api.client.http.javanet.NetHttpTransport(),
-                    new com.google.api.client.json.gson.GsonFactory())
-                .setAudience(java.util.Collections.singletonList(googleClientId))
-                .build();
-
-            com.google.api.client.googleapis.auth.oauth2.GoogleIdToken idToken = verifier.verify(request.getToken());
-            if (idToken != null) {
-                com.google.api.client.googleapis.auth.oauth2.GoogleIdToken.Payload payload = idToken.getPayload();
+            com.google.api.client.googleapis.auth.oauth2.GoogleIdToken.Payload payload = verifyGoogleIdToken(request.getToken());
+            if (payload != null) {
                 String email = payload.getEmail();
-                String name = (String) payload.get("name");
-                String pictureUrl = (String) payload.get("picture");
 
+                // Google chi la cach dang nhap vao tai khoan web da co (doanh nghiep/admin),
+                // khong tu tao tai khoan: user tao o day khong co vai tro nen web day ve /login,
+                // va email do con chan luon dang ky doanh nghiep ("Email already exists").
+                // Tai khoan tai xe cung bi tu choi o day — dang nhap tiep se thu hoi phien
+                // tren app tai xe (createTokensForUser -> revokeAllSessions).
                 Optional<User> userOpt = userRepository.findByEmail(email);
-                User user;
-                if (userOpt.isEmpty()) {
-                    user = User.builder()
-                            .email(email)
-                            .phoneNumber(request.getPhoneNumber())
-                            .displayName(name)
-                            .avatarUrl(pictureUrl)
-                            .isPhoneVerified(false) // Or true depending on logic
-                            .loginType(LoginType.GLOBAL)
-                            .build();
-                    userRepository.save(user);
-                    log.info("Created new user from social login: {}", email);
-                } else {
-                    user = userOpt.get();
-                    if (user.getPhoneNumber() == null && request.getPhoneNumber() != null) {
-                        user.setPhoneNumber(request.getPhoneNumber());
-                        userRepository.save(user);
-                    }
-                    log.info("Existing user logged in via social login: {}", email);
+                if (userOpt.isEmpty() || !hasWebRole(userOpt.get())) {
+                    log.info("Social login refused: {} has no business/admin account", email);
+                    return AuthResponse.builder().status(404).message(SOCIAL_ACCOUNT_NOT_REGISTERED).build();
                 }
+
+                User user = userOpt.get();
+                if (user.getPhoneNumber() == null && request.getPhoneNumber() != null) {
+                    user.setPhoneNumber(request.getPhoneNumber());
+                    userRepository.save(user);
+                }
+                log.info("Existing user logged in via social login: {}", email);
 
                 if (user.getAdminLockedAt() != null) {
                     log.warn("Social login refused: user {} is locked by an administrator", user.getId());
@@ -567,12 +559,42 @@ public class AuthServiceImpl implements AuthService {
         }
     }
 
+    /** Payload cua ID token Google hop le cho client id cua web, null neu khong hop le. */
+    com.google.api.client.googleapis.auth.oauth2.GoogleIdToken.Payload verifyGoogleIdToken(String token) throws Exception {
+        com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier verifier =
+            new com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier.Builder(
+                new com.google.api.client.http.javanet.NetHttpTransport(),
+                new com.google.api.client.json.gson.GsonFactory())
+            .setAudience(java.util.Collections.singletonList(googleClientId))
+            .build();
+        com.google.api.client.googleapis.auth.oauth2.GoogleIdToken idToken = verifier.verify(token);
+        return idToken != null ? idToken.getPayload() : null;
+    }
+
+    private static final String SOCIAL_ACCOUNT_NOT_REGISTERED = "Social account not registered";
+
+    private static final java.util.Set<RoleType> WEB_ROLES =
+            java.util.EnumSet.of(RoleType.BUSINESS, RoleType.SUPER_ADMIN, RoleType.DISPATCHER);
+
+    private static boolean hasWebRole(User user) {
+        return user.getRoles().stream().anyMatch(role -> WEB_ROLES.contains(role.getName()));
+    }
+
+    /**
+     * User do dang nhap Google ban cu tu tao: khong vai tro, khong mat khau. Dang ky
+     * doanh nghiep bang email do thi dung lai dong nay thay vi bao "Email already exists".
+     */
+    private static boolean isLeftoverSocialUser(User user) {
+        return user.getRoles().isEmpty() && user.getPasswordHash() == null;
+    }
+
     @Override
     public AuthResponse checkExists(CheckExistsRequest request) {
         if (request.getPhoneNumber() != null && userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
             return AuthResponse.builder().status(400).message("Số điện thoại đã tồn tại").build();
         }
-        if (request.getEmail() != null && !request.getEmail().isEmpty() && userRepository.findByEmail(request.getEmail()).isPresent()) {
+        if (request.getEmail() != null && !request.getEmail().isEmpty()
+                && userRepository.findByEmail(request.getEmail()).filter(u -> !isLeftoverSocialUser(u)).isPresent()) {
             return AuthResponse.builder().status(400).message("Email đã tồn tại").build();
         }
         if (request.getNationalId() != null && !request.getNationalId().isEmpty()

@@ -3,11 +3,16 @@
 Gateway chuyển mọi đường dẫn chứa ``/pricing`` sang service này, nên
 ``/api/v1/pricing/admin/*`` không cần sửa gateway.
 
-- ``GET  /pricing/admin/config``        bảng giá đang áp dụng + mặc định + ai sửa lần cuối
-- ``PUT  /pricing/admin/config``        lưu bảng giá mới (áp dụng ngay cho báo giá mới)
-- ``POST /pricing/admin/config/reset``  quay về bảng giá mặc định (biến môi trường)
-- ``GET  /pricing/admin/history``       lịch sử thay đổi (ai, lúc nào, cũ → mới)
-- ``POST /pricing/admin/preview``       giá mẫu theo bảng giá hiện tại và bảng giá đang nháp
+- ``GET  /pricing/admin/config``                 bảng giá đang áp dụng + mặc định + lịch đang chờ
+- ``GET  /pricing/admin/schedules``              các lịch thay đổi (đang chờ / đã áp dụng / đã huỷ)
+- ``POST /pricing/admin/schedules``              hẹn đổi bảng giá (hoặc về mặc định) từ một ngày,
+                                                 sớm nhất hôm nay + ``PRICING_NOTICE_DAYS`` (30) ngày
+- ``POST /pricing/admin/schedules/{id}/cancel``  huỷ lịch đang chờ
+- ``GET  /pricing/admin/history``                lịch sử thao tác (ai, lúc nào, cũ → mới)
+- ``POST /pricing/admin/preview``                giá mẫu theo bảng giá hiện tại và bảng giá đang nháp
+
+Không còn API sửa thẳng bảng giá đang áp dụng: mọi thay đổi phải hẹn trước để
+doanh nghiệp và tài xế được báo (xem ``pricing_change_notices.py``).
 
 Lỗi kiểm dữ liệu trả 400 với ``detail = {"message", "field"}``; lưu chồng lên
 thay đổi của người khác trả 409. Không bao giờ lưu một bảng giá không hợp lệ.
@@ -19,15 +24,18 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
-from app.api.admin_auth import AdminIdentity, require_super_admin
+from app.api.admin_auth import AdminIdentity, require_super_admin, require_user
 from app.config.pricing_admin import ADMIN_LIMITS, PricingAdminInputError, parse_admin_config
 from app.config.pricing_config import PricingConfig, PricingConfigError
+from app.services.pricing_change_notices import NOTICE_SAMPLES, get_pricing_job, sample_price
 from app.services.pricing_override_store import (
     PricingConfigProvider,
+    PricingScheduleError,
     PricingSnapshot,
     PricingStoreError,
     PricingVersionConflict,
     get_pricing_provider,
+    parse_instant,
 )
 from app.services.pricing_service import PricingService
 
@@ -73,18 +81,34 @@ def _expected_version(payload: Dict[str, Any]) -> int:
     return value
 
 
-def _reason(payload: Dict[str, Any]) -> Optional[str]:
+def _reason(payload: Dict[str, Any]) -> str:
+    """Lý do bắt buộc: nội dung này được gửi kèm thông báo cho DN và tài xế."""
     value = payload.get("reason")
-    if value is None:
-        return None
-    if not isinstance(value, str):
+    if value is not None and not isinstance(value, str):
         raise _bad_request("Lý do thay đổi phải là chuỗi.", "reason")
-    value = value.strip()
+    value = (value or "").strip()
+    if not value:
+        raise _bad_request("Nhập lý do thay đổi (sẽ gửi kèm thông báo cho doanh nghiệp và tài xế).", "reason")
     if len(value) > MAX_REASON_LENGTH:
         raise _bad_request(
             "Lý do thay đổi tối đa {} ký tự.".format(MAX_REASON_LENGTH), "reason"
         )
-    return value or None
+    return value
+
+
+def _effective_at(payload: Dict[str, Any]) -> datetime:
+    value = parse_instant(payload.get("effectiveAt"))
+    if value is None:
+        raise _bad_request(
+            "Thiếu ngày áp dụng (ISO-8601 có múi giờ, vd. 2026-11-15T00:00:00+07:00).", "effectiveAt"
+        )
+    return value
+
+
+def _trigger_job() -> None:
+    job = get_pricing_job()
+    if job is not None:
+        job.trigger()
 
 
 def _config_view(snapshot: PricingSnapshot) -> Dict[str, Any]:
@@ -98,7 +122,26 @@ def _config_view(snapshot: PricingSnapshot) -> Dict[str, Any]:
         "updatedAt": snapshot.updated_at,
         "overrideError": snapshot.override_error,
         "limits": ADMIN_LIMITS,
+        "pending": _schedule_view(snapshot.pending) if snapshot.pending else None,
     }
+
+
+def _schedule_view(record: Dict[str, Any]) -> Dict[str, Any]:
+    keys = (
+        "id", "action", "before", "after", "changes", "effectiveAt", "status", "reason",
+        "createdBy", "createdByName", "createdAt", "replaces", "replacedBy",
+        "canceledAt", "canceledByName", "cancelReason", "appliedAt", "notices",
+    )
+    return {key: record.get(key) for key in keys}
+
+
+def _full_view(provider: PricingConfigProvider, snapshot: PricingSnapshot) -> Dict[str, Any]:
+    """Bảng giá + luật hẹn ngày (số ngày báo trước, ngày áp dụng sớm nhất) cho trang admin."""
+    view = _config_view(snapshot)
+    view["noticeDays"] = provider.notice_days
+    view["reminderDays"] = provider.reminder_days
+    view["minimumEffectiveAt"] = provider.minimum_effective_at().isoformat()
+    return view
 
 
 def _store_unavailable(error: PricingStoreError) -> HTTPException:
@@ -168,21 +211,38 @@ def get_admin_pricing_config(
     _: AdminIdentity = Depends(require_super_admin),
     provider: PricingConfigProvider = Depends(get_pricing_provider),
 ):
-    return {"success": True, "data": _config_view(provider.snapshot())}
+    return {"success": True, "data": _full_view(provider, provider.snapshot())}
 
 
-@router.put("/config")
-def update_admin_pricing_config(
+@router.get("/schedules")
+def get_admin_pricing_schedules(
+    limit: int = Query(default=20, ge=1, le=100),
+    _: AdminIdentity = Depends(require_super_admin),
+    provider: PricingConfigProvider = Depends(get_pricing_provider),
+):
+    try:
+        entries = provider.schedules(limit)
+    except PricingStoreError as error:
+        raise HTTPException(status_code=503, detail="Không đọc được lịch thay đổi (tệp trên server bị lỗi).") from error
+    return {"success": True, "data": [_schedule_view(entry) for entry in entries]}
+
+
+@router.post("/schedules")
+def schedule_admin_pricing_change(
     payload: Dict[str, Any] = Body(...),
     admin: AdminIdentity = Depends(require_super_admin),
     provider: PricingConfigProvider = Depends(get_pricing_provider),
 ):
-    config = _parse_config_or_400(payload.get("config"))
+    """Hẹn đổi bảng giá. ``reset: true`` (không gửi ``config``) = hẹn quay về mặc định."""
+    reset = payload.get("reset") is True
+    config = None if reset else _parse_config_or_400(payload.get("config"))
     expected_version = _expected_version(payload)
     reason = _reason(payload)
+    effective_at = _effective_at(payload)
     try:
-        snapshot, changed = provider.save(
+        snapshot, record = provider.schedule_change(
             config,
+            effective_at,
             changed_by=admin.user_id,
             changed_by_name=admin.display_name,
             expected_version=expected_version,
@@ -190,18 +250,21 @@ def update_admin_pricing_config(
         )
     except PricingVersionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    except PricingScheduleError as error:
+        raise _bad_request(str(error), error.field) from error
     except PricingStoreError as error:
         raise _store_unavailable(error) from error
-    if changed:
-        logger.warning(
-            "[PRICING] %s (%s) đã đổi bảng giá → phiên bản %s: %s",
-            admin.display_name or "?", admin.user_id, snapshot.version, snapshot.effective.to_dict(),
-        )
-    return {"success": True, "changed": changed, "data": _config_view(snapshot)}
+    logger.warning(
+        "[PRICING] %s (%s) hẹn đổi bảng giá từ %s (lịch %s, phiên bản %s).",
+        admin.display_name or "?", admin.user_id, record["effectiveAt"], record["id"], snapshot.version,
+    )
+    _trigger_job()
+    return {"success": True, "data": {"schedule": _schedule_view(record), "config": _full_view(provider, snapshot)}}
 
 
-@router.post("/config/reset")
-def reset_admin_pricing_config(
+@router.post("/schedules/{schedule_id}/cancel")
+def cancel_admin_pricing_schedule(
+    schedule_id: str,
     payload: Dict[str, Any] = Body(...),
     admin: AdminIdentity = Depends(require_super_admin),
     provider: PricingConfigProvider = Depends(get_pricing_provider),
@@ -209,7 +272,8 @@ def reset_admin_pricing_config(
     expected_version = _expected_version(payload)
     reason = _reason(payload)
     try:
-        snapshot, changed = provider.reset(
+        snapshot, record = provider.cancel_schedule(
+            schedule_id,
             changed_by=admin.user_id,
             changed_by_name=admin.display_name,
             expected_version=expected_version,
@@ -217,14 +281,13 @@ def reset_admin_pricing_config(
         )
     except PricingVersionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    except PricingScheduleError as error:
+        raise _bad_request(str(error), error.field) from error
     except PricingStoreError as error:
         raise _store_unavailable(error) from error
-    if changed:
-        logger.warning(
-            "[PRICING] %s (%s) đã khôi phục bảng giá mặc định → phiên bản %s",
-            admin.display_name or "?", admin.user_id, snapshot.version,
-        )
-    return {"success": True, "changed": changed, "data": _config_view(snapshot)}
+    logger.warning("[PRICING] %s (%s) huỷ lịch đổi giá %s.", admin.display_name or "?", admin.user_id, schedule_id)
+    _trigger_job()
+    return {"success": True, "data": {"schedule": _schedule_view(record), "config": _full_view(provider, snapshot)}}
 
 
 @router.get("/history")
@@ -281,3 +344,57 @@ def preview_admin_pricing(
             }
         )
     return {"success": True, "data": {"rows": rows}}
+
+
+# ---- bảng giá công khai (DN, tài xế) -------------------------------------------
+
+public_router = APIRouter(prefix="/pricing")
+
+
+@public_router.get("/public")
+def get_public_pricing(
+    _: AdminIdentity = Depends(require_user),
+    provider: PricingConfigProvider = Depends(get_pricing_provider),
+):
+    """Bảng giá đang áp dụng + thay đổi sắp áp dụng (nếu có) cho mọi người dùng đã đăng nhập.
+
+    Không trả lịch sử, người sửa hay giới hạn quản trị — chỉ những gì DN / tài xế
+    cần để biết giá.
+    """
+    snapshot = provider.snapshot()
+    pending = snapshot.pending
+    after = None
+    if pending is not None:
+        try:
+            after = parse_admin_config(pending["after"]) if pending.get("after") else provider.defaults
+        except PricingConfigError:
+            after = None
+    samples = [
+        {
+            "label": sample["label"],
+            "distanceKm": sample["distanceKm"],
+            "serviceType": sample["serviceType"],
+            "hour": sample["hour"],
+            "current": sample_price(snapshot.effective, sample),
+            "upcoming": sample_price(after, sample) if after is not None else None,
+        }
+        for sample in NOTICE_SAMPLES
+    ]
+    return {
+        "success": True,
+        "data": {
+            "current": snapshot.effective.to_dict(),
+            "upcoming": None
+            if pending is None or after is None
+            else {
+                "scheduleId": pending.get("id"),
+                "effectiveAt": pending.get("effectiveAt"),
+                "reason": pending.get("reason"),
+                "changes": pending.get("changes") or [],
+                "after": after.to_dict(),
+                "announcedAt": pending.get("createdAt"),
+            },
+            "samples": samples,
+            "noticeDays": provider.notice_days,
+        },
+    }

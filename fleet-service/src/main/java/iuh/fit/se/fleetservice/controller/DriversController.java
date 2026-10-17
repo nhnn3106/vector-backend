@@ -58,6 +58,19 @@ public class DriversController {
         return ResponseEntity.ok(driversService.findById(id));
     }
 
+    @GetMapping("/notification-recipients")
+    @Operation(summary = "Approved, unlocked drivers (internal)",
+            description = "Danh sách (driverId, userId) tài xế đã duyệt hồ sơ và không bị khoá — order-service dùng để gửi thông báo chung như đổi bảng giá. Chỉ khoá nội bộ.")
+    public ResponseEntity<List<java.util.Map<String, UUID>>> notificationRecipients(
+            org.springframework.security.core.Authentication authentication) {
+        boolean internal = authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_INTERNAL".equals(authority.getAuthority()));
+        if (!internal) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        return ResponseEntity.ok(driversService.notificationRecipients());
+    }
+
     @GetMapping("/user/{userId}")
     @Operation(summary = "Get driver by IAM user ID", description = "Resolves the Fleet profile linked to a verified IAM user.")
     public ResponseEntity<DriverResponse> findByUserId(@PathVariable UUID userId) {
