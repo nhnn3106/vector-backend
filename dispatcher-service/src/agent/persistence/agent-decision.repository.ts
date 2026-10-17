@@ -1,3 +1,6 @@
+import { AgentConfigSchema } from '../agent-config';
+import { AgentModelAttempt } from '../entities/agent-budget.entity';
+import { DispatchReasoningInputSchema } from '../contracts/dispatch-reasoning.schemas';
 import { createHash, randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import {
@@ -139,6 +142,51 @@ export class AgentDecisionRepository {
       )
         throw new Error('DECISION_LEASE_LOST');
       const snapshot = agentDecisionToEnvelope(next).snapshot;
+      if (
+        snapshot.kind === 'ADVISORY' &&
+        snapshot.reasoning?.status === 'SUCCEEDED'
+      ) {
+        const modelConfig = AgentConfigSchema.parse(run.configSnapshot);
+        if (
+          !modelConfig.llmEnabled ||
+          modelConfig.liveInferenceGate !== 'OPERATOR_APPROVED'
+        )
+          throw new Error('DECISION_REASONING_NOT_APPROVED');
+        const completed = await manager
+          .getRepository(AgentModelAttempt)
+          .findOne({
+            where: { runId: run.id, status: 'COMPLETED' },
+            order: { attemptNo: 'DESC' },
+          });
+        if (!completed || run.modelHttpAttempts < 1)
+          throw new Error('DECISION_MODEL_ATTEMPT_MISSING');
+        const simulationEvidence = evidence
+          .map((e) => ToolEvidenceSchema.parse(e.evidence))
+          .find((e) => e.toolName === 'simulate_dispatch_options');
+        const result = simulationEvidence?.projection;
+        if (
+          !result ||
+          result.status === 'ERROR' ||
+          result.data.toolName !== 'simulate_dispatch_options' ||
+          !snapshot.vrpSimulation?.proposals.length
+        )
+          throw new Error('DECISION_REASONING_EVIDENCE_MISSING');
+        const modelInput = DispatchReasoningInputSchema.parse({
+          schemaVersion: 1,
+          caseRef: snapshot.caseRef,
+          incidentSummary:
+            'RETRY_EXHAUSTED: no accepted offer after bounded dispatch retries',
+          snapshotAt: snapshot.vrpSimulation.snapshotAt,
+          expiresAt: snapshot.vrpSimulation.proposals[0].expiresAt,
+          evidenceRefs: snapshot.evidenceRefs,
+          options: result.data.options,
+        });
+        if (
+          completed.requestFingerprint !==
+          createHash('sha256').update(JSON.stringify(modelInput)).digest('hex')
+        )
+          throw new Error('DECISION_REASONING_FINGERPRINT_MISMATCH');
+      }
       if (snapshot.kind === 'PROPOSAL_DRAFT')
         authorizeRecommendation(
           context,
@@ -151,6 +199,22 @@ export class AgentDecisionRepository {
           evidence.length
       )
         throw new Error('DECISION_EVIDENCE_DUPLICATE');
+      if (snapshot.kind === 'ADVISORY' && snapshot.vrpSimulation) {
+        const simulationEvidence = evidence.find(
+          (entry) =>
+            snapshot.vrpSimulation!.proposals.every((p) =>
+              p.evidenceRefs.includes(entry.evidenceRef),
+            ) &&
+            ToolEvidenceSchema.parse(entry.evidence).toolName ===
+              'simulate_dispatch_options',
+        );
+        if (
+          !simulationEvidence ||
+          ToolEvidenceSchema.parse(simulationEvidence.evidence)
+            .inputFingerprint !== snapshot.vrpSimulation.inputFingerprint
+        )
+          throw new Error('DECISION_SIMULATION_EVIDENCE_MISMATCH');
+      }
       const rows = evidence.map((entry) => {
         if (!context.references.evidenceRefs.includes(entry.evidenceRef))
           throw new Error('DECISION_EVIDENCE_SCOPE');

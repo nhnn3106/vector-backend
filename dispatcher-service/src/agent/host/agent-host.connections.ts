@@ -1,3 +1,4 @@
+import { createAgentSimulationHttp } from '../runtime/agent-simulation.http';
 import { randomUUID } from 'node:crypto';
 import { connect, type Channel, type ChannelModel } from 'amqplib';
 import type { AgentHostSettings } from './agent-host.config';
@@ -89,6 +90,22 @@ export async function openAgentHostSession(
         authorization: () => Promise.resolve(`Bearer ${settings.accessToken}`),
         timeoutMs: settings.configuration.readTimeoutMs,
       }),
+      ...(settings.simulation
+        ? {
+            simulationHttp: createAgentSimulationHttp({
+              origins: {
+                ...settings.origins,
+                location: settings.simulation.locationOrigin,
+                routing: settings.simulation.routingOrigin,
+              },
+              accessToken: settings.accessToken,
+              internalApiKey: settings.simulation.internalApiKey,
+              readTimeoutMs: settings.configuration.readTimeoutMs,
+              simulationTimeoutMs: settings.configuration.simulationTimeoutMs,
+            }),
+          }
+        : {}),
+      ...(settings.reasoning ? { reasoningSettings: settings.reasoning } : {}),
       channel,
       owner: randomUUID(),
       verifyRuntimeSafety: async () => {

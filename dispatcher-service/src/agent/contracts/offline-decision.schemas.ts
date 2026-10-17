@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { DispatchReasoningResultSchema } from './dispatch-reasoning.schemas';
+import { VrpSimulationSummarySchema } from './vrp-proposal.schemas';
 import { RedispatchExhaustedEventStructuralSchema } from './agent-events';
 import {
   AgentRecommendationSchema,
@@ -108,6 +110,10 @@ export const OfflineDecisionReasonSchema = z.enum([
   'EVIDENCE_INCONSISTENT',
   'MANDATORY_CHECK_MISSING',
   'MANDATORY_CHECK_UNKNOWN',
+  'VRP_PROPOSALS_AVAILABLE',
+  'VRP_NO_FEASIBLE_PLAN',
+  'VRP_UNAVAILABLE',
+  'VRP_INPUT_INCOMPLETE',
   'SIMULATION_MISSING',
   'SIMULATION_UNVERIFIED',
   'SIMULATION_INFEASIBLE',
@@ -123,7 +129,7 @@ const resultCommon = {
   executionAuthority: z.literal(false),
   persistent: z.literal(false),
   requiresHumanApproval: z.literal(true),
-  liveInferenceGate: z.literal('BLOCKED_LIVE_INFERENCE'),
+  liveInferenceGate: z.enum(['BLOCKED_LIVE_INFERENCE', 'OPERATOR_APPROVED']),
   preparedAt: UtcTimestampSchema,
   evidenceRefs: uniqueArray(EvidenceReferenceSchema, 3),
   missingFields: ToolResultStructuralSchema.options[1].shape.missingFields,
@@ -154,6 +160,8 @@ export const OfflineDecisionResultSchema = z
       kind: z.literal('ADVISORY'),
       actionable: z.literal(false),
       reason: OfflineDecisionReasonSchema,
+      vrpSimulation: VrpSimulationSummarySchema.optional(),
+      reasoning: DispatchReasoningResultSchema.optional(),
     }),
     z.strictObject({
       ...resultCommon,
@@ -170,6 +178,46 @@ export const OfflineDecisionResultSchema = z
     }),
   ])
   .superRefine((result, ctx) => {
+    if (result.kind === 'ADVISORY' && result.vrpSimulation) {
+      const summary = result.vrpSimulation;
+      if (
+        Date.parse(summary.snapshotAt) > Date.parse(result.preparedAt) ||
+        summary.proposals.some((p) =>
+          p.evidenceRefs.some((ref) => !result.evidenceRefs.includes(ref)),
+        )
+      )
+        ctx.addIssue({
+          code: 'custom',
+          message: 'VRP evidence binding mismatch',
+        });
+    }
+    if (
+      result.kind === 'ADVISORY' &&
+      result.reasoning?.status === 'SUCCEEDED'
+    ) {
+      if (result.liveInferenceGate !== 'OPERATOR_APPROVED')
+        ctx.addIssue({ code: 'custom', message: 'Reasoning approval missing' });
+      const r = result.reasoning.recommendation;
+      const proposals = result.vrpSimulation?.proposals ?? [];
+      const options = proposals.map(
+        (p) => `option_${p.proposalId.slice(0, 24)}`,
+      );
+      if (
+        !proposals.length ||
+        r.caseRef !== result.caseRef ||
+        r.rankedOptionRefs.length !== options.length ||
+        r.rankedOptionRefs.some((ref) => !options.includes(ref)) ||
+        r.evidenceRefs.some((ref) => !result.evidenceRefs.includes(ref)) ||
+        proposals.some(
+          (p) => Date.parse(p.expiresAt) <= Date.parse(result.preparedAt),
+        ) ||
+        Date.parse(result.reasoning.completedAt) > Date.parse(result.preparedAt)
+      )
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Invalid persisted reasoning scope or TTL',
+        });
+    }
     if (result.kind !== 'PROPOSAL_DRAFT') return;
     const completed = Date.parse(result.simulationCompletedAt);
     const prepared = Date.parse(result.preparedAt);

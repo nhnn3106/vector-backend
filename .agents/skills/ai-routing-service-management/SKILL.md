@@ -5,6 +5,17 @@ description: Local OSRM routing boundaries used by pricing, VRP, and per-stop ET
 
 # AI Routing Service Management
 
+## Agent advisory solver schedule (2026-10-17)
+
+The OR-Tools route builder returns `etaMin` from the existing Time-dimension solution
+for each stop, including waiting. This allows the optional Dispatcher advisory adapter
+to check supplied time/shift windows without inventing a schedule. It does not change
+the solver, packing behavior, existing estimatedMinutes formula, provenance quality or
+fallback policy. A feasible schedule is not a live-traffic promise or dispatch approval.
+`test_agent_vrp_schedule.py` uses a real OR-Tools solve with a mocked OSRM matrix and a
+network guard; runtime OSRM/business integration remains a separate verification gate.
+There is no endpoint/path change, migration or broker event change in this addition.
+
 ## Routing providers
 
 - Local OSRM is the primary route and duration source.

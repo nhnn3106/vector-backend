@@ -857,6 +857,9 @@ class VrpService:
                             lng=node_locations[node_id][1]
                         )
                     
+                    # Solver schedule in minutes, including waiting. This is an estimate,
+                    # not a live traffic promise or an execution instruction.
+                    stop_res.etaMin = float(solution.Min(time_dimension.CumulVar(index)))
                     vehicle_stops.append(stop_res)
                     seq += 1
 

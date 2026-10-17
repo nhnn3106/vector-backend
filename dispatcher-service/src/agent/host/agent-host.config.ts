@@ -1,3 +1,7 @@
+import {
+  ReasoningProviderSettingsSchema,
+  type ReasoningProviderSettings,
+} from '../runtime/agent-reasoning.provider';
 import { z } from 'zod';
 import { parseAgentConfig, type AgentConfig } from '../agent-config';
 
@@ -17,6 +21,12 @@ export type AgentHostSettings = {
   brokerUrl: string;
   origins: { order: string; fleet: string };
   accessToken: string;
+  reasoning?: ReasoningProviderSettings;
+  simulation?: {
+    locationOrigin: string;
+    routingOrigin: string;
+    internalApiKey: string;
+  };
 };
 /** Two flags are required. No inherited business credentials or endpoint defaults. */
 export function readAgentHostSettings(
@@ -24,8 +34,21 @@ export function readAgentHostSettings(
 ): AgentHostSettings | null {
   if (env.AGENT_RUNTIME_OPT_IN !== 'true') return null;
   try {
+    if (
+      env.AGENT_VRP_SIMULATION_ENABLED !== undefined &&
+      !['true', 'false'].includes(env.AGENT_VRP_SIMULATION_ENABLED)
+    )
+      throw new Error('AGENT_HOST_CONFIG_INVALID');
     const hostKeys = new Set([
       'AGENT_RUNTIME_OPT_IN',
+      'AGENT_LLM_ENDPOINT',
+      'AGENT_LLM_MODEL',
+      'AGENT_LLM_API_KEY',
+      'AGENT_LLM_MAX_TOKENS',
+      'AGENT_VRP_SIMULATION_ENABLED',
+      'AGENT_LOCATION_ORIGIN',
+      'AGENT_ROUTING_ORIGIN',
+      'AGENT_SIMULATION_INTERNAL_API_KEY',
       'AGENT_RABBITMQ_URL',
       'AGENT_ORDER_ORIGIN',
       'AGENT_FLEET_ORIGIN',
@@ -44,6 +67,8 @@ export function readAgentHostSettings(
       ),
     );
     if (!configuration.enabled) throw new Error('AGENT_HOST_CONFIG_INVALID');
+    if (configuration.llmEnabled && env.AGENT_VRP_SIMULATION_ENABLED !== 'true')
+      throw new Error('AGENT_REASONING_REQUIRES_SIMULATION');
     const connection = (prefix: string) =>
       AgentConnectionSchema.parse({
         host: env[`${prefix}_HOST`],
@@ -92,6 +117,28 @@ export function readAgentHostSettings(
         fleet: origin(env.AGENT_FLEET_ORIGIN),
       },
       accessToken,
+      ...(configuration.llmEnabled
+        ? {
+            reasoning: ReasoningProviderSettingsSchema.parse({
+              endpoint: env.AGENT_LLM_ENDPOINT,
+              model: env.AGENT_LLM_MODEL,
+              apiKey: env.AGENT_LLM_API_KEY,
+              maxTokens: env.AGENT_LLM_MAX_TOKENS ?? '1024',
+            }),
+          }
+        : {}),
+      ...(env.AGENT_VRP_SIMULATION_ENABLED === 'true'
+        ? {
+            simulation: {
+              locationOrigin: origin(env.AGENT_LOCATION_ORIGIN),
+              routingOrigin: origin(env.AGENT_ROUTING_ORIGIN),
+              internalApiKey: z
+                .string()
+                .min(1)
+                .parse(env.AGENT_SIMULATION_INTERNAL_API_KEY),
+            },
+          }
+        : {}),
     };
   } catch {
     throw new Error('AGENT_HOST_CONFIG_INVALID');

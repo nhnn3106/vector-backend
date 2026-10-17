@@ -35,14 +35,15 @@ export const AgentConfigSchema = z
     secondaryModel: z.literal('apodex/apodex-1.1-mini:free'),
     primaryProvider: z.literal('nvidia'),
     secondaryProvider: z.literal('novita/bf16'),
-    liveInferenceGate: z.literal('BLOCKED_LIVE_INFERENCE'),
+    liveInferenceGate: z.enum(['BLOCKED_LIVE_INFERENCE', 'OPERATOR_APPROVED']),
   })
   .superRefine((config, ctx) => {
     const issue = (message: string) =>
       ctx.addIssue({ code: 'custom', message });
     if ((config.llmEnabled || config.retentionEnabled) && !config.enabled)
       issue('Child flags require Agent enabled');
-    if (config.llmEnabled) issue('BLOCKED_LIVE_INFERENCE');
+    if (config.llmEnabled && config.liveInferenceGate !== 'OPERATOR_APPROVED')
+      issue('BLOCKED_LIVE_INFERENCE');
     if (config.maxToolProjectionBytes > config.maxInputProjectionBytes)
       issue('Tool projection exceeds input budget');
     if (
@@ -150,6 +151,7 @@ export function parseAgentConfig(
   const recognized = new Set([
     ...Object.keys(booleanKeys),
     ...Object.keys(integerKeys),
+    'AGENT_LLM_LIVE_APPROVED',
   ]);
   for (const key of Object.keys(environment))
     if (
@@ -158,6 +160,13 @@ export function parseAgentConfig(
       environment[key] !== undefined
     )
       throw new AgentConfigurationError('unsupportedAgentOption');
+  if (
+    environment.AGENT_LLM_LIVE_APPROVED !== undefined &&
+    !['true', 'false'].includes(environment.AGENT_LLM_LIVE_APPROVED)
+  )
+    throw new AgentConfigurationError('AGENT_LLM_LIVE_APPROVED');
+  if (environment.AGENT_LLM_LIVE_APPROVED === 'true')
+    candidate.liveInferenceGate = 'OPERATOR_APPROVED';
   const parsed = AgentConfigSchema.safeParse(candidate);
   if (!parsed.success) {
     // Do not echo values or Zod issues containing supplied configuration.
