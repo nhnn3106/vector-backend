@@ -434,7 +434,9 @@ def test_scheduling_does_not_change_todays_quotes(api):
     assert data["config"]["pending"]["id"] == data["schedule"]["id"]
     assert data["config"]["effective"] == DEFAULTS.to_dict() and data["config"]["version"] == 1
     estimate = client.post("/api/v1/pricing/estimate", json={"distance_km": 10, "duration_minutes": 20}).json()
-    assert estimate["estimated_price"] == 30000  # vẫn giá cũ: 10.000 + 10 × 2.000
+    # Vẫn giá cũ: 10.000 + 10 × 2.000. So từng phần, không so tổng: tổng còn cộng
+    # phụ phí giờ cao điểm theo giờ chạy test (CI chạy lúc cao điểm ra 45.000).
+    assert (estimate["base_fare"], estimate["distance_fee"]) == (10000, 20000)
     history = client.get("/api/v1/pricing/admin/history", headers=_auth()).json()["data"]
     assert history[0]["action"] == "SCHEDULE" and history[0]["reason"] == "Điều chỉnh quý 4"
 
