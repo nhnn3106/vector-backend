@@ -184,6 +184,16 @@
                             </button>
                         </div>
                     </div>
+                    <label class="flex items-center gap-1.5 mt-1 text-[11px] text-gray-500">
+                        <input type="checkbox" v-model="reportWithoutGps[driver.driverId]">
+                        Báo sự cố không kèm GPS (giả lập app mất định vị)
+                    </label>
+                    <button
+                        @click="reportAccident(driver, 'BREAKDOWN')"
+                        :disabled="isReportingAccident[driver.driverId]"
+                        class="w-full mt-1 bg-white border border-amber-600 text-amber-700 hover:bg-amber-50 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50">
+                        🔧 Báo hỏng xe (tại vị trí hiện tại)
+                    </button>
                     <button
                         @click="reportAccident(driver)"
                         :disabled="isReportingAccident[driver.driverId]"
@@ -242,7 +252,8 @@
                     walletActionInFlight: {},
                     orderHistory: {},
                     ordersOpenFor: {},
-                    isReportingAccident: {}
+                    isReportingAccident: {},
+                    reportWithoutGps: {}
                 }
             },
             async mounted() {
@@ -465,14 +476,17 @@
                         alert('Failed to reject manifest');
                     }
                 },
-                async reportAccident(driver) {
-                    if (!confirm(`Báo tai nạn cho ${driver.displayName} tại vị trí hiện tại của icon trên bản đồ?`)) return;
+                async reportAccident(driver, incidentType = 'ACCIDENT') {
+                    const kind = incidentType === 'BREAKDOWN' ? 'hỏng xe' : 'tai nạn';
+                    const withoutLocation = !!this.reportWithoutGps[driver.driverId];
+                    const where = withoutLocation ? 'KHÔNG kèm GPS' : 'tại vị trí hiện tại của icon trên bản đồ';
+                    if (!confirm(`Báo ${kind} cho ${driver.displayName} ${where}?`)) return;
                     this.isReportingAccident = { ...this.isReportingAccident, [driver.driverId]: true };
                     try {
                         const res = await fetch(`/api/drivers/${driver.driverId}/report-accident`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ driverId: driver.driverId })
+                            body: JSON.stringify({ driverId: driver.driverId, incidentType, withoutLocation })
                         });
                         if (!res.ok) throw new Error(await res.text());
                     } catch (error) {
@@ -482,7 +496,7 @@
                             const parsed = JSON.parse(message);
                             message = parsed.message || message;
                         } catch { /* not JSON, keep raw text */ }
-                        alert('Không báo được tai nạn: ' + message);
+                        alert(`Không báo được ${kind}: ` + message);
                     } finally {
                         this.isReportingAccident = { ...this.isReportingAccident, [driver.driverId]: false };
                     }

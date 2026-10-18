@@ -554,15 +554,20 @@ async function reportAccident(req, res) {
       await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
     }
 
+    // BREAKDOWN (hỏng xe) đi chung luồng tai nạn. withoutLocation: giả lập app
+    // không lấy được GPS — fleet-service phải tự tra vị trí cuối của tài xế.
+    const incidentType = req.body.incidentType === 'BREAKDOWN' ? 'BREAKDOWN' : 'ACCIDENT';
+    const withoutLocation = req.body.withoutLocation === true;
+    const kind = incidentType === 'BREAKDOWN' ? 'hỏng xe' : 'tai nạn';
     const body = {
       driverId: driver.driverId,
-      incidentType: 'ACCIDENT',
+      incidentType,
       description: req.body.description
-        || `[Giả lập] ${driver.displayName} tự báo tai nạn từ driver-simulator lúc ${new Date().toLocaleString('vi-VN')}.`,
+        || `[Giả lập] ${driver.displayName} tự báo ${kind}${withoutLocation ? ' (không kèm GPS)' : ''} từ driver-simulator lúc ${new Date().toLocaleString('vi-VN')}.`,
       // Vị trí hiện tại của icon trên bản đồ giả lập — dispatcher dùng đúng
       // toạ độ này làm điểm PICKUP mới cho tài xế thay thế (xem KB14).
-      lat: driver.lat,
-      lng: driver.lng,
+      lat: withoutLocation ? undefined : driver.lat,
+      lng: withoutLocation ? undefined : driver.lng,
       evidenceImages: 'https://placehold.co/400x300',
     };
 

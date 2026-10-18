@@ -55,6 +55,14 @@ public class ShipmentUnitHandoff {
     @Column(name = "incident_id")
     private UUID incidentId;
 
+    /**
+     * Lúc nhả ký quỹ của {@code fromDriverId} cho kiện này: khi tài xế thay lấy
+     * được kiện ở điểm bàn giao, hoặc khi đơn kết thúc. Null = vẫn đang giữ,
+     * vì hàng còn trong tay tài xế gặp sự cố.
+     */
+    @Column(name = "escrow_released_at")
+    private LocalDateTime escrowReleasedAt;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;

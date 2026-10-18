@@ -64,6 +64,48 @@ export class DispatchController {
     return this.dispatchService.planAutoDispatchFromHttp(request);
   }
 
+  @Get('dispatch/handoffs/awaiting')
+  @UseGuards(DispatcherAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Đơn chờ nhập điểm bàn giao',
+    description:
+      'Đơn có hàng đã lấy đang nằm ở chỗ tài xế gặp tai nạn / hỏng xe mà không có vị trí GPS. Các kiện đó không được tự điều lại cho tới khi nhập điểm bàn giao. DISPATCHER hoặc SUPER_ADMIN.',
+  })
+  async listAwaitingHandoffs() {
+    return { success: true, data: await this.dispatchService.listAwaitingHandoffs() };
+  }
+
+  @Post('dispatch/orders/:orderId/handoff-location')
+  @UseGuards(DispatcherAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Nhập điểm bàn giao cho đơn đang chờ',
+    description:
+      'Lưu nơi hàng đang nằm làm điểm lấy cho tài xế thay, mở lại điều phối tự động. Chỉ cho đơn đang chờ nhập điểm bàn giao (409 nếu không).',
+  })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: { lat: { type: 'number', example: 10.78 }, lng: { type: 'number', example: 106.705 } },
+      required: ['lat', 'lng'],
+    },
+  })
+  @ApiResponse({ status: 400, description: 'Toạ độ không hợp lệ.' })
+  @ApiResponse({ status: 409, description: 'Đơn không chờ nhập điểm bàn giao.' })
+  async setHandoffLocation(
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body() body: { lat?: unknown; lng?: unknown },
+  ) {
+    const lat = typeof body?.lat === 'number' ? body.lat : Number.parseFloat(String(body?.lat ?? ''));
+    const lng = typeof body?.lng === 'number' ? body.lng : Number.parseFloat(String(body?.lng ?? ''));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      throw new BadRequestException('lat and lng are required numbers.');
+    }
+    await this.dispatchService.setHandoffLocation(orderId, lat, lng);
+    return { success: true };
+  }
+
   @Post('dispatch/manual-assign')
   @UseGuards(DispatcherAuthGuard)
   @ApiOperation({

@@ -26,4 +26,10 @@ public class CodCollectionContractResponse {
     /** Phần phí ship của tài xế này (đã làm tròn tới đồng), chỉ dùng cho SHIPPING_FEE. */
     BigDecimal shippingFee;
     boolean collectionEligible;
+    /**
+     * true = hợp đồng dựng từ các kiện tài xế này đã bàn giao sau tai nạn / hỏng
+     * xe (không còn đứng tên họ), chỉ để nhả ký quỹ — payment-service nhả cả khi
+     * đơn đang hoàn hàng.
+     */
+    boolean handoffRelease;
 }

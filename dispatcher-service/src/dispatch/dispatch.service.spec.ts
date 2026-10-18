@@ -2128,7 +2128,7 @@ describe('DispatchService order cancellation cleanup', () => {
     ['markOrdersWaitingForDriver', ['order-1'], 'NO_AVAILABLE_DRIVER'],
     ['markOrdersDispatched', ['order-1'], undefined],
   ])(
-    'does not let %s overwrite a concurrent cancellation',
+    'does not let %s overwrite a concurrent cancellation or a pending manual handoff',
     async (method, ids, reason) => {
       const { service, orderRepo } = buildService();
       const execute = jest.fn().mockResolvedValue({ affected: 0 });
@@ -2144,7 +2144,9 @@ describe('DispatchService order cancellation cleanup', () => {
         await (service as any)[method](ids);
       }
 
-      expect(andWhere).toHaveBeenCalledWith("dispatch_status <> 'CANCELED'");
+      expect(andWhere).toHaveBeenCalledWith(
+        "dispatch_status NOT IN ('CANCELED', 'AWAITING_HANDOFF')",
+      );
       expect(execute).toHaveBeenCalledTimes(1);
     },
   );

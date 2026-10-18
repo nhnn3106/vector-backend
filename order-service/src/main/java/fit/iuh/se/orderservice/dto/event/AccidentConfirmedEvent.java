@@ -30,4 +30,8 @@ public class AccidentConfirmedEvent implements Serializable {
     /** Toạ độ tai nạn từ báo cáo của tài xế; null khi tự phát hiện tài xế im lặng. */
     private Double lat;
     private Double lng;
+    /** ACCIDENT hoặc BREAKDOWN (hỏng xe) — cùng luồng, khác nhãn lịch sử / thông báo. */
+    private String incidentType;
+    /** REPORTED / LIVE / SILENCE / HISTORY, null khi không có vị trí (xem fleet-service). */
+    private String locationSource;
 }
