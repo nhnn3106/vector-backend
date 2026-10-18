@@ -32,7 +32,7 @@ import {
 } from './dto/dispatch.dto';
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
-import { DispatchGateway } from './dispatch.gateway';
+import { DispatchGateway, OrderOwnerMap } from './dispatch.gateway';
 import { ArrivalGeofenceService } from './arrival-geofence.service';
 import { ManifestEtaService } from './manifest-eta.service';
 import { haversineKm, isValidCoordinate } from './geo.util';
@@ -62,6 +62,13 @@ type DispatchRetryContext = {
   excludedDriverIds: string[];
   /** Set once planAutoDispatch has merged each order's declined-offer history in. */
   declinedOffersApplied?: boolean;
+};
+
+/** Đủ để biết đơn thuộc doanh nghiệp nào — OrderInputDto và ManifestStop đều khớp. */
+type OrderOwnerSource = {
+  orderId?: string | null;
+  parentOrderId?: string | null;
+  businessUserId?: string | null;
 };
 
 /** Lời chào bị từ chối/hết hạn gần đây cho một đơn cha. */
@@ -353,6 +360,53 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return [...new Set(ids.filter((id): id is string => Boolean(id)))];
   }
 
+  /** Nhãn sự cố cho thông báo: hỏng xe dùng chung luồng tai nạn (fleet IncidentType). */
+  private incidentLabel(incidentType: string | null | undefined): string {
+    return incidentType === 'BREAKDOWN' ? 'hỏng xe' : 'tai nạn';
+  }
+
+  /**
+   * orderId (kiện hoặc đơn cha) -> doanh nghiệp đặt đơn. OrderInputDto mang id
+   * kiện kèm parentOrderId, ManifestStop mang id đơn cha — map cả hai để tra
+   * được dù cảnh báo dùng loại id nào.
+   */
+  private orderOwnerMap(sources: OrderOwnerSource[]): OrderOwnerMap {
+    const owners = new Map<string, string>();
+    for (const source of sources) {
+      if (!source.businessUserId) continue;
+      for (const id of [source.orderId, source.parentOrderId]) {
+        if (id) owners.set(id, source.businessUserId);
+      }
+    }
+    return owners;
+  }
+
+  /**
+   * Doanh nghiệp có đơn chưa xong trên chuyến đang chạy của tài xế — người cần
+   * biết khi tài xế đó báo sự cố/tai nạn. Lỗi DB thì trả rỗng: cảnh báo vẫn tới
+   * back-office, chỉ không tới doanh nghiệp.
+   */
+  async findActiveOrderOwnersForDriver(
+    driverId: string,
+  ): Promise<OrderOwnerMap> {
+    try {
+      const manifest = await this.manifestRepo.findOne({
+        where: { driverId, status: In(['ASSIGNED', 'IN_PROGRESS']) },
+        relations: { stops: true },
+      });
+      return this.orderOwnerMap(
+        (manifest?.stops ?? []).filter(
+          (stop) => !this.isStopTerminal(stop.status),
+        ),
+      );
+    } catch (error: any) {
+      this.logger.warn(
+        `Could not resolve order owners for driver ${driverId}: ${error.message}`,
+      );
+      return new Map();
+    }
+  }
+
   /** VRP/plan order ids are shipment-unit level; DispatcherOrder tracks the parent order. */
   private toParentOrderIds(
     unitOrderIds: string[],
@@ -449,7 +503,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .where('order_id IN (:...ids)', { ids: parentOrderIds })
       // A cancellation event can race an in-flight order.created dispatch.
       // Never resurrect a terminal retry row after cancellation won.
-      .andWhere("dispatch_status <> 'CANCELED'")
+      // AWAITING_HANDOFF chỉ được gỡ bởi setHandoffLocation (điều phối viên nhập
+      // điểm bàn giao); kiện CREATED khác của cùng đơn vẫn điều bình thường.
+      .andWhere("dispatch_status NOT IN ('CANCELED', 'AWAITING_HANDOFF')")
       .execute();
   }
 
@@ -465,7 +521,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .where('order_id IN (:...ids)', { ids: parentOrderIds })
       // The same guard is required when a slow planning pass found a driver
       // after the enterprise already canceled the order.
-      .andWhere("dispatch_status <> 'CANCELED'")
+      .andWhere("dispatch_status NOT IN ('CANCELED', 'AWAITING_HANDOFF')")
       .execute();
   }
 
@@ -542,11 +598,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * dashboard event and the durable order-history event in sync, but avoid
    * adding the same warning every time the recovery cron runs.
    */
-  private async notifyManualInterventionRequired(payload: {
-    orderIds: string[];
-    reason: string;
-    zoneId?: string;
-  }): Promise<void> {
+  private async notifyManualInterventionRequired(
+    payload: {
+      orderIds: string[];
+      reason: string;
+      zoneId?: string;
+    },
+    /** Nguồn tra chủ đơn (OrderInputDto / ManifestStop) để socket chỉ tới doanh nghiệp của đơn. */
+    ownerSources: OrderOwnerSource[] = [],
+  ): Promise<void> {
     const now = Date.now();
     const cooldownMs = 5 * 60 * 1000;
     const orderIds = this.uniqueIds(payload.orderIds).filter((orderId) => {
@@ -568,7 +628,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       timestamp: new Date(now).toISOString(),
     };
 
-    this.dispatchGateway.broadcastManualInterventionRequired(event);
+    this.dispatchGateway.emitManualInterventionRequired(
+      event,
+      this.orderOwnerMap(ownerSources),
+    );
 
     const channel = await this.ensureRabbitPublisherChannel();
     if (!channel) {
@@ -876,7 +939,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             updatedManifest,
           );
         } else {
-          this.dispatchGateway.broadcastManifestUpdated(updatedManifest);
+          this.dispatchGateway.emitManifestUpdatedToStaff(updatedManifest);
         }
       }
     }
@@ -1855,7 +1918,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         orderIds: pendingOrderIds,
         reason: `${isExpressBatch ? 'Đơn HỎA TỐC chưa có tài xế rảnh: ' : ''}${this.describeWaitingReason(waitingReason)} (đã mở rộng bán kính quét đến ${maxRadius}km, loại trừ ${blacklistedVehicleIds.length} xe từ chối).`,
         zoneId: request.zoneId || 'HCM-ALL',
-      });
+      }, orders);
 
       let finalCode = 'NO_CAPACITY';
       if (dependencyError) {
@@ -2868,12 +2931,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           [...delayedOrders, ...returningOrders].map((o: any) => o.id),
         );
         const handoffByOrderId = new Map<string, DispatcherOrder>();
+        // Đơn có kiện đang nằm ở chỗ sự cố mà chưa biết chỗ đó ở đâu: các kiện
+        // đã lấy phải chờ điều phối viên nhập điểm bàn giao, không tự điều về
+        // điểm lấy gốc (hàng không còn ở đó).
+        const awaitingHandoffOrderIds = new Set<string>();
         if (delayedParentIds.length > 0) {
           const handoffRows = await this.orderRepo.find({
             where: { orderId: In(delayedParentIds) },
           });
           for (const row of handoffRows) {
-            if (row.handoffLat != null && row.handoffLng != null) {
+            if (row.dispatchStatus === 'AWAITING_HANDOFF') {
+              awaitingHandoffOrderIds.add(row.orderId);
+            } else if (row.handoffLat != null && row.handoffLng != null) {
               handoffByOrderId.set(row.orderId, row);
             }
           }
@@ -2933,7 +3002,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                   && (unit.status !== 'RETURNING' || !!handoffForReturn)
                   && (o.status !== 'RETURNING' || unit.status === 'RETURNING')
                   && (!partialOrderIds.has(o.id) || unit.status === 'CREATED')
-                  && (o.status === 'DELAYED' || !!handoffForReturn || unit.status === 'CREATED'),
+                  && (o.status === 'DELAYED' || !!handoffForReturn || unit.status === 'CREATED')
+                  && (!awaitingHandoffOrderIds.has(o.id) || unit.status === 'CREATED'),
               )
               .map((unit: any) => {
                 const item: any = itemById.get(unit.orderItemId) || {};
@@ -2981,6 +3051,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                 };
               });
           }
+          if (awaitingHandoffOrderIds.has(o.id) && o.status !== 'CREATED') return [];
           const legacyHandoff = handoffByOrderId.get(o.id);
           const legacyReturnLeg = o.status === 'RETURNING' && !!legacyHandoff;
           return [
@@ -3630,6 +3701,147 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Tài xế thay đã lấy hàng tại điểm bàn giao: xoá toạ độ bàn giao để một lần
+   * điều phối lại sau này (đơn RETURNING sau giao thất bại, hoặc sự cố lần hai
+   * không có GPS) không gửi tài xế khác tới chỗ sự cố cũ, nơi hàng đã rời đi.
+   * Chỉ xoá khi điểm lấy vừa xong trùng điểm bàn giao (đơn chia nhiều xe còn
+   * có điểm lấy gốc của doanh nghiệp).
+   */
+  private async clearHandoffAfterPickup(stop: ManifestStop): Promise<void> {
+    if (!stop.orderId || stop.lat == null || stop.lng == null) return;
+    const parentOrderId = stop.orderId.split('_PART_')[0];
+    try {
+      await this.orderRepo
+        .createQueryBuilder()
+        .update(DispatcherOrder)
+        .set({
+          handoffLat: null,
+          handoffLng: null,
+          handoffContactName: null,
+          handoffContactPhone: null,
+        })
+        .where('order_id = :orderId', { orderId: parentOrderId })
+        .andWhere('handoff_lat IS NOT NULL AND handoff_lng IS NOT NULL')
+        .andWhere('ABS(handoff_lat - :lat) < 0.000001', { lat: Number(stop.lat) })
+        .andWhere('ABS(handoff_lng - :lng) < 0.000001', { lng: Number(stop.lng) })
+        .execute();
+    } catch (error: any) {
+      this.logger.warn(
+        `Could not clear handoff point of order ${parentOrderId} after pickup: ${error.message}`,
+      );
+    }
+  }
+
+  /**
+   * Đơn có hàng nằm ở chỗ tài xế gặp tai nạn / hỏng xe mà không có vị trí GPS
+   * — đang chờ điều phối viên nhập điểm bàn giao (AWAITING_HANDOFF).
+   */
+  async listAwaitingHandoffs(): Promise<
+    Array<{
+      orderId: string;
+      orderCode: string | null;
+      crashedDriverId: string | null;
+      manifestCode: string | null;
+      contactName: string | null;
+      contactPhone: string | null;
+      since: Date;
+    }>
+  > {
+    const rows = await this.orderRepo.find({
+      where: { dispatchStatus: 'AWAITING_HANDOFF' },
+      order: { updatedAt: 'ASC' },
+    });
+    const result: Awaited<ReturnType<DispatchService['listAwaitingHandoffs']>> = [];
+    for (const row of rows) {
+      const crashed = await this.findCrashedManifestForOrder(row.orderId);
+      result.push({
+        orderId: row.orderId,
+        orderCode: crashed?.orderCode ?? null,
+        crashedDriverId: crashed?.manifest.driverId ?? null,
+        manifestCode: crashed?.manifest.manifestCode ?? null,
+        contactName: row.handoffContactName,
+        contactPhone: row.handoffContactPhone,
+        since: row.updatedAt,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Điều phối viên nhập nơi hàng đang nằm cho một đơn AWAITING_HANDOFF: lưu
+   * làm điểm bàn giao (như khi báo sự cố có GPS), mở lại điều phối tự động và
+   * báo order-service điền toạ độ cho các dòng bàn giao còn trống (để chia
+   * cước theo quãng đường).
+   */
+  async setHandoffLocation(orderId: string, lat: number, lng: number): Promise<void> {
+    if (!isValidCoordinate(lat, lng)) {
+      throw new BadRequestException('INVALID_HANDOFF_COORDINATES');
+    }
+    const row = await this.orderRepo.findOne({ where: { orderId } });
+    if (!row) throw new NotFoundException(`Order ${orderId} is unknown to dispatcher.`);
+    if (row.dispatchStatus !== 'AWAITING_HANDOFF') {
+      throw new ConflictException({
+        code: 'HANDOFF_NOT_AWAITING',
+        message: 'Đơn này không chờ nhập điểm bàn giao.',
+      });
+    }
+    await this.orderRepo
+      .createQueryBuilder()
+      .update(DispatcherOrder)
+      .set({
+        handoffLat: lat,
+        handoffLng: lng,
+        dispatchStatus: 'WAITING_FOR_DRIVER',
+        waitingReason: null,
+      })
+      .where('order_id = :orderId', { orderId })
+      .andWhere("dispatch_status = 'AWAITING_HANDOFF'")
+      .execute();
+
+    const crashed = await this.findCrashedManifestForOrder(orderId);
+    const channel = await this.ensureRabbitPublisherChannel();
+    if (channel) {
+      try {
+        channel.publish(
+          'vector.events',
+          'dispatch.handoff.located',
+          Buffer.from(
+            JSON.stringify({
+              orderId,
+              fromDriverId: crashed?.manifest.driverId ?? null,
+              lat,
+              lng,
+              source: 'MANUAL',
+              timestamp: new Date().toISOString(),
+            }),
+          ),
+          { persistent: true, contentType: 'application/json' },
+        );
+      } catch (error: any) {
+        this.logger.error(`Failed to publish dispatch.handoff.located for ${orderId}: ${error.message}`);
+      }
+    } else {
+      this.logger.warn(`Could not publish dispatch.handoff.located for ${orderId}; fare split keeps the old rule.`);
+    }
+    this.triggerFastRecoveryCheck(`handoff location set for order ${orderId}`);
+  }
+
+  /** Chuyến gần nhất của đơn bị huỷ vì sự cố — để biết tài xế nào đang giữ hàng. */
+  private async findCrashedManifestForOrder(
+    orderId: string,
+  ): Promise<{ manifest: Manifest; orderCode: string | null } | null> {
+    const stop = await this.stopRepo
+      .createQueryBuilder('stop')
+      .innerJoinAndSelect('stop.manifest', 'manifest')
+      .where('stop.order_id = :orderId', { orderId })
+      .andWhere("manifest.status = 'ABORTED_INCIDENT'")
+      .orderBy('manifest.updated_at', 'DESC')
+      .getOne();
+    if (!stop?.manifest) return null;
+    return { manifest: stop.manifest, orderCode: stop.orderCode ?? null };
+  }
+
+  /**
    * Called from AppService when fleet-service confirms a driver's accident
    * (accident.confirmed). Aborts whatever route that driver still had open
    * and hands every cancelled stop to a fresh driver, same pipeline
@@ -3644,9 +3856,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * location becomes the new "pickup" point — a fresh driver is routed there
    * to collect the goods from the crashed vehicle and continue to the
    * original destination. Without coordinates there is no reliable signal
-   * for where the goods physically are, so those go through
-   * notifyManualInterventionRequired instead, same as the "no eligible
-   * driver" case below.
+   * for where the goods physically are (fleet-service already fell back to
+   * the driver's last known fix), so those orders are parked as
+   * AWAITING_HANDOFF — kept out of auto-dispatch until a dispatcher enters
+   * the handoff point (setHandoffLocation) — and announced through
+   * notifyManualInterventionRequired. Also used for BREAKDOWN incidents.
    */
   async abortManifestForAccident(
     driverId: string,
@@ -3659,6 +3873,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       driverPhone?: string;
       vehiclePlateNumber?: string;
     },
+    incidentType: string | null = null,
   ): Promise<void> {
     if (!driverId) {
       this.logger.warn('abortManifestForAccident called without a driverId.');
@@ -3699,7 +3914,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     );
     for (const stop of incompleteStops) {
       stop.status = 'CANCELED';
-      stop.completionNotes = 'Manifest aborted: driver reported an accident.';
+      stop.completionNotes = `Manifest aborted: driver reported ${incidentType === 'BREAKDOWN' ? 'a breakdown' : 'an accident'}.`;
     }
     await this.stopRepo.save(incompleteStops);
     manifest.status = 'ABORTED_INCIDENT';
@@ -3730,14 +3945,40 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         `${redispatchable.length} order unit(s) auto-redispatchable, ${needsManualIntervention.length} need manual handoff.`,
     );
 
+    const handoffContactName = crashedDriver?.driverName
+      ? crashedDriver.vehiclePlateNumber
+        ? `Tài xế cũ: ${crashedDriver.driverName} — Xe ${crashedDriver.vehiclePlateNumber}`
+        : `Tài xế cũ: ${crashedDriver.driverName}`
+      : null;
+
     if (needsManualIntervention.length > 0) {
+      const awaitingOrderIds = this.uniqueIds(
+        needsManualIntervention.map((o) => o.parentOrderId || o.orderId),
+      );
+      // Không có toạ độ nào (kể cả vị trí cuối fleet đã tra): giữ các kiện đã
+      // lấy khỏi vòng điều phối tự động — trước đây vòng 20s điều chúng về
+      // điểm lấy gốc của doanh nghiệp trong khi hàng còn ở chỗ sự cố. Xoá luôn
+      // toạ độ bàn giao của một sự cố trước (nếu có), vì hàng không còn ở đó.
+      await this.orderRepo
+        .createQueryBuilder()
+        .update(DispatcherOrder)
+        .set({
+          dispatchStatus: 'AWAITING_HANDOFF',
+          waitingReason: 'NO_HANDOFF_LOCATION',
+          handoffLat: null,
+          handoffLng: null,
+          handoffContactName,
+          handoffContactPhone: crashedDriver?.driverPhone || null,
+        })
+        .where('order_id IN (:...ids)', { ids: awaitingOrderIds })
+        .andWhere("dispatch_status <> 'CANCELED'")
+        .execute();
       await this.notifyManualInterventionRequired({
-        orderIds: this.uniqueIds(
-          needsManualIntervention.map((o) => o.parentOrderId || o.orderId),
-        ),
+        orderIds: awaitingOrderIds,
         zoneId: manifest.zoneId || 'HCM-ALL',
-        reason: `Goods already picked up/being returned by driver ${driverId} before their accident on manifest ${manifest.manifestCode} — no GPS was captured for this report, needs manual handoff to a new driver.`,
-      });
+        // Lý do này hiện trên lịch sử đơn của doanh nghiệp (order-service DISPATCH_ATTENTION).
+        reason: `Hàng đã lấy còn ở chỗ tài xế báo ${this.incidentLabel(incidentType)} nhưng không có vị trí GPS — đang chờ điều phối viên xác định điểm bàn giao để cử tài xế khác tới lấy.`,
+      }, needsManualIntervention);
     }
 
     // Persist the crash-site handoff BEFORE attempting to redispatch, not
@@ -3763,12 +4004,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         .set({
           handoffLat: incidentLocation.lat,
           handoffLng: incidentLocation.lng,
-          handoffContactName: crashedDriver?.driverName
-            ? crashedDriver.vehiclePlateNumber
-              ? `Tài xế cũ: ${crashedDriver.driverName} — Xe ${crashedDriver.vehiclePlateNumber}`
-              : `Tài xế cũ: ${crashedDriver.driverName}`
-            : null,
+          handoffContactName,
           handoffContactPhone: crashedDriver?.driverPhone || null,
+          // Một sự cố trước của cùng đơn thiếu GPS: giờ đã biết hàng ở đâu.
+          dispatchStatus: () =>
+            "CASE WHEN dispatch_status = 'AWAITING_HANDOFF' THEN 'WAITING_FOR_DRIVER' ELSE dispatch_status END",
+          waitingReason: () =>
+            "CASE WHEN dispatch_status = 'AWAITING_HANDOFF' THEN NULL ELSE waiting_reason END",
         })
         .where('order_id IN (:...ids)', { ids: handoffOrderIds })
         .execute();
@@ -4122,7 +4364,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         orderIds,
         zoneId: manifest.zoneId || 'HCM-ALL',
         reason: `Manifest ${manifest.manifestCode} reached the maximum of ${this.maxManifestRedispatchAttempts} re-dispatch attempts.`,
-      });
+      }, manifest.stops);
       return;
     }
 
@@ -4149,7 +4391,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         orderIds: [...orderIds],
         zoneId: manifest.zoneId || 'HCM-ALL',
         reason: `Orders from manifest ${manifest.manifestCode} cannot be re-dispatched because they are no longer eligible.`,
-      });
+      }, manifest.stops);
       return;
     }
 
@@ -6018,6 +6260,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     });
     if (!transition.changed) return transition.stop;
     const stop = transition.stop;
+
+    if (
+      stop.stopType === 'PICKUP' &&
+      (nextStatus === 'COMPLETED' || nextStatus === 'SUCCESS')
+    ) {
+      await this.clearHandoffAfterPickup(stop);
+    }
 
     // Also update the manifest status if all stops are completed
     const manifest = await this.manifestRepo.findOne({

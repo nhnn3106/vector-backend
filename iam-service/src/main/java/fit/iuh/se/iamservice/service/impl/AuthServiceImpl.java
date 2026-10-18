@@ -133,7 +133,7 @@ public class AuthServiceImpl implements AuthService {
     @org.springframework.transaction.annotation.Transactional
     public AuthResponse login(LoginRequest request) {
         log.info("Attempting login for username: {}", request.getUsername());
-        Optional<User> userOpt = userRepository.findByUsername(request.getUsername());
+        Optional<User> userOpt = findByLoginIdentifier(request.getUsername());
         if (userOpt.isEmpty()) {
             log.warn("Login failed: Username {} not found", request.getUsername());
             return AuthResponse.builder().status(401).message("Invalid credentials").build();
@@ -188,7 +188,7 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public AuthResponse forgotPassword(ForgotPasswordRequest request) {
         String username = request.getUsername().trim();
-        Optional<User> userOpt = userRepository.findByUsername(username);
+        Optional<User> userOpt = findByLoginIdentifier(username);
 
         if (userOpt.isPresent()) {
             User user = userOpt.get();
@@ -219,7 +219,7 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @org.springframework.transaction.annotation.Transactional
     public AuthResponse resetPassword(ResetPasswordRequest request) {
-        Optional<User> userOpt = userRepository.findByUsername(request.getUsername().trim());
+        Optional<User> userOpt = findByLoginIdentifier(request.getUsername().trim());
         if (userOpt.isEmpty() || userOpt.get().getLoginType() != LoginType.LOCAL || userOpt.get().getPasswordHash() == null) {
             return AuthResponse.builder().status(400).message("Invalid or expired verification code").build();
         }
@@ -306,10 +306,6 @@ public class AuthServiceImpl implements AuthService {
         if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
         }
-        if (request.getEmail() != null && !request.getEmail().trim().isEmpty()
-                && userRepository.findByEmail(request.getEmail()).isPresent()) {
-            return AuthResponse.builder().status(400).message("Email already exists").build();
-        }
         if (driverRepository.findByNationalId(request.getNationalId()).isPresent()) {
             return AuthResponse.builder().status(400).message("National ID already exists").build();
         }
@@ -321,7 +317,6 @@ public class AuthServiceImpl implements AuthService {
                 .orElseGet(() -> roleRepository.save(Role.builder().name(RoleType.DRIVER).build()));
         User user = userRepository.save(User.builder()
                 .phoneNumber(request.getPhoneNumber())
-                .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .displayName(request.getFullName())
                 .roles(new HashSet<>(Set.of(driverRole)))
@@ -368,7 +363,7 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @org.springframework.transaction.annotation.Transactional
     public AuthResponse registerEnterprise(EnterpriseRegisterRequest request) {
-        log.info("Processing enterprise registration for email: {}", request.getEmail());
+        log.info("Processing enterprise registration for company: {}", request.getCompanyLegalName());
         String verifiedPhone = otpService.getPhoneFromRegistrationToken(request.getPhoneVerificationToken());
         if (verifiedPhone == null
                 || !verifiedPhone.equals(FirebasePhoneTokenVerifier.toNationalFormat(request.getPhoneNumber()))) {
@@ -376,20 +371,7 @@ public class AuthServiceImpl implements AuthService {
                     .message("Số điện thoại chưa được xác minh hoặc phiên xác minh đã hết hạn, vui lòng xác minh lại").build();
         }
         
-        User leftoverSocialUser = null;
-        if (request.getEmail() != null && !request.getEmail().trim().isEmpty()) {
-            Optional<User> existing = userRepository.findByEmail(request.getEmail());
-            if (existing.isPresent() && isLeftoverSocialUser(existing.get())) {
-                leftoverSocialUser = existing.get();
-            } else if (existing.isPresent()) {
-                log.warn("Enterprise registration failed: Email {} already exists", request.getEmail());
-                return AuthResponse.builder().status(400).message("Email already exists").build();
-            }
-        }
-        
-        final User reusable = leftoverSocialUser;
-        if (userRepository.findByPhoneNumber(verifiedPhone)
-                .filter(u -> reusable == null || !u.getId().equals(reusable.getId())).isPresent()) {
+        if (userRepository.findByPhoneNumber(verifiedPhone).isPresent()) {
             log.warn("Enterprise registration failed: Phone {} already exists", request.getPhoneNumber());
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
         }
@@ -400,15 +382,14 @@ public class AuthServiceImpl implements AuthService {
         }
 
         // 1. Create User
-        User user = leftoverSocialUser != null ? leftoverSocialUser : User.builder()
-                .email(request.getEmail() != null && !request.getEmail().trim().isEmpty() ? request.getEmail() : null)
+        User user = User.builder()
+                .phoneNumber(verifiedPhone) // dang 0xxxxxxxxx nhu moi SDT trong DB
+                .passwordHash(passwordEncoder.encode(request.getPassword()))
+                .displayName(request.getCompanyLegalName()) // Map companyLegalName to displayName
+                .isPhoneVerified(true)
+                .loginType(LoginType.LOCAL)
                 .build();
-        user.setPhoneNumber(verifiedPhone); // dang 0xxxxxxxxx nhu moi SDT trong DB
-        user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
-        user.setDisplayName(request.getCompanyLegalName()); // Map companyLegalName to displayName
-        user.setPhoneVerified(true);
-        user.setLoginType(LoginType.LOCAL);
-                
+
         // Assign the business role to the enterprise account.
         Optional<Role> roleOpt = roleRepository.findByName(RoleType.BUSINESS);
         Role role = roleOpt.orElseGet(() -> roleRepository.save(Role.builder().name(RoleType.BUSINESS).build()));
@@ -520,12 +501,14 @@ public class AuthServiceImpl implements AuthService {
     }
 
     /**
-     * User do dang nhap Google (da go 2026-10-17) tu tao: khong vai tro, khong mat khau.
-     * Van con trong DB, nen dang ky doanh nghiep bang email do thi dung lai dong nay
-     * thay vi bao "Email already exists".
+     * Tai xe va doanh nghiep khong con khai email (2026-10-17); email cu trong DB chua
+     * xac minh nen khong duoc dung de dang nhap / dat lai mat khau: ai do tung khai nham
+     * email cua nguoi khac thi chu email co the chiem tai khoan. Email da xac minh
+     * (admin, demo, doi email tren web) van dung binh thuong.
      */
-    private static boolean isLeftoverSocialUser(User user) {
-        return user.getRoles().isEmpty() && user.getPasswordHash() == null;
+    private Optional<User> findByLoginIdentifier(String username) {
+        return userRepository.findByUsername(username)
+                .filter(user -> username.equals(user.getPhoneNumber()) || user.isEmailVerified());
     }
 
     @Override
@@ -534,7 +517,7 @@ public class AuthServiceImpl implements AuthService {
             return AuthResponse.builder().status(400).message("Số điện thoại đã tồn tại").build();
         }
         if (request.getEmail() != null && !request.getEmail().isEmpty()
-                && userRepository.findByEmail(request.getEmail()).filter(u -> !isLeftoverSocialUser(u)).isPresent()) {
+                && userRepository.findByEmail(request.getEmail()).isPresent()) {
             return AuthResponse.builder().status(400).message("Email đã tồn tại").build();
         }
         if (request.getNationalId() != null && !request.getNationalId().isEmpty()

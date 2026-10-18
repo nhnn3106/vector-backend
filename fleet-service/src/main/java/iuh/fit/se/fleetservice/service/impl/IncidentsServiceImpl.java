@@ -1,5 +1,6 @@
 package iuh.fit.se.fleetservice.service.impl;
 
+import iuh.fit.se.fleetservice.client.LastKnownLocationClient;
 import iuh.fit.se.fleetservice.dto.incidents.IncidentCreateRequest;
 import iuh.fit.se.fleetservice.dto.incidents.IncidentResponse;
 import iuh.fit.se.fleetservice.dto.incidents.IncidentUpdateDetailsRequest;
@@ -28,6 +29,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -60,14 +63,18 @@ public class IncidentsServiceImpl implements IncidentsService {
     private final TasksRepository tasksRepository;
     private final IncidentMapper incidentMapper;
     private final FleetEventPublisher fleetEventPublisher;
+    private final LastKnownLocationClient lastKnownLocationClient;
+
+    private static final DateTimeFormatter VN_TIME = DateTimeFormatter.ofPattern("HH:mm dd/MM")
+            .withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
     @Override
     public IncidentResponse create(IncidentCreateRequest request) {
-        // Tài xế chỉ được tự báo Va chạm / Tai nạn; NETWORK_ISSUE do hệ thống tự ghi.
+        // Tài xế chỉ được tự báo Tai nạn hoặc Hỏng xe; NETWORK_ISSUE do hệ thống tự ghi.
         if (request.getIncidentType() == null) {
             request.setIncidentType(IncidentType.ACCIDENT);
-        } else if (request.getIncidentType() != IncidentType.ACCIDENT) {
-            throw new BusinessRuleViolationException("Only ACCIDENT incidents can be reported");
+        } else if (!request.getIncidentType().stopsVehicle()) {
+            throw new BusinessRuleViolationException("Only ACCIDENT or BREAKDOWN incidents can be reported");
         }
         Drivers driver = getDriver(request.getDriverId());
         // The driver app only knows dispatcher-service's manifest-stop id, which
@@ -119,7 +126,7 @@ public class IncidentsServiceImpl implements IncidentsService {
         incident.setStatus(request.getIncidentStatus());
         if (request.getIncidentStatus() == IncidentStatus.RESOLVED) {
             incident.setResolvedAt(LocalDateTime.now());
-            if (incident.getIncidentType() == IncidentType.ACCIDENT) {
+            if (incident.getIncidentType() != null && incident.getIncidentType().stopsVehicle()) {
                 releaseDriverAndVehicleAfterAccident(incident);
             }
         }
@@ -258,8 +265,9 @@ public class IncidentsServiceImpl implements IncidentsService {
     }
 
     /**
-     * Shared heavy flow for a confirmed accident, whichever door it came
-     * through (driver self-report, or an unanswered 30s confirmation window):
+     * Shared heavy flow for a confirmed accident or a reported breakdown,
+     * whichever door it came through (driver self-report, or an unanswered 30s
+     * confirmation window):
      * lock the driver and vehicle out of dispatch, and hand every order this
      * driver still had in flight to dispatcher-service/order-service so they
      * can be reassigned and communicated to the customer.
@@ -281,6 +289,8 @@ public class IncidentsServiceImpl implements IncidentsService {
             vehiclesRepository.save(vehicle);
         }
 
+        String locationSource = fillMissingLocation(incident, driver);
+
         List<UUID> orderIds = tasksRepository
                 .findByDriverIdAndStatusNotIn(driver.getId(), List.of(TaskStatus.SUCCESS, TaskStatus.FAILED, TaskStatus.CANCELLED))
                 .stream()
@@ -299,6 +309,8 @@ public class IncidentsServiceImpl implements IncidentsService {
                             .timestamp(LocalDateTime.now())
                             .lat(incident.getLat())
                             .lng(incident.getLng())
+                            .incidentType(incident.getIncidentType() != null ? incident.getIncidentType().name() : null)
+                            .locationSource(locationSource)
                             .driverName(driver.getFullName())
                             .driverPhone(driver.getPhoneNumber())
                             .vehiclePlateNumber(vehicle != null ? vehicle.getPlateNumber() : null)
@@ -307,6 +319,37 @@ public class IncidentsServiceImpl implements IncidentsService {
         } catch (Exception e) {
             log.error("Failed to publish AccidentConfirmedEvent for incident {}: {}", incident.getId(), e.getMessage(), e);
         }
+    }
+
+    /**
+     * Báo cáo không kèm toạ độ (app không lấy được GPS) thì lấy vị trí cuối
+     * còn biết của tài xế ở location-service, để tài xế thay biết tới đâu lấy
+     * hàng và tiền cước chia được theo quãng đường. Trả nguồn toạ độ:
+     * REPORTED (sự cố đã có toạ độ), LIVE / SILENCE / HISTORY (tra lại), hoặc null nếu
+     * vẫn không có — khi đó dispatcher giữ đơn chờ điều phối viên nhập điểm bàn giao.
+     */
+    private String fillMissingLocation(Incidents incident, Drivers driver) {
+        if (incident.getLat() != null && incident.getLng() != null) {
+            return "REPORTED";
+        }
+        var lastKnown = lastKnownLocationClient.find(driver.getId());
+        String note;
+        String source = null;
+        if (lastKnown.isPresent()) {
+            var location = lastKnown.get();
+            incident.setLat(location.lat());
+            incident.setLng(location.lng());
+            source = location.source() != null ? location.source() : "LAST_KNOWN";
+            note = "[Tự động] Báo cáo không kèm GPS — dùng vị trí cuối của tài xế"
+                    + (location.recordedAt() != null ? " lúc " + VN_TIME.format(location.recordedAt()) : "") + ".";
+        } else {
+            note = "[Tự động] Không có vị trí GPS — điều phối viên cần nhập điểm bàn giao hàng.";
+        }
+        incident.setDescription(incident.getDescription() != null && !incident.getDescription().isBlank()
+                ? incident.getDescription() + "\n" + note
+                : note);
+        incidentsRepository.save(incident);
+        return source;
     }
 
     /** Best-effort: the task this driver is currently working, for incident context. Null is fine — not every incident maps to one task. */

@@ -142,6 +142,8 @@ services:
       - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
       # Chi de test cuc bo nhanh chuoi phat hien tai nan (mac dinh giu nguyen 30s).
       - ACCIDENT_CONFIRMATION_WINDOW_SECONDS=${ACCIDENT_CONFIRMATION_WINDOW_SECONDS:-30}
+      # Tai nan / hong xe bao thieu GPS: lay vi tri cuoi cua tai xe o location-service.
+      - LOCATION_SERVICE_URL=http://location-service:8085
     depends_on:
       rabbitmq:
         condition: service_healthy

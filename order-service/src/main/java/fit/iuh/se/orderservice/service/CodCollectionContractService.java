@@ -3,9 +3,11 @@ package fit.iuh.se.orderservice.service;
 import fit.iuh.se.orderservice.dto.response.CodCollectionContractResponse;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
+import fit.iuh.se.orderservice.entities.ShipmentUnitHandoff;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.exception.ResourceNotFoundException;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.repositories.ShipmentUnitHandoffRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -29,6 +32,7 @@ public class CodCollectionContractService {
 
     private final OrderRepository orderRepository;
     private final ShipmentUnitRepository shipmentUnitRepository;
+    private final ShipmentUnitHandoffRepository shipmentUnitHandoffRepository;
     private final RestTemplate restTemplate;
 
     @Value("${fleet-service.url:http://localhost:8082}")
@@ -46,6 +50,18 @@ public class CodCollectionContractService {
         List<ShipmentUnit> driverUnits = orderUnits.stream()
                 .filter(unit -> fleetDriverId.equals(unit.getDriverId()))
                 .toList();
+        // Tài xế gặp tai nạn / hỏng xe đã bàn giao kiện cho tài xế thay (kiện giờ
+        // đứng tên người thay) nhưng ký quỹ vẫn giữ tới khi người thay lấy được
+        // hàng: hợp đồng lúc nhả tính theo các kiện họ đã bàn giao mà chưa nhả.
+        boolean handoffRelease = false;
+        if (driverUnits.isEmpty()) {
+            Set<UUID> handedOver = shipmentUnitHandoffRepository
+                    .findByOrderIdAndFromDriverIdAndEscrowReleasedAtIsNull(orderId, fleetDriverId).stream()
+                    .map(ShipmentUnitHandoff::getShipmentUnitId)
+                    .collect(Collectors.toSet());
+            driverUnits = orderUnits.stream().filter(unit -> handedOver.contains(unit.getId())).toList();
+            handoffRelease = !driverUnits.isEmpty();
+        }
         if (driverUnits.isEmpty()) {
             throw new ResourceNotFoundException(
                     "Fleet driver does not own shipment units for order " + orderId);
@@ -60,7 +76,8 @@ public class CodCollectionContractService {
         boolean shippingFeeOnly = declaredValue.signum() == 0;
         BigDecimal shippingFee = shippingFeeOnly ? driverShippingFee(order, driverUnits.size(), orderUnits.size()) : BigDecimal.ZERO;
         BigDecimal collectionAmount = shippingFeeOnly ? shippingFee : declaredValue;
-        boolean eligible = "COD".equalsIgnoreCase(order.getPaymentMethod())
+        boolean eligible = !handoffRelease
+                && "COD".equalsIgnoreCase(order.getPaymentMethod())
                 && order.getCustomerId() != null
                 && collectionAmount.compareTo(BigDecimal.ZERO) > 0
                 && driverUnits.stream().anyMatch(unit -> COLLECTION_ELIGIBLE_UNIT_STATUSES.contains(unit.getStatus()))
@@ -80,6 +97,7 @@ public class CodCollectionContractService {
                 .collectionKind(shippingFeeOnly ? "SHIPPING_FEE" : "GOODS")
                 .shippingFee(shippingFee)
                 .collectionEligible(eligible)
+                .handoffRelease(handoffRelease)
                 .build();
     }
 

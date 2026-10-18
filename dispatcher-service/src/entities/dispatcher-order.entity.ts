@@ -27,9 +27,15 @@ export class DispatcherOrder {
   @Column({ name: 'external_delivery_hub_id', type: 'uuid', nullable: true })
   externalDeliveryHubId: string | null;
 
-  /** PENDING until dispatch starts; WAITING_FOR_DRIVER while retryable; CANCELED is terminal. */
+  /**
+   * PENDING until dispatch starts; WAITING_FOR_DRIVER while retryable; CANCELED is terminal.
+   * AWAITING_HANDOFF: tài xế gặp tai nạn / hỏng xe khi đang cầm hàng mà không có
+   * toạ độ nào (kể cả vị trí cuối) — kiện đã lấy KHÔNG được tự điều lại (điều về
+   * điểm lấy gốc là sai, hàng đâu còn ở đó) cho tới khi điều phối viên nhập điểm
+   * bàn giao (DispatchService.setHandoffLocation).
+   */
   @Column({ name: 'dispatch_status', type: 'varchar', default: 'PENDING' })
-  dispatchStatus: 'PENDING' | 'WAITING_FOR_DRIVER' | 'DISPATCHED' | 'CANCELED';
+  dispatchStatus: 'PENDING' | 'WAITING_FOR_DRIVER' | 'DISPATCHED' | 'CANCELED' | 'AWAITING_HANDOFF';
 
   @Column({ name: 'waiting_reason', type: 'varchar', nullable: true })
   waitingReason:
@@ -37,6 +43,7 @@ export class DispatcherOrder {
     | 'NO_AVAILABLE_DRIVER'
     | 'NO_FRESH_LOCATION'
     | 'NO_CAPACITY'
+    | 'NO_HANDOFF_LOCATION'
     | null;
 
   @Column({ name: 'dispatch_attempt_count', type: 'int', default: 0 })
