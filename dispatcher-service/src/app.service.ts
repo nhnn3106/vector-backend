@@ -357,13 +357,21 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       data,
     );
     try {
+      // Hỏng xe (BREAKDOWN) đi chung luồng tai nạn, chỉ khác nhãn.
+      const incidentType =
+        data.incidentType === 'BREAKDOWN' ? 'BREAKDOWN' : 'ACCIDENT';
+      const noLocation =
+        typeof data.lat !== 'number' || typeof data.lng !== 'number';
       // Tra chủ đơn trước abortManifestForAccident: sau đó chuyến đã bị huỷ.
       this.dispatchGateway.emitIncidentAlert(
         {
-          title: '🚨 TAI NẠN',
-          message: `Tài xế ${data.driverId} gặp tai nạn — đang điều phối lại ${(data.orderIds || []).length} đơn cho tài xế khác.`,
+          title: incidentType === 'BREAKDOWN' ? '🔧 HỎNG XE' : '🚨 TAI NẠN',
+          message:
+            `Tài xế ${data.driverId} ${incidentType === 'BREAKDOWN' ? 'bị hỏng xe' : 'gặp tai nạn'} — ` +
+            `đang điều phối lại ${(data.orderIds || []).length} đơn cho tài xế khác` +
+            (noLocation ? ' (không có vị trí GPS, hàng đã lấy cần nhập điểm bàn giao).' : '.'),
           incidentId: data.incidentId,
-          type: 'ACCIDENT',
+          type: incidentType,
         },
         await this.dispatchService.findActiveOrderOwnersForDriver(
           data.driverId,
@@ -385,6 +393,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
               ? data.vehiclePlateNumber
               : undefined,
         },
+        incidentType,
       );
     } catch (error) {
       console.error(`[Dispatcher] Error handling accident confirmed:`, error);
