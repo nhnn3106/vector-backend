@@ -19,6 +19,11 @@ public class CodCollectionContractDto {
     /** Phần phí ship của tài xế — chỉ có nghĩa với {@link #KIND_SHIPPING_FEE}. */
     private BigDecimal shippingFee;
     private boolean collectionEligible;
+    /**
+     * true = order-service dựng hợp đồng từ các kiện tài xế này đã bàn giao sau
+     * tai nạn / hỏng xe (kiện giờ đứng tên tài xế thay) — chỉ để nhả ký quỹ.
+     */
+    private boolean handoffRelease;
 
     public static final String KIND_GOODS = "GOODS";
     /** Đơn COD khai giá 0: QR thu phí ship thay cho tiền mặt, tiền thuộc về tài xế/nền tảng. */

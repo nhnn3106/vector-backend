@@ -185,9 +185,10 @@ public class DriverEscrowService {
      * {@code order.getDriverId()} — chỉ còn giữ tài xế nhận sau cùng). Gọi
      * nơi này tường minh driverId + amount thay vì suy từ order.
      */
-    public void refundForDriver(Order order, UUID driverId, BigDecimal amount) {
+    /** @return false khi gọi payment-service thất bại (đã ghi cảnh báo), để người gọi thử lại sau. */
+    public boolean refundForDriver(Order order, UUID driverId, BigDecimal amount) {
         if (driverId == null || amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
-            return;
+            return true;
         }
         String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/refund"
                 + "?driverId=" + driverId
@@ -199,7 +200,9 @@ public class DriverEscrowService {
             recordFailure(order, driverId,
                     "CẢNH BÁO: Không hoàn được escrow " + amount
                             + " cho tài xế " + driverId + " sau tai nạn — cần kiểm tra thủ công.");
+            return false;
         }
+        return true;
     }
 
     /**

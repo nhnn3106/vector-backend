@@ -160,7 +160,9 @@ public class PaymentController {
         assertInternal(authentication);
         CodCollectionContractDto contract = orderCodContractClient.get(orderId, driverId);
         if ("COD".equalsIgnoreCase(contract.getPaymentMethod())) {
-            if ("RETURNING".equalsIgnoreCase(contract.getOrderStatus())) {
+            // Tài xế gặp sự cố trên chặng hoàn đã bàn giao kiện cho tài xế thay: nhả
+            // ký quỹ của họ dù đơn còn đang hoàn (người thay giữ ký quỹ riêng).
+            if ("RETURNING".equalsIgnoreCase(contract.getOrderStatus()) && !contract.isHandoffRelease()) {
                 throw new IllegalStateException("RETURNING is not a terminal refund state.");
             }
             codSettlementService.cancel(contract);
