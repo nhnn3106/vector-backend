@@ -17,7 +17,7 @@ public class IncidentCreateRequest {
 
     private UUID vehicleId;
 
-    /** Bỏ trống = ACCIDENT; mọi loại khác bị từ chối (xem IncidentsServiceImpl#create). */
+    /** Bỏ trống = ACCIDENT; chỉ nhận ACCIDENT hoặc BREAKDOWN (xem IncidentsServiceImpl#create). */
     private IncidentType incidentType;
 
 
