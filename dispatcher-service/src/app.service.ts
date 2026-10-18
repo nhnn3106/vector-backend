@@ -310,7 +310,8 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         return;
       }
 
-      // We broadcast it to the Admin Web so they can show an alert immediately
+      // Back-office nhận bản đầy đủ; doanh nghiệp có đơn trên chuyến của tài
+      // xế này chỉ nhận thông báo chung (xem DispatchGateway.emitIncidentAlert).
       const alertPayload = {
         title: '⚠️ Báo Cáo Sự Cố',
         message: `Tài xế ${data.driverId || 'N/A'} gặp sự cố: ${data.description || 'Không rõ'}`,
@@ -318,7 +319,14 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
         type: data.incidentType,
       };
 
-      this.dispatchGateway.emitIncidentAlert(alertPayload);
+      this.dispatchGateway.emitIncidentAlert(
+        alertPayload,
+        data.driverId
+          ? await this.dispatchService.findActiveOrderOwnersForDriver(
+              data.driverId,
+            )
+          : new Map(),
+      );
     } catch (error) {
       console.error(`[Dispatcher] Error handling incident reported:`, error);
     }
@@ -349,12 +357,18 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       data,
     );
     try {
-      this.dispatchGateway.emitIncidentAlert({
-        title: '🚨 TAI NẠN',
-        message: `Tài xế ${data.driverId} gặp tai nạn — đang điều phối lại ${(data.orderIds || []).length} đơn cho tài xế khác.`,
-        incidentId: data.incidentId,
-        type: 'ACCIDENT',
-      });
+      // Tra chủ đơn trước abortManifestForAccident: sau đó chuyến đã bị huỷ.
+      this.dispatchGateway.emitIncidentAlert(
+        {
+          title: '🚨 TAI NẠN',
+          message: `Tài xế ${data.driverId} gặp tai nạn — đang điều phối lại ${(data.orderIds || []).length} đơn cho tài xế khác.`,
+          incidentId: data.incidentId,
+          type: 'ACCIDENT',
+        },
+        await this.dispatchService.findActiveOrderOwnersForDriver(
+          data.driverId,
+        ),
+      );
       await this.dispatchService.abortManifestForAccident(
         data.driverId,
         data.vehicleId,

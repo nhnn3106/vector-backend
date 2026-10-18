@@ -22,12 +22,35 @@ type AuthenticatedSocket = Socket & {
   data: {
     driverId?: string;
     sid?: string;
+    /** Id người dùng IAM (claim sub) — cũng là ManifestStop.businessUserId của doanh nghiệp. */
+    userId?: string;
+    roles?: string[];
   };
+};
+
+/** orderId (đơn cha hoặc kiện) -> id người dùng IAM của doanh nghiệp đặt đơn. */
+export type OrderOwnerMap = ReadonlyMap<string, string | null | undefined>;
+
+export type IncidentAlertPayload = {
+  title: string;
+  message: string;
+  incidentId?: string;
+  type?: string;
 };
 
 /** Cung mot key/channel voi AuthServiceImpl.revokeAllSessions (iam-service). */
 const REVOKED_SESSION_PREFIX = 'revoked:sid:';
 const SESSION_REVOKED_CHANNEL = 'session:revoked';
+
+/** Room của back-office (SUPER_ADMIN / DISPATCHER) — được xem cảnh báo của mọi đơn. */
+const STAFF_ROOM = 'staff';
+const STAFF_ROLES = [
+  'SUPER_ADMIN',
+  'ROLE_SUPER_ADMIN',
+  'DISPATCHER',
+  'ROLE_DISPATCHER',
+];
+const BUSINESS_ROLES = ['BUSINESS', 'ROLE_BUSINESS'];
 
 @WebSocketGateway({ cors: true })
 export class DispatchGateway
@@ -80,6 +103,10 @@ export class DispatchGateway
           throw new Error('Session revoked.');
         }
         (client as AuthenticatedSocket).data.sid = claims.sid;
+        (client as AuthenticatedSocket).data.userId = claims.sub;
+        (client as AuthenticatedSocket).data.roles = Array.isArray(claims.roles)
+          ? claims.roles
+          : [];
         const requestedDriverId = client.handshake.query.driverId;
         if (typeof requestedDriverId === 'string' && requestedDriverId) {
           if (!this.hasDriverRole(claims.roles)) {
@@ -101,14 +128,30 @@ export class DispatchGateway
     });
   }
 
+  /**
+   * Socket chỉ nhận sự kiện của room mình vào: tài xế -> driver:<id>, back-office
+   * -> staff, doanh nghiệp -> business:<userId>. Socket không thuộc room nào
+   * (vd tài khoản tài xế mở web không kèm driverId) không nhận cảnh báo nào.
+   */
   handleConnection(client: AuthenticatedSocket, ...args: any[]) {
-    const driverId = client.data.driverId;
+    const { driverId, userId } = client.data;
+    const roles: string[] = client.data.roles ?? [];
+    const rooms: string[] = [];
     if (driverId) {
-      void client.join(this.driverRoom(driverId));
-      this.logger.log(`Client connected: ${client.id} - DriverId: ${driverId}`);
-    } else {
-      this.logger.log(`Client connected without driverId: ${client.id}`);
+      rooms.push(this.driverRoom(driverId));
     }
+    if (roles.some((role) => STAFF_ROLES.includes(role))) {
+      rooms.push(STAFF_ROOM);
+    }
+    if (userId && roles.some((role) => BUSINESS_ROLES.includes(role))) {
+      rooms.push(this.businessRoom(userId));
+    }
+    if (rooms.length) {
+      void client.join(rooms);
+    }
+    this.logger.log(
+      `Client connected: ${client.id} - rooms: ${rooms.join(', ') || '(none)'}`,
+    );
   }
 
   handleDisconnect(client: Socket) {
@@ -125,6 +168,29 @@ export class DispatchGateway
    */
   private driverRoom(driverId: string): string {
     return `driver:${driverId}`;
+  }
+
+  private businessRoom(userId: string): string {
+    return `business:${userId}`;
+  }
+
+  /**
+   * Gom orderIds theo doanh nghiệp chủ đơn để mỗi doanh nghiệp chỉ thấy id đơn
+   * của chính mình. Đơn không rõ chủ thì chỉ back-office thấy.
+   */
+  private groupOrderIdsByBusiness(
+    orderIds: string[],
+    owners: OrderOwnerMap,
+  ): Map<string, string[]> {
+    const byBusiness = new Map<string, string[]>();
+    for (const orderId of orderIds) {
+      const businessUserId = owners.get(orderId);
+      if (!businessUserId) continue;
+      const ownOrderIds = byBusiness.get(businessUserId) ?? [];
+      if (!ownOrderIds.includes(orderId)) ownOrderIds.push(orderId);
+      byBusiness.set(businessUserId, ownOrderIds);
+    }
+    return byBusiness;
   }
 
   /** Số socket đang kết nối của tài xế; 0 = không gửi được gì. */
@@ -203,32 +269,82 @@ export class DispatchGateway
     this.emitToDriver(driverId, event, payload);
   }
 
-  broadcastManualInterventionRequired(payload: {
-    orderIds: string[];
-    reason: string;
-    zoneId?: string;
-    timestamp?: string;
-  }) {
+  /**
+   * Back-office nhận đủ danh sách đơn; mỗi doanh nghiệp chỉ nhận bản đã lọc còn
+   * đơn của mình (dashboard so với đơn đang xem). Trước đây server.emit phát
+   * tới mọi socket nên doanh nghiệp thấy cả id đơn/tài xế của doanh nghiệp khác.
+   */
+  emitManualInterventionRequired(
+    payload: {
+      orderIds: string[];
+      reason: string;
+      zoneId?: string;
+      timestamp?: string;
+    },
+    owners: OrderOwnerMap = new Map(),
+  ) {
     this.logger.warn(
       `[DispatchGateway] Manual intervention required for orders: ${payload.orderIds.join(', ')}`,
     );
-    this.server.emit('dispatcher.manual_intervention_required', {
+    const event = {
       ...payload,
       timestamp: payload.timestamp || new Date().toISOString(),
-    });
+    };
+    this.server
+      .to(STAFF_ROOM)
+      .emit('dispatcher.manual_intervention_required', event);
+    for (const [businessUserId, orderIds] of this.groupOrderIdsByBusiness(
+      event.orderIds,
+      owners,
+    )) {
+      this.server
+        .to(this.businessRoom(businessUserId))
+        .emit('dispatcher.manual_intervention_required', {
+          ...event,
+          orderIds,
+        });
+    }
   }
 
-  broadcastManifestUpdated(payload: any) {
-    this.server.emit('manifest.updated', payload);
+  /**
+   * Chuyến chưa có tài xế đổi tuyến: chỉ back-office theo dõi. Manifest đầy đủ
+   * có tên/SĐT/địa chỉ người nhận của nhiều doanh nghiệp, và app tài xế lẫn
+   * driver-simulator đều thay chuyến hiện tại bằng mọi manifest.updated nhận được.
+   */
+  emitManifestUpdatedToStaff(payload: any) {
+    this.server.to(STAFF_ROOM).emit('manifest.updated', payload);
   }
 
   emitManifestUpdated(driverId: string, payload: any) {
     this.emitToDriver(driverId, 'manifest.updated', payload);
   }
 
-  emitIncidentAlert(payload: any) {
-    this.logger.log(`Broadcasting incident alert to all clients`);
-    this.server.emit('incidentAlert', payload);
+  /**
+   * Back-office nhận bản đầy đủ (id tài xế + mô tả tài xế tự gõ). Doanh nghiệp
+   * có đơn trên chuyến của tài xế đó chỉ nhận thông báo chung kèm id đơn của
+   * mình — không kèm mô tả tự do của tài xế hay số đơn của doanh nghiệp khác.
+   */
+  emitIncidentAlert(
+    payload: IncidentAlertPayload,
+    owners: OrderOwnerMap = new Map(),
+  ) {
+    this.server.to(STAFF_ROOM).emit('incidentAlert', payload);
+    const byBusiness = this.groupOrderIdsByBusiness([...owners.keys()], owners);
+    for (const [businessUserId, orderIds] of byBusiness) {
+      this.server.to(this.businessRoom(businessUserId)).emit('incidentAlert', {
+        title: payload.title,
+        message:
+          payload.type === 'ACCIDENT'
+            ? 'Tài xế đang chở đơn của bạn gặp tai nạn — hệ thống đang điều phối lại cho tài xế khác.'
+            : 'Tài xế đang chở đơn của bạn báo sự cố — điều phối viên đang xử lý.',
+        incidentId: payload.incidentId,
+        type: payload.type,
+        orderIds,
+      });
+    }
+    this.logger.log(
+      `Emitted incident alert to staff + ${byBusiness.size} business(es)`,
+    );
   }
 
   /** Pushes the "are you OK?" prompt to a single driver's socket — this one must never go to every client. */

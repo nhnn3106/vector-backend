@@ -52,8 +52,8 @@ function makeGateway(): AnyRepo {
     emitManifestAddonOffered: jest.fn(),
     emitManifestAddonResolved: jest.fn(),
     emitManifestUpdated: jest.fn(),
-    broadcastManifestUpdated: jest.fn(),
-    broadcastManualInterventionRequired: jest.fn(),
+    emitManifestUpdatedToStaff: jest.fn(),
+    emitManualInterventionRequired: jest.fn(),
   };
 }
 
@@ -705,7 +705,14 @@ describe('DispatchService — re-dispatch exhaustion releases the reservation', 
       offerResolution: 'DRIVER_REJECTED',
       excludedVehicleIds: [],
       excludedDriverIds: [],
-      stops: [{ stopType: 'PICKUP', orderId: 'o1', status: 'CANCELED' }],
+      stops: [
+        {
+          stopType: 'PICKUP',
+          orderId: 'o1',
+          status: 'CANCELED',
+          businessUserId: 'biz-1',
+        },
+      ],
     };
     const planSpy = jest.spyOn(service as any, 'planAutoDispatch');
     const manager = {
@@ -740,7 +747,11 @@ describe('DispatchService — re-dispatch exhaustion releases the reservation', 
     );
     expect(manager.query).not.toHaveBeenCalled(); // legacy non-UUID data cannot mint a C1 event
     expect(planSpy).not.toHaveBeenCalled(); // no fresh offer -> no lingering reservation
-    expect(gateway.broadcastManualInterventionRequired).toHaveBeenCalled();
+    // Cảnh báo chỉ tới doanh nghiệp chủ đơn (cùng back-office), không phát cho mọi socket.
+    expect(gateway.emitManualInterventionRequired).toHaveBeenCalledWith(
+      expect.objectContaining({ orderIds: ['o1'] }),
+      new Map([['o1', 'biz-1']]),
+    );
   });
 });
 
@@ -2571,6 +2582,8 @@ describe('DispatchService — EXPRESS orders ride alone', () => {
     expect(gather.mock.calls.map((call) => call[3])).toEqual([3, 5, 7, 9]);
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({ reason: expect.stringContaining('HỎA TỐC') }),
+      // Các đơn của lượt quét đi kèm để tra doanh nghiệp chủ đơn cho socket.
+      [expect.objectContaining({ orderId: 'exp-1' })],
     );
   });
 

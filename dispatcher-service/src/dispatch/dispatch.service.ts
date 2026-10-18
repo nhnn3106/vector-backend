@@ -32,7 +32,7 @@ import {
 } from './dto/dispatch.dto';
 import { connect, ChannelModel, Channel } from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
-import { DispatchGateway } from './dispatch.gateway';
+import { DispatchGateway, OrderOwnerMap } from './dispatch.gateway';
 import { ArrivalGeofenceService } from './arrival-geofence.service';
 import { ManifestEtaService } from './manifest-eta.service';
 import { haversineKm, isValidCoordinate } from './geo.util';
@@ -62,6 +62,13 @@ type DispatchRetryContext = {
   excludedDriverIds: string[];
   /** Set once planAutoDispatch has merged each order's declined-offer history in. */
   declinedOffersApplied?: boolean;
+};
+
+/** Đủ để biết đơn thuộc doanh nghiệp nào — OrderInputDto và ManifestStop đều khớp. */
+type OrderOwnerSource = {
+  orderId?: string | null;
+  parentOrderId?: string | null;
+  businessUserId?: string | null;
 };
 
 /** Lời chào bị từ chối/hết hạn gần đây cho một đơn cha. */
@@ -353,6 +360,48 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return [...new Set(ids.filter((id): id is string => Boolean(id)))];
   }
 
+  /**
+   * orderId (kiện hoặc đơn cha) -> doanh nghiệp đặt đơn. OrderInputDto mang id
+   * kiện kèm parentOrderId, ManifestStop mang id đơn cha — map cả hai để tra
+   * được dù cảnh báo dùng loại id nào.
+   */
+  private orderOwnerMap(sources: OrderOwnerSource[]): OrderOwnerMap {
+    const owners = new Map<string, string>();
+    for (const source of sources) {
+      if (!source.businessUserId) continue;
+      for (const id of [source.orderId, source.parentOrderId]) {
+        if (id) owners.set(id, source.businessUserId);
+      }
+    }
+    return owners;
+  }
+
+  /**
+   * Doanh nghiệp có đơn chưa xong trên chuyến đang chạy của tài xế — người cần
+   * biết khi tài xế đó báo sự cố/tai nạn. Lỗi DB thì trả rỗng: cảnh báo vẫn tới
+   * back-office, chỉ không tới doanh nghiệp.
+   */
+  async findActiveOrderOwnersForDriver(
+    driverId: string,
+  ): Promise<OrderOwnerMap> {
+    try {
+      const manifest = await this.manifestRepo.findOne({
+        where: { driverId, status: In(['ASSIGNED', 'IN_PROGRESS']) },
+        relations: { stops: true },
+      });
+      return this.orderOwnerMap(
+        (manifest?.stops ?? []).filter(
+          (stop) => !this.isStopTerminal(stop.status),
+        ),
+      );
+    } catch (error: any) {
+      this.logger.warn(
+        `Could not resolve order owners for driver ${driverId}: ${error.message}`,
+      );
+      return new Map();
+    }
+  }
+
   /** VRP/plan order ids are shipment-unit level; DispatcherOrder tracks the parent order. */
   private toParentOrderIds(
     unitOrderIds: string[],
@@ -542,11 +591,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * dashboard event and the durable order-history event in sync, but avoid
    * adding the same warning every time the recovery cron runs.
    */
-  private async notifyManualInterventionRequired(payload: {
-    orderIds: string[];
-    reason: string;
-    zoneId?: string;
-  }): Promise<void> {
+  private async notifyManualInterventionRequired(
+    payload: {
+      orderIds: string[];
+      reason: string;
+      zoneId?: string;
+    },
+    /** Nguồn tra chủ đơn (OrderInputDto / ManifestStop) để socket chỉ tới doanh nghiệp của đơn. */
+    ownerSources: OrderOwnerSource[] = [],
+  ): Promise<void> {
     const now = Date.now();
     const cooldownMs = 5 * 60 * 1000;
     const orderIds = this.uniqueIds(payload.orderIds).filter((orderId) => {
@@ -568,7 +621,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       timestamp: new Date(now).toISOString(),
     };
 
-    this.dispatchGateway.broadcastManualInterventionRequired(event);
+    this.dispatchGateway.emitManualInterventionRequired(
+      event,
+      this.orderOwnerMap(ownerSources),
+    );
 
     const channel = await this.ensureRabbitPublisherChannel();
     if (!channel) {
@@ -876,7 +932,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             updatedManifest,
           );
         } else {
-          this.dispatchGateway.broadcastManifestUpdated(updatedManifest);
+          this.dispatchGateway.emitManifestUpdatedToStaff(updatedManifest);
         }
       }
     }
@@ -1855,7 +1911,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         orderIds: pendingOrderIds,
         reason: `${isExpressBatch ? 'Đơn HỎA TỐC chưa có tài xế rảnh: ' : ''}${this.describeWaitingReason(waitingReason)} (đã mở rộng bán kính quét đến ${maxRadius}km, loại trừ ${blacklistedVehicleIds.length} xe từ chối).`,
         zoneId: request.zoneId || 'HCM-ALL',
-      });
+      }, orders);
 
       let finalCode = 'NO_CAPACITY';
       if (dependencyError) {
@@ -3737,7 +3793,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         ),
         zoneId: manifest.zoneId || 'HCM-ALL',
         reason: `Goods already picked up/being returned by driver ${driverId} before their accident on manifest ${manifest.manifestCode} — no GPS was captured for this report, needs manual handoff to a new driver.`,
-      });
+      }, needsManualIntervention);
     }
 
     // Persist the crash-site handoff BEFORE attempting to redispatch, not
@@ -4122,7 +4178,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         orderIds,
         zoneId: manifest.zoneId || 'HCM-ALL',
         reason: `Manifest ${manifest.manifestCode} reached the maximum of ${this.maxManifestRedispatchAttempts} re-dispatch attempts.`,
-      });
+      }, manifest.stops);
       return;
     }
 
@@ -4149,7 +4205,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         orderIds: [...orderIds],
         zoneId: manifest.zoneId || 'HCM-ALL',
         reason: `Orders from manifest ${manifest.manifestCode} cannot be re-dispatched because they are no longer eligible.`,
-      });
+      }, manifest.stops);
       return;
     }
 
