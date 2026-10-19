@@ -7,6 +7,12 @@ import { EscrowAcceptanceOperation } from '../entities/escrow-acceptance-operati
 import { DispatchService } from './dispatch.service';
 import { RedispatchExhaustedEventSchema } from '../agent/contracts/agent-events';
 
+// These legacy repository-double tests do not model PostgreSQL locks. The real
+// reservation function and transactional writer integration have dedicated tests.
+jest.mock('./shipment-unit-reservation', () => ({
+  lockShipmentUnitReservations: jest.fn().mockResolvedValue(undefined),
+}));
+
 jest.mock('uuid', () => ({
   v4: () => jest.requireActual<typeof import('crypto')>('crypto').randomUUID(),
 }));
@@ -86,6 +92,9 @@ function buildService() {
     stopStatusEventOutbox as any,
   );
   jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue(null);
+  jest.spyOn(service as any, 'persistReservedAddonOffer').mockImplementation(
+    async (offer: any) => addonOfferRepo.save(offer),
+  );
   return {
     service,
     manifestRepo,

@@ -18,6 +18,170 @@ false; BLOCKED_LIVE_INFERENCE retained. Event Registry: no-op. Stop for review.
 
 # Dispatcher Service Management
 
+## Human approval contract checkpoint (2026-10-18)
+
+`src/dispatch/dto/agent-proposal-approval.schemas.ts` now defines strict, reference-only
+approval input and receipt schemas. Requests contain a Decision ID, APPROVE/REJECT
+action and optional reason; the proposal fingerprint and UUID idempotency key are
+validated separately. Actor, route, Fleet identities, units and TTL are never accepted
+as client-owned request fields. An APPROVE receipt must reference an OFFERED manifest;
+a REJECT receipt cannot reference a manifest. Neither receipt authorizes driver
+acceptance or alters the immutable Agent Decision.
+
+The Human Approval API is now implemented and tested as described below. Public
+runtime rollout and Admin UI actions remain pending. The receipt/migration and
+reservation components provide the persistence foundation; no autonomous Agent writer
+has been added.
+The contract is used by the authenticated approval surface, not autonomous Agent composition. RabbitMQ Event Registry:
+no-op; existing assignment events remain unchanged.
+
+### Human Approval API component
+
+`POST /api/v1/dispatch/agent-proposals/:proposalId/approval` is implemented in
+`DispatchController` through `AgentApprovalService`. `DispatcherAuthGuard` verifies
+the signed DISPATCHER/SUPER_ADMIN JWT; actor comes from that principal and the UUID
+idempotency key comes from its header. The strict approved request schema accepts only
+Decision ID, action and optional reason. HTTP results are 200 for a committed/replayed
+receipt, 400 malformed input, 401/403 auth failures, 404 missing references, 409
+stale/conflicting input and 503 unavailable trusted storage/calculation dependencies.
+
+`AgentCaseReader.approval` is a trusted in-process storage contract, accessed through
+the existing `AgentHostService`, not a client snapshot or an additional public read
+endpoint. It uses `agentDecisionToEnvelope` to verify canonical snapshot integrity,
+Case/Decision linkage and the latest successful run in an OPEN exhausted Case. The
+existing host connection/storage safety applies. Disabled/unavailable Agent host fails
+closed. Receipt replay is checked before remote/TTL preflight and again after an error
+to recover a same-key request that committed during competing preflight.
+The Agent host's configured producer host/port/database must match the actual
+Dispatcher DataSource options; Order/Fleet/Location/Routing origins must match that
+trusted host's origins. A mixed producer/database or HTTP realm is rejected with 503,
+using server-side connection/configuration identities rather than caller flags.
+The existing Case read projection now includes `decision.decisionId` for reference-only
+approval requests; existing frontend parsing ignores unknown fields until the UI step.
+
+For new APPROVE requests the service reuses manual assignment preparation and runs
+the existing `AgentVrpSimulation` against live Order/Fleet/Location, producer DB and
+Routing/OR-Tools/OSRM. The complete native-plan proposal hash, pair, units, stop sequence,
+distance and duration must match the persisted option. Manual preparation is repeated
+around simulation and its business-state fingerprint must remain identical. The new
+`prepareManualAssignment` exposes a local persistence callback reused by ordinary
+manual assignment; it performs no HTTP while holding reservation locks. For approval
+it writes each verified physical-unit stop in the exact approved order, preserving
+manual validation/financial snapshots, and uses the validated OSRM proposal metrics
+rather than silently substituting the normal manual Haversine estimate.
+
+The receipt root transaction arbitrates requests, rechecks current Decision/TTL, then
+the manual callback locks parent rows and rechecks current Decision, source exhaustion,
+excluded resources, retained unit coverage and local availability before writing.
+Trusted storage reads inside the final callback have a two-second bound; external
+preflight must remain within five seconds. Order/Fleet/GPS HTTP and solver work remain
+outside the transaction. This is not a distributed transaction across Order/Fleet/Agent
+storage; driver acceptance retains its existing fresh eligibility/escrow checks.
+REJECT never prepares or creates an offer. APPROVE commits receipt/manifest/stops
+atomically and only then uses the existing offer notification path. Existing offer
+notifications remain best effort (C8); no new notification-delivery guarantee or
+assignment-outbox behavior is claimed. No driver accept is invoked by this endpoint.
+
+Isolated native producer episodes (offsets 40000/50000/60000/70000/80000) generated real
+outboxes, broker delivery, Agent Cases/Decisions and real VRP proposals. Native HTTP
+tests passed auth/input/reference errors, historical expiry, a disconnected real Agent
+storage connection, actual synthetic Fleet and Order coordinate changes, REJECT,
+same-key concurrent APPROVE, actor/payload conflicts, immutable Decision and replay
+while Agent storage was unavailable. A temporary owner-controlled test-only trigger
+forced receipt failure after manual offer writes: both writes rolled back and the
+same key subsequently succeeded. The trigger/function were removed. API-vs-manual and
+API-vs-auto races used distinct resources for the same unit: business writer 201,
+approval 409, one active unit reservation and no false approval receipt in each race.
+The auto race used trusted normalized inputs from real Order/Fleet reads, through the
+existing internal auto-plan method. No Agent Case/Decision/outbox was inserted by glue.
+
+Evidence is under `acceptance-evidence/agent-real-e2e-20261018/approval-api-results*`.
+The latest retained approved Case is `7e022ccf-e3d8-4ce3-b9d7-222bb71f5f5d`, receipt
+`a7c43490-84a2-40b7-91af-0cef73adb1e5`, manifest
+`acbb5b35-13f7-4613-b39a-bbfb311a1f9c`; this is historical evidence once TTL/offer
+expiry passes. Unit tests/regressions: Dispatcher 1772 pass/6 skipped; Gateway 59 pass.
+The HTTP harness binds only transient container loopback and is stopped after testing;
+no public Gateway/container rollout or browser UI execution is claimed. Business
+Dispatcher is unchanged; LLM, payment and driver acceptance were not invoked.
+
+### Durable Human Approval Receipt component
+
+`AgentApprovalReceipt` and explicit migration `AgentApprovalReceipts1760000000004`
+define `public.agent_approval_receipts` in the Dispatcher database. Unique keys cover
+the idempotency UUID, proposal fingerprint and non-null manifest reference. CHECKs
+bind APPROVE to OFFERED plus a manifest and REJECT to REJECTED without one, validate
+fingerprints/actor/reason, and keep final receipt timestamps fixed. A local manifest
+FK uses RESTRICT; an insert trigger requires a currently persisted OFFERED manifest
+and blocks later receipt updates. A receipt describes the historical offer creation
+result; later driver acceptance changes the manifest, not that receipt.
+
+Agent Cases/Decisions live in separate Agent storage. Their IDs and Decision fingerprint
+are references, not cross-database foreign keys. The future API must load and validate
+the trusted persisted Decision/proposal and authenticated actor before new approval;
+the repository itself does not establish RBAC, TTL, or remote state eligibility.
+Agent Decision immutability and executionAuthority=false are unchanged.
+
+`AgentApprovalReceiptRepository.decide` owns a root READ COMMITTED transaction. Ordered
+transaction advisory locks arbitrate key/proposal requests before any offer callback;
+database unique constraints remain the final duplicate-write protection. The callback
+must use the supplied EntityManager for prepared local business writes and parent-row
+reservation, without HTTP or a separate connection/transaction. Offer/stops and final
+receipt commit together. Nested transaction entry is rejected so a returned receipt
+cannot precede its root commit. Different keys cannot reverse a decided proposal.
+
+The normalized request hash binds actor, action/reason, Decision/proposal and server
+provenance. Identical key/payload returns the stored receipt; changed payload/actor
+conflicts. `replay` supports authenticated retries before TTL/remote preflight, including
+a lost response after commit. A lost connection before commit rolls back both writes
+and releases arbitration; retry after commit returns the receipt without a new offer.
+Busy/deadlock/serialization conflicts are bounded and not automatically retried.
+
+The migration was explicitly tested up/down/up only on the marked private
+`agent_e2e_business_producer`, as non-superuser owner `agent_setup`; concurrent runtime
+tests used `agent_business_runtime` with SELECT/INSERT only on the new receipt table.
+`test/agent-approval-receipt.postgres.cjs` covers same/different-key races, APPROVE/REJECT,
+DB constraints and FK linkage, rollback, commit replay, atomic visibility, connection
+loss and composition with the approved reservation helper. These are persistence
+tests using synthetic offer fixtures, not Approval API or driver acceptance E2E.
+
+No approval entity/migration has been added to AppModule's automatic startup lists:
+that module currently uses migrationsRun=true and optional schema synchronization.
+Controlled startup registration is still pending; the API now implements same-transaction
+manual writer integration. No business migration, runtime activation, assignment, payment,
+broker operation or provider inference was performed. The test schema is retained;
+owned test receipt/offer rows are cleaned. Rollback uses the migration down method
+only after reviewing/removing any retained receipts in the isolated test database.
+
+### Shipment-unit reservation component
+
+`src/dispatch/shipment-unit-reservation.ts` now requires an active READ COMMITTED
+transaction and locks existing `dispatcher_orders` rows in parent UUID order. Missing
+parents, cancelled local orders, active unit overlaps and pending add-on claims fail
+closed. Legacy order-wide reservations conflict with any selected unit of that parent.
+Lock waits are bounded to three seconds; lock timeout/deadlock/serialization failures
+return a conflict without automatic retry. Distinct free units of one parent remain
+dispatchable after serialized validation. No schema change or backfill is performed;
+an order without its local bookkeeping row cannot be offered.
+
+`persistNewManifest` (auto/retry) and `manualAssignOrder` validate reservations inside
+the manifest/stops transaction. All three add-on creation paths share
+`persistReservedAddonOffer`, which also locks and rechecks the target manifest version,
+status, pairing and offer expiry. Initial/add-on acceptance participates in the same
+parent protocol, excluding only its own existing reservation. HTTP/solver preflight
+stays outside these transactions. The old process queue remains an optimization and
+is not the cross-instance safety boundary. This protects writers using this protocol;
+it does not introduce a database uniqueness constraint against arbitrary direct SQL.
+
+Explicit `test/shipment-unit-reservation.postgres.cjs` verification ran on the marked
+private `agent_e2e_business_producer` database as non-superuser
+`agent_business_runtime`, using two service instances with separate DataSources.
+Eleven auto/manual/retry/add-on writer races retained one claim each. A deterministic
+second connection waited on a PostgreSQL lock and observed the committed winner;
+rollback, disjoint units, missing/cancelled parents, reversed lock input, stale add-on
+version and real lock timeout checks passed. HTTP preflight data is a fixture in these
+transaction tests; this is not Human Approval or driver acceptance E2E. Fixture rows
+are cleaned afterward. No business service was restarted or assigned a shipment.
+
 ## Optional VRP advisory and reasoning integration (2026-10-17)
 
 This section supersedes earlier statements that simulation/reasoning are absent only
@@ -1661,3 +1825,46 @@ An operator-invoked agent/host/agent-standalone.ts test entry imports only Agent
 - Outbox UUID is the persistent AMQP messageId; retry/restart never recreates acceptance or escrow. Confirm/status uncertainty causes safe replay. Failed status writes leave lease-recoverable work.
 - Addon assignment parents/units come from C4 `addonPickupStops`, excluding existing stop IDs. Fleet receives the complete accepted snapshot. No JSON event or Payment contract change.
 - Migration file `1760000000003-AssignmentEventOutbox.ts` requires the existing C3 operation table. Never start services or execute migrations without the separately approved rollout.
+
+## Isolated Agent-slice E2E verification (2026-10-18)
+
+An approved local run used separate PostgreSQL databases/roles, a private RabbitMQ broker/vhost, and real isolated Order, Fleet, Location, AI Routing and OSRM containers. One injected `dispatch.redispatch_exhausted.v1` event matched the producer fixture outbox and produced a persisted `REDISPATCH_EXHAUSTED` case, SUCCEEDED/ADVISORY run and FEASIBLE VRP decision visible through Gateway in Admin UI with mocks off. Business Dispatcher was not restarted and LLM remained disabled. This is Agent-slice E2E, not verification of the business retry producer. Full native solver provenance is captured in HTTP evidence; the existing persisted decision retains the validated VRP summary, constraints and TTL, not the full native envelope.
+
+Real PostgreSQL exposed `42883` in both Agent reservation queries: a UUID parameter was compared directly with JSON text. JSON `parentOrderId` comparisons now use `$1::text`; UUID column comparisons keep their native type. Evidence and test-only setup/rollback scripts are under `D:/KLTN/project/acceptance-evidence/agent-real-e2e-20261018/`. That folder also contains private runtime credentials and must not be published wholesale.
+
+The separately approved Gemini Agent-slice E2E completed one real `gemini-3.5-flash-lite` request (HTTP 200, 1201 tokens, 1937 ms) and persisted Case `1fb5d21a-9664-4604-b955-4493a158e9a9` / Decision `fe9fcf63-2a8f-40b7-a340-eee9eba6893e`. Actual VRP runtime options were ranked; attempt/audit record requested and actual `gemini` provider and verified usage, with normal budget/fencing and immutable Decision checks. Browser verified the stored explanation, ranking, evidence and VRP through Gateway with mocks off. This does not verify the business retry event publisher.
+
+The subsequent isolated business-producer test exercised unchanged `DispatchService.rejectManifest` at offer attempt four and native `StopStatusEventPublisher.drain`: business code created event `6d28bc9c-f0e5-4069-a0fa-c85e3ca8c471`, which produced Case `df5b9407-1672-48f3-92b5-02b2bc142cd1` / Decision `d37abf5b-872c-409c-947c-e58fb97a0cdb`, SUCCEEDED/FEASIBLE and visible through Gateway/UI. Queue publish/delivery/ACK were each one; rejection replay raised ConflictException 409 and further publisher drains did not republish. Three preceding offer attempts were synthetic history, so automatic execution of the entire four-offer chain and driver HTTP/WebSocket transport remain unverified. LLM stayed disabled and no assignment occurred.
+
+This test reuses the private E2E services, with a new `agent_e2e_business_producer` database and `/` vhost on **agent-e2e-rabbit**, because the existing business publisher does not configure a vhost. No production publisher/configuration/migration changed and no event was injected by the glue. `agent-e2e-business-agent` currently serves the scoped test Case in the Gateway namespace; the historical Gemini viewing host is stopped to avoid a port conflict. See `business-handoff.md` and `business-results/business-e2e-evidence.json` in the evidence directory for isolation, test-only runner/schema setup, limitations and rollback. RabbitMQ event registry/contract is unchanged (existing event reused).
+
+The complete retry lifecycle subsequently passed with a fresh Order/unit and no seeded offers/history. The real runtime policy allowed three redispatch attempts; native `planAutoDispatch` and rejection handling created four successive offers, rejected through the existing driver HTTP controller/guard with real Fleet ownership lookup. Duplicate rejection returned 409 for each offer; unauthenticated/wrong-owner requests returned 401/403. Event `7759b712-5721-4156-bcd9-edad3166dfc0` was created and published by native business code. A real `basic.get`/`nack(requeue)` before Agent processing exercised broker redelivery without event injection; one Case/Run/Decision resulted, with FEASIBLE VRP and matching DB/API/UI snapshots. Case `ed422504-a9fd-4fd5-85d6-fea4cc5764d0` / Decision `8a79a20a-dceb-48f5-977e-2544ce2f22c4` are now served by `agent-e2e-retry-agent`; the older business viewing host is stopped. LLM stayed off, no assignment/payment occurred, and existing E2E infrastructure/schema was reused. See `retry-handoff.md` / `retry-results/retry-e2e-evidence.json` for the real offer sequence and limits: IAM issuance, connected WebSocket/mobile delivery, timeout path and crash-after-commit-before-ACK were not tested. Native producer/publisher tests (228), TypeScript, Nest build and diff checks passed. No production source or event-registry contract changed.
+
+Gemini uses a disposable, identity-guarded E2E source overlay/image built by `gemini-build.py` in the evidence directory, not production composition or whitelist changes. Only `ck_agent_model_attempts_provider` and `ck_agent_audit_log_model_details` were extended on `agent_e2e_storage`; actual-provider equality and all other constraints/triggers remain unchanged. The overlay uses an explicit non-ZDR configuration and a secret mounted read-only inside the live container. The viewing host `agent-e2e-gemini-view` now has LLM disabled and no provider secret, and scopes recent Cases to the completed live manifest to separate mocked HTTP validation history. The saved proposal TTL has expired and must be described as historical, advisory-only evidence. See `gemini-handoff.md` and the read-only `gemini-demo-preflight.py`; the older cleanup script predates Gemini hosts and must not be run blindly. No RabbitMQ event contract or registry change was made.
+
+### Human Approval receipt readback and Admin UI integration (2026-10-18)
+
+`GET /api/v1/dispatch/agent-proposals/:proposalId/approval?decisionId=<uuid>`
+uses the same DispatcherAuthGuard as POST, reads only the authenticated JWT actor's
+receipt for that exact proposal/Decision, and returns `{data:null}` when none is
+accessible. A stored result returns `{data:{receipt,offerStatus,offerUpdatedAt}}`;
+the immutable receipt outcome is separate from the manifest's current status.
+Responses use Cache-Control: no-store. No Agent/TTL dependency is needed to read a
+committed historical receipt. Invalid references are 400; storage failure is a
+sanitized 503. No new migration or cross-database FK.
+
+Admin UI carries persisted Decision IDs and sends only the approved request DTO,
+with Idempotency-Key from sessionStorage scoped by actor/Decision/proposal.
+It reads receipt state before retry and after POST, and never infers success from
+local state. Mock mode cannot mount approval controls. Existing transaction,
+reservation, route fidelity and immutable Decision checks are unchanged.
+
+Isolated runtime: agent-e2e-approval-ui-api (18087, private) and
+agent-e2e-approval-ui-gateway-v2 (127.0.0.1:18080) use real controllers/proxy/auth,
+existing private DB/broker/services, no automatic migrations or business schedulers.
+Only local auth session endpoints share IAM; all domain endpoints use test origins,
+and unrelated routes are rejected by test-only bootstrap. Business containers
+remain unchanged. Evidence: acceptance-evidence/agent-real-e2e-20261018/
+approval-api-results-90000/approval-api-postgres.json (Gateway/HTTP/Postgres scope).
+Browser interactive validation is reported separately, not implied by these tests.
+RabbitMQ Event Registry: no-op; existing native offer notification behavior retained.

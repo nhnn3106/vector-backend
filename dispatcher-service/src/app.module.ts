@@ -13,6 +13,7 @@ import { ArrivalExceptionRequest } from './entities/arrival-exception-request.en
 import { ManifestStopPackageNamesSubscriber } from './entities/manifest-stop-package-names.subscriber';
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
+import { AgentApprovalService } from './dispatch/agent-approval.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
 import { DriverAuthGuard } from './dispatch/driver-auth.guard';
 import { ManifestEtaService } from './dispatch/manifest-eta.service';
@@ -123,6 +124,7 @@ import { ScheduleModule } from '@nestjs/schedule';
   ],
   controllers: [AppController, DispatchController],
   providers: [
+    AgentApprovalService,
     AppService,
     DispatchService,
     DispatchGateway,

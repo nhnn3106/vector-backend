@@ -4,6 +4,18 @@ description: Quy trình và tiêu chuẩn quản lý cho api-gateway
 ---
 # API Gateway Management
 
+Human Approval API (2026-10-18): exact
+`/api/v1/dispatch/agent-proposals/:proposalId/approval` defaults to
+`DISPATCHER_SERVICE_URL`, before generic service matching. Optional
+`DISPATCHER_AGENT_APPROVAL_SERVICE_URL` overrides only this exact approval path for an
+isolated business API host; all other Dispatcher routes retain their original target.
+It never implicitly uses the optional
+read-only `DISPATCHER_AGENT_SERVICE_URL` target. Existing bearer authentication and
+Dispatcher's DISPATCHER/SUPER_ADMIN guard remain authoritative; no path rewrite or
+public-auth exception was added. Gateway tests verify target/bearer preservation and
+401 without a token. The running local Gateway image has not been replaced in this
+component; isolated native HTTP approval tests do not claim public Gateway rollout.
+
 Khi làm việc với `api-gateway`, lưu ý đây là cổng giao tiếp tập trung và thường không có cấu trúc DB hay Service truyền thống như các microservice khác.
 
 1. **Routing & Filtering:**
@@ -28,3 +40,12 @@ Khi làm việc với `api-gateway`, lưu ý đây là cổng giao tiếp tập 
    - `dispatcher-service`: `/api/v1/dispatch`, `/api/v1/manifests`, `/api/v1/addon-offers`, and `/api/v1/drivers/:driverId/addon-offers`. Add-on offer paths must be routed to Dispatcher before the generic Fleet `/api` fallback.
    - `dispatcher-service` Agent operator reads (2026-10-13): exact segment `/api/v1/agent` forwards unchanged to Dispatcher before generic Fleet fallback. Optional `DISPATCHER_AGENT_SERVICE_URL` selects an isolated Agent host only for this segment; unset uses the existing Dispatcher target. Business Dispatcher routes retain `DISPATCHER_SERVICE_URL`. GET-only status/cases/by-manifest/case-ID endpoints require a signed SUPER_ADMIN/DISPATCHER JWT in Dispatcher, in addition to Gateway authentication. Agent disabled/unavailable returns an explicit state/503. Local synthetic-upstream tests cover bearer forwarding, segment boundary, isolated routing and missing-token denial; no actual host or business database was activated.
    - `ai-routing-service`: `/api/v1/routing`, `/api/v1/routes`, and `/api/v1/pricing`. The stop-ETA duration boundary `/api/v1/routing/route-durations` is covered by the existing `/routing` matcher, so adding it requires no proxy code change. **Endpoint `/api/v1/routing/route-durations` là internal-only: Gateway xóa `X-Internal-Api-Key` do client gửi, chỉ các lời gọi service-to-service (Dispatcher) mới có key.**
+
+Human approval readback (2026-10-18): the same exact approval path also accepts
+GET with decisionId query, keeps JWT authentication intact and routes to the
+explicit approval target; no public auth exception or route rewrite was added.
+Proxy regression and real isolated Gateway tests cover GET, POST, 401/403,
+actor-scoped receipt readback and replay. Test runtime uses 127.0.0.1:18080;
+production/business Gateway was not restarted. Its test-only bootstrap allows only
+local auth-session sharing and E2E domain reads/approval writes; unrelated routes
+(including Payment and IAM admin writes) are unavailable.

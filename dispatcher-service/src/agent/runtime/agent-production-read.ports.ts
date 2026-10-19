@@ -220,7 +220,7 @@ export class AgentProductionReadPorts implements AgentAdvisoryPorts {
           .max(101)
           .parse(
             await this.query(
-              `SELECT jsonb_build_object('id',a.id,'status',a.status,'newOrderIds',a.new_order_ids,'newOrderSnapshots',(SELECT coalesce(jsonb_agg(jsonb_build_object('orderId',j->>'orderId','parentOrderId',j->>'parentOrderId','shipmentUnitId',j->>'shipmentUnitId')),'[]'::jsonb) FROM jsonb_array_elements(a.new_order_snapshots) j)) AS data FROM public.manifest_addon_offers a WHERE a.status='PENDING' AND (a.driver_id=$2 OR a.vehicle_id=$3 OR a.new_order_ids @> jsonb_build_array($1::text) OR EXISTS (SELECT 1 FROM jsonb_array_elements(a.new_order_snapshots) j WHERE j->>'parentOrderId'=$1 OR j->>'shipmentUnitId'=$4)) ORDER BY a.id LIMIT 101`,
+              `SELECT jsonb_build_object('id',a.id,'status',a.status,'newOrderIds',a.new_order_ids,'newOrderSnapshots',(SELECT coalesce(jsonb_agg(jsonb_build_object('orderId',j->>'orderId','parentOrderId',j->>'parentOrderId','shipmentUnitId',j->>'shipmentUnitId')),'[]'::jsonb) FROM jsonb_array_elements(a.new_order_snapshots) j)) AS data FROM public.manifest_addon_offers a WHERE a.status='PENDING' AND (a.driver_id=$2 OR a.vehicle_id=$3 OR a.new_order_ids @> jsonb_build_array($1::text) OR EXISTS (SELECT 1 FROM jsonb_array_elements(a.new_order_snapshots) j WHERE j->>'parentOrderId'=$1::text OR j->>'shipmentUnitId'=$4)) ORDER BY a.id LIMIT 101`,
               [s.parentOrderId, s.driverId, s.vehicleId, s.shipmentUnitId],
             ),
           );

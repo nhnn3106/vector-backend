@@ -132,6 +132,28 @@ export class AgentHostService implements OnModuleInit, OnModuleDestroy {
       this.readFailure(error);
     }
   }
+  async approval(decisionId: string) {
+    try {
+      return await this.reader().approval(decisionId);
+    } catch (error) {
+      this.readFailure(error);
+    }
+  }
+  /** Non-secret server-side binding; never accept a producer identity from a caller. */
+  approvalTarget() {
+    this.reader();
+    const settings = this.settings!;
+    return {
+      host: settings.producer.host,
+      port: settings.producer.port,
+      database: settings.producer.database,
+      origins: {
+        ...settings.origins,
+        location: settings.simulation?.locationOrigin,
+        routing: settings.simulation?.routingOrigin,
+      },
+    };
+  }
   async read(caseId: string) {
     try {
       return await this.reader().read(caseId);

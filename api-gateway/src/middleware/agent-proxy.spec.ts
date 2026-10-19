@@ -100,12 +100,56 @@ describe('Agent gateway route offline with local synthetic upstreams', () => {
     await request(app).get('/api/v1/agent/status').expect(401);
     expect(count).toBe(before);
   });
+  it('routes human approval to business Dispatcher with authentication intact', async () => {
+    const response = await request(app)
+      .post('/api/v1/dispatch/agent-proposals/' + 'a'.repeat(64) + '/approval')
+      .set('Authorization', bearer())
+      .set('Idempotency-Key', '00000000-0000-4000-8000-000000000002')
+      .expect(200);
+    expect(response.body).toMatchObject({
+      upstream: 'dispatcher',
+      hasBearer: true,
+    });
+    await request(app)
+      .post('/api/v1/dispatch/agent-proposals/' + 'a'.repeat(64) + '/approval')
+      .expect(401);
+  });
   it('does not match a neighboring agent prefix', async () => {
     const response = await request(app)
       .get('/api/v1/agent-other')
       .set('Authorization', bearer())
       .expect(200);
     expect(response.body).toMatchObject({ upstream: 'fleet' });
+  });
+  it('isolates only approval writes when an explicit E2E target is configured', async () => {
+    process.env.DISPATCHER_AGENT_APPROVAL_SERVICE_URL =
+      process.env.FLEET_SERVICE_URL;
+    try {
+      const isolated = express(),
+        auth = new AuthMiddleware(),
+        proxy = new ProxyMiddleware();
+      isolated.use(auth.use.bind(auth));
+      isolated.use(proxy.use.bind(proxy));
+      const approval = await request(isolated)
+        .post(
+          '/api/v1/dispatch/agent-proposals/' + 'a'.repeat(64) + '/approval',
+        )
+        .set('Authorization', bearer())
+        .expect(200);
+      expect(approval.body.upstream).toBe('fleet');
+      const readback = await request(isolated)
+        .get('/api/v1/dispatch/agent-proposals/' + 'a'.repeat(64) + '/approval?decisionId=00000000-0000-4000-8000-000000000001')
+        .set('Authorization', bearer()).expect(200);
+      expect(readback.body.upstream).toBe('fleet');
+      await request(isolated).get('/api/v1/dispatch/agent-proposals/' + 'a'.repeat(64) + '/approval').expect(401);
+      const business = await request(isolated)
+        .get('/api/v1/manifests')
+        .set('Authorization', bearer())
+        .expect(200);
+      expect(business.body.upstream).toBe('dispatcher');
+    } finally {
+      delete process.env.DISPATCHER_AGENT_APPROVAL_SERVICE_URL;
+    }
   });
   it('allows an isolated Agent target without redirecting business Dispatcher routes', async () => {
     process.env.DISPATCHER_AGENT_SERVICE_URL = process.env.FLEET_SERVICE_URL;
