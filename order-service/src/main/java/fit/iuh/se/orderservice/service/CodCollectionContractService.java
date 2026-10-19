@@ -43,6 +43,18 @@ public class CodCollectionContractService {
 
     @Transactional(readOnly = true)
     public CodCollectionContractResponse resolve(UUID orderId, UUID fleetDriverId) {
+        return resolve(orderId, fleetDriverId, null);
+    }
+
+    /**
+     * {@code shipmentUnitIds} khác rỗng = hợp đồng chỉ để nhả ký quỹ của đúng
+     * các kiện đó (huỷ một phần đơn): không tính kiện tài xế đã giao hay còn
+     * đang chở. Trước đây hợp đồng luôn gồm mọi kiện đứng tên tài xế, nên huỷ
+     * kiện chưa lấy của chuyến sau nhả luôn ký quỹ kiện đã giao ở chuyến trước
+     * và payment huỷ cả phần thu hộ COD của kiện đó (FINDINGS F-01).
+     */
+    @Transactional(readOnly = true)
+    public CodCollectionContractResponse resolve(UUID orderId, UUID fleetDriverId, List<UUID> shipmentUnitIds) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + orderId));
 
@@ -54,7 +66,18 @@ public class CodCollectionContractService {
         // đứng tên người thay) nhưng ký quỹ vẫn giữ tới khi người thay lấy được
         // hàng: hợp đồng lúc nhả tính theo các kiện họ đã bàn giao mà chưa nhả.
         boolean handoffRelease = false;
-        if (driverUnits.isEmpty()) {
+        boolean partialRelease = shipmentUnitIds != null && !shipmentUnitIds.isEmpty();
+        if (partialRelease) {
+            Set<UUID> wanted = Set.copyOf(shipmentUnitIds);
+            Set<UUID> handedOver = shipmentUnitHandoffRepository
+                    .findByOrderIdAndFromDriverIdAndEscrowReleasedAtIsNull(orderId, fleetDriverId).stream()
+                    .map(ShipmentUnitHandoff::getShipmentUnitId)
+                    .collect(Collectors.toSet());
+            driverUnits = orderUnits.stream()
+                    .filter(unit -> wanted.contains(unit.getId()))
+                    .filter(unit -> fleetDriverId.equals(unit.getDriverId()) || handedOver.contains(unit.getId()))
+                    .toList();
+        } else if (driverUnits.isEmpty()) {
             Set<UUID> handedOver = shipmentUnitHandoffRepository
                     .findByOrderIdAndFromDriverIdAndEscrowReleasedAtIsNull(orderId, fleetDriverId).stream()
                     .map(ShipmentUnitHandoff::getShipmentUnitId)
@@ -76,7 +99,7 @@ public class CodCollectionContractService {
         boolean shippingFeeOnly = declaredValue.signum() == 0;
         BigDecimal shippingFee = shippingFeeOnly ? driverShippingFee(order, driverUnits.size(), orderUnits.size()) : BigDecimal.ZERO;
         BigDecimal collectionAmount = shippingFeeOnly ? shippingFee : declaredValue;
-        boolean eligible = !handoffRelease
+        boolean eligible = !handoffRelease && !partialRelease
                 && "COD".equalsIgnoreCase(order.getPaymentMethod())
                 && order.getCustomerId() != null
                 && collectionAmount.compareTo(BigDecimal.ZERO) > 0
@@ -98,6 +121,7 @@ public class CodCollectionContractService {
                 .shippingFee(shippingFee)
                 .collectionEligible(eligible)
                 .handoffRelease(handoffRelease)
+                .partialRelease(partialRelease)
                 .build();
     }
 

@@ -176,6 +176,32 @@ class CodCollectionContractServiceTest {
                 () -> assertFalse(contract.isCollectionEligible()));
     }
 
+    @Test
+    void aPartialReleaseCountsOnlyTheNamedUnitsNotTheOnesTheDriverAlreadyDelivered() {
+        // F-01: cùng tài xế giao kiện 1 ở chuyến trước, nhận kiện 2 ở chuyến sau.
+        UUID orderId = UUID.randomUUID();
+        UUID driver = UUID.randomUUID();
+        Order order = order(orderId, UUID.randomUUID());
+        ShipmentUnit delivered = unit(order, driver, "200000");
+        delivered.setId(UUID.randomUUID());
+        delivered.setStatus(ShipmentUnitStatus.DELIVERED);
+        ShipmentUnit cancelled = unit(order, driver, "200000");
+        cancelled.setId(UUID.randomUUID());
+        cancelled.setStatus(ShipmentUnitStatus.PICKING_UP);
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(List.of(delivered, cancelled));
+        when(restTemplate.exchange(contains(driver.toString()), eq(HttpMethod.GET),
+                any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(ResponseEntity.ok(Map.of("userId", UUID.randomUUID().toString())));
+
+        CodCollectionContractResponse contract = service.resolve(orderId, driver, List.of(cancelled.getId()));
+
+        assertAll(
+                () -> assertEquals(new BigDecimal("200000"), contract.getDeclaredValue()),
+                () -> assertTrue(contract.isPartialRelease()),
+                () -> assertFalse(contract.isCollectionEligible()));
+    }
+
     private Order order(UUID orderId, UUID businessUserId) {
         return Order.builder().id(orderId).orderCode("ORD-001").customerId(businessUserId)
                 .paymentMethod("COD").status(OrderStatus.IN_TRANSIT).build();
