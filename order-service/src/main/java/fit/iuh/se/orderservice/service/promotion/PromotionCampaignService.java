@@ -245,8 +245,9 @@ public class PromotionCampaignService {
                 discountType == DiscountType.PERCENT ? r.getMaxDiscountAmount() : null,
                 orZero(r.getMinOrderBaseFee()), upper(r.getServiceTypes()), r.getTotalQuota(), maxPerEnterprise,
                 r.getBudgetAmount(), issuedCount, issuedValue,
-                r.getStartsAt() == null ? LocalDateTime.now() : r.getStartsAt(), r.getEndsAt(),
-                r.getVoucherValidDays() == null ? 30 : r.getVoucherValidDays(), r.getVoucherExpiresAt(),
+                r.getStartsAt() == null ? LocalDateTime.now() : VietnamTime.toUtc(r.getStartsAt()),
+                VietnamTime.toUtc(r.getEndsAt()),
+                r.getVoucherValidDays() == null ? 30 : r.getVoucherValidDays(), VietnamTime.toUtc(r.getVoucherExpiresAt()),
                 null, null, createdBy, createdAt, updatedAt);
     }
 
@@ -327,7 +328,7 @@ public class PromotionCampaignService {
         if (c.budgetAmount() == null && budget != null) {
             throw new BadRequestException("Chương trình đã phát voucher: không thể đặt ngân sách mới.");
         }
-        LocalDateTime endsAt = r.getEndsAt();
+        LocalDateTime endsAt = VietnamTime.toUtc(r.getEndsAt());
         if (c.endsAt() == null && endsAt != null || c.endsAt() != null && endsAt != null && endsAt.isBefore(c.endsAt())) {
             throw new BadRequestException("Chương trình đã phát voucher: chỉ được lùi ngày kết thúc.");
         }
@@ -396,11 +397,12 @@ public class PromotionCampaignService {
                 c.newEnterpriseOnly(), List.copyOf(campaigns.targets(c.id())), c.discountType().name(),
                 c.discountValue(), c.maxDiscountAmount(), c.minOrderBaseFee(),
                 c.serviceTypes() == null ? List.of() : List.copyOf(c.serviceTypes()), c.totalQuota(),
-                c.maxPerEnterprise(), c.budgetAmount(), c.startsAt(), c.endsAt(), c.voucherValidDays(),
-                c.voucherExpiresAt(), milestones(c.loyaltyMilestones()), c.minRedemptionRatio(), c.issuedCount(),
+                c.maxPerEnterprise(), c.budgetAmount(), VietnamTime.toVietnam(c.startsAt()),
+                VietnamTime.toVietnam(c.endsAt()), c.voucherValidDays(), VietnamTime.toVietnam(c.voucherExpiresAt()),
+                milestones(c.loyaltyMilestones()), c.minRedemptionRatio(), c.issuedCount(),
                 c.issuedValue(), stats.usedCount(), stats.usedAmount(), stats.availableCount(), stats.revokedCount(),
                 stats.enterpriseCount(), c.triggerType() != TriggerType.MONTHLY_LOYALTY && locked(c),
-                c.createdBy(), c.createdAt(), c.updatedAt());
+                c.createdBy(), VietnamTime.toVietnam(c.createdAt()), VietnamTime.toVietnam(c.updatedAt()));
     }
 
     private static List<PromotionCampaignResponse.Milestone> milestones(String json) {

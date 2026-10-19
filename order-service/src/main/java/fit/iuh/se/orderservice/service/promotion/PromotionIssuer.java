@@ -198,7 +198,7 @@ public class PromotionIssuer {
                             c.repeatable(), c.maxPerEnterprise()),
                     !PromotionRules.canIssue(c, c.issuedCount(), c.issuedValue()),
                     c.discountType().name(), c.discountValue(), c.maxDiscountAmount(), c.minOrderBaseFee(),
-                    c.serviceTypes(), c.endsAt()));
+                    c.serviceTypes(), VietnamTime.toVietnam(c.endsAt())));
         }
         return result;
     }

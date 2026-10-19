@@ -11,12 +11,11 @@ const BUSINESS_PAGES = `
 const ADMIN_PAGES = `
 - /admin: tổng quan nguồn lực
 - /admin/dispatch: điều phối tuyến, gán tay đơn cho tài xế
-- /admin/arrival-exceptions: ngoại lệ vị trí khi tài xế báo tới nơi
 - /admin/kyc: duyệt hồ sơ tài xế/doanh nghiệp
 - /admin/users: khoá/mở tài khoản
-- /admin/drivers, /admin/vehicles, /admin/vehicle-categories: tài xế, xe, danh mục xe
+- /admin/drivers: tài xế và xe (chỉ xem; tài xế tự đăng ký và khai xe trên app)
 - /admin/incidents: va chạm/tai nạn
-- /admin/finance, /admin/payment-reviews, /admin/withdrawals: ví, giao dịch cần soát, duyệt lệnh rút
+- /admin/finance, /admin/withdrawals: ví, duyệt lệnh rút
 - /admin/loyalty-vouchers, /admin/pricing: voucher và bảng giá cước`;
 
 const ADMIN_WRITE_RULES = `- Bạn chỉ có quyền ĐỌC dữ liệu. Với thao tác thay đổi (duyệt hồ sơ, duyệt rút tiền, gán đơn...), hãy hướng dẫn người dùng tới đúng trang trên web.
