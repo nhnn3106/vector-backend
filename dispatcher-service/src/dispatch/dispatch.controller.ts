@@ -1,4 +1,6 @@
-import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException, Headers, ParseUUIDPipe } from '@nestjs/common';
+import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException, Headers, Header, ParseUUIDPipe, Optional, HttpCode, ServiceUnavailableException } from '@nestjs/common';
+import { AgentApprovalService } from './agent-approval.service';
+import type { AuthenticatedDispatcherRequest } from './dispatcher-auth.guard';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth, ApiBody, ApiHeader } from '@nestjs/swagger';
 import { DELIVERY_FAILURE_REASONS, StopStatusUpdateDto } from './dto/stop-status.dto';
 import { DispatchService } from './dispatch.service';
@@ -43,7 +45,30 @@ export class DispatchController {
   constructor(
     private readonly dispatchService: DispatchService,
     private readonly manifestEtaService: ManifestEtaService,
+    @Optional() private readonly agentApproval?: AgentApprovalService,
   ) {}
+
+  @Post('dispatch/agent-proposals/:proposalId/approval')
+  @UseGuards(DispatcherAuthGuard)
+  @HttpCode(200)
+  @ApiBearerAuth()
+  async approveAgentProposal(@Param('proposalId') proposalId: string,
+    @Headers('idempotency-key') key: string | undefined, @Body() body: unknown,
+    @Req() request: AuthenticatedDispatcherRequest) {
+    if (!this.agentApproval) throw new ServiceUnavailableException({ code: 'APPROVAL_API_UNAVAILABLE' });
+    return { data: await this.agentApproval.decide(proposalId, key, body,
+      request.dispatcher.userId, request.headers.authorization!) };
+  }
+
+  @Get('dispatch/agent-proposals/:proposalId/approval')
+  @UseGuards(DispatcherAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  @ApiBearerAuth()
+  async readAgentApproval(@Param('proposalId') proposalId: string,
+    @Query('decisionId') decisionId: string, @Req() request: AuthenticatedDispatcherRequest) {
+    if (!this.agentApproval) throw new ServiceUnavailableException({ code: 'APPROVAL_API_UNAVAILABLE' });
+    return { data: await this.agentApproval.read(proposalId, decisionId, request.dispatcher.userId) };
+  }
 
   @Post('dispatch/auto-plan')
   @UseGuards(DispatcherAuthGuard)

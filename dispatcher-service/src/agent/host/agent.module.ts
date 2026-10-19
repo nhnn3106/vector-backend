@@ -9,6 +9,7 @@ import {
 import { readAgentHostSettings } from './agent-host.config';
 import { openAgentHostSession } from './agent-host.connections';
 @Module({
+  exports: [AgentHostService],
   controllers: [AgentController],
   providers: [
     AgentReadAuthGuard,

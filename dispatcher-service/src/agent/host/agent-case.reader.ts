@@ -3,6 +3,8 @@ import { AgentCase } from '../entities/agent-case.entity';
 import { AgentRunRepository } from '../persistence/agent-run.repository';
 import { AgentDecisionRepository } from '../persistence/agent-decision.repository';
 import { UuidSchema } from '../contracts/agent.schemas';
+import { AgentDecision } from '../entities/agent-decision.entity';
+import { agentDecisionToEnvelope } from '../persistence/agent-decision.mapper';
 
 /** Operator view deliberately omits worker leases, config, evidence payloads and audit. */
 export class AgentCaseReader {
@@ -11,6 +13,32 @@ export class AgentCaseReader {
     private readonly runs: AgentRunRepository,
     private readonly decisions: AgentDecisionRepository,
   ) {}
+  /** Trusted storage contract for human approval; validates the immutable payload hash. */
+  async approval(decisionId: string) {
+    const row = await this.storage
+      .getRepository(AgentDecision)
+      .createQueryBuilder('decision')
+      .addSelect('decision.snapshotText')
+      .where('decision.id = :id', {
+        id: UuidSchema.parse(decisionId).toLowerCase(),
+      })
+      .getOne();
+    if (!row) return null;
+    const decision = agentDecisionToEnvelope(row);
+    const current = await this.runs.readCase(decision.caseId);
+    if (!current || current.caseKind !== 'REDISPATCH_EXHAUSTED') return null;
+    const latest = current.runs[0];
+    return {
+      decision,
+      decisionFingerprint: row.payloadFingerprint,
+      sourceManifestId: current.sourceManifestId,
+      current:
+        current.state === 'OPEN' &&
+        latest?.runId === decision.runId &&
+        latest.status === 'SUCCEEDED' &&
+        latest.outcome === 'ADVISORY',
+    };
+  }
   async read(caseIdInput: string) {
     const record = await this.runs.readCase(
       UuidSchema.parse(caseIdInput).toLowerCase(),
@@ -38,6 +66,7 @@ export class AgentCaseReader {
         run?.status === 'SUCCEEDED' &&
         run.outcome === 'ADVISORY'
           ? {
+              decisionId: stored.decisionId,
               durable: stored.durable,
               storedAt: stored.storedAt,
               snapshot: stored.snapshot,
