@@ -645,6 +645,7 @@ private void cancelLegacyOrder(
      */
     private void releaseUnitsCancelledBeforePickup(Order order, List<ShipmentUnit> cancelledUnits) {
         Map<UUID, BigDecimal> escrowByDriver = new java.util.LinkedHashMap<>();
+        Map<UUID, List<UUID>> unitsByDriver = new java.util.LinkedHashMap<>();
         for (ShipmentUnit unit : cancelledUnits) {
             if (unit.getDriverId() == null) {
                 continue;
@@ -653,11 +654,15 @@ private void cancelLegacyOrder(
                     ? unit.getOrderItem().getDeclaredValue()
                     : BigDecimal.ZERO;
             escrowByDriver.merge(unit.getDriverId(), value, BigDecimal::add);
+            unitsByDriver.computeIfAbsent(unit.getDriverId(), id -> new ArrayList<>()).add(unit.getId());
             unit.setDriverId(null);
         }
+        // Gửi kèm đúng các kiện bị huỷ: cùng tài xế có thể đã giao kiện khác của
+        // đơn này ở chuyến trước (đơn quá tải chia nhiều chuyến), ký quỹ / tiền
+        // thu hộ của kiện đó phải giữ nguyên để tất toán cho doanh nghiệp (F-01).
         escrowByDriver.forEach((driverId, amount) -> {
             if (amount.compareTo(BigDecimal.ZERO) > 0) {
-                driverEscrowService.refundForDriver(order, driverId, amount);
+                driverEscrowService.refundForDriver(order, driverId, amount, unitsByDriver.get(driverId));
             }
         });
     }

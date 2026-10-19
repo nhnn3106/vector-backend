@@ -39,8 +39,10 @@ import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.List;
 import java.util.UUID;
@@ -148,6 +150,8 @@ public class FleetEventListener {
             log.warn("No shipment units from task {} belong to order {}", event.getTaskId(), order.getId());
             return;
         }
+
+        releaseHandoffEscrowsOnPickup(order, event, units);
 
         boolean changed = false;
         boolean arrivalRecorded = false;
@@ -582,6 +586,14 @@ public class FleetEventListener {
     private void driverEscrowLifecycle(Order order, OrderStatus targetStatus, List<ShipmentUnit> units) {
         boolean fullyDelivered = targetStatus == OrderStatus.DELIVERED || targetStatus == OrderStatus.RETURNED;
         boolean mixedButSettled = targetStatus == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units);
+
+        // Lưới an toàn: đơn đã xong mà ký quỹ của tài xế gặp sự cố vẫn giữ (lỡ sự
+        // kiện lấy hàng ở điểm bàn giao) thì nhả nốt — hàng rõ ràng đã tới tay người khác.
+        if (fullyDelivered || mixedButSettled || targetStatus == OrderStatus.CANCELED) {
+            releaseHandoffEscrows(order,
+                    shipmentUnitHandoffRepository.findByOrderIdAndEscrowReleasedAtIsNull(order.getId()),
+                    "đơn đã kết thúc");
+        }
 
         if (fullyDelivered || mixedButSettled) {
             settleDeliveryPerDriver(order, units);
@@ -1170,11 +1182,15 @@ public class FleetEventListener {
         order.setStatus(OrderStatus.DELAYED);
         orderRepository.save(order);
 
+        boolean breakdown = "BREAKDOWN".equalsIgnoreCase(event.getIncidentType());
+        boolean noLocation = event.getLat() == null || event.getLng() == null;
         orderHistoryRepository.save(OrderHistory.builder()
                 .orderId(order.getId())
                 .status(OrderStatus.DELAYED)
                 .driverId(event.getDriverId())
-                .description("[TAI NẠN] Tài xế gặp tai nạn, đơn đang được điều phối lại cho tài xế khác.")
+                .description(breakdown
+                        ? "[HỎNG XE] Xe của tài xế bị hỏng, đơn đang được điều phối lại cho tài xế khác."
+                        : "[TAI NẠN] Tài xế gặp tai nạn, đơn đang được điều phối lại cho tài xế khác.")
                 .updatedByUserId(event.getDriverId())
                 .build());
 
@@ -1196,7 +1212,10 @@ public class FleetEventListener {
         }
 
         notifyCustomerOfStatus(order, OrderStatus.DELAYED,
-                "Đơn hàng gặp sự cố ngoài ý muốn với tài xế, đang được điều phối cho tài xế khác để tiếp tục giao.");
+                (breakdown
+                        ? "Xe chở đơn hàng bị hỏng giữa đường, đang được điều phối cho tài xế khác để tiếp tục giao."
+                        : "Đơn hàng gặp sự cố ngoài ý muốn với tài xế, đang được điều phối cho tài xế khác để tiếp tục giao.")
+                        + (noLocation ? " Đang xác định vị trí hàng để cử tài xế tới lấy." : ""));
     }
 
     /**
@@ -1219,13 +1238,72 @@ public class FleetEventListener {
             }
             amount = computeTotalDeclaredValue(order);
         } else {
-            amount = units.stream()
+            List<ShipmentUnit> driverUnits = units.stream()
                     .filter(unit -> driverId.equals(unit.getDriverId() != null ? unit.getDriverId() : order.getDriverId()))
                     .filter(unit -> unit.getStatus() != ShipmentUnitStatus.DELIVERED)
+                    .toList();
+            // Hàng đã lên xe của tài xế gặp sự cố: vẫn trong tay họ tới khi tài xế
+            // thay tới lấy, nên giữ ký quỹ (recordHandoffs đã ghi dòng bàn giao) và
+            // chỉ nhả khi tài xế thay lấy được hàng — releaseHandoffEscrowsOnPickup.
+            if (driverUnits.stream().anyMatch(unit -> !unit.getStatus().isTerminal() && onBoard(unit))) {
+                log.info("Giữ ký quỹ của tài xế {} cho đơn {} tới khi tài xế thay lấy được hàng ở điểm bàn giao.",
+                        driverId, order.getId());
+                return;
+            }
+            amount = driverUnits.stream()
                     .map(this::unitDeclaredValue)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
         }
         driverEscrowService.refundForDriver(order, driverId, amount);
+    }
+
+    /**
+     * Tài xế thay vừa lấy xong kiện ở điểm bàn giao: nhả ký quỹ của tài xế gặp
+     * sự cố đã cầm các kiện đó (ký quỹ được giữ từ lúc báo sự cố, xem
+     * refundEscrowForAccidentDriver).
+     */
+    private void releaseHandoffEscrowsOnPickup(Order order, TaskStatusChangedEvent event, List<ShipmentUnit> units) {
+        if (event.getDriverId() == null || !"PICKUP".equalsIgnoreCase(event.getTaskType())
+                || !isPickupDone(event.getNewStatus())) {
+            return;
+        }
+        Set<UUID> unitIds = units.stream().map(ShipmentUnit::getId).collect(Collectors.toSet());
+        List<ShipmentUnitHandoff> collected = shipmentUnitHandoffRepository
+                .findByOrderIdAndEscrowReleasedAtIsNull(order.getId()).stream()
+                .filter(handoff -> unitIds.contains(handoff.getShipmentUnitId()))
+                .filter(handoff -> !event.getDriverId().equals(handoff.getFromDriverId()))
+                .toList();
+        releaseHandoffEscrows(order, collected, "tài xế thay đã lấy hàng ở điểm bàn giao");
+    }
+
+    /**
+     * Nhả ký quỹ của từng tài xế đã bàn giao kiện. payment-service tính số hoàn
+     * theo hợp đồng của order-service = mọi kiện tài xế đó đã bàn giao mà chưa
+     * nhả (CodCollectionContractService), nên đánh dấu đúng tập đó. Gọi
+     * payment-service lỗi thì để nguyên, lần sau (hoặc lúc đơn kết thúc) thử lại.
+     */
+    private void releaseHandoffEscrows(Order order, List<ShipmentUnitHandoff> pending, String reason) {
+        if (pending == null || pending.isEmpty()) {
+            return;
+        }
+        Map<UUID, BigDecimal> valueByUnit = shipmentUnitRepository.findByOrderId(order.getId()).stream()
+                .collect(Collectors.toMap(ShipmentUnit::getId, this::unitDeclaredValue, (first, second) -> first));
+        Set<UUID> fromDrivers = pending.stream().map(ShipmentUnitHandoff::getFromDriverId)
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new));
+        for (UUID fromDriver : fromDrivers) {
+            List<ShipmentUnitHandoff> held = shipmentUnitHandoffRepository
+                    .findByOrderIdAndFromDriverIdAndEscrowReleasedAtIsNull(order.getId(), fromDriver);
+            BigDecimal amount = held.stream()
+                    .map(handoff -> valueByUnit.getOrDefault(handoff.getShipmentUnitId(), BigDecimal.ZERO))
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (!driverEscrowService.refundForDriver(order, fromDriver, amount)) {
+                continue;
+            }
+            LocalDateTime now = LocalDateTime.now();
+            held.forEach(handoff -> handoff.setEscrowReleasedAt(now));
+            shipmentUnitHandoffRepository.saveAll(held);
+            log.info("Nhả ký quỹ {} của tài xế {} cho đơn {} ({}).", amount, fromDriver, order.getId(), reason);
+        }
     }
 
     private OrderStatus mapTaskStatusToOrderStatus(String taskType, String taskStatus) {

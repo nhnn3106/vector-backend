@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -156,11 +157,18 @@ public class PaymentController {
             @RequestParam(required = false) String orderCode,
             @RequestParam(required = false) String paymentMethod,
             @RequestParam BigDecimal amount,
+            @RequestParam(required = false) List<String> shipmentUnitIds,
             Authentication authentication) {
         assertInternal(authentication);
-        CodCollectionContractDto contract = orderCodContractClient.get(orderId, driverId);
-        if ("COD".equalsIgnoreCase(contract.getPaymentMethod())) {
-            if ("RETURNING".equalsIgnoreCase(contract.getOrderStatus())) {
+        CodCollectionContractDto contract = orderCodContractClient.get(orderId, driverId, shipmentUnitIds);
+        if ("COD".equalsIgnoreCase(contract.getPaymentMethod()) && contract.isPartialRelease()) {
+            // Huỷ một phần: chỉ nhả ký quỹ các kiện bị huỷ. Huỷ cả phần thu hộ COD
+            // (cancel) sẽ làm mất tiền hàng của kiện tài xế đã giao trước đó (F-01).
+            codSettlementService.releaseEscrowForUnits(contract);
+        } else if ("COD".equalsIgnoreCase(contract.getPaymentMethod())) {
+            // Tài xế gặp sự cố trên chặng hoàn đã bàn giao kiện cho tài xế thay: nhả
+            // ký quỹ của họ dù đơn còn đang hoàn (người thay giữ ký quỹ riêng).
+            if ("RETURNING".equalsIgnoreCase(contract.getOrderStatus()) && !contract.isHandoffRelease()) {
                 throw new IllegalStateException("RETURNING is not a terminal refund state.");
             }
             codSettlementService.cancel(contract);

@@ -10,4 +10,12 @@ public interface ShipmentUnitHandoffRepository extends JpaRepository<ShipmentUni
     List<ShipmentUnitHandoff> findByOrderIdOrderByCreatedAtAsc(UUID orderId);
 
     boolean existsByShipmentUnitIdAndFromDriverId(UUID shipmentUnitId, UUID fromDriverId);
+
+    /** Kiện tài xế gặp sự cố đã bàn giao mà ký quỹ còn giữ. */
+    List<ShipmentUnitHandoff> findByOrderIdAndEscrowReleasedAtIsNull(UUID orderId);
+
+    List<ShipmentUnitHandoff> findByOrderIdAndFromDriverIdAndEscrowReleasedAtIsNull(UUID orderId, UUID fromDriverId);
+
+    /** Dòng bàn giao chưa có toạ độ (báo sự cố không GPS) — chờ điều phối viên nhập. */
+    List<ShipmentUnitHandoff> findByOrderIdAndFromDriverIdAndLatIsNull(UUID orderId, UUID fromDriverId);
 }

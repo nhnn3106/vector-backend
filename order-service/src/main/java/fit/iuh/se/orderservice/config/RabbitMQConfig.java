@@ -28,6 +28,9 @@ public class RabbitMQConfig {
 
     public static final String ACCIDENT_CONFIRMED_ROUTING_KEY = "accident.confirmed";
     public static final String ACCIDENT_CONFIRMED_QUEUE = "order.accident_confirmed.queue";
+    /** Điều phối viên nhập điểm bàn giao cho sự cố không GPS (dispatcher-service). */
+    public static final String HANDOFF_LOCATED_ROUTING_KEY = "dispatch.handoff.located";
+    public static final String HANDOFF_LOCATED_QUEUE = "order.handoff-located.queue";
 
     @Bean
     public TopicExchange eventExchange() {
@@ -52,6 +55,17 @@ public class RabbitMQConfig {
     @Bean
     public Binding accidentConfirmedBinding(Queue accidentConfirmedQueue, TopicExchange eventExchange) {
         return BindingBuilder.bind(accidentConfirmedQueue).to(eventExchange).with(ACCIDENT_CONFIRMED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue handoffLocatedQueue() {
+        return QueueBuilder.durable(HANDOFF_LOCATED_QUEUE).deadLetterExchange(EXCHANGE_NAME)
+                .deadLetterRoutingKey("order.handoff-located.failed").build();
+    }
+
+    @Bean
+    public Binding handoffLocatedBinding(Queue handoffLocatedQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(handoffLocatedQueue).to(eventExchange).with(HANDOFF_LOCATED_ROUTING_KEY);
     }
 
     // --- New Queues for Dispatcher ---

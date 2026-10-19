@@ -46,6 +46,24 @@ export class LocationController {
   }
 
   /**
+   * Vị trí cuối còn biết (kể cả đã cũ) — fleet-service gọi khi tài xế báo tai
+   * nạn / hỏng xe mà không kèm toạ độ. `maxAgeSeconds` bỏ qua vị trí quá cũ.
+   */
+  @Get('internal/drivers/:driverId/last-known')
+  @UseGuards(InternalApiKeyGuard)
+  async getInternalDriverLastKnownLocation(
+    @Param('driverId') driverId: string,
+    @Query('maxAgeSeconds') maxAgeSeconds?: string,
+  ) {
+    const parsed = maxAgeSeconds != null ? Number.parseInt(maxAgeSeconds, 10) : Number.NaN;
+    const location = await this.locationService.getLastKnownLocation(
+      driverId,
+      Number.isFinite(parsed) && parsed > 0 ? parsed : undefined,
+    );
+    return { success: true, data: location };
+  }
+
+  /**
    * Snapshot vi tri cua nhieu tai xe cung luc, dung de nap ban dau cho ban do
    * dispatcher (vd toan bo tai xe cua cac xe dang ACTIVE) — nhan cap nhat tiep
    * theo qua socket 'watchDriver' cho tung tai xe.

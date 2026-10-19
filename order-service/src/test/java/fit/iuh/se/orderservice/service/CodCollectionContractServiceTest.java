@@ -7,7 +7,9 @@ import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.exception.ResourceNotFoundException;
+import fit.iuh.se.orderservice.entities.ShipmentUnitHandoff;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
+import fit.iuh.se.orderservice.repositories.ShipmentUnitHandoffRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,13 +37,15 @@ import static org.mockito.Mockito.when;
 class CodCollectionContractServiceTest {
     @Mock private OrderRepository orderRepository;
     @Mock private ShipmentUnitRepository shipmentUnitRepository;
+    @Mock private ShipmentUnitHandoffRepository shipmentUnitHandoffRepository;
     @Mock private RestTemplate restTemplate;
 
     private CodCollectionContractService service;
 
     @BeforeEach
     void setUp() {
-        service = new CodCollectionContractService(orderRepository, shipmentUnitRepository, restTemplate);
+        service = new CodCollectionContractService(orderRepository, shipmentUnitRepository,
+                shipmentUnitHandoffRepository, restTemplate);
         ReflectionTestUtils.setField(service, "fleetServiceUrl", "http://fleet");
         ReflectionTestUtils.setField(service, "internalApiKey", "internal-secret");
     }
@@ -145,6 +149,57 @@ class CodCollectionContractServiceTest {
                 .thenReturn(ResponseEntity.ok(Map.of("userId", UUID.randomUUID().toString())));
 
         assertFalse(service.resolve(orderId, fleetDriverId).isCollectionEligible());
+    }
+
+    @Test
+    void aDriverWhoHandedOverUnitsAfterAnIncidentGetsAReleaseOnlyContract() {
+        UUID orderId = UUID.randomUUID();
+        UUID crashedDriver = UUID.randomUUID();
+        UUID replacement = UUID.randomUUID();
+        Order order = order(orderId, UUID.randomUUID());
+        ShipmentUnit unit = unit(order, replacement, "300000");
+        unit.setId(UUID.randomUUID());
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(List.of(unit));
+        when(shipmentUnitHandoffRepository.findByOrderIdAndFromDriverIdAndEscrowReleasedAtIsNull(orderId, crashedDriver))
+                .thenReturn(List.of(ShipmentUnitHandoff.builder().shipmentUnitId(unit.getId())
+                        .orderId(orderId).fromDriverId(crashedDriver).build()));
+        when(restTemplate.exchange(contains(crashedDriver.toString()), eq(HttpMethod.GET),
+                any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(ResponseEntity.ok(Map.of("userId", UUID.randomUUID().toString())));
+
+        CodCollectionContractResponse contract = service.resolve(orderId, crashedDriver);
+
+        assertAll(
+                () -> assertEquals(new BigDecimal("300000"), contract.getDeclaredValue()),
+                () -> assertTrue(contract.isHandoffRelease()),
+                () -> assertFalse(contract.isCollectionEligible()));
+    }
+
+    @Test
+    void aPartialReleaseCountsOnlyTheNamedUnitsNotTheOnesTheDriverAlreadyDelivered() {
+        // F-01: cùng tài xế giao kiện 1 ở chuyến trước, nhận kiện 2 ở chuyến sau.
+        UUID orderId = UUID.randomUUID();
+        UUID driver = UUID.randomUUID();
+        Order order = order(orderId, UUID.randomUUID());
+        ShipmentUnit delivered = unit(order, driver, "200000");
+        delivered.setId(UUID.randomUUID());
+        delivered.setStatus(ShipmentUnitStatus.DELIVERED);
+        ShipmentUnit cancelled = unit(order, driver, "200000");
+        cancelled.setId(UUID.randomUUID());
+        cancelled.setStatus(ShipmentUnitStatus.PICKING_UP);
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(shipmentUnitRepository.findByOrderId(orderId)).thenReturn(List.of(delivered, cancelled));
+        when(restTemplate.exchange(contains(driver.toString()), eq(HttpMethod.GET),
+                any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(ResponseEntity.ok(Map.of("userId", UUID.randomUUID().toString())));
+
+        CodCollectionContractResponse contract = service.resolve(orderId, driver, List.of(cancelled.getId()));
+
+        assertAll(
+                () -> assertEquals(new BigDecimal("200000"), contract.getDeclaredValue()),
+                () -> assertTrue(contract.isPartialRelease()),
+                () -> assertFalse(contract.isCollectionEligible()));
     }
 
     private Order order(UUID orderId, UUID businessUserId) {

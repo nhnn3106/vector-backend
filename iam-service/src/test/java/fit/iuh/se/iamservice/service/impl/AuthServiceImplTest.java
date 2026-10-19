@@ -159,6 +159,7 @@ class AuthServiceImplTest {
         User user = User.builder()
                 .id(userId)
                 .email("driver@vector.local")
+                .isEmailVerified(true)
                 .phoneNumber("0898000000")
                 .passwordHash("encoded-password")
                 .loginType(LoginType.LOCAL)
@@ -195,6 +196,7 @@ class AuthServiceImplTest {
         User user = User.builder()
                 .id(userId)
                 .email("driver@vector.local")
+                .isEmailVerified(true)
                 .passwordHash("encoded-password")
                 .loginType(LoginType.LOCAL)
                 .build();
@@ -218,6 +220,7 @@ class AuthServiceImplTest {
         User user = User.builder()
                 .id(userId)
                 .email("driver@vector.local")
+                .isEmailVerified(true)
                 .passwordHash("old-password")
                 .loginType(LoginType.LOCAL)
                 .status(UserStatus.LOCKED)
@@ -254,6 +257,7 @@ class AuthServiceImplTest {
         User user = User.builder()
                 .id(userId)
                 .email("driver@vector.local")
+                .isEmailVerified(true)
                 .passwordHash("old-password")
                 .loginType(LoginType.LOCAL)
                 .build();
@@ -485,6 +489,7 @@ class AuthServiceImplTest {
         return User.builder()
                 .id(userId)
                 .email("locked@vector.local")
+                .isEmailVerified(true)
                 .passwordHash("hash")
                 .loginType(LoginType.LOCAL)
                 .status(UserStatus.LOCKED)
@@ -574,9 +579,8 @@ class AuthServiceImplTest {
         });
     }
 
-    private fit.iuh.se.iamservice.dto.request.EnterpriseRegisterRequest enterpriseRequest(String email) {
+    private fit.iuh.se.iamservice.dto.request.EnterpriseRegisterRequest enterpriseRequest() {
         fit.iuh.se.iamservice.dto.request.EnterpriseRegisterRequest request = new fit.iuh.se.iamservice.dto.request.EnterpriseRegisterRequest();
-        request.setEmail(email);
         request.setPassword("VectorDemo123!");
         request.setPhoneNumber("0898111222");
         request.setPhoneVerificationToken("phone-token");
@@ -586,30 +590,24 @@ class AuthServiceImplTest {
     }
 
     @Test
-    void registerEnterpriseReusesTheRowLeftByAnOldGoogleLogin() {
-        UUID leftoverId = UUID.randomUUID();
-        User leftover = User.builder().id(leftoverId).email("old@gmail.com")
-                .loginType(LoginType.GLOBAL).displayName("Google Name").build();
+    void registerEnterpriseStoresAVerifiedPhoneAndNoEmail() {
         when(otpService.getPhoneFromRegistrationToken("phone-token")).thenReturn("0898111222");
-        when(userRepository.findByEmail("old@gmail.com")).thenReturn(Optional.of(leftover));
         when(userRepository.findByPhoneNumber("0898111222")).thenReturn(Optional.empty());
         when(enterpriseRepository.findByTaxCode("0310000001")).thenReturn(Optional.empty());
         when(roleRepository.findByName(RoleType.BUSINESS))
                 .thenReturn(Optional.of(Role.builder().name(RoleType.BUSINESS).build()));
         when(passwordEncoder.encode("VectorDemo123!")).thenReturn("hash");
-        when(sessionRepository.findByUser_Id(leftoverId)).thenReturn(List.of());
+        when(sessionRepository.findByUser_Id(org.mockito.ArgumentMatchers.any())).thenReturn(List.of());
         sessionsSaveWithAnId();
+        org.mockito.ArgumentCaptor<User> saved = org.mockito.ArgumentCaptor.forClass(User.class);
 
-        AuthResponse response = authService.registerEnterprise(enterpriseRequest("old@gmail.com"));
+        AuthResponse response = authService.registerEnterprise(enterpriseRequest());
 
         assertEquals(200, response.getStatus());
-        verify(userRepository).save(leftover);
-        assertEquals(leftoverId, leftover.getId());
-        assertEquals("hash", leftover.getPasswordHash());
-        assertEquals(LoginType.LOCAL, leftover.getLoginType());
-        assertEquals("Cong ty Vector", leftover.getDisplayName());
-        assertTrue(leftover.getRoles().stream().anyMatch(role -> role.getName() == RoleType.BUSINESS));
-        assertTrue(leftover.isPhoneVerified());
+        verify(userRepository).save(saved.capture());
+        assertEquals("0898111222", saved.getValue().getPhoneNumber());
+        assertNull(saved.getValue().getEmail());
+        assertTrue(saved.getValue().isPhoneVerified());
         verify(otpService).deletePhoneRegistrationToken("phone-token");
     }
 
@@ -617,7 +615,7 @@ class AuthServiceImplTest {
     void registerEnterpriseRejectsAPhoneThatWasNotVerified() {
         when(otpService.getPhoneFromRegistrationToken("phone-token")).thenReturn(null);
 
-        AuthResponse response = authService.registerEnterprise(enterpriseRequest("shop@gmail.com"));
+        AuthResponse response = authService.registerEnterprise(enterpriseRequest());
 
         assertEquals(400, response.getStatus());
         verify(userRepository, never()).save(org.mockito.ArgumentMatchers.any(User.class));
@@ -627,23 +625,46 @@ class AuthServiceImplTest {
     void registerEnterpriseRejectsATokenIssuedForAnotherPhone() {
         when(otpService.getPhoneFromRegistrationToken("phone-token")).thenReturn("0898999999");
 
-        AuthResponse response = authService.registerEnterprise(enterpriseRequest("shop@gmail.com"));
+        AuthResponse response = authService.registerEnterprise(enterpriseRequest());
 
         assertEquals(400, response.getStatus());
         verify(userRepository, never()).save(org.mockito.ArgumentMatchers.any(User.class));
         verify(otpService, never()).deletePhoneRegistrationToken("phone-token");
     }
 
+    private User userWithUnverifiedEmail() {
+        return User.builder()
+                .id(UUID.randomUUID())
+                .email("someone@gmail.com")
+                .phoneNumber("0898000000")
+                .passwordHash("encoded-password")
+                .loginType(LoginType.LOCAL)
+                .build();
+    }
+
     @Test
-    void registerEnterpriseStillRejectsTheEmailOfARealAccount() {
-        User existing = User.builder().id(UUID.randomUUID()).email("shop@gmail.com").passwordHash("hash")
-                .roles(new HashSet<>(Set.of(Role.builder().name(RoleType.BUSINESS).build()))).build();
-        when(otpService.getPhoneFromRegistrationToken("phone-token")).thenReturn("0898111222");
-        when(userRepository.findByEmail("shop@gmail.com")).thenReturn(Optional.of(existing));
+    void loginWithAnUnverifiedEmailIsRefusedLikeAnUnknownAccount() {
+        when(userRepository.findByUsername("someone@gmail.com")).thenReturn(Optional.of(userWithUnverifiedEmail()));
+        fit.iuh.se.iamservice.dto.request.LoginRequest request = new fit.iuh.se.iamservice.dto.request.LoginRequest();
+        request.setUsername("someone@gmail.com");
+        request.setPassword("right");
 
-        AuthResponse response = authService.registerEnterprise(enterpriseRequest("shop@gmail.com"));
+        AuthResponse response = authService.login(request);
 
-        assertEquals(400, response.getStatus());
-        assertEquals("Email already exists", response.getMessage());
+        assertEquals(401, response.getStatus());
+        verify(passwordEncoder, never()).matches(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void forgotPasswordNeverMailsAnUnverifiedEmail() {
+        when(userRepository.findByUsername("someone@gmail.com")).thenReturn(Optional.of(userWithUnverifiedEmail()));
+        ForgotPasswordRequest request = new ForgotPasswordRequest();
+        request.setUsername("someone@gmail.com");
+
+        AuthResponse response = authService.forgotPassword(request);
+
+        assertEquals(200, response.getStatus());
+        verify(otpService, never()).generatePasswordResetOtp(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(resendEmailService, never()).sendOtpEmail(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
     }
 }

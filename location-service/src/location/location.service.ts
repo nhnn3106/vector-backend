@@ -18,6 +18,18 @@ type DriverLocationSnapshot = {
   isStale: boolean;
 };
 
+/** Nguồn của vị trí cuối: điểm GEO còn trong Redis, điểm cất lúc mất tín hiệu, hay lịch sử Mongo. */
+export type LastKnownSource = 'LIVE' | 'SILENCE' | 'HISTORY';
+
+export type LastKnownLocation = {
+  driverId: string;
+  latitude: number;
+  longitude: number;
+  recordedAt: string;
+  ageSeconds: number;
+  source: LastKnownSource;
+};
+
 @Injectable()
 export class LocationService implements OnModuleDestroy {
   private readonly logger = new Logger(LocationService.name);
@@ -388,6 +400,64 @@ export class LocationService implements OnModuleDestroy {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Vị trí cuối cùng còn biết của tài xế, kể cả đã cũ — dùng khi tài xế báo
+   * tai nạn / hỏng xe mà app không gửi kèm toạ độ, để tài xế thay vẫn biết
+   * chỗ tới lấy hàng. Không dùng để chọn tài xế (đã có findNearestDrivers với
+   * hạn 60 giây). Thứ tự: điểm GEO còn trong Redis → điểm cất lúc mất tín hiệu
+   * (soft timeout đã xoá GEO) → bản ghi lịch sử mới nhất trong Mongo.
+   * `maxAgeSeconds` loại vị trí quá cũ; trả null nếu không có gì dùng được.
+   */
+  async getLastKnownLocation(driverId: string, maxAgeSeconds?: number): Promise<LastKnownLocation | null> {
+    const now = Date.now();
+    const build = (lat: number, lng: number, recordedAtMs: number, source: LastKnownSource) => {
+      const ageSeconds = Math.max(0, Math.floor((now - recordedAtMs) / 1000));
+      if (maxAgeSeconds != null && ageSeconds > maxAgeSeconds) return null;
+      return {
+        driverId,
+        latitude: lat,
+        longitude: lng,
+        recordedAt: new Date(recordedAtMs).toISOString(),
+        ageSeconds,
+        source,
+      };
+    };
+
+    const [live, lastSeenRaw] = await Promise.all([
+      this.getRawCoordinates(driverId),
+      this.redisClient.hget(this.DRIVERS_LAST_SEEN_KEY, driverId),
+    ]);
+    const lastSeenAt = lastSeenRaw ? Number.parseInt(lastSeenRaw, 10) : Number.NaN;
+    if (live && Number.isFinite(lastSeenAt)) {
+      return build(live.lat, live.lng, lastSeenAt, 'LIVE');
+    }
+
+    const [silence, silenceStartedRaw] = await Promise.all([
+      this.getSilenceLocation(driverId),
+      this.redisClient.hget(this.DRIVERS_SILENCE_STARTED_KEY, driverId),
+    ]);
+    const silenceStartedAt = silenceStartedRaw ? Number.parseInt(silenceStartedRaw, 10) : Number.NaN;
+    if (silence && Number.isFinite(silenceStartedAt)) {
+      return build(silence.lat, silence.lng, silenceStartedAt, 'SILENCE');
+    }
+
+    try {
+      const latest: any = await this.locationHistoryModel
+        .findOne({ driverId })
+        .sort({ timestamp: -1 })
+        .lean()
+        .exec();
+      const coordinates = latest?.location?.coordinates;
+      const recordedAt = latest?.timestamp ? new Date(latest.timestamp).getTime() : Number.NaN;
+      if (Array.isArray(coordinates) && coordinates.length === 2 && Number.isFinite(recordedAt)) {
+        return build(Number(coordinates[1]), Number(coordinates[0]), recordedAt, 'HISTORY');
+      }
+    } catch (error: any) {
+      this.logger.warn(`Could not read location history for ${driverId}: ${error.message}`);
+    }
+    return null;
   }
 
   async hasReportedAccidentSuspicion(driverId: string): Promise<boolean> {
