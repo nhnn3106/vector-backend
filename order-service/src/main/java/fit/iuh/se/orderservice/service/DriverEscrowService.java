@@ -187,6 +187,16 @@ public class DriverEscrowService {
      */
     /** @return false khi gọi payment-service thất bại (đã ghi cảnh báo), để người gọi thử lại sau. */
     public boolean refundForDriver(Order order, UUID driverId, BigDecimal amount) {
+        return refundForDriver(order, driverId, amount, null);
+    }
+
+    /**
+     * Như trên nhưng chỉ nhả ký quỹ của đúng {@code shipmentUnitIds} (huỷ một
+     * phần đơn). payment-service tính số nhả theo hợp đồng của order-service,
+     * không theo {@code amount}; không truyền danh sách kiện thì hợp đồng gồm
+     * mọi kiện đang đứng tên tài xế — kể cả kiện đã giao ở chuyến trước.
+     */
+    public boolean refundForDriver(Order order, UUID driverId, BigDecimal amount, List<UUID> shipmentUnitIds) {
         if (driverId == null || amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             return true;
         }
@@ -195,7 +205,10 @@ public class DriverEscrowService {
                 + "&orderId=" + order.getId()
                 + "&orderCode=" + order.getOrderCode()
                 + "&paymentMethod=" + order.getPaymentMethod()
-                + "&amount=" + amount;
+                + "&amount=" + amount
+                + (shipmentUnitIds == null || shipmentUnitIds.isEmpty() ? ""
+                        : "&shipmentUnitIds=" + shipmentUnitIds.stream().map(UUID::toString)
+                                .collect(Collectors.joining(",")));
         if (!postWithRetry(url, "hoàn escrow do tài xế gặp tai nạn", order.getId())) {
             recordFailure(order, driverId,
                     "CẢNH BÁO: Không hoàn được escrow " + amount

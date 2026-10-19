@@ -284,7 +284,7 @@ class OrderServiceImplCancellationTest {
         assertEquals(OrderStatus.PARTIALLY_DELIVERED, order.getStatus());
         assertEquals(ShipmentUnitStatus.CANCELED, assigned.getStatus());
         // B chưa từng chở kiện: hoàn đúng ký quỹ kiện đó và gỡ B khỏi kiện.
-        verify(driverEscrowService).refundForDriver(order, driverB, new BigDecimal("200000"));
+        verify(driverEscrowService).refundForDriver(order, driverB, new BigDecimal("200000"), List.of(assignedUnitId));
         verify(driverEscrowService, never()).refundForCancellation(any(Order.class));
         assertEquals(null, assigned.getDriverId());
         // Mọi kiện đã chốt -> tất toán phần đã giao ngay.
