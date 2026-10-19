@@ -18,6 +18,7 @@ export class ProxyMiddleware implements NestMiddleware {
   private readonly locationServiceUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
   private readonly dispatcherServiceUrl = process.env.DISPATCHER_SERVICE_URL || 'http://localhost:8086';
   private readonly dispatcherAgentServiceUrl = process.env.DISPATCHER_AGENT_SERVICE_URL || this.dispatcherServiceUrl;
+  private readonly dispatcherAgentApprovalServiceUrl = process.env.DISPATCHER_AGENT_APPROVAL_SERVICE_URL || this.dispatcherServiceUrl;
   private readonly aiRoutingServiceUrl = process.env.AI_ROUTING_SERVICE_URL || 'http://localhost:8087';
   private readonly paymentServiceUrl = process.env.PAYMENT_SERVICE_URL || 'http://localhost:8084';
   private readonly chatServiceUrl = process.env.CHAT_SERVICE_URL || 'http://localhost:8089';
@@ -85,6 +86,10 @@ export class ProxyMiddleware implements NestMiddleware {
   });
   private readonly dispatcherAgentProxy = createProxyMiddleware({
     target: this.dispatcherAgentServiceUrl,
+    changeOrigin: true,
+  });
+  private readonly dispatcherAgentApprovalProxy = createProxyMiddleware({
+    target: this.dispatcherAgentApprovalServiceUrl,
     changeOrigin: true,
   });
 
@@ -187,6 +192,10 @@ export class ProxyMiddleware implements NestMiddleware {
     req.url = req.originalUrl;
 
     // Agent is an authenticated Dispatcher surface; match a complete segment.
+    // Human approval is a business write in Dispatcher, never the read-only Agent host.
+    if (/^\/api\/v1\/dispatch\/agent-proposals\/[^/]+\/approval$/.test(pathname)) {
+      return this.dispatcherAgentApprovalProxy(req, res, next);
+    }
     if (/^\/api\/v1\/agent(?:\/|$)/.test(pathname)) {
       return this.dispatcherAgentProxy(req, res, next);
     }

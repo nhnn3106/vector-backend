@@ -138,7 +138,7 @@ export class AgentVrpSimulation {
       .length(1)
       .parse(
         await this.query(
-          `SELECT (EXISTS (SELECT 1 FROM public.manifests m WHERE m.status IN ('OFFERED','ASSIGNED','IN_PROGRESS') AND (m.driver_id=$2 OR m.vehicle_id=$3 OR EXISTS (SELECT 1 FROM public.manifest_stops s WHERE s.manifest_id=m.id AND s.order_id=$1))) OR EXISTS (SELECT 1 FROM public.manifest_addon_offers a WHERE a.status='PENDING' AND (a.driver_id=$2 OR a.vehicle_id=$3 OR a.new_order_ids @> jsonb_build_array($1::text) OR EXISTS (SELECT 1 FROM jsonb_array_elements(a.new_order_snapshots) j WHERE j->>'parentOrderId'=$1)))) AS blocked`,
+          `SELECT (EXISTS (SELECT 1 FROM public.manifests m WHERE m.status IN ('OFFERED','ASSIGNED','IN_PROGRESS') AND (m.driver_id=$2 OR m.vehicle_id=$3 OR EXISTS (SELECT 1 FROM public.manifest_stops s WHERE s.manifest_id=m.id AND s.order_id=$1))) OR EXISTS (SELECT 1 FROM public.manifest_addon_offers a WHERE a.status='PENDING' AND (a.driver_id=$2 OR a.vehicle_id=$3 OR a.new_order_ids @> jsonb_build_array($1::text) OR EXISTS (SELECT 1 FROM jsonb_array_elements(a.new_order_snapshots) j WHERE j->>'parentOrderId'=$1::text)))) AS blocked`,
           [parent, driver, vehicle],
         ),
       );

@@ -1,4 +1,5 @@
 import { enqueueAssignmentEvents } from './assignment-event-outbox';
+import { createHash } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -13,7 +14,7 @@ import {
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, LessThanOrEqual, MoreThan, Raw, Repository } from 'typeorm';
+import { In, IsNull, LessThanOrEqual, MoreThan, Raw, Repository, EntityManager } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -42,6 +43,9 @@ import { EscrowAcceptance } from './escrow-acceptance';
 import { EscrowAcceptanceOperation, EscrowReceipt } from '../entities/escrow-acceptance-operation.entity';
 import { shippingFeeShare } from './shipping-fee-share';
 import { RedispatchExhaustedEventSchema } from '../agent/contracts/agent-events';
+import { lockShipmentUnitReservations } from './shipment-unit-reservation';
+import type { z } from 'zod';
+import type { VrpProposalSchema } from '../agent/contracts/vrp-proposal.schemas';
 
 /**
  * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
@@ -2018,7 +2022,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         });
         let savedOffer: ManifestAddonOffer;
         try {
-          savedOffer = await this.addonOfferRepo.save(offer);
+          savedOffer = await this.persistReservedAddonOffer(offer);
         } catch (error: any) {
           // The partial unique index protects against two dispatch workers
           // offering conflicting route changes for the same manifest.
@@ -2323,9 +2327,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   /**
    * Serialises "is this order still free?" + "save the manifest" so two dispatch
    * paths (the 20 s recovery cron and a re-dispatch after a rejection) cannot
-   * both turn the same order into a manifest. The reservation locks are per
-   * driver/vehicle, so without this two different drivers could each get an
-   * offer for one order. The dispatcher runs as a single instance.
+   * both turn the same order into a manifest in this process. Cross-instance
+   * protection is provided separately by parent-order row locks inside each
+   * final persistence transaction; this queue is only a local optimization.
    */
   private manifestPersistQueue: Promise<unknown> = Promise.resolve();
 
@@ -2460,6 +2464,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       });
       try {
         return await this.manifestRepo.manager.transaction(async manager => {
+          await lockShipmentUnitReservations(manager, stopSnapshots);
           const manifestRepository = manager.getRepository(Manifest);
           const stopRepository = manager.getRepository(ManifestStop);
           const savedManifest = await manifestRepository.save(manifest);
@@ -2500,6 +2505,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           );
           return null;
         }
+        if (['55P03', '40P01', '40001'].includes(error?.code))
+          throw new ConflictException('UNIT_RESERVATION_BUSY');
         throw error;
       }
 
@@ -2722,6 +2729,26 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** Routing/HTTP runs before the short parent-lock + offer persistence transaction. */
+  private async persistReservedAddonOffer(offer: ManifestAddonOffer): Promise<ManifestAddonOffer> {
+    const pickups = this.addonPickupStops(offer);
+    return this.manifestRepo.manager.transaction(async manager => {
+      await lockShipmentUnitReservations(manager, pickups);
+      const locked = await manager.getRepository(Manifest).createQueryBuilder('manifest')
+        .setLock('pessimistic_write').where('manifest.id = :id', { id: offer.manifestId }).getOne();
+      if (!locked || !['ASSIGNED', 'IN_PROGRESS'].includes(locked.status)
+        || locked.version !== offer.baseManifestVersion || locked.serviceType === 'EXPRESS'
+        || locked.driverId !== offer.driverId || locked.vehicleId !== offer.vehicleId
+        || offer.expiresAt.getTime() <= Date.now())
+        throw new ConflictException('ADDON_SNAPSHOT_STALE');
+      return manager.getRepository(ManifestAddonOffer).save(offer);
+    }).catch((error: any) => {
+      if (['55P03', '40P01', '40001'].includes(error?.code))
+        throw new ConflictException('UNIT_RESERVATION_BUSY');
+      throw error;
+    });
+  }
+
   /**
    * Try to place `orders` on vehicles that are already running a route. Each
    * busy vehicle within the add-on radius is asked in parallel; the one that
@@ -2808,7 +2835,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
       let savedOffer: ManifestAddonOffer;
       try {
-        savedOffer = await this.addonOfferRepo.save(offer);
+        savedOffer = await this.persistReservedAddonOffer(offer);
       } catch (error: any) {
         // The partial unique index protects against two dispatch workers
         // offering conflicting route changes for the same manifest.
@@ -3653,6 +3680,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       });
     if (replay) return manifest;
     const accepted = await coordinator.execute(operation, async manager => {
+      await lockShipmentUnitReservations(manager, pickupOrders, { manifestId: id });
       const locked = await manager.getRepository(Manifest).createQueryBuilder('manifest')
         .setLock('pessimistic_write').where('manifest.id = :id', { id }).getOne();
       if (!locked || locked.status !== 'OFFERED' || locked.driverId !== operation.driverId
@@ -4553,6 +4581,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (replay) return current;
     const runAddonAcceptance = () => coordinator.execute(operation,
       async (manager) => {
+        await lockShipmentUnitReservations(manager, this.addonPickupStops(pendingOffer), { addonOfferId: id });
         const offerRepository = manager.getRepository(ManifestAddonOffer);
         const stopRepository = manager.getRepository(ManifestStop);
         const manifestRepository = manager.getRepository(Manifest);
@@ -5213,12 +5242,27 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * qua đúng luồng accept/reject/escrow sẵn có của tài xế — chỉ có bước chọn
    * xe là thủ công.
    */
-  async manualAssignOrder(
+  async manualAssignOrder(orderId: string, vehicleId: string, driverIdInput?: string, shipmentUnitIds?: string[]): Promise<Manifest> {
+    const prepared = await this.prepareManualAssignment(orderId, vehicleId, driverIdInput, shipmentUnitIds);
+    let saved: Manifest;
+    try {
+      saved = await this.manifestRepo.manager.transaction(manager => prepared.persist(manager));
+    } catch (error: any) {
+      if (error?.code === '23505') throw new ConflictException('Xe/t?i x? v?a b? kho? b?i m?t chuy?n kh?c. Vui l?ng th? l?i.');
+      if (['55P03', '40P01', '40001'].includes(error?.code)) throw new ConflictException('UNIT_RESERVATION_BUSY');
+      throw error;
+    }
+    prepared.notify(saved);
+    return saved;
+  }
+
+  async prepareManualAssignment(
     orderId: string,
     vehicleId: string,
     driverIdInput?: string,
     shipmentUnitIds?: string[],
-  ): Promise<Manifest> {
+    captureApprovalState = false,
+  ) {
     const orderRes = await fetch(
       `${this.orderServiceUrl}/api/v1/orders/${orderId}`,
       {
@@ -5428,14 +5472,24 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     await this.assertAcceptancePrerequisites({ driverId, vehicleId } as Manifest);
     await this.assertOrderStopsEligible([{ orderId: order.id, shipmentUnitIds: payload.unitIds }]);
 
-    let savedManifest: Manifest;
-    try {
-      savedManifest = await this.manifestRepo.manager.transaction(async manager => {
+    const approvalLocation = captureApprovalState ? await this.fetchDriverCurrentLocation(driverId) : null;
+    if (captureApprovalState && !approvalLocation) throw new ConflictException('NO_FRESH_LOCATION');
+    const businessFingerprint = createHash('sha256').update(JSON.stringify({ order, vehicle, payload, approvalLocation })).digest('hex');
+    const persist = async (manager: EntityManager, approved?: z.infer<typeof VrpProposalSchema>, validateLocked?: () => Promise<void>) => {
+        await lockShipmentUnitReservations(manager, [{ orderId: order.id, shipmentUnitIds: payload.unitIds }]);
+        if (validateLocked) await validateLocked();
+        if (approved) {
+          if (approved.driverId !== driverId || approved.vehicleId !== vehicleId || approved.parentOrderId !== order.id
+            || JSON.stringify([...approved.shipmentUnitIds].sort()) !== JSON.stringify([...(payload.unitIds || [])].sort())
+            || Date.parse(approved.expiresAt) <= Date.now()) throw new ConflictException('APPROVAL_ROUTE_MISMATCH');
+          manifest.totalDistanceKm = approved.distanceKm;
+          manifest.estimatedDurationMinutes = approved.estimatedMinutes;
+        }
         const manifestRepository = manager.getRepository(Manifest);
         const stopRepository = manager.getRepository(ManifestStop);
         const saved = await manifestRepository.save(manifest);
 
-        const stops = [
+        let stops = [
           stopRepository.create({
             manifestId: saved.id,
             orderId: order.id,
@@ -5477,26 +5531,28 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             status: 'PENDING',
           }),
         ];
+        if (approved) {
+          const units = this.buildUnitOrderInputs(order, payload.unitIds || []);
+          stops = approved.stops.map(step => {
+            const unit = units.find(input => input.shipmentUnitId === step.shipmentUnitId);
+            if (!unit) throw new ConflictException('APPROVAL_ROUTE_MISMATCH');
+            const base = stops[step.type === 'PICKUP' ? 0 : 1];
+            return stopRepository.create({ ...base, sequenceOrder: step.sequence,
+              shipmentUnitIds: [step.shipmentUnitId], weightKg: unit.weightKg,
+              volumeCbm: unit.volumeCbm, declaredValue: unit.declaredValue ?? null,
+              shippingFee: unit.shippingFee ?? null });
+          });
+        }
         await stopRepository.save(stops);
+        if (approved && Date.parse(approved.expiresAt) <= Date.now()) throw new ConflictException('APPROVAL_PROPOSAL_EXPIRED');
         saved.stops = stops;
         return saved;
 
-      });
-    } catch (error: any) {
-      if (error?.code === '23505') {
-        throw new ConflictException(
-          'Xe/tài xế vừa bị khoá bởi một chuyến khác. Vui lòng thử lại.',
-        );
-      }
-      throw error;
-    }
-
-    this.notifyCommittedManifestOffer(savedManifest);
-    this.logger.log(
-      `Manual assign: order ${order.orderCode} -> vehicle ${vehicle.plateNumber} (manifest ${manifestCode}).`,
-    );
-
-    return savedManifest;
+    };
+    return { persist, businessFingerprint, notify: (savedManifest: Manifest) => {
+      this.notifyCommittedManifestOffer(savedManifest);
+      this.logger.log(`Manual assign: order ${order.orderCode} -> vehicle ${vehicle.plateNumber} (manifest ${manifestCode}).`);
+    } };
   }
 
   private itemFitsBox(
@@ -6119,7 +6175,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     let savedOffer: ManifestAddonOffer;
     try {
-      savedOffer = await this.addonOfferRepo.save(offer);
+      savedOffer = await this.persistReservedAddonOffer(offer);
     } catch (error: any) {
       // Ràng buộc unique một add-on PENDING mỗi manifest — hai điều phối viên
       // chèn cùng lúc thì người sau nhận 409 thay vì tạo offer chồng.
