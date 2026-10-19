@@ -8,6 +8,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -20,12 +21,13 @@ public class InternalCodCollectionController {
     public ResponseEntity<CodCollectionContractResponse> getCodCollectionContract(
             @PathVariable UUID orderId,
             @RequestParam UUID fleetDriverId,
+            @RequestParam(required = false) List<UUID> shipmentUnitIds,
             Authentication authentication) {
         boolean internal = authentication != null && authentication.getAuthorities().stream()
                 .anyMatch(authority -> "ROLE_INTERNAL".equals(authority.getAuthority()));
         if (!internal) {
             throw new AccessDeniedException("Internal service authentication is required.");
         }
-        return ResponseEntity.ok(codCollectionContractService.resolve(orderId, fleetDriverId));
+        return ResponseEntity.ok(codCollectionContractService.resolve(orderId, fleetDriverId, shipmentUnitIds));
     }
 }

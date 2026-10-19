@@ -41,7 +41,7 @@ class PaymentControllerHandoffRefundTest {
         contract.setOrderStatus("RETURNING");
         contract.setDeclaredValue(new BigDecimal("300000"));
         contract.setHandoffRelease(handoffRelease);
-        when(contracts.get("order", "driver-a")).thenReturn(contract);
+        when(contracts.get("order", "driver-a", null)).thenReturn(contract);
         return contract;
     }
 
@@ -49,9 +49,28 @@ class PaymentControllerHandoffRefundTest {
     void releasesTheCrashedDriversCodEscrowWhileTheOrderIsBeingReturned() {
         CodCollectionContractDto contract = returningCodContract(true);
 
-        controller.refundDriverEscrow("driver-a", "order", "ORD-1", "COD", new BigDecimal("300000"), internal());
+        controller.refundDriverEscrow("driver-a", "order", "ORD-1", "COD", new BigDecimal("300000"), null, internal());
 
         verify(cod).cancel(contract);
+    }
+
+    @Test
+    void aPartialCancellationOnlyReleasesTheCancelledUnitsAndKeepsTheCodSettlement() {
+        CodCollectionContractDto contract = new CodCollectionContractDto();
+        contract.setOrderId("order");
+        contract.setFleetDriverId("driver-a");
+        contract.setDriverUserId("user-a");
+        contract.setPaymentMethod("COD");
+        contract.setOrderStatus("PARTIALLY_DELIVERED");
+        contract.setDeclaredValue(new BigDecimal("200000"));
+        contract.setPartialRelease(true);
+        when(contracts.get("order", "driver-a", List.of("unit-2"))).thenReturn(contract);
+
+        controller.refundDriverEscrow("driver-a", "order", "ORD-1", "COD", new BigDecimal("200000"),
+                List.of("unit-2"), internal());
+
+        verify(cod).releaseEscrowForUnits(contract);
+        verify(cod, never()).cancel(any());
     }
 
     @Test
@@ -59,7 +78,7 @@ class PaymentControllerHandoffRefundTest {
         returningCodContract(false);
 
         assertThrows(IllegalStateException.class, () ->
-                controller.refundDriverEscrow("driver-a", "order", "ORD-1", "COD", new BigDecimal("300000"), internal()));
+                controller.refundDriverEscrow("driver-a", "order", "ORD-1", "COD", new BigDecimal("300000"), null, internal()));
         verify(cod, never()).cancel(any());
     }
 }

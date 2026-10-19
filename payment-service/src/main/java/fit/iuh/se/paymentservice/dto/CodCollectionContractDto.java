@@ -24,6 +24,11 @@ public class CodCollectionContractDto {
      * tai nạn / hỏng xe (kiện giờ đứng tên tài xế thay) — chỉ để nhả ký quỹ.
      */
     private boolean handoffRelease;
+    /**
+     * true = hợp đồng chỉ gồm các kiện order-service chỉ định (huỷ một phần đơn):
+     * chỉ nhả ký quỹ của chúng, không huỷ phần thu hộ COD của các kiện khác.
+     */
+    private boolean partialRelease;
 
     public static final String KIND_GOODS = "GOODS";
     /** Đơn COD khai giá 0: QR thu phí ship thay cho tiền mặt, tiền thuộc về tài xế/nền tảng. */

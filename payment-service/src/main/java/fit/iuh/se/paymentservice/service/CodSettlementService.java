@@ -234,6 +234,25 @@ public class CodSettlementService {
         redisTemplate.delete(SESSION_PREFIX + collectionCode);
     }
 
+    /**
+     * Huỷ một phần đơn COD: nhả ký quỹ của đúng các kiện trong hợp đồng
+     * (order-service chỉ định), giữ nguyên phần thu hộ — tài xế có thể đã giao
+     * kiện khác của đơn này ở chuyến trước, tiền hàng kiện đó vẫn phải chuyển
+     * cho doanh nghiệp lúc tất toán.
+     */
+    @Transactional
+    public void releaseEscrowForUnits(CodCollectionContractDto contract) {
+        BigDecimal refunded = escrowLedger.release(
+                contract.getDriverUserId(), contract.getOrderId(), contract.getOrderCode(), contract.getDeclaredValue());
+        if (refunded.signum() > 0) {
+            transactionRepository.save(PaymentTransaction.builder()
+                    .wallet(lockWallet(contract.getDriverUserId())).amount(refunded).orderId(contract.getOrderId())
+                    .referenceId(contract.getDriverUserId()).referenceType(REFERENCE_TYPE)
+                    .transactionType(TransactionType.DRIVER_ESCROW_REFUND).status(TransactionStatus.SUCCESS)
+                    .description("Hoàn escrow kiện bị huỷ đơn " + contract.getOrderCode()).build());
+        }
+    }
+
     @Transactional
     public void cancel(CodCollectionContractDto contract) {
         CodSettlement settlement = ensureAndLock(contract);

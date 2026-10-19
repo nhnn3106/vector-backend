@@ -32,4 +32,10 @@ public class CodCollectionContractResponse {
      * đơn đang hoàn hàng.
      */
     boolean handoffRelease;
+    /**
+     * true = hợp đồng chỉ gồm các kiện được chỉ định (huỷ một phần đơn) để nhả
+     * đúng ký quỹ của chúng — payment-service không được huỷ phần thu hộ COD
+     * của các kiện khác của tài xế này.
+     */
+    boolean partialRelease;
 }

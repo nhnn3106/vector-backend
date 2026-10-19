@@ -125,6 +125,37 @@ class CodSettlementConcurrencyTest {
                 .allMatch(tx -> tx.getStatus() == TransactionStatus.NEEDS_REVIEW));
     }
 
+    /**
+     * F-01: cùng tài xế giao kiện 1 ở chuyến trước, nhận kiện 2 ở chuyến sau rồi
+     * doanh nghiệp huỷ kiện chưa giao. Chỉ được nhả ký quỹ kiện 2; ký quỹ kiện 1
+     * vẫn phải chuyển thành tiền hàng cho doanh nghiệp khi tất toán.
+     */
+    @Test
+    void partialCancellationReleasesOnlyTheCancelledUnitAndTheDeliveredOneStillPaysTheBusiness() {
+        BigDecimal unit = new BigDecimal("200000");
+        saveWallet("driver-two-trips", BigDecimal.ZERO, AMOUNT);
+        saveEscrow("order-two-trips", "driver-two-trips", AMOUNT);
+        saveWallet("business-two-trips", BigDecimal.ZERO, BigDecimal.ZERO);
+        when(walletKeyResolver.resolveDriverOwner("fleet-two-trips")).thenReturn(Optional.of("driver-two-trips"));
+        CodCollectionContractDto cancelledUnit = contract("order-two-trips", "ORD-TWO", "fleet-two-trips",
+                "driver-two-trips", "business-two-trips", unit);
+        cancelledUnit.setPartialRelease(true);
+
+        service.releaseEscrowForUnits(cancelledUnit);
+        service.settleCash(event("order-two-trips", "ORD-TWO", "fleet-two-trips", "business-two-trips", unit));
+
+        DriverEscrow escrow = escrowRepository.findByOrderIdAndDriverUserId("order-two-trips", "driver-two-trips")
+                .orElseThrow();
+        assertMoney(AMOUNT, escrow.getReleasedAmount());
+        assertMoney(unit, walletRepository.findByUserId("business-two-trips").orElseThrow().getBalance());
+        assertMoney(unit, walletRepository.findByUserId("driver-two-trips").orElseThrow().getBalance());
+        assertMoney(BigDecimal.ZERO, walletRepository.findByUserId("driver-two-trips").orElseThrow().getHoldBalance());
+        CodSettlement settlement = settlementRepository
+                .findByOrderIdAndDriverUserId("order-two-trips", "driver-two-trips").orElseThrow();
+        assertEquals(CodSettlementState.CASH_SETTLED, settlement.getState());
+        assertMoney(unit, settlement.getAmount());
+    }
+
     @Test
     void createsIndependentSettlementsForTwoDriversOnOneOrderCode() {
         String businessUserId = "business-shared";
