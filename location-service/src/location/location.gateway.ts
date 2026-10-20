@@ -46,7 +46,7 @@ export class LocationGateway implements OnGatewayConnection, OnGatewayDisconnect
   private readonly logger = new Logger(LocationGateway.name);
 
   /** Vai tro duoc phep theo doi tai xe bat ky. */
-  private static readonly WATCHER_ROLES = new Set(['SUPER_ADMIN', 'DISPATCHER', 'BUSINESS']);
+  private static readonly WATCHER_ROLES = new Set(['SUPER_ADMIN', 'BUSINESS']);
 
   constructor(
     private readonly locationService: LocationService,

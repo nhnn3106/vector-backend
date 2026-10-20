@@ -114,7 +114,7 @@ export class ManifestEtaService {
     manifest: Manifest,
     viewer: ManifestEtaViewer,
   ): Set<string> {
-    if (this.hasAnyRole(viewer.roles, ['DISPATCHER', 'SUPER_ADMIN'])) {
+    if (this.hasAnyRole(viewer.roles, ['SUPER_ADMIN'])) {
       return new Set(manifest.stops.map((stop) => stop.id));
     }
 

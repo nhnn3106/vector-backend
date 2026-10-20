@@ -141,14 +141,14 @@ describe('DispatchGateway — cảnh báo chỉ tới back-office và doanh nghi
     } as any);
   });
 
-  it('vào room theo vai trò trong JWT: staff, business:<sub>, còn lại không room nào', async () => {
+  it('vào room theo vai trò trong JWT: staff, business:<sub>, còn lại (kể cả DISPATCHER đã gỡ) không room nào', async () => {
     await connect('admin', { sub: 'u-admin', roles: ['SUPER_ADMIN'] });
     await connect('dispatcher', { sub: 'u-disp', roles: ['DISPATCHER'] });
     await connect('biz', { sub: 'biz-01', roles: ['BUSINESS'] });
     await connect('driver-web', { sub: 'u-drv', roles: ['DRIVER'] });
 
     expect(roomsOf('admin')).toEqual(['admin', 'staff']);
-    expect(roomsOf('dispatcher')).toEqual(['dispatcher', 'staff']);
+    expect(roomsOf('dispatcher')).toEqual(['dispatcher']);
     expect(roomsOf('biz')).toEqual(['biz', 'business:biz-01']);
     expect(roomsOf('driver-web')).toEqual(['driver-web']);
   });
@@ -247,9 +247,9 @@ describe('DispatchGateway — cảnh báo chỉ tới back-office và doanh nghi
   });
 
   it('incidentAlert không tra được chủ đơn thì chỉ back-office nhận', async () => {
-    const staff = await connect('dispatcher', {
-      sub: 'u-disp',
-      roles: ['DISPATCHER'],
+    const staff = await connect('admin', {
+      sub: 'u-admin',
+      roles: ['SUPER_ADMIN'],
     });
     const biz01 = await connect('biz01', {
       sub: 'biz-01',

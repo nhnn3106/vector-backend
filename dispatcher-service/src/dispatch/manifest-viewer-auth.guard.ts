@@ -24,8 +24,6 @@ export class ManifestViewerAuthGuard implements CanActivate {
   private static readonly ALLOWED_ROLES = new Set([
     'BUSINESS',
     'ROLE_BUSINESS',
-    'DISPATCHER',
-    'ROLE_DISPATCHER',
     'SUPER_ADMIN',
     'ROLE_SUPER_ADMIN',
   ]);
@@ -49,7 +47,7 @@ export class ManifestViewerAuthGuard implements CanActivate {
       !roles.some((role) => ManifestViewerAuthGuard.ALLOWED_ROLES.has(role))
     ) {
       throw new ForbiddenException(
-        'Only BUSINESS, DISPATCHER, or SUPER_ADMIN accounts can view manifest ETA.',
+        'Only BUSINESS or SUPER_ADMIN accounts can view manifest ETA.',
       );
     }
 

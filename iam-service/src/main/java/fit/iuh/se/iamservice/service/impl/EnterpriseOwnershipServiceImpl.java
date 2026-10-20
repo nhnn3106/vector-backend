@@ -32,8 +32,7 @@ public class EnterpriseOwnershipServiceImpl implements EnterpriseOwnershipServic
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid caller identity");
         }
-        boolean canCreateOnBehalf = hasAuthority(authentication, "SUPER_ADMIN")
-                || hasAuthority(authentication, "DISPATCHER");
+        boolean canCreateOnBehalf = hasAuthority(authentication, "SUPER_ADMIN");
         if (!canCreateOnBehalf && !hasAuthority(authentication, "BUSINESS")) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Enterprise ownership access is denied");
         }
