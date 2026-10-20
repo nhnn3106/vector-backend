@@ -28,7 +28,7 @@ describe('Agent gateway route offline with local synthetic upstreams', () => {
     const claims = Buffer.from(
       JSON.stringify({
         sub: '00000000-0000-4000-8000-000000000001',
-        roles: ['DISPATCHER'],
+        roles: ['SUPER_ADMIN'],
         exp: Math.floor(Date.now() / 1000) + 60,
       }),
     ).toString('base64url');
@@ -92,7 +92,7 @@ describe('Agent gateway route offline with local synthetic upstreams', () => {
       upstream: 'dispatcher',
       path: '/api/v1/agent/cases?limit=2',
       hasBearer: true,
-      roles: 'DISPATCHER',
+      roles: 'SUPER_ADMIN',
     });
   });
   it('rejects no-token requests before any upstream', async () => {

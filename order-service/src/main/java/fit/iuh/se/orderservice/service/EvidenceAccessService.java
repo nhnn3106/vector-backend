@@ -13,7 +13,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class EvidenceAccessService {
 
-    private static final Set<String> OPERATOR_ROLES = Set.of("SUPER_ADMIN", "ADMIN", "DISPATCHER");
+    private static final Set<String> OPERATOR_ROLES = Set.of("SUPER_ADMIN", "ADMIN");
 
     private final OrderHistoryRepository orderHistoryRepository;
     private final OrderRepository orderRepository;

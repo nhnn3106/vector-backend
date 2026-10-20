@@ -38,7 +38,7 @@ describe('ManifestViewerAuthGuard', () => {
     else process.env.JWT_SECRET = previousSecret;
   });
 
-  it.each(['BUSINESS', 'DISPATCHER', 'SUPER_ADMIN'])(
+  it.each(['BUSINESS', 'SUPER_ADMIN'])(
     'accepts a signed %s token and exposes its principal',
     (role) => {
       const guard = new ManifestViewerAuthGuard();

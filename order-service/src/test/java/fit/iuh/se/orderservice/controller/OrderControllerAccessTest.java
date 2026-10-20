@@ -54,7 +54,7 @@ class OrderControllerAccessTest {
 
         assertDoesNotThrow(() -> OrderController.assertCanAccessOrder(as(owner, "ROLE_BUSINESS"), order));
         assertDoesNotThrow(() -> OrderController.assertCanAccessOrder(as(driver, "ROLE_DRIVER"), order));
-        assertDoesNotThrow(() -> OrderController.assertCanAccessOrder(as(UUID.randomUUID(), "ROLE_DISPATCHER"), order));
+        assertDoesNotThrow(() -> OrderController.assertCanAccessOrder(as(UUID.randomUUID(), "ROLE_SUPER_ADMIN"), order));
     }
 
     @Test

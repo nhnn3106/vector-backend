@@ -147,30 +147,30 @@ describe('C7 HTTP auto-plan boundary (offline)', () => {
 
   it.each([
     ['malformed', () => 'not-a-jwt'],
-    ['wrong signature', () => token(claims(['DISPATCHER']), 'wrong-secret')],
-    ['expired', () => token({ ...claims(['DISPATCHER']), exp: 1 })],
+    ['wrong signature', () => token(claims(['SUPER_ADMIN']), 'wrong-secret')],
+    ['expired', () => token({ ...claims(['SUPER_ADMIN']), exp: 1 })],
     [
       'missing expiry',
-      () => token({ sub: 'dispatcher-1', roles: ['DISPATCHER'] }),
+      () => token({ sub: 'dispatcher-1', roles: ['SUPER_ADMIN'] }),
     ],
     [
       'missing subject',
       () =>
         token({
-          roles: ['DISPATCHER'],
+          roles: ['SUPER_ADMIN'],
           exp: Math.floor(Date.now() / 1000) + 60,
         }),
     ],
-    ['invalid subject', () => token({ ...claims(['DISPATCHER']), sub: 123 })],
+    ['invalid subject', () => token({ ...claims(['SUPER_ADMIN']), sub: 123 })],
     ['null claims', () => token(null)],
-    ['null header', () => token(claims(['DISPATCHER']), SECRET, null)],
+    ['null header', () => token(claims(['SUPER_ADMIN']), SECRET, null)],
     [
       'unsupported algorithm',
-      () => token(claims(['DISPATCHER']), SECRET, { alg: 'RS256' }),
+      () => token(claims(['SUPER_ADMIN']), SECRET, { alg: 'RS256' }),
     ],
     [
       'inherited algorithm name',
-      () => token(claims(['DISPATCHER']), SECRET, { alg: 'toString' }),
+      () => token(claims(['SUPER_ADMIN']), SECRET, { alg: 'toString' }),
     ],
   ])('returns 401 for %s JWT', async (_name, makeToken) => {
     await request(app.getHttpServer())
@@ -181,7 +181,7 @@ describe('C7 HTTP auto-plan boundary (offline)', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each(['BUSINESS', 'DRIVER', 'DISPATCHER_FAKE'])(
+  it.each(['BUSINESS', 'DRIVER', 'DISPATCHER', 'DISPATCHER_FAKE'])(
     'returns 403 for valid JWT with role %s',
     async (role) => {
       await request(app.getHttpServer())
@@ -204,7 +204,7 @@ describe('C7 HTTP auto-plan boundary (offline)', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each(['DISPATCHER', 'SUPER_ADMIN', 'ROLE_DISPATCHER', 'ROLE_SUPER_ADMIN'])(
+  it.each(['SUPER_ADMIN', 'ROLE_SUPER_ADMIN'])(
     'accepts %s and loads eligible orders from Order Service',
     async (role) => {
       const response = await request(app.getHttpServer())
@@ -252,7 +252,7 @@ describe('C7 HTTP auto-plan boundary (offline)', () => {
     async (body) => {
       await request(app.getHttpServer())
         .post(PATH)
-        .set('Authorization', `Bearer ${token(claims(['DISPATCHER']))}`)
+        .set('Authorization', `Bearer ${token(claims(['SUPER_ADMIN']))}`)
         .send(body)
         .expect(400);
       expect(fetchMock).not.toHaveBeenCalled();
@@ -286,7 +286,7 @@ describe('C7 HTTP auto-plan boundary (offline)', () => {
     );
     const response = await request(app.getHttpServer())
       .post(PATH)
-      .set('Authorization', `Bearer ${token(claims(['DISPATCHER']))}`)
+      .set('Authorization', `Bearer ${token(claims(['SUPER_ADMIN']))}`)
       .send({})
       .expect(201);
     expect(response.body.totalManifests).toBe(0);
@@ -297,7 +297,7 @@ describe('C7 HTTP auto-plan boundary (offline)', () => {
     fetchMock.mockRejectedValue(new Error('Offline dependency failure'));
     await request(app.getHttpServer())
       .post(PATH)
-      .set('Authorization', `Bearer ${token(claims(['DISPATCHER']))}`)
+      .set('Authorization', `Bearer ${token(claims(['SUPER_ADMIN']))}`)
       .send({})
       .expect(201);
     expect(plan).not.toHaveBeenCalled();

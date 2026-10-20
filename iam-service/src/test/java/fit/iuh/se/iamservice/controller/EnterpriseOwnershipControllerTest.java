@@ -98,7 +98,7 @@ class EnterpriseOwnershipControllerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"SUPER_ADMIN", "DISPATCHER"})
+    @ValueSource(strings = {"SUPER_ADMIN"})
     void staffLookupReturnsEnterpriseOwner(String role) throws Exception {
         when(enterpriseRepository.findById(enterpriseId)).thenReturn(Optional.of(enterprise()));
         mvc.perform(get(path()).header("Authorization", bearer(UUID.randomUUID(), role)))
@@ -125,7 +125,7 @@ class EnterpriseOwnershipControllerTest {
     @Test
     void rejectsMalformedEnterpriseId() throws Exception {
         mvc.perform(get("/v1/enterprises/not-a-uuid/owner")
-                        .header("Authorization", bearer(ownerId, "DISPATCHER")))
+                        .header("Authorization", bearer(ownerId, "SUPER_ADMIN")))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
         verifyNoInteractions(enterpriseRepository);
     }
@@ -133,7 +133,7 @@ class EnterpriseOwnershipControllerTest {
     @Test
     void returnsNotFoundToAuthorizedStaff() throws Exception {
         when(enterpriseRepository.findById(enterpriseId)).thenReturn(Optional.empty());
-        mvc.perform(get(path()).header("Authorization", bearer(ownerId, "DISPATCHER")))
+        mvc.perform(get(path()).header("Authorization", bearer(ownerId, "SUPER_ADMIN")))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.status").value(404));
     }
 
@@ -142,7 +142,7 @@ class EnterpriseOwnershipControllerTest {
         Enterprise enterprise = enterprise();
         enterprise.setUser(null);
         when(enterpriseRepository.findById(enterpriseId)).thenReturn(Optional.of(enterprise));
-        mvc.perform(get(path()).header("Authorization", bearer(ownerId, "DISPATCHER")))
+        mvc.perform(get(path()).header("Authorization", bearer(ownerId, "SUPER_ADMIN")))
                 .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.status").value(503));
     }
 
@@ -152,7 +152,7 @@ class EnterpriseOwnershipControllerTest {
                 .thenThrow(new DataAccessResourceFailureException("private-database-host"))
                 .thenThrow(new CannotCreateTransactionException("private-connection-details"));
         for (int attempt = 0; attempt < 2; attempt++) {
-            mvc.perform(get(path()).header("Authorization", bearer(ownerId, "DISPATCHER")))
+            mvc.perform(get(path()).header("Authorization", bearer(ownerId, "SUPER_ADMIN")))
                     .andExpect(status().isServiceUnavailable())
                     .andExpect(jsonPath("$.status").value(503))
                     .andExpect(jsonPath("$.message").value("Enterprise ownership lookup is temporarily unavailable"));

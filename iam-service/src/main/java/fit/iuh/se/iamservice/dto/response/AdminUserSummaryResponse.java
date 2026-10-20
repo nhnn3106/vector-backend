@@ -22,7 +22,7 @@ public class AdminUserSummaryResponse {
     private String phoneNumber;
     private String avatarUrl;
     private Set<String> roles;
-    /** BUSINESS | DRIVER | ADMIN | DISPATCHER | UNASSIGNED (chưa chọn vai trò). */
+    /** BUSINESS | DRIVER | ADMIN | UNASSIGNED (chưa chọn vai trò). */
     private String accountType;
     /** Doanh nghiệp: tên pháp lý + MST (null với tài khoản khác). */
     private String companyLegalName;

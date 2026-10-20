@@ -34,7 +34,7 @@ public class EnterpriseLoyaltyController {
     @GetMapping("/admin")
     public ApiResponse<List<LoyaltyVoucherResponse>> admin(Authentication authentication,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
-        CallerIdentity.requireAnyRole(authentication, Set.of("ROLE_SUPER_ADMIN", "ROLE_DISPATCHER", "ROLE_INTERNAL"));
+        CallerIdentity.requireAnyRole(authentication, Set.of("ROLE_SUPER_ADMIN", "ROLE_INTERNAL"));
         return ApiResponse.success(loyalty.adminList(Math.max(0, page), boundedSize(size)));
     }
 

@@ -40,7 +40,7 @@ public class DriverPortraitAccessService {
     }
 
     public String viewUrl(String driverId, String orderId, String authorizationHeader, Collection<String> roles) {
-        boolean staff = roles.contains("ROLE_SUPER_ADMIN") || roles.contains("ROLE_DISPATCHER");
+        boolean staff = roles.contains("ROLE_SUPER_ADMIN");
         if (!staff) {
             if (orderId == null || orderId.isBlank()) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Cần mã đơn hàng để xem ảnh tài xế");

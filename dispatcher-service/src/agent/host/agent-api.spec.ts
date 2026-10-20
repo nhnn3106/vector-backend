@@ -11,7 +11,7 @@ import {
 const id = '00000000-0000-4000-8000-000000000001';
 const secret = 'synthetic-agent-api-test';
 function bearer(
-  roles = ['DISPATCHER'],
+  roles = ['SUPER_ADMIN'],
   sub: unknown = id,
   exp = Math.floor(Date.now() / 1000) + 60,
 ) {
@@ -51,13 +51,13 @@ describe('authenticated Agent read-only HTTP API offline', () => {
       .expect(401);
     expect(open).not.toHaveBeenCalled();
   });
-  it.each(['BUSINESS', 'DRIVER'])('rejects %s', async (role) => {
+  it.each(['BUSINESS', 'DRIVER', 'DISPATCHER'])('rejects %s', async (role) => {
     await request(app.getHttpServer() as Server)
       .get('/api/v1/agent/status')
       .set('Authorization', bearer([role]))
       .expect(403);
   });
-  it.each(['SUPER_ADMIN', 'DISPATCHER', 'ROLE_SUPER_ADMIN', 'ROLE_DISPATCHER'])(
+  it.each(['SUPER_ADMIN', 'ROLE_SUPER_ADMIN'])(
     'allows %s to see disabled state without IO',
     async (role) => {
       const response = await request(app.getHttpServer() as Server)
@@ -86,8 +86,8 @@ describe('authenticated Agent read-only HTTP API offline', () => {
   });
   it('rejects expired, malformed and invalid-principal tokens', async () => {
     for (const token of [
-      bearer(['DISPATCHER'], id, 1),
-      bearer(['DISPATCHER'], true),
+      bearer(['SUPER_ADMIN'], id, 1),
+      bearer(['SUPER_ADMIN'], true),
       'Bearer malformed',
     ])
       await request(app.getHttpServer() as Server)

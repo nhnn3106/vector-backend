@@ -2902,7 +2902,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // eligible vehicle (see abortManifestForAccident) leaves the order
       // DELAYED with no active manifest at all — order-service never puts it
       // back to CREATED, so without this it would sit stuck forever, only
-      // reachable by a human hitting a DISPATCHER-only manual-assign endpoint.
+      // reachable by an admin hitting the manual-assign endpoint.
       // The activeOrderIds check below still excludes any DELAYED order whose
       // manifest is merely running late but genuinely still active (e.g. a
       // non-accident incident like BREAKDOWN, which never aborts the route).
@@ -3632,7 +3632,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     (async () => {
       const eta = await etaService.getManifestEtas(manifestId, {
         userId: 'dispatcher-system',
-        roles: ['DISPATCHER'],
+        roles: ['SUPER_ADMIN'],
       });
       const etaByStopId = new Map(
         eta.stops.map((stop) => [stop.stopId, stop.estimatedArrivalAt]),
