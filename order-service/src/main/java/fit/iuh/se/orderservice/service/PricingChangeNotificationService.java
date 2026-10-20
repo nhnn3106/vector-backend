@@ -116,7 +116,10 @@ public class PricingChangeNotificationService {
             Content content = compose.apply(group);
             Map<String, Object> groupData = new LinkedHashMap<>(data);
             if (group.audience() == Audience.BUSINESS) {
-                groupData.put("href", "/dashboard/pricing");
+                groupData.put("href", businessHref(data.get("scope")));
+            } else {
+                // App tài xế: màn "Bảng giá cước"; mục cần cuộn tới suy từ data.scope.
+                groupData.put("screen", "Pricing");
             }
             for (int start = 0; start < group.userIds().size(); start += BATCH_SIZE) {
                 List<UUID> batch = group.userIds().subList(start, Math.min(start + BATCH_SIZE, group.userIds().size()));
@@ -181,6 +184,11 @@ public class PricingChangeNotificationService {
         List<Group> groups = new ArrayList<>();
         members.forEach((level, users) -> groups.add(new Group(Audience.DRIVER, level, users)));
         return groups;
+    }
+
+    /** Trang bảng giá của doanh nghiệp, cuộn tới đúng mục của thông báo (bảng giá / ưu đãi theo hạng). */
+    static String businessHref(Object scope) {
+        return "FEE_POLICY".equals(scope) ? "/dashboard/pricing#uu-dai-hang" : "/dashboard/pricing#bang-gia";
     }
 
     private static Map<String, Object> data(String scope, String stage, String scheduleId, String effectiveAt) {
