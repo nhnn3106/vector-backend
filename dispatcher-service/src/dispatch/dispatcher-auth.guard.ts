@@ -19,8 +19,7 @@ export type AuthenticatedDispatcherRequest = Request & {
 };
 
 /**
- * Chỉ điều phối viên (DISPATCHER) hoặc quản trị tối cao (SUPER_ADMIN) mới được
- * gọi các thao tác gán thủ công. Khác DriverAuthGuard, guard này không tra hồ
+ * Chỉ quản trị viên (SUPER_ADMIN — kiêm điều phối viên) mới được gọi các thao tác gán thủ công. Khác DriverAuthGuard, guard này không tra hồ
  * sơ Fleet — người gán không phải là một tài xế — chỉ cần chữ ký JWT hợp lệ và
  * đúng vai trò. Gateway đã xoá mọi header danh tính giả từ client nên ta tự
  * kiểm chữ ký thay vì tin X-Roles.
@@ -28,8 +27,6 @@ export type AuthenticatedDispatcherRequest = Request & {
 @Injectable()
 export class DispatcherAuthGuard implements CanActivate {
   private static readonly ALLOWED_ROLES = [
-    'DISPATCHER',
-    'ROLE_DISPATCHER',
     'SUPER_ADMIN',
     'ROLE_SUPER_ADMIN',
   ];
@@ -52,7 +49,7 @@ export class DispatcherAuthGuard implements CanActivate {
     }
     if (!this.hasDispatcherRole(claims.roles)) {
       throw new ForbiddenException(
-        'Only DISPATCHER or SUPER_ADMIN accounts can dispatch.',
+        'Only SUPER_ADMIN accounts can dispatch.',
       );
     }
 

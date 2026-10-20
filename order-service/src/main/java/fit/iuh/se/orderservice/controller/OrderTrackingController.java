@@ -30,7 +30,7 @@ import java.util.UUID;
 public class OrderTrackingController {
 
     /** Vận hành được lấy link để gửi hộ khi người nhận gọi tổng đài. */
-    private static final Set<String> SUPPORT_ROLES = Set.of("ROLE_SUPER_ADMIN", "ROLE_DISPATCHER");
+    private static final Set<String> SUPPORT_ROLES = Set.of("ROLE_SUPER_ADMIN");
 
     private final OrderTrackingService orderTrackingService;
 
@@ -47,7 +47,7 @@ public class OrderTrackingController {
     }
 
     @Operation(summary = "Get the recipient tracking link of an order",
-            description = "Order owner (or SUPER_ADMIN/DISPATCHER) only. Returns the relative path /track/{token}")
+            description = "Order owner (or SUPER_ADMIN) only. Returns the relative path /track/{token}")
     @GetMapping("/{id}/tracking-link")
     public ResponseEntity<ApiResponse<TrackingLinkResponse>> trackingLink(
             @PathVariable UUID id, Authentication authentication) {

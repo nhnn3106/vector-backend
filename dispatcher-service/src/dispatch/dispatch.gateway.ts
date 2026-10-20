@@ -42,14 +42,9 @@ export type IncidentAlertPayload = {
 const REVOKED_SESSION_PREFIX = 'revoked:sid:';
 const SESSION_REVOKED_CHANNEL = 'session:revoked';
 
-/** Room của back-office (SUPER_ADMIN / DISPATCHER) — được xem cảnh báo của mọi đơn. */
+/** Room của back-office (SUPER_ADMIN) — được xem cảnh báo của mọi đơn. */
 const STAFF_ROOM = 'staff';
-const STAFF_ROLES = [
-  'SUPER_ADMIN',
-  'ROLE_SUPER_ADMIN',
-  'DISPATCHER',
-  'ROLE_DISPATCHER',
-];
+const STAFF_ROLES = ['SUPER_ADMIN', 'ROLE_SUPER_ADMIN'];
 const BUSINESS_ROLES = ['BUSINESS', 'ROLE_BUSINESS'];
 
 @WebSocketGateway({ cors: true })

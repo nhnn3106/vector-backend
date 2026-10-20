@@ -47,7 +47,7 @@ class EnterpriseOwnershipServiceImplTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"SUPER_ADMIN", "DISPATCHER"})
+    @ValueSource(strings = {"SUPER_ADMIN"})
     void delegatedCreationReturnsBusinessOwnerNotCaller(String role) {
         when(repository.findById(enterpriseId)).thenReturn(Optional.of(enterprise()));
         UUID staffId = UUID.randomUUID();
@@ -69,9 +69,10 @@ class EnterpriseOwnershipServiceImplTest {
         assertStatus(HttpStatus.FORBIDDEN, enterpriseId, caller(ownerId, "BUSINESS"));
     }
 
-    @Test
-    void driverCannotResolveOwnership() {
-        assertStatus(HttpStatus.FORBIDDEN, enterpriseId, caller(ownerId, "DRIVER"));
+    @ParameterizedTest
+    @ValueSource(strings = {"DRIVER", "DISPATCHER"})
+    void driverAndRetiredDispatcherCannotResolveOwnership(String role) {
+        assertStatus(HttpStatus.FORBIDDEN, enterpriseId, caller(ownerId, role));
         verifyNoInteractions(repository);
     }
 
@@ -96,14 +97,14 @@ class EnterpriseOwnershipServiceImplTest {
 
     @Test
     void missingEnterpriseIdIsRejectedBeforeLookup() {
-        assertStatus(HttpStatus.BAD_REQUEST, null, caller(ownerId, "DISPATCHER"));
+        assertStatus(HttpStatus.BAD_REQUEST, null, caller(ownerId, "SUPER_ADMIN"));
         verifyNoInteractions(repository);
     }
 
     @Test
     void missingEnterpriseReturnsNotFoundForAuthorizedStaff() {
         when(repository.findById(enterpriseId)).thenReturn(Optional.empty());
-        assertStatus(HttpStatus.NOT_FOUND, enterpriseId, caller(ownerId, "DISPATCHER"));
+        assertStatus(HttpStatus.NOT_FOUND, enterpriseId, caller(ownerId, "SUPER_ADMIN"));
     }
 
     @Test
@@ -111,9 +112,9 @@ class EnterpriseOwnershipServiceImplTest {
         Enterprise enterprise = enterprise();
         enterprise.setUser(null);
         when(repository.findById(enterpriseId)).thenReturn(Optional.of(enterprise));
-        assertStatus(HttpStatus.SERVICE_UNAVAILABLE, enterpriseId, caller(ownerId, "DISPATCHER"));
+        assertStatus(HttpStatus.SERVICE_UNAVAILABLE, enterpriseId, caller(ownerId, "SUPER_ADMIN"));
         enterprise.setUser(new User());
-        assertStatus(HttpStatus.SERVICE_UNAVAILABLE, enterpriseId, caller(ownerId, "DISPATCHER"));
+        assertStatus(HttpStatus.SERVICE_UNAVAILABLE, enterpriseId, caller(ownerId, "SUPER_ADMIN"));
     }
 
     private Enterprise enterprise() {

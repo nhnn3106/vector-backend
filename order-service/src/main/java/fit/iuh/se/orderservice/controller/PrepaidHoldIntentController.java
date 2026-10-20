@@ -19,7 +19,7 @@ public class PrepaidHoldIntentController {
     @GetMapping
     public Page<PrepaidHoldIntent> list(@RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size, Authentication authentication) {
-        CallerIdentity.requireAnyRole(authentication, Set.of("ROLE_SUPER_ADMIN", "ROLE_DISPATCHER", "ROLE_INTERNAL"));
+        CallerIdentity.requireAnyRole(authentication, Set.of("ROLE_SUPER_ADMIN", "ROLE_INTERNAL"));
         return intents.findAll(PageRequest.of(Math.max(page, 0), Math.max(1, Math.min(size, 100)),
                 Sort.by(Sort.Direction.DESC, "updatedAt")));
     }

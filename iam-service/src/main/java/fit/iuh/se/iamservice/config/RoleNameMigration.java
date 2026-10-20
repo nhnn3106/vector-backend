@@ -29,7 +29,7 @@ public class RoleNameMigration implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         List<Map<String, Object>> legacyRoles = jdbcTemplate.queryForList(
                 "SELECT id, name FROM roles "
-                        + "WHERE name LIKE 'ROLE\\_%' ESCAPE '\\' OR name = 'ENTERPRISE'");
+                        + "WHERE name LIKE 'ROLE\\_%' ESCAPE '\\' OR name IN ('ENTERPRISE', 'DISPATCHER')");
 
         for (Map<String, Object> legacyRole : legacyRoles) {
             UUID legacyRoleId = (UUID) legacyRole.get("id");
@@ -39,6 +39,10 @@ public class RoleNameMigration implements ApplicationRunner {
                     : legacyName;
             if ("ENTERPRISE".equals(normalizedName)) {
                 normalizedName = "BUSINESS";
+            }
+            // Vai trò điều phối viên đã gỡ: SUPER_ADMIN kiêm luôn việc điều phối.
+            if ("DISPATCHER".equals(normalizedName)) {
+                normalizedName = "SUPER_ADMIN";
             }
 
             List<UUID> normalizedRoleIds = jdbcTemplate.query(

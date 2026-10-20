@@ -23,7 +23,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @RequestMapping("/api/v1/enterprise-loyalty/admin/promotions")
 public class AdminPromotionController {
-    private static final Set<String> READ_ROLES = Set.of("ROLE_SUPER_ADMIN", "ROLE_DISPATCHER", "ROLE_INTERNAL");
+    private static final Set<String> READ_ROLES = Set.of("ROLE_SUPER_ADMIN", "ROLE_INTERNAL");
     private static final Set<String> WRITE_ROLES = Set.of("ROLE_SUPER_ADMIN");
 
     private final PromotionCampaignService campaigns;

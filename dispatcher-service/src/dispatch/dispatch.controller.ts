@@ -83,7 +83,7 @@ export class DispatchController {
     description: 'Auto-dispatch plan successfully created.',
   })
   @ApiResponse({ status: 401, description: 'Missing or invalid access token.' })
-  @ApiResponse({ status: 403, description: 'DISPATCHER or SUPER_ADMIN required.' })
+  @ApiResponse({ status: 403, description: 'SUPER_ADMIN required.' })
   @ApiResponse({ status: 400, description: 'Invalid fields or client-supplied business snapshots.' })
   async autoPlanDispatch(@Body() request: HttpAutoDispatchPlanRequest) {
     return this.dispatchService.planAutoDispatchFromHttp(request);
@@ -95,7 +95,7 @@ export class DispatchController {
   @ApiOperation({
     summary: 'Đơn chờ nhập điểm bàn giao',
     description:
-      'Đơn có hàng đã lấy đang nằm ở chỗ tài xế gặp tai nạn / hỏng xe mà không có vị trí GPS. Các kiện đó không được tự điều lại cho tới khi nhập điểm bàn giao. DISPATCHER hoặc SUPER_ADMIN.',
+      'Đơn có hàng đã lấy đang nằm ở chỗ tài xế gặp tai nạn / hỏng xe mà không có vị trí GPS. Các kiện đó không được tự điều lại cho tới khi nhập điểm bàn giao. Chỉ SUPER_ADMIN.',
   })
   async listAwaitingHandoffs() {
     return { success: true, data: await this.dispatchService.listAwaitingHandoffs() };
@@ -137,7 +137,7 @@ export class DispatchController {
     summary:
       'Manually dispatch an order or its shipment units (Dispatch Board drag-and-drop)',
     description:
-      'Exactly one destination. Drop onto a vehicle (`vehicleId`) to create a new OFFERED manifest for the chosen order or subset of shipment units. Drop onto a running manifest (`targetManifestId`) to stage a manual add-on offer against that active route. Both keep the normal OFFERED / add-on accept/reject flow. DISPATCHER or SUPER_ADMIN only.',
+      'Exactly one destination. Drop onto a vehicle (`vehicleId`) to create a new OFFERED manifest for the chosen order or subset of shipment units. Drop onto a running manifest (`targetManifestId`) to stage a manual add-on offer against that active route. Both keep the normal OFFERED / add-on accept/reject flow. SUPER_ADMIN only.',
   })
   @ApiResponse({
     status: 200,
@@ -150,7 +150,7 @@ export class DispatchController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Caller is not a DISPATCHER/SUPER_ADMIN.',
+    description: 'Caller is not a SUPER_ADMIN.',
   })
   @ApiResponse({
     status: 404,
@@ -244,7 +244,7 @@ export class DispatchController {
   @ApiOperation({
     summary: 'Get per-stop ETA for the current manifest route',
     description:
-      'Calculates ETA on demand from the latest trusted driver position and the official stop sequence. Results are cached by manifest route version. BUSINESS callers only receive their own stops; DISPATCHER and SUPER_ADMIN callers receive the full route.',
+      'Calculates ETA on demand from the latest trusted driver position and the official stop sequence. Results are cached by manifest route version. BUSINESS callers only receive their own stops; SUPER_ADMIN callers receive the full route.',
   })
   @ApiParam({ name: 'id', description: 'Manifest UUID' })
   @ApiResponse({ status: 200, description: 'Current route-version ETA.' })

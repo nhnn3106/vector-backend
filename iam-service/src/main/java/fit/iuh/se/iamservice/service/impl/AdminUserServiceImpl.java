@@ -429,7 +429,6 @@ public class AdminUserServiceImpl implements AdminUserService {
 
     private static String accountType(Set<String> roles, Driver driver, Enterprise enterprise) {
         if (roles.contains(RoleType.SUPER_ADMIN.name())) return "ADMIN";
-        if (roles.contains(RoleType.DISPATCHER.name())) return "DISPATCHER";
         if (roles.contains(RoleType.BUSINESS.name()) || (enterprise != null && driver == null)) return "BUSINESS";
         if (roles.contains(RoleType.DRIVER.name()) || driver != null) return "DRIVER";
         return "UNASSIGNED";

@@ -25,7 +25,7 @@ export class AgentReadAuthGuard extends DispatcherAuthGuard {
       if (error instanceof ForbiddenException)
         throw new ForbiddenException({
           code: 'AGENT_FORBIDDEN',
-          message: 'Agent results require SUPER_ADMIN or DISPATCHER.',
+          message: 'Agent results require SUPER_ADMIN.',
         });
       throw new UnauthorizedException({
         code: 'AGENT_UNAUTHORIZED',

@@ -23,7 +23,7 @@ import java.util.UUID;
 @RequestMapping("/api/v1/tiers")
 @RequiredArgsConstructor
 public class TierController {
-    private static final Set<String> OPERATOR_ROLES = Set.of("ROLE_SUPER_ADMIN", "ROLE_DISPATCHER", "ROLE_INTERNAL");
+    private static final Set<String> OPERATOR_ROLES = Set.of("ROLE_SUPER_ADMIN", "ROLE_INTERNAL");
     private static final Set<String> RECOMPUTE_ROLES = Set.of("ROLE_SUPER_ADMIN", "ROLE_INTERNAL");
 
     private final TierService tierService;

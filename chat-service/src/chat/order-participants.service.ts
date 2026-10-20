@@ -16,7 +16,7 @@ export type OrderParticipants = {
   closed: boolean;
 };
 
-const SUPPORT_ROLES = new Set(['SUPER_ADMIN', 'DISPATCHER']);
+const SUPPORT_ROLES = new Set(['SUPER_ADMIN']);
 
 /** Giai quyet khach hang / tai xe dang duoc gan cho mot don, va vai tro duoc phep tham gia phong chat. */
 @Injectable()

@@ -3118,7 +3118,7 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
 
     expect(etaService.getManifestEtas).toHaveBeenCalledWith(
       'mnf-1',
-      expect.objectContaining({ roles: ['DISPATCHER'] }),
+      expect.objectContaining({ roles: ['SUPER_ADMIN'] }),
     );
     expect(stopRepo.find.mock.calls[0][0].where.manifestId).toBe('mnf-1');
     expect(stopRepo.update).toHaveBeenCalledTimes(1);

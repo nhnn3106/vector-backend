@@ -15,7 +15,7 @@ import java.util.UUID;
 public class IncidentAccessPolicy {
 
     private static final Set<String> OPERATOR_ROLES = Set.of(
-            "ROLE_SUPER_ADMIN", "ROLE_ADMIN", "ROLE_DISPATCHER", "ROLE_INTERNAL");
+            "ROLE_SUPER_ADMIN", "ROLE_ADMIN", "ROLE_INTERNAL");
 
     private final DriversRepository driversRepository;
 

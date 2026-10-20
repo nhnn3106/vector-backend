@@ -36,7 +36,7 @@ const RATE_LIMIT_PER_MINUTE = 15;
 const MAX_INLINE_DOCUMENTS = 4;
 const MAX_INLINE_BYTES = 12 * 1024 * 1024;
 
-const ADMIN_ROLES = new Set(['SUPER_ADMIN', 'DISPATCHER']);
+const ADMIN_ROLES = new Set(['SUPER_ADMIN']);
 
 export function resolveAssistantScope(roles: string[]): AssistantScope | null {
   const normalized = roles.map((role) => role.replace(/^ROLE_/, ''));

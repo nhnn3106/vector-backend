@@ -113,7 +113,7 @@ public class OrderController {
     }
 
     /** Roles allowed to list any customer's orders. Everyone else (BUSINESS, DRIVER) may only query their own. */
-    private static final Set<String> CROSS_CUSTOMER_ROLES = Set.of("ROLE_SUPER_ADMIN", "ROLE_DISPATCHER", "ROLE_INTERNAL");
+    private static final Set<String> CROSS_CUSTOMER_ROLES = Set.of("ROLE_SUPER_ADMIN", "ROLE_INTERNAL");
 
     @Operation(summary = "Get paginated orders", description = "Retrieves paginated list of orders. Non-privileged callers only ever see their own orders; "
             + "statuses/keyword/fromDate/toDate filter the list, includeHistories attaches each order's timeline in one batch")
@@ -288,8 +288,6 @@ public class OrderController {
             initiatorType = CancellationInitiatorType.SYSTEM;
         } else if (CallerIdentity.hasAnyRole(authentication, Set.of("ROLE_SUPER_ADMIN"))) {
             initiatorType = CancellationInitiatorType.SUPER_ADMIN;
-        } else if (CallerIdentity.hasAnyRole(authentication, Set.of("ROLE_DISPATCHER"))) {
-            initiatorType = CancellationInitiatorType.DISPATCHER;
         } else {
             initiatorType = CancellationInitiatorType.MERCHANT;
         }
