@@ -107,7 +107,16 @@ class PricingChangeNotificationServiceTest {
         assertThat((String) byUser.get(silverDriverUser.toString()).get("detail")).contains("hạng Bạc, phí nền tảng 9%");
         assertThat((String) byUser.get(newDriverUser.toString()).get("detail")).contains("hạng Đồng, phí nền tảng 10%");
         assertThat(((Map<String, Object>) byUser.get(goldOwner.toString()).get("data")).get("href"))
-                .isEqualTo("/dashboard/pricing");
+                .isEqualTo("/dashboard/pricing#bang-gia");
+        Map<String, Object> driverData = (Map<String, Object>) byUser.get(silverDriverUser.toString()).get("data");
+        assertThat(driverData).containsEntry("screen", "Pricing").containsEntry("scope", "PRICING")
+                .doesNotContainKey("href");
+    }
+
+    @Test
+    void feePolicyNoticesOpenTheTierSectionOfTheBusinessPricingPage() {
+        assertThat(PricingChangeNotificationService.businessHref("FEE_POLICY")).isEqualTo("/dashboard/pricing#uu-dai-hang");
+        assertThat(PricingChangeNotificationService.businessHref("PRICING")).isEqualTo("/dashboard/pricing#bang-gia");
     }
 
     @Test
