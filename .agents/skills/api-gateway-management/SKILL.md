@@ -11,7 +11,7 @@ Human Approval API (2026-10-18): exact
 isolated business API host; all other Dispatcher routes retain their original target.
 It never implicitly uses the optional
 read-only `DISPATCHER_AGENT_SERVICE_URL` target. Existing bearer authentication and
-Dispatcher's DISPATCHER/SUPER_ADMIN guard remain authoritative; no path rewrite or
+Dispatcher's SUPER_ADMIN guard remain authoritative; no path rewrite or
 public-auth exception was added. Gateway tests verify target/bearer preservation and
 401 without a token. The running local Gateway image has not been replaced in this
 component; isolated native HTTP approval tests do not claim public Gateway rollout.

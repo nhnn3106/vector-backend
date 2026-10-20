@@ -145,7 +145,7 @@ description: Knowledge about database tables, entities, controllers, and service
   by `EnterpriseOwnershipServiceImpl` with constructor injection and a read-only
   transaction. It accepts only authenticated IAM UUID identities.
 - `BUSINESS` can resolve only its own enterprise via `findByUserId`; `SUPER_ADMIN`
-  and `DISPATCHER` can resolve a selected enterprise via `findById`. IAM authorities
+  (the only staff role since DISPATCHER was retired 2026-10-20) can resolve a selected enterprise via `findById`. IAM authorities
   use their existing unprefixed names. Other roles are denied before database lookup.
 - Missing/anonymous/invalid identity returns 401; unauthorized ownership access 403;
   missing enterprise ID 400; an absent enterprise queried by staff 404; an unresolved

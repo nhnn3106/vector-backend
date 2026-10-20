@@ -141,7 +141,7 @@ Sources: `Role.java`, `Permission.java`, `Session.java`, `AuditLog.java`.
 | Table | Field | Column/key | Type / constraint | Meaning |
 | --- | --- | --- | --- | --- |
 | `roles` | `id` | `id` | UUID, generated PK | Role ID. |
-| `roles` | `name` | implicit | `RoleType`, required, unique, max 50: `BUSINESS`, `DRIVER`, `SUPER_ADMIN`, `DISPATCHER` | System role code. |
+| `roles` | `name` | implicit | `RoleType`, required, unique, max 50: `BUSINESS`, `DRIVER`, `SUPER_ADMIN` | System role code. `DISPATCHER` retired 2026-10-20; `RoleNameMigration` merges any leftover row into `SUPER_ADMIN`. |
 | `roles` | `description` | implicit | string, max 255, nullable | Human-readable role explanation. |
 | `permissions` | `id` | `id` | UUID, generated PK | Permission ID. |
 | `permissions` | `name` | implicit | string, required, unique, max 100 | Unique permission code. |

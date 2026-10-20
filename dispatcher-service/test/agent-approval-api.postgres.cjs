@@ -233,7 +233,7 @@ async function main() {
     await app.listen(0, '127.0.0.1');
     const origin = await app.getUrl();
     const actor = '00000000-0000-4000-8000-000000049900',
-      bearer = token(actor, ['DISPATCHER']);
+      bearer = token(actor, ['SUPER_ADMIN']);
     let approvalBody = { decisionId, action: 'APPROVE' };
     const post = async (
       p = selected,
@@ -584,7 +584,7 @@ async function main() {
           selected,
           key,
           undefined,
-          'Bearer ' + token(randomUUID(), ['DISPATCHER']),
+          'Bearer ' + token(randomUUID(), ['SUPER_ADMIN']),
         )
       ).status,
       409,

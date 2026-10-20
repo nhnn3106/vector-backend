@@ -39,7 +39,7 @@ no-op; existing assignment events remain unchanged.
 
 `POST /api/v1/dispatch/agent-proposals/:proposalId/approval` is implemented in
 `DispatchController` through `AgentApprovalService`. `DispatcherAuthGuard` verifies
-the signed DISPATCHER/SUPER_ADMIN JWT; actor comes from that principal and the UUID
+the signed SUPER_ADMIN JWT; actor comes from that principal and the UUID
 idempotency key comes from its header. The strict approved request schema accepts only
 Decision ID, action and optional reason. HTTP results are 200 for a committed/replayed
 receipt, 400 malformed input, 401/403 auth failures, 404 missing references, 409
@@ -420,7 +420,7 @@ changes (same version), fingerprint changes and cache is invalidated.
 
 - C7 HTTP auto-plan boundary (2026-10-13): `POST /api/v1/dispatch/auto-plan`
   uses `DispatcherAuthGuard`. Missing, malformed, expired or invalid JWTs return
-  401; authenticated callers without DISPATCHER/SUPER_ADMIN return 403.
+  401; authenticated callers without SUPER_ADMIN return 403.
 - `HttpAutoDispatchPlanRequest` permits only `zoneId`, `maxOrders`, `orderIds`;
   unknown fields (including `orders`/`vehicles`) and invalid field types return
   400. Existing hint handling is unchanged; this fix adds no new selection policy.
@@ -433,7 +433,7 @@ changes (same version), fingerprint changes and cache is invalidated.
   and registry are unchanged (no-op). C7 tests use a minimal offline Nest module,
   mocked Order Service/repositories and no AppModule, DB or scheduler startup.
 
-- `DISPATCHER` and `SUPER_ADMIN` can see the full manifest ETA.
+- `SUPER_ADMIN` can see the full manifest ETA (DISPATCHER role retired 2026-10-20).
 - `BUSINESS` receives only stops whose persisted `businessUserId` equals JWT `sub`.
 - Dispatcher verifies the JWT signature itself; it does not trust caller-supplied identity
   headers.
