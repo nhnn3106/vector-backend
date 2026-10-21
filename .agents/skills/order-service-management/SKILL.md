@@ -4,6 +4,16 @@ description: Quy trình và tiêu chuẩn quản lý DB, Controller, và Service
 ---
 # Order Service Management
 
+## Voucher time contract (2026-10-21)
+
+Campaign form datetimes remain Vietnam wall time at the API boundary; the existing
+`VietnamTime` conversion and V13 migration store them as UTC. Do not shift those
+rows again. `LoyaltyVoucherResponse` issuedAt/expiresAt/usedAt/revokedAt are UTC
+instants serialized with `UtcTimestamps.PATTERN` (including Z), so browser display
+and expiry checks use the same instant. Calendar source-period fields are unchanged.
+Regression checks cover immediate grant, form round-trip, duplicate grant and JSON
+serialization. Gateway routes and RabbitMQ Event Registry: no-op.
+
 Khi làm việc với `order-service` (Quản lý đơn hàng và giao dịch), hãy tuân thủ các quy tắc sau:
 
 1. **Database & Entity (DB Layer):**
