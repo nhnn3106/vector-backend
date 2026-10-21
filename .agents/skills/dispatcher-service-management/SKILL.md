@@ -18,6 +18,15 @@ false; BLOCKED_LIVE_INFERENCE retained. Event Registry: no-op. Stop for review.
 
 # Dispatcher Service Management
 
+## AppModule receipt migration registration (2026-10-21)
+
+The business AppModule migration list includes `AgentApprovalReceipts1760000000004`
+after AssignmentEventOutbox. Without this registration a normal container startup
+can be healthy while approval readback returns 503 because agent_approval_receipts
+does not exist. This reuses the existing migration; no receipt schema, permission,
+approval authority or event contract is changed. Separate Agent storage still has
+no automatic migrations/synchronize. Gateway and RabbitMQ Event Registry: no-op.
+
 ## Human approval contract checkpoint (2026-10-18)
 
 `src/dispatch/dto/agent-proposal-approval.schemas.ts` now defines strict, reference-only

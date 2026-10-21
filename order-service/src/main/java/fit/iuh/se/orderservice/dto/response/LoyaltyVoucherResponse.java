@@ -1,5 +1,7 @@
 package fit.iuh.se.orderservice.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
+import fit.iuh.se.orderservice.config.UtcTimestamps;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -14,7 +16,10 @@ public record LoyaltyVoucherResponse(UUID id, String code, UUID enterpriseId, UU
         LocalDateTime sourcePeriodStart, LocalDateTime sourcePeriodEnd, Integer deliveredOrderCount,
         BigDecimal historicalAverageBaseShippingFee, Integer milestoneOrderCount, BigDecimal milestoneRate,
         BigDecimal voucherAmount, BigDecimal minimumEligibleBaseShippingFee, String status,
-        LocalDateTime issuedAt, LocalDateTime expiresAt, LocalDateTime usedAt, UUID usedOrderId,
+        @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime issuedAt,
+        @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime expiresAt,
+        @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime usedAt, UUID usedOrderId,
         String usedOrderCode, BigDecimal appliedAmount,
         UUID campaignId, String campaignName, String discountType, BigDecimal discountRate,
-        List<String> serviceTypes, LocalDateTime revokedAt) { }
+        List<String> serviceTypes,
+        @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime revokedAt) { }

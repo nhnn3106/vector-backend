@@ -31,6 +31,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
@@ -237,6 +238,31 @@ class PromotionIssuanceIntegrationTest {
             pool.shutdownNow();
         }
         assertEquals(1, loyalty.campaignVouchers(id, 0, 10).size());
+    }
+
+    @Test
+    void aBulkCampaignEnteredInVietnamTimeCanGrantImmediatelyAndRoundTrips() {
+        UUID enterprise = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        insertOrder(enterprise, owner, "CREATED", "40000",
+                null, LocalDateTime.now(ZoneOffset.UTC));
+        LocalDateTime startVietnam = LocalDateTime.now(VietnamTime.ZONE).minusMinutes(1).withNano(0);
+        LocalDateTime endVietnam = startVietnam.plusMinutes(15);
+        PromotionCampaignResponse created = campaigns.create(base("Immediate Vietnam time grant")
+                .triggerType("BULK_GRANT")
+                .startsAt(startVietnam).endsAt(endVietnam).build(), admin);
+
+        assertEquals(startVietnam, created.startsAt());
+        assertEquals(endVietnam, created.endsAt());
+        assertEquals(VietnamTime.toUtc(startVietnam), jdbc.queryForObject(
+                "SELECT starts_at FROM promotion_campaigns WHERE id = ?", LocalDateTime.class, created.id()));
+        campaigns.activate(created.id());
+        issuer.bulkGrant(created.id());
+
+        assertEquals(1, campaigns.get(created.id()).issuedCount());
+        assertEquals(1, loyalty.campaignVouchers(created.id(), 0, 10).size());
+        issuer.bulkGrant(created.id());
+        assertEquals(1, campaigns.get(created.id()).issuedCount(), "retry must not issue another voucher");
     }
 
     @Test
