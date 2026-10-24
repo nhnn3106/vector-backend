@@ -80,6 +80,7 @@ export class AgentRunRepository {
       caseId: agentCase.id,
       caseKind: agentCase.caseKind,
       sourceManifestId: agentCase.sourceManifestId,
+      sourceOrderId: agentCase.sourceOrderId,
       state: agentCase.state,
       runs: runs.map(agentRunToSnapshot),
     };

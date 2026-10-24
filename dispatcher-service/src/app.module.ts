@@ -29,6 +29,7 @@ import { EscrowAcceptanceOperations1760000000002 } from './migrations/1760000000
 import { AssignmentEventPublisher } from './dispatch/assignment-event-publisher.service';
 import { AssignmentEventOutbox1760000000003 } from './migrations/1760000000003-AssignmentEventOutbox';
 import { AgentApprovalReceipts1760000000004 } from './migrations/1760000000004-AgentApprovalReceipts';
+import { AgentApprovalReceiptParts1760000000005 } from './migrations/1760000000005-AgentApprovalReceiptParts';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
 import { AgentModule } from './agent/host/agent.module';
@@ -92,6 +93,7 @@ import { ScheduleModule } from '@nestjs/schedule';
         EscrowAcceptanceOperations1760000000002,
         AssignmentEventOutbox1760000000003,
         AgentApprovalReceipts1760000000004,
+        AgentApprovalReceiptParts1760000000005,
       ],
       migrationsRun: true,
       // Neon can briefly fail DNS/TLS or terminate an idle pooled socket. Bound

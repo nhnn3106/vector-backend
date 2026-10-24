@@ -33,6 +33,7 @@ function fixture() {
   };
   const context = {
     current: true,
+    caseKind: 'REDISPATCH_EXHAUSTED',
     sourceManifestId: id(8),
     decisionFingerprint: 'b'.repeat(64),
     decision: {

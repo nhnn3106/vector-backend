@@ -90,6 +90,19 @@ type PickupCluster = {
 
 type ManifestOfferResolution = Exclude<Manifest['offerResolution'], null>;
 
+/** The approved route fields persist() applies; a VRP proposal or one split part. */
+export type ApprovedRoute = Pick<
+  z.infer<typeof VrpProposalSchema>,
+  | 'driverId'
+  | 'vehicleId'
+  | 'parentOrderId'
+  | 'shipmentUnitIds'
+  | 'expiresAt'
+  | 'distanceKm'
+  | 'estimatedMinutes'
+  | 'stops'
+>;
+
 type OrderCancellationInstruction = {
   orderId: string;
   cancelShipmentUnitIds: string[];
@@ -5546,7 +5559,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const approvalLocation = captureApprovalState ? await this.fetchDriverCurrentLocation(driverId) : null;
     if (captureApprovalState && !approvalLocation) throw new ConflictException('NO_FRESH_LOCATION');
     const businessFingerprint = createHash('sha256').update(JSON.stringify({ order, vehicle, payload, approvalLocation })).digest('hex');
-    const persist = async (manager: EntityManager, approved?: z.infer<typeof VrpProposalSchema>, validateLocked?: () => Promise<void>) => {
+    const persist = async (manager: EntityManager, approved?: ApprovedRoute, validateLocked?: () => Promise<void>) => {
         await lockShipmentUnitReservations(manager, [{ orderId: order.id, shipmentUnitIds: payload.unitIds }]);
         if (validateLocked) await validateLocked();
         if (approved) {
