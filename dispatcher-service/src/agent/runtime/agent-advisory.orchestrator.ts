@@ -452,7 +452,7 @@ export class AgentAdvisoryOrchestrator {
           evidenceId: randomUUID(),
           runId: run.runId,
           toolCallId: randomUUID(),
-          toolName: 'simulate_multi_vehicle_split',
+          toolName: 'simulate_dispatch_options',
           leaseToken: run.leaseToken,
           observedAt: this.clock(),
           sourceUpdatedAt: null,
@@ -472,7 +472,7 @@ export class AgentAdvisoryOrchestrator {
             status: summary.status === 'UNAVAILABLE' || summary.status === 'INCOMPLETE' ? 'ERROR' : 'OK',
             ...(summary.status === 'UNAVAILABLE' || summary.status === 'INCOMPLETE'
               ? {
-                  toolName: 'simulate_multi_vehicle_split',
+                  toolName: 'simulate_dispatch_options',
                   error: {
                     code: summary.reasonCodes[0] ?? 'MULTI_VEHICLE_SPLIT_INPUT_INCOMPLETE',
                     retryable: summary.status === 'UNAVAILABLE',
@@ -480,7 +480,7 @@ export class AgentAdvisoryOrchestrator {
                 }
               : {
                   data: {
-                    toolName: 'simulate_multi_vehicle_split',
+                    toolName: 'simulate_dispatch_options',
                     caseRef,
                     options: [],
                     checks: [

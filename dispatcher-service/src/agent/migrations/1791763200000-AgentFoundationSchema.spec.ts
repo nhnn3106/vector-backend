@@ -42,6 +42,13 @@ const entities = [
   AgentAuditLog,
 ];
 const migration = new AgentFoundationSchema1791763200000();
+// Owned by 1791763200003-AgentMultiVehicleSplitSchema, asserted in its own spec.
+const laterColumns = new Set(['source_order_id']);
+const laterIndexes = new Set(['uq_agent_cases_split_order']);
+const laterRewrittenChecks = new Set([
+  'ck_agent_cases_kind',
+  'ck_agent_cases_source_identity',
+]);
 const quoteColumns = (names: string[]) =>
   names.map((name) => `"${name}"`).join(', ');
 const normalized = (sql: string) => sql.replace(/\s+/g, ' ').trim();
@@ -175,7 +182,9 @@ describe('AgentFoundationSchema offline DDL parity', () => {
           .split('\n')
           .map((line) => line.trim().replace(/,$/, '')),
       ).toEqual(
-        meta.columns.map(
+        meta.columns
+          .filter((column) => !laterColumns.has(column.databaseName))
+          .map(
           (column) =>
             `"${column.databaseName}" ${columnType(column)}${column.isNullable ? '' : ' NOT NULL'}`,
         ),
@@ -197,7 +206,9 @@ describe('AgentFoundationSchema offline DDL parity', () => {
         expect(sql).toContain(
           `CONSTRAINT "${key.name}" UNIQUE (${quoteColumns(key.columns.map((column) => column.databaseName))})`,
         );
-      for (const check of meta.checks)
+      for (const check of meta.checks.filter(
+        (check) => !laterRewrittenChecks.has(check.name!),
+      ))
         expect(normalized(sql)).toContain(
           normalized(`CONSTRAINT "${check.name}" CHECK (${check.expression})`),
         );
@@ -205,9 +216,11 @@ describe('AgentFoundationSchema offline DDL parity', () => {
   );
 
   it('covers 151 columns, ten PKs, ten UNIQUE keys and 81 CHECKs without adding schema objects', () => {
-    expect(source.entityMetadatas.flatMap((meta) => meta.columns)).toHaveLength(
-      151,
-    );
+    expect(
+      source.entityMetadatas
+        .flatMap((meta) => meta.columns)
+        .filter((column) => !laterColumns.has(column.databaseName)),
+    ).toHaveLength(151);
     const create = queries
       .filter((sql) => sql.startsWith('CREATE TABLE'))
       .join('\n');
@@ -259,7 +272,9 @@ describe('AgentFoundationSchema offline DDL parity', () => {
       .map(normalized);
     const expected = entities.flatMap((entity) => {
       const meta = source.getMetadata(entity);
-      return meta.indices.map((index) =>
+      return meta.indices
+        .filter((index) => !laterIndexes.has(index.name))
+        .map((index) =>
         normalized(
           `CREATE ${index.isUnique ? 'UNIQUE ' : ''}INDEX "${index.name}" ON public."${meta.tableName}" (${quoteColumns(index.columns.map((column) => column.databaseName))})${index.where ? ` WHERE ${index.where}` : ''}`,
         ),
