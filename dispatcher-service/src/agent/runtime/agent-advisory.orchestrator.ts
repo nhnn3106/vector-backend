@@ -1,11 +1,14 @@
 import { AgentReasoningRunner } from './agent-reasoning.runner';
 import { AgentVrpSimulation } from './agent-vrp.simulation';
+import { AgentMultiVehicleVrpSimulation } from './agent-multi-vehicle-vrp.simulation';
 import { OfflineDecisionResultSchema } from '../contracts/offline-decision.schemas';
 import { createHash, randomUUID } from 'node:crypto';
 import { createAgentExecutionContext } from '../contracts/agent-context';
 import {
   RedispatchExhaustedEventSchema,
+  parseAgentEvent,
   type RedispatchExhaustedEvent,
+  type NoSingleVehicleCapacityEvent,
 } from '../contracts/agent-events';
 import {
   OfflineDecisionInputSchema,
@@ -43,6 +46,7 @@ export class AgentAdvisoryOrchestrator {
     private readonly owner: string,
     private readonly clock: () => string = () => new Date().toISOString(),
     private readonly simulation?: AgentVrpSimulation,
+    private readonly multiVehicleSimulation?: AgentMultiVehicleVrpSimulation,
     private readonly reasoning?: AgentReasoningRunner,
   ) {
     this.owner = UuidSchema.parse(owner).toLowerCase();
@@ -87,7 +91,10 @@ export class AgentAdvisoryOrchestrator {
 
   /** Broker ACK is allowed only after this transaction completes. */
   async admit(input: unknown) {
-    const event = RedispatchExhaustedEventSchema.parse(input);
+    const event = parseAgentEvent(input);
+    if (event.eventType === 'dispatch.no_single_vehicle_capacity.v1') {
+      return this.runs.admitMultiVehicleSplit(event);
+    }
     await this.bounded(this.ports.attestEvent(event), this.runs.readTimeoutMs);
     return this.runs.admit(event);
   }
@@ -99,6 +106,9 @@ export class AgentAdvisoryOrchestrator {
     try {
       claimed = await this.runs.claimNext(this.owner);
       if (!claimed) return null;
+      if (claimed.caseKind === 'MULTI_VEHICLE_SPLIT') {
+        return this.tickMultiVehicleSplit(claimed);
+      }
       const { run, manifestId } = claimed;
       const caseRef = `case_${createHash('sha256').update(run.caseId).digest('hex').slice(0, 24)}`;
       const selection = InvestigationSelectionSchema.parse(
@@ -405,5 +415,108 @@ export class AgentAdvisoryOrchestrator {
       this.busy = false;
       this.drainWaiters.splice(0).forEach((resolve) => resolve());
     }
+  }
+  private async tickMultiVehicleSplit(claimed: NonNullable<Awaited<ReturnType<AgentRunRepository['claimNext']>>> & {
+    caseKind: 'MULTI_VEHICLE_SPLIT';
+    orderId: string;
+    shipmentUnitIds: string[];
+  }) {
+    const { run, orderId, shipmentUnitIds } = claimed;
+    const caseRef = `case_${createHash('sha256').update(run.caseId).digest('hex').slice(0, 24)}`;
+    const evidenceRef = `evidence_${createHash('sha256').update(`multi-vehicle:${orderId}`).digest('hex').slice(0, 24)}`;
+    if (!this.multiVehicleSimulation)
+      throw new Error('AGENT_MULTI_VEHICLE_SIMULATION_NOT_CONFIGURED');
+    const context = createAgentExecutionContext(
+      {
+        run,
+        references: {
+          caseRef,
+          orderRefs: [`order_${orderId.replace(/-/g, '').slice(0, 24)}`],
+          candidateRefs: [],
+          optionRefs: [],
+          feasibleOptionRefs: [],
+          evidenceRefs: [evidenceRef],
+        },
+      },
+      this.clock(),
+    );
+    const summary = await this.bounded(
+      this.multiVehicleSimulation.simulate(orderId, shipmentUnitIds, evidenceRef),
+      Math.max(1, Date.parse(run.runDeadlineAt!) - Date.parse(this.clock()) - 5000),
+    );
+    const entries = [
+      OfflineEvidenceEntrySchema.parse({
+        evidenceRef,
+        evidence: {
+          schemaVersion: 1,
+          evidenceId: randomUUID(),
+          runId: run.runId,
+          toolCallId: randomUUID(),
+          toolName: 'simulate_multi_vehicle_split',
+          leaseToken: run.leaseToken,
+          observedAt: this.clock(),
+          sourceUpdatedAt: null,
+          inputFingerprint: summary.inputFingerprint,
+          outputFingerprint: createHash('sha256')
+            .update(JSON.stringify(summary))
+            .digest('hex'),
+          redactionVersion: 1,
+          durationMs: Math.max(
+            0,
+            Date.parse(this.clock()) - Date.parse(summary.snapshotAt),
+          ),
+          projection: {
+            schemaVersion: 1,
+            toolCallId: randomUUID(),
+            evidenceRefs: [evidenceRef],
+            status: summary.status === 'UNAVAILABLE' || summary.status === 'INCOMPLETE' ? 'ERROR' : 'OK',
+            ...(summary.status === 'UNAVAILABLE' || summary.status === 'INCOMPLETE'
+              ? {
+                  toolName: 'simulate_multi_vehicle_split',
+                  error: {
+                    code: summary.reasonCodes[0] ?? 'MULTI_VEHICLE_SPLIT_INPUT_INCOMPLETE',
+                    retryable: summary.status === 'UNAVAILABLE',
+                  },
+                }
+              : {
+                  data: {
+                    toolName: 'simulate_multi_vehicle_split',
+                    caseRef,
+                    options: [],
+                    checks: [
+                      {
+                        code: 'MULTI_VEHICLE_SPLIT_SIMULATION',
+                        result: summary.status === 'FEASIBLE' ? 'PASS' : 'FAIL',
+                        mandatory: true,
+                        evidenceRefs: [evidenceRef],
+                      },
+                    ],
+                  },
+                }),
+          },
+        },
+      }),
+    ];
+    const decision = OfflineDecisionResultSchema.parse({
+      schemaVersion: 1,
+      caseRef,
+      kind: 'ADVISORY',
+      actionable: false,
+      reasoningMode: 'DETERMINISTIC',
+      executionAuthority: false,
+      persistent: false,
+      requiresHumanApproval: true,
+      liveInferenceGate: 'BLOCKED_LIVE_INFERENCE',
+      preparedAt: this.clock(),
+      evidenceRefs: entries.map((e) => e.evidenceRef),
+      missingFields: [],
+      unknownMandatoryConstraints: [],
+      multiVehicleSplitSimulation: summary,
+      reason:
+        summary.status === 'FEASIBLE'
+          ? 'MULTI_VEHICLE_SPLIT_PROPOSALS_AVAILABLE'
+          : 'MULTI_VEHICLE_SPLIT_NO_FEASIBLE_PLAN',
+    });
+    return await this.decisions.completeWithDecision(context, decision, entries);
   }
 }

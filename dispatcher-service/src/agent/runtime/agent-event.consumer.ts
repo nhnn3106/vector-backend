@@ -43,6 +43,11 @@ export class AgentEventConsumer {
       'vector.events',
       'dispatch.redispatch_exhausted.v1',
     );
+    await this.channel.bindQueue(
+      AGENT_EVENT_QUEUE,
+      'vector.events',
+      'dispatch.no_single_vehicle_capacity.v1',
+    );
     await this.channel.prefetch(1);
     const consumer = await this.channel.consume(
       AGENT_EVENT_QUEUE,

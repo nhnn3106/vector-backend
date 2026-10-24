@@ -1,5 +1,5 @@
 import { enqueueAssignmentEvents } from './assignment-event-outbox';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -199,6 +199,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     'AI_ROUTING_VRP_TIMEOUT_MS',
     30_000,
   );
+
+  private readonly agentConfig: { multiVehicleSplitEnabled: boolean } | null =
+    (() => {
+      const enabled = process.env.AGENT_ENABLED;
+      const split = process.env.AGENT_MULTI_VEHICLE_SPLIT_ENABLED;
+      if (enabled !== 'true' || split !== 'true') return null;
+      return { multiVehicleSplitEnabled: true };
+    })();
 
   constructor(
     @InjectRepository(Manifest)
@@ -1933,6 +1941,69 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         finalCode = 'NO_FRESH_LOCATION';
       } else if (vehicles.length === 0) {
         finalCode = 'NO_DRIVER_IN_RADIUS';
+      }
+
+      if (
+        finalCode === 'NO_CAPACITY' &&
+        this.agentConfig?.multiVehicleSplitEnabled
+      ) {
+        const splitCandidates = orders.filter(
+          (o) => o.parentOrderId && o.shipmentUnitId,
+        );
+        const parentGroups = new Map<string, typeof splitCandidates>();
+        for (const o of splitCandidates) {
+          const key = o.parentOrderId!;
+          if (!parentGroups.has(key)) parentGroups.set(key, []);
+          parentGroups.get(key)!.push(o);
+        }
+        for (const [parentOrderId, group] of parentGroups) {
+          const unitIds = group
+            .map((o) => o.shipmentUnitId!)
+            .filter(Boolean);
+          if (unitIds.length < 2) continue;
+          const totalWeight = group.reduce(
+            (s, o) => s + (o.weightKg ?? 0),
+            0,
+          );
+          const totalVolume = group.reduce(
+            (s, o) => s + (o.volumeCbm ?? 0),
+            0,
+          );
+          const maxFleetWeight = Math.max(
+            ...vehicles.map((v) => v.maxWeightKg || 0),
+          );
+          const maxFleetVolume = Math.max(
+            ...vehicles.map((v) => v.maxVolumeCbm || 0),
+          );
+          if (totalWeight <= maxFleetWeight && totalVolume <= maxFleetVolume)
+            continue;
+          const eventId = randomUUID();
+          await this.manifestRepo.manager.query(
+            `INSERT INTO stop_status_event_outbox
+             (id, aggregate_type, aggregate_id, event_type, payload)
+             VALUES ($1, 'Order', $2, 'dispatch.no_single_vehicle_capacity.v1', $3::jsonb)
+             ON CONFLICT DO NOTHING`,
+            [
+              eventId,
+              parentOrderId,
+              JSON.stringify({
+                eventId,
+                eventVersion: 1,
+                eventType: 'dispatch.no_single_vehicle_capacity.v1',
+                aggregateType: 'Order',
+                orderId: parentOrderId,
+                shipmentUnitIds: unitIds,
+                totalWeightKg: totalWeight,
+                totalVolumeCbm: totalVolume,
+                maxFleetWeightKg: maxFleetWeight,
+                maxFleetVolumeCbm: maxFleetVolume,
+                occurredAt: new Date().toISOString(),
+                correlationId: eventId,
+                causationId: null,
+              }),
+            ],
+          );
+        }
       }
 
       return {

@@ -20,6 +20,9 @@ import { AgentConfigSchema, type AgentConfig } from '../agent-config';
 import {
   RedispatchExhaustedEventSchema,
   redispatchEpisodeKey,
+  NoSingleVehicleCapacityEventSchema,
+  multiVehicleSplitEpisodeKey,
+  type NoSingleVehicleCapacityEvent,
 } from '../contracts/agent-events';
 import { UuidSchema } from '../contracts/agent.schemas';
 import { AgentCase } from '../entities/agent-case.entity';
@@ -235,6 +238,115 @@ export class AgentRunRepository {
       return { replayed: false, run: agentRunToSnapshot(run) };
     });
   }
+  async admitMultiVehicleSplit(input: NoSingleVehicleCapacityEvent) {
+    const event = NoSingleVehicleCapacityEventSchema.parse(input);
+    if (!this.configuration.enabled || !this.configuration.multiVehicleSplitEnabled)
+      throw new Error('AGENT_MULTI_VEHICLE_SPLIT_DISABLED');
+    return this.source.transaction(async (manager) => {
+      let now = await this.now(manager);
+      const episode = multiVehicleSplitEpisodeKey(event.orderId.toLowerCase());
+      await manager.query(
+        `INSERT INTO public.agent_cases
+        (id,case_kind,source_order_id,episode_key,state,next_generation,created_at,updated_at)
+        VALUES ($1,'MULTI_VEHICLE_SPLIT',$2,$3,'OPEN',0,$4,$4) ON CONFLICT (episode_key) DO NOTHING`,
+        [randomUUID(), event.orderId, episode, now],
+      );
+      const agentCase = await manager
+        .getRepository(AgentCase)
+        .createQueryBuilder('c')
+        .where('c.episodeKey=:episode', { episode })
+        .setLock('pessimistic_write')
+        .getOneOrFail();
+      now = await this.now(manager);
+      if (agentCase.state !== 'OPEN') throw new Error('AGENT_CASE_CLOSED');
+      const existing = await manager
+        .getRepository(AgentRun)
+        .createQueryBuilder('r')
+        .addSelect('r.configSnapshot')
+        .where('r.caseId=:id', { id: agentCase.id })
+        .orderBy('r.generation', 'ASC')
+        .getOne();
+      if (existing)
+        return { replayed: true, run: agentRunToSnapshot(existing) };
+      if (agentCase.nextGeneration !== '0')
+        throw new Error('AGENT_EPISODE_ALREADY_ADMITTED');
+      const config = AgentConfigSchema.parse(this.configuration);
+      const run = agentRunFromSnapshot(
+        {
+          schemaVersion: 1,
+          policyVersion: 'multi-vehicle-split-mvp.v1',
+          runId: randomUUID(),
+          caseId: agentCase.id,
+          generation: 0,
+          trigger: 'PROACTIVE',
+          status: 'QUEUED',
+          phase: null,
+          outcome: 'NONE',
+          reasoningMode: 'DETERMINISTIC',
+          infrastructureAttempts: 0,
+          modelHttpAttempts: 0,
+          toolExecutions: 0,
+          leaseVersion: '0',
+          leaseOwner: null,
+          leaseToken: null,
+          leaseExpiresAt: null,
+          heartbeatAt: null,
+          createdAt: now.toISOString(),
+          executionStartedAt: null,
+          runDeadlineAt: null,
+          nextAttemptAt: null,
+          finishedAt: null,
+          errorCode: null,
+        },
+        {
+          configSnapshot: config,
+          workerFenceVersion: null,
+          updatedAt: now.toISOString(),
+        },
+      );
+      await manager.getRepository(AgentRun).insert(run);
+      await manager.query(
+        'UPDATE public.agent_cases SET next_generation=1,updated_at=$2 WHERE id=$1',
+        [agentCase.id, now],
+      );
+      const fingerprint = createHash('sha256')
+        .update(JSON.stringify(config))
+        .digest('hex');
+      const identity = hashAgentAdmissionIdentity({
+        operation: 'ADMIT_RUN',
+        scope: { caseId: agentCase.id, principalId: systemId },
+        idempotencyKey: episode,
+        request: {
+          trigger: 'PROACTIVE',
+          analysisKind: 'INITIAL',
+          policyVersion: run.policyVersion,
+          configFingerprint: fingerprint,
+        },
+      });
+      await manager.getRepository(AgentAdmissionReceipt).insert(
+        agentAdmissionReceiptFromSnapshot({
+          ...identity,
+          id: randomUUID(),
+          schemaVersion: 1,
+          hashVersion: 1,
+          caseId: agentCase.id,
+          runId: run.id,
+          admittedGeneration: '0',
+          admittedAt: now.toISOString(),
+          createdAt: now.toISOString(),
+          guaranteeUntil: new Date(now.getTime() + historyMs).toISOString(),
+        }),
+      );
+      await this.audit(manager, agentCase.id, null, now, 'CASE_REGISTERED', {
+        caseKind: 'MULTI_VEHICLE_SPLIT',
+      });
+      await this.audit(manager, agentCase.id, run.id, now, 'RUN_ADMITTED', {
+        generation: '0',
+        trigger: 'PROACTIVE',
+      });
+      return { replayed: false, run: agentRunToSnapshot(run) };
+    });
+  }
   async claimNext(ownerInput: string) {
     const owner = UuidSchema.parse(ownerInput).toLowerCase();
     if (!this.configuration.enabled) return null;
@@ -365,9 +477,26 @@ export class AgentRunRepository {
       const agentCase = await manager
         .getRepository(AgentCase)
         .findOneByOrFail({ id: run.caseId });
+      if (agentCase.caseKind === 'MULTI_VEHICLE_SPLIT') {
+        const eventRows = await manager.query<{ payload: string }[]>(
+          `SELECT payload FROM public.stop_status_event_outbox WHERE aggregate_type='Order' AND aggregate_id=$1 AND event_type='dispatch.no_single_vehicle_capacity.v1' ORDER BY created_at DESC LIMIT 1`,
+          [agentCase.sourceOrderId],
+        );
+        if (!eventRows.length) throw new Error('AGENT_SPLIT_EVENT_NOT_FOUND');
+        const payload = JSON.parse(eventRows[0].payload);
+        return {
+          run: agentRunToSnapshot(run),
+          manifestId: agentCase.sourceManifestId ?? null,
+          caseKind: 'MULTI_VEHICLE_SPLIT' as const,
+          orderId: agentCase.sourceOrderId!,
+          shipmentUnitIds: payload.shipmentUnitIds as string[],
+          readTimeoutMs: config.readTimeoutMs,
+        };
+      }
       return {
         run: agentRunToSnapshot(run),
         manifestId: agentCase.sourceManifestId!,
+        caseKind: agentCase.caseKind as 'REDISPATCH_EXHAUSTED',
         readTimeoutMs: config.readTimeoutMs,
       };
     });

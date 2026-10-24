@@ -1,5 +1,6 @@
 import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException, Headers, Header, ParseUUIDPipe, Optional, HttpCode, ServiceUnavailableException } from '@nestjs/common';
 import { AgentApprovalService } from './agent-approval.service';
+import { AgentMultiVehicleApprovalService } from './agent-multi-vehicle-approval.service';
 import type { AuthenticatedDispatcherRequest } from './dispatcher-auth.guard';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth, ApiBody, ApiHeader } from '@nestjs/swagger';
 import { DELIVERY_FAILURE_REASONS, StopStatusUpdateDto } from './dto/stop-status.dto';
@@ -46,6 +47,7 @@ export class DispatchController {
     private readonly dispatchService: DispatchService,
     private readonly manifestEtaService: ManifestEtaService,
     @Optional() private readonly agentApproval?: AgentApprovalService,
+    @Optional() private readonly agentMultiVehicleApproval?: AgentMultiVehicleApprovalService,
   ) {}
 
   @Post('dispatch/agent-proposals/:proposalId/approval')
@@ -68,6 +70,18 @@ export class DispatchController {
     @Query('decisionId') decisionId: string, @Req() request: AuthenticatedDispatcherRequest) {
     if (!this.agentApproval) throw new ServiceUnavailableException({ code: 'APPROVAL_API_UNAVAILABLE' });
     return { data: await this.agentApproval.read(proposalId, decisionId, request.dispatcher.userId) };
+  }
+
+  @Post('dispatch/agent-multi-vehicle-proposals/:proposalId/approval')
+  @UseGuards(DispatcherAuthGuard)
+  @HttpCode(200)
+  @ApiBearerAuth()
+  async approveMultiVehicleProposal(@Param('proposalId') proposalId: string,
+    @Headers('idempotency-key') key: string | undefined, @Body() body: unknown,
+    @Req() request: AuthenticatedDispatcherRequest) {
+    if (!this.agentMultiVehicleApproval) throw new ServiceUnavailableException({ code: 'MULTI_VEHICLE_APPROVAL_API_UNAVAILABLE' });
+    return { data: await this.agentMultiVehicleApproval.decide(proposalId, key, body,
+      request.dispatcher.userId, request.headers.authorization!) };
   }
 
   @Post('dispatch/auto-plan')
