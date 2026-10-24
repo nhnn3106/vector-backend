@@ -13,6 +13,16 @@ function assertSafe(rows: unknown, code: string): void {
     throw new Error(code);
 }
 
+// Frozen copies: a migration must not change when the entity's expression does.
+const AUDIT_CASE_DETAILS_V0 = `(CASE WHEN "event_code" <> 'CASE_REGISTERED' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['caseKind']::text[] AND "details" - ARRAY['caseKind']::text[] = '{}'::jsonb
+    AND ((jsonb_typeof(("details" -> 'caseKind')) = 'string' AND ("details" ->> 'caseKind') IN ('REDISPATCH_EXHAUSTED','SYNTHETIC')))) IS TRUE ELSE FALSE END END) IS TRUE`;
+const AUDIT_CASE_DETAILS_V1 = `(CASE WHEN "event_code" <> 'CASE_REGISTERED' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['caseKind']::text[] AND "details" - ARRAY['caseKind']::text[] = '{}'::jsonb
+    AND ((jsonb_typeof(("details" -> 'caseKind')) = 'string' AND ("details" ->> 'caseKind') IN ('REDISPATCH_EXHAUSTED','MULTI_VEHICLE_SPLIT','SYNTHETIC')))) IS TRUE ELSE FALSE END END) IS TRUE`;
+
 export class AgentMultiVehicleSplitSchema1791763200003
   implements MigrationInterface
 {
@@ -70,6 +80,13 @@ export class AgentMultiVehicleSplitSchema1791763200003
     );
 
     await runner.query(
+      'ALTER TABLE public.agent_audit_log DROP CONSTRAINT ck_agent_audit_log_case_details',
+    );
+    await runner.query(
+      `ALTER TABLE public.agent_audit_log ADD CONSTRAINT ck_agent_audit_log_case_details CHECK (${AUDIT_CASE_DETAILS_V1})`,
+    );
+
+    await runner.query(
       `CREATE UNIQUE INDEX uq_agent_cases_split_order ON public.agent_cases(source_order_id) WHERE "case_kind" = 'MULTI_VEHICLE_SPLIT'`,
     );
   }
@@ -77,12 +94,19 @@ export class AgentMultiVehicleSplitSchema1791763200003
     await this.prepare(runner);
 
     const noSplitCases: unknown = await runner.query(
-      `SELECT NOT EXISTS (SELECT 1 FROM public.agent_cases WHERE "case_kind" = 'MULTI_VEHICLE_SPLIT') AS safe`,
+      `SELECT (NOT EXISTS (SELECT 1 FROM public.agent_cases WHERE "case_kind" = 'MULTI_VEHICLE_SPLIT')
+        AND NOT EXISTS (SELECT 1 FROM public.agent_audit_log WHERE "event_code" = 'CASE_REGISTERED' AND "details" ->> 'caseKind' = 'MULTI_VEHICLE_SPLIT')) AS safe`,
     );
     assertSafe(noSplitCases, 'AGENT_MULTI_VEHICLE_SPLIT_DOWN_NONEMPTY');
 
     await runner.query(
       'DROP INDEX public.uq_agent_cases_split_order',
+    );
+    await runner.query(
+      'ALTER TABLE public.agent_audit_log DROP CONSTRAINT ck_agent_audit_log_case_details',
+    );
+    await runner.query(
+      `ALTER TABLE public.agent_audit_log ADD CONSTRAINT ck_agent_audit_log_case_details CHECK (${AUDIT_CASE_DETAILS_V0})`,
     );
 
     await runner.query(

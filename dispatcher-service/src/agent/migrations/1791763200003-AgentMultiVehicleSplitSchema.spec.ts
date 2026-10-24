@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import { DataSource } from 'typeorm';
 import { AgentMultiVehicleSplitSchema1791763200003 } from './1791763200003-AgentMultiVehicleSplitSchema';
 import { AgentCase } from '../entities/agent-case.entity';
+import { AgentAuditLog } from '../entities/agent-audit-log.entity';
+import { AgentRun } from '../entities/agent-run.entity';
 
 const normalized = (sql: string) =>
   sql
@@ -37,12 +39,13 @@ function runner(rows: unknown = [{ safe: true }]) {
 describe('AgentMultiVehicleSplitSchema offline DDL parity', () => {
   const migration = new AgentMultiVehicleSplitSchema1791763200003();
   let meta: ReturnType<OfflineMetadataSource['getMetadata']>;
+  let auditMeta: ReturnType<OfflineMetadataSource['getMetadata']>;
   let queries: string[];
 
   beforeAll(async () => {
     const source = new OfflineMetadataSource({
       type: 'postgres',
-      entities: [AgentCase],
+      entities: [AgentCase, AgentRun, AgentAuditLog],
       synchronize: false,
       migrationsRun: false,
       dropSchema: false,
@@ -53,6 +56,7 @@ describe('AgentMultiVehicleSplitSchema offline DDL parity', () => {
       .mockRejectedValue(new Error('Offline only'));
     await source.buildOffline();
     meta = source.getMetadata(AgentCase);
+    auditMeta = source.getMetadata(AgentAuditLog);
     const f = runner();
     await migration.up(f.queryRunner);
     queries = f.query.mock.calls.map(([sql]) => normalized(sql));
@@ -98,6 +102,16 @@ describe('AgentMultiVehicleSplitSchema offline DDL parity', () => {
       );
     },
   );
+
+  it('rewrites the audit CASE_REGISTERED check to match the entity', () => {
+    const audit = auditMeta.checks.find((c) => c.name === 'ck_agent_audit_log_case_details')!;
+    expect(audit.expression).toContain("'MULTI_VEHICLE_SPLIT'");
+    expect(queries).toContain(
+      normalized(
+        `ALTER TABLE public.agent_audit_log ADD CONSTRAINT ck_agent_audit_log_case_details CHECK (${audit.expression})`,
+      ),
+    );
+  });
 
   it('creates the partial unique split-order index from the entity', () => {
     const index = meta.indices.find(

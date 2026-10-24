@@ -48,6 +48,7 @@ const laterIndexes = new Set(['uq_agent_cases_split_order']);
 const laterRewrittenChecks = new Set([
   'ck_agent_cases_kind',
   'ck_agent_cases_source_identity',
+  'ck_agent_audit_log_case_details',
 ]);
 const quoteColumns = (names: string[]) =>
   names.map((name) => `"${name}"`).join(', ');
