@@ -380,6 +380,7 @@ public class AdminUserServiceImpl implements AdminUserService {
                 .licenseClass(driver.getLicenseClass())
                 .licenseFrontUrl(driver.getLicenseFrontUrl())
                 .licenseBackUrl(driver.getLicenseBackUrl())
+                .licenseExpiryDate(driver.getLicenseExpiryDate())
                 .vehicleImageUrl(vehicle != null ? vehicle.getVehicleImageUrl() : null)
                 .vehiclePlateNumber(vehicle != null ? vehicle.getVehiclePlateNumber() : null)
                 .vehicleType(vehicle != null ? vehicle.getVehicleType() : null)

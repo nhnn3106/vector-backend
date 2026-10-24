@@ -202,6 +202,7 @@ public class AdminKycServiceImpl implements AdminKycService {
                 .licenseClass(driver.getLicenseClass())
                 .licenseFrontUrl(driver.getLicenseFrontUrl())
                 .licenseBackUrl(driver.getLicenseBackUrl())
+                .licenseExpiryDate(driver.getLicenseExpiryDate())
                 .vehicleImageUrl(vehicleDocument != null ? vehicleDocument.getVehicleImageUrl() : null)
                 .vehiclePlateNumber(vehicleDocument != null ? vehicleDocument.getVehiclePlateNumber() : null)
                 .vehicleType(vehicleDocument != null ? vehicleDocument.getVehicleType() : null)

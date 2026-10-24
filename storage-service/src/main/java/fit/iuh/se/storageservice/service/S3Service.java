@@ -22,9 +22,10 @@ public class S3Service {
     private static final Logger log = LoggerFactory.getLogger(S3Service.class);
 
     private static final String EVIDENCE_KEY_PREFIX = "evidences/";
-    /** Thư mục giấy tờ KYC: GPLX, giấy đăng kiểm của tài xế và giấy phép kinh doanh. */
+    /** Thư mục giấy tờ KYC: CCCD, GPLX, giấy đăng kiểm của tài xế và giấy phép kinh doanh. */
     private static final java.util.List<String> KYC_KEY_PREFIXES = java.util.List.of(
-            "driver-portraits/", "driver-licenses/", "vehicle-registrations/", "business-licenses/", "registration/business-licenses/");
+            "driver-portraits/", "driver-national-ids/", "driver-licenses/", "vehicle-registrations/",
+            "business-licenses/", "registration/business-licenses/");
 
     private final S3Presigner s3Presigner;
 
