@@ -135,6 +135,33 @@ export class AgentMultiVehicleVrpSimulation {
     return localRows[0].data;
   }
 
+  /** Unit-level for the order: other parts of the same parent may already be on a manifest. */
+  private async unitsReserved(parentOrderId: string, unitIds: string[]) {
+    const result = z
+      .array(z.object({ blocked: z.boolean() }))
+      .length(1)
+      .parse(
+        await this.query(
+          `SELECT (EXISTS (SELECT 1 FROM public.manifests m JOIN public.manifest_stops s ON s.manifest_id=m.id WHERE m.status IN ('OFFERED','ASSIGNED','IN_PROGRESS') AND s.order_id=$1 AND (s.shipment_unit_ids IS NULL OR s.shipment_unit_ids ?| ARRAY(SELECT jsonb_array_elements_text($2::jsonb)))) OR EXISTS (SELECT 1 FROM public.manifest_addon_offers a WHERE a.status='PENDING' AND (a.new_order_ids @> jsonb_build_array($1::text) OR EXISTS (SELECT 1 FROM jsonb_array_elements(a.new_order_snapshots) j WHERE j->>'parentOrderId'=$1::text)))) AS blocked`,
+          [parentOrderId, JSON.stringify(unitIds)],
+        ),
+      );
+    return result[0].blocked;
+  }
+
+  private async vehicleBusy(driverId: string, vehicleId: string) {
+    const result = z
+      .array(z.object({ blocked: z.boolean() }))
+      .length(1)
+      .parse(
+        await this.query(
+          `SELECT (EXISTS (SELECT 1 FROM public.manifests m WHERE m.status IN ('OFFERED','ASSIGNED','IN_PROGRESS') AND (m.driver_id=$1 OR m.vehicle_id=$2)) OR EXISTS (SELECT 1 FROM public.manifest_addon_offers a WHERE a.status='PENDING' AND (a.driver_id=$1 OR a.vehicle_id=$2))) AS blocked`,
+          [driverId, vehicleId],
+        ),
+      );
+    return result[0].blocked;
+  }
+
   private parcels(order: Record<string, unknown>, unitIds: string[]) {
     if (order.serviceType !== 'STANDARD')
       throw new Error('SERVICE_TYPE_OUT_OF_SCOPE');
@@ -280,6 +307,7 @@ export class AgentMultiVehicleVrpSimulation {
       response.unassignedOrders.length
     )
       throw new Error('NO_FEASIBLE_PLAN');
+    if (response.manifests.length < 2) throw new Error('SINGLE_VEHICLE_PLAN');
     const provenance = response.provenance;
     if (
       provenance.solver.engine !== 'ORTOOLS' ||
@@ -370,6 +398,8 @@ export class AgentMultiVehicleVrpSimulation {
         throw new Error('ORDER_CONTEXT_INCOMPLETE');
 
       const parcels = this.parcels(order, unitIds);
+      if (await this.unitsReserved(orderId, unitIds))
+        throw new Error('RESERVATION_BLOCKED');
       const totalWeight = parcels.reduce((s, p) => s + p.weightKg, 0);
       const totalVolume = parcels.reduce((s, p) => s + p.volumeCbm, 0);
       const largestItemWeight = Math.max(...parcels.map((p) => p.weightKg));
@@ -393,6 +423,7 @@ export class AgentMultiVehicleVrpSimulation {
             driver.accountLocked !== false
           )
             continue;
+          if (await this.vehicleBusy(driverId, vehicleId)) continue;
           const [driverDetail, vehicleDetail, locationDetail] =
             await Promise.all([
               this.http
@@ -475,7 +506,8 @@ export class AgentMultiVehicleVrpSimulation {
           if (
             currentOrder.id !== orderId ||
             hash(currentLocal) !== hash(local) ||
-            hash(this.parcels(currentOrder, unitIds)) !== hash(parcels)
+            hash(this.parcels(currentOrder, unitIds)) !== hash(parcels) ||
+            (await this.unitsReserved(orderId, unitIds))
           )
             throw new Error('SNAPSHOT_CHANGED');
 
@@ -495,7 +527,10 @@ export class AgentMultiVehicleVrpSimulation {
                 .then(unwrap),
             ]);
             const rechecked = this.buildVehicle(cd, cv, cl);
-            if (hash(rechecked) !== hash(vehicle))
+            if (
+              hash(rechecked) !== hash(vehicle) ||
+              (await this.vehicleBusy(vehicle.driverId, vehicle.vehicleId))
+            )
               throw new Error('SNAPSHOT_CHANGED');
           }
 
