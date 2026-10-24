@@ -25,7 +25,7 @@ const vehicles = [{ maxWeightKg: 500, maxVolumeCbm: 4 }] as any[];
 function fixture(flags = { agent: 'true', split: 'true' }) {
   process.env.AGENT_ENABLED = flags.agent;
   process.env.AGENT_MULTI_VEHICLE_SPLIT_ENABLED = flags.split;
-  const query = jest.fn(async () => []);
+  const query = jest.fn(async (..._args: unknown[]) => [] as unknown[]);
   const service = new DispatchService(
     { manager: { query } } as any,
     {} as any,
@@ -61,7 +61,7 @@ describe('dispatch.no_single_vehicle_capacity.v1 emission', () => {
       totalWeightKg: 600,
       maxFleetWeightKg: 500,
     });
-    expect(f.query.mock.calls[0][1]).toEqual([event.eventId, id(1), expect.any(String)]);
+    expect((f.query.mock.calls[0] as unknown[])[1]).toEqual([event.eventId, id(1), expect.any(String)]);
   });
 
   it('suppresses a repeat inside five minutes and emits again after it', async () => {
