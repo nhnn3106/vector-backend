@@ -28,12 +28,16 @@ export type AgentCaseState = 'OPEN' | 'TOMBSTONED';
   'ck_agent_cases_source_identity',
   `("case_kind" = 'REDISPATCH_EXHAUSTED'
       AND "source_manifest_id" IS NOT NULL
+      AND "source_shipment_unit_ids" IS NULL
       AND "episode_key" = 'redispatch-exhausted:' || "source_manifest_id"::text)
     OR ("case_kind" = 'MULTI_VEHICLE_SPLIT'
       AND "source_order_id" IS NOT NULL
+      AND "source_shipment_unit_ids" IS NOT NULL
+      AND cardinality("source_shipment_unit_ids") BETWEEN 2 AND 100
       AND "episode_key" = 'multi-vehicle-split:' || "source_order_id"::text)
     OR ("case_kind" = 'SYNTHETIC'
       AND "source_manifest_id" IS NULL
+      AND "source_shipment_unit_ids" IS NULL
       AND "episode_key" = 'synthetic:' || "id"::text)`,
 )
 @Check(
@@ -71,6 +75,15 @@ export class AgentCase {
 
   @Column({ name: 'source_order_id', type: 'uuid', nullable: true })
   sourceOrderId: string | null;
+
+  // Units named by the attested producer event; the worker never re-reads the producer outbox.
+  @Column({
+    name: 'source_shipment_unit_ids',
+    type: 'uuid',
+    array: true,
+    nullable: true,
+  })
+  sourceShipmentUnitIds: string[] | null;
 
   @Column({ name: 'episode_key', type: 'varchar', length: 80 })
   episodeKey: string;

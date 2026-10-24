@@ -66,6 +66,27 @@ describe('AgentMultiVehicleSplitSchema offline DDL parity', () => {
     );
   });
 
+  it('adds source_shipment_unit_ids as a nullable uuid array', () => {
+    const column = meta.findColumnWithPropertyName('sourceShipmentUnitIds')!;
+    expect(column).toMatchObject({ type: 'uuid', isArray: true, isNullable: true });
+    expect(queries).toContain(
+      'ALTER TABLE public.agent_cases ADD COLUMN source_shipment_unit_ids uuid[]',
+    );
+  });
+
+  it('is registered with the Agent storage migrations', () => {
+    const { createAgentHostDataSource } = jest.requireActual(
+      '../host/agent-host.data-source',
+    );
+    const source = createAgentHostDataSource(
+      { host: 'h', port: 5432, database: 'd', username: 'u', password: 'p', ssl: false },
+      'storage',
+    );
+    expect(
+      (source.options.migrations as Function[]).map((m) => m.name),
+    ).toContain('AgentMultiVehicleSplitSchema1791763200003');
+  });
+
   it.each(['ck_agent_cases_kind', 'ck_agent_cases_source_identity'])(
     'rewrites %s to match the entity expression',
     (name) => {

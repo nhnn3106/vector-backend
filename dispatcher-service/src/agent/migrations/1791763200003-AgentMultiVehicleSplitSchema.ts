@@ -37,6 +37,9 @@ export class AgentMultiVehicleSplitSchema1791763200003
     await runner.query(
       'ALTER TABLE public.agent_cases ADD COLUMN source_order_id uuid',
     );
+    await runner.query(
+      'ALTER TABLE public.agent_cases ADD COLUMN source_shipment_unit_ids uuid[]',
+    );
 
     await runner.query(
       'ALTER TABLE public.agent_cases DROP CONSTRAINT ck_agent_cases_kind',
@@ -52,12 +55,16 @@ export class AgentMultiVehicleSplitSchema1791763200003
       `ALTER TABLE public.agent_cases ADD CONSTRAINT ck_agent_cases_source_identity CHECK (
         ("case_kind" = 'REDISPATCH_EXHAUSTED'
           AND "source_manifest_id" IS NOT NULL
+          AND "source_shipment_unit_ids" IS NULL
           AND "episode_key" = 'redispatch-exhausted:' || "source_manifest_id"::text)
         OR ("case_kind" = 'MULTI_VEHICLE_SPLIT'
           AND "source_order_id" IS NOT NULL
+          AND "source_shipment_unit_ids" IS NOT NULL
+          AND cardinality("source_shipment_unit_ids") BETWEEN 2 AND 100
           AND "episode_key" = 'multi-vehicle-split:' || "source_order_id"::text)
         OR ("case_kind" = 'SYNTHETIC'
           AND "source_manifest_id" IS NULL
+          AND "source_shipment_unit_ids" IS NULL
           AND "episode_key" = 'synthetic:' || "id"::text)
       )`,
     );
@@ -99,6 +106,9 @@ export class AgentMultiVehicleSplitSchema1791763200003
       `ALTER TABLE public.agent_cases ADD CONSTRAINT ck_agent_cases_kind CHECK ("case_kind" IN ('REDISPATCH_EXHAUSTED', 'SYNTHETIC'))`,
     );
 
+    await runner.query(
+      'ALTER TABLE public.agent_cases DROP COLUMN source_shipment_unit_ids',
+    );
     await runner.query(
       'ALTER TABLE public.agent_cases DROP COLUMN source_order_id',
     );

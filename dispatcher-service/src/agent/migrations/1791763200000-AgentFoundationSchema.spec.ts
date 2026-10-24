@@ -43,7 +43,7 @@ const entities = [
 ];
 const migration = new AgentFoundationSchema1791763200000();
 // Owned by 1791763200003-AgentMultiVehicleSplitSchema, asserted in its own spec.
-const laterColumns = new Set(['source_order_id']);
+const laterColumns = new Set(['source_order_id', 'source_shipment_unit_ids']);
 const laterIndexes = new Set(['uq_agent_cases_split_order']);
 const laterRewrittenChecks = new Set([
   'ck_agent_cases_kind',

@@ -248,9 +248,15 @@ export class AgentRunRepository {
       const episode = multiVehicleSplitEpisodeKey(event.orderId.toLowerCase());
       await manager.query(
         `INSERT INTO public.agent_cases
-        (id,case_kind,source_order_id,episode_key,state,next_generation,created_at,updated_at)
-        VALUES ($1,'MULTI_VEHICLE_SPLIT',$2,$3,'OPEN',0,$4,$4) ON CONFLICT (episode_key) DO NOTHING`,
-        [randomUUID(), event.orderId, episode, now],
+        (id,case_kind,source_order_id,source_shipment_unit_ids,episode_key,state,next_generation,created_at,updated_at)
+        VALUES ($1,'MULTI_VEHICLE_SPLIT',$2,$3::uuid[],$4,'OPEN',0,$5,$5) ON CONFLICT (episode_key) DO NOTHING`,
+        [
+          randomUUID(),
+          event.orderId,
+          [...event.shipmentUnitIds].map((u) => u.toLowerCase()).sort(),
+          episode,
+          now,
+        ],
       );
       const agentCase = await manager
         .getRepository(AgentCase)
@@ -479,18 +485,18 @@ export class AgentRunRepository {
         .getRepository(AgentCase)
         .findOneByOrFail({ id: run.caseId });
       if (agentCase.caseKind === 'MULTI_VEHICLE_SPLIT') {
-        const eventRows = await manager.query<{ payload: string }[]>(
-          `SELECT payload FROM public.stop_status_event_outbox WHERE aggregate_type='Order' AND aggregate_id=$1 AND event_type='dispatch.no_single_vehicle_capacity.v1' ORDER BY created_at DESC LIMIT 1`,
-          [agentCase.sourceOrderId],
-        );
-        if (!eventRows.length) throw new Error('AGENT_SPLIT_EVENT_NOT_FOUND');
-        const payload = JSON.parse(eventRows[0].payload);
+        if (
+          !agentCase.sourceOrderId ||
+          !agentCase.sourceShipmentUnitIds ||
+          agentCase.sourceShipmentUnitIds.length < 2
+        )
+          throw new Error('AGENT_SPLIT_CASE_INCOMPLETE');
         return {
           run: agentRunToSnapshot(run),
           manifestId: agentCase.sourceManifestId ?? null,
           caseKind: 'MULTI_VEHICLE_SPLIT' as const,
-          orderId: agentCase.sourceOrderId!,
-          shipmentUnitIds: payload.shipmentUnitIds as string[],
+          orderId: agentCase.sourceOrderId,
+          shipmentUnitIds: [...agentCase.sourceShipmentUnitIds],
           readTimeoutMs: config.readTimeoutMs,
         };
       }
