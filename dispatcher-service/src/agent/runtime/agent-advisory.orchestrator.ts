@@ -106,7 +106,7 @@ export class AgentAdvisoryOrchestrator {
       claimed = await this.runs.claimNext(this.owner);
       if (!claimed) return null;
       if (claimed.caseKind === 'MULTI_VEHICLE_SPLIT') {
-        return this.tickMultiVehicleSplit(claimed);
+        return await this.tickMultiVehicleSplit(claimed);
       }
       const { run, manifestId } = claimed;
       const caseRef = `case_${createHash('sha256').update(run.caseId).digest('hex').slice(0, 24)}`;
@@ -443,6 +443,42 @@ export class AgentAdvisoryOrchestrator {
       this.multiVehicleSimulation.simulate(orderId, shipmentUnitIds, evidenceRef),
       Math.max(1, Date.parse(run.runDeadlineAt!) - Date.parse(this.clock()) - 5000),
     );
+    const toolCallId = randomUUID();
+    const unavailable =
+      summary.status === 'UNAVAILABLE' || summary.status === 'INCOMPLETE';
+    const projection = ToolResultSchema.parse(
+      unavailable
+        ? {
+            schemaVersion: 1,
+            toolCallId,
+            evidenceRefs: [evidenceRef],
+            status: 'ERROR',
+            toolName: 'simulate_dispatch_options',
+            error: {
+              code: summary.reasonCodes[0] ?? 'VRP_INPUT_INCOMPLETE',
+              retryable: summary.status === 'UNAVAILABLE',
+            },
+          }
+        : {
+            schemaVersion: 1,
+            toolCallId,
+            evidenceRefs: [evidenceRef],
+            status: 'OK',
+            data: {
+              toolName: 'simulate_dispatch_options',
+              caseRef,
+              options: [],
+              checks: [
+                {
+                  code: 'MULTI_VEHICLE_SPLIT_SIMULATION',
+                  result: summary.status === 'FEASIBLE' ? 'PASS' : 'FAIL',
+                  mandatory: true,
+                  evidenceRefs: [evidenceRef],
+                },
+              ],
+            },
+          },
+    );
     const entries = [
       OfflineEvidenceEntrySchema.parse({
         evidenceRef,
@@ -450,49 +486,21 @@ export class AgentAdvisoryOrchestrator {
           schemaVersion: 1,
           evidenceId: randomUUID(),
           runId: run.runId,
-          toolCallId: randomUUID(),
+          toolCallId,
           toolName: 'simulate_dispatch_options',
           leaseToken: run.leaseToken,
           observedAt: this.clock(),
           sourceUpdatedAt: null,
           inputFingerprint: summary.inputFingerprint,
           outputFingerprint: createHash('sha256')
-            .update(JSON.stringify(summary))
+            .update(JSON.stringify(projection))
             .digest('hex'),
           redactionVersion: 1,
           durationMs: Math.max(
             0,
             Date.parse(this.clock()) - Date.parse(summary.snapshotAt),
           ),
-          projection: {
-            schemaVersion: 1,
-            toolCallId: randomUUID(),
-            evidenceRefs: [evidenceRef],
-            status: summary.status === 'UNAVAILABLE' || summary.status === 'INCOMPLETE' ? 'ERROR' : 'OK',
-            ...(summary.status === 'UNAVAILABLE' || summary.status === 'INCOMPLETE'
-              ? {
-                  toolName: 'simulate_dispatch_options',
-                  error: {
-                    code: summary.reasonCodes[0] ?? 'MULTI_VEHICLE_SPLIT_INPUT_INCOMPLETE',
-                    retryable: summary.status === 'UNAVAILABLE',
-                  },
-                }
-              : {
-                  data: {
-                    toolName: 'simulate_dispatch_options',
-                    caseRef,
-                    options: [],
-                    checks: [
-                      {
-                        code: 'MULTI_VEHICLE_SPLIT_SIMULATION',
-                        result: summary.status === 'FEASIBLE' ? 'PASS' : 'FAIL',
-                        mandatory: true,
-                        evidenceRefs: [evidenceRef],
-                      },
-                    ],
-                  },
-                }),
-          },
+          projection,
         },
       }),
     ];
