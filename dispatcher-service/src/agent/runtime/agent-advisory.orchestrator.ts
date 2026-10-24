@@ -8,7 +8,7 @@ import {
   RedispatchExhaustedEventSchema,
   parseAgentEvent,
   type RedispatchExhaustedEvent,
-  type NoSingleVehicleCapacityEvent,
+  type AgentEventInput,
 } from '../contracts/agent-events';
 import {
   OfflineDecisionInputSchema,
@@ -31,7 +31,7 @@ import { UuidSchema, ToolResultSchema } from '../contracts/agent.schemas';
 /** Implementations must use authenticated producer/backend reads, not message or
  * model claims. Runtime composition is deliberately separate from AppModule. */
 export interface AgentAdvisoryPorts {
-  attestEvent(event: RedispatchExhaustedEvent): Promise<void>;
+  attestEvent(event: AgentEventInput): Promise<void>;
   select(manifestId: string, caseRef: string): Promise<InvestigationSelection>;
   reads: InvestigationReadPorts;
 }
@@ -92,10 +92,9 @@ export class AgentAdvisoryOrchestrator {
   /** Broker ACK is allowed only after this transaction completes. */
   async admit(input: unknown) {
     const event = parseAgentEvent(input);
-    if (event.eventType === 'dispatch.no_single_vehicle_capacity.v1') {
-      return this.runs.admitMultiVehicleSplit(event);
-    }
     await this.bounded(this.ports.attestEvent(event), this.runs.readTimeoutMs);
+    if (event.eventType === 'dispatch.no_single_vehicle_capacity.v1')
+      return this.runs.admitMultiVehicleSplit(event);
     return this.runs.admit(event);
   }
   /** Polling durable QUEUED runs recovers an ACK followed by process restart. */
