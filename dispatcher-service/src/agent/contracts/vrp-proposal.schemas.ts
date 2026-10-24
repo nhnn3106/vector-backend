@@ -140,7 +140,7 @@ const splitPartSchema = z.strictObject({
       }),
     )
     .min(2)
-    .max(20),
+    .max(100),
 });
 
 export const MultiVehicleSplitProposalSchema = z
