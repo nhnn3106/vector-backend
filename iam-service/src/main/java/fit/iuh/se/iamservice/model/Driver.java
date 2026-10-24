@@ -52,6 +52,10 @@ public class Driver {
     @Column(nullable = false, length = 500)
     private String licenseBackUrl;
 
+    /** Hạn GPLX dd/MM/yyyy (hoặc "Không thời hạn") như in trên thẻ; null với hồ sơ cũ chưa khai. */
+    @Column(length = 20)
+    private String licenseExpiryDate;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     @Builder.Default

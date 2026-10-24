@@ -80,6 +80,16 @@ public class UserEventPublisherServiceImpl implements UserEventPublisherService 
     }
 
     @Override
+    public void publishNotificationBroadcast(java.util.Map<String, Object> payload) {
+        log.info("Publishing notification broadcast {}", payload.get("broadcastId"));
+        rabbitTemplate.convertAndSend(
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.NOTIFICATION_BROADCAST_ROUTING_KEY,
+                payload
+        );
+    }
+
+    @Override
     public void publishDriverDocumentSubmitted(DriverDocumentSubmittedEvent event) {
         log.info("Publishing DriverDocumentSubmittedEvent for userId: {}", event.getUserId());
         rabbitTemplate.convertAndSend(
