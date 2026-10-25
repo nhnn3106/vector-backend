@@ -653,8 +653,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     vehicles: VehicleInputDto[],
   ): Promise<void> {
     if (!this.agentConfig?.multiVehicleSplitEnabled) return;
-    const maxFleetWeightKg = Math.max(0, ...vehicles.map((v) => v.maxWeightKg || 0));
-    const maxFleetVolumeCbm = Math.max(0, ...vehicles.map((v) => v.maxVolumeCbm || 0));
+    const maxFleetWeightKg = Math.max(
+      0,
+      ...vehicles.map((v) => v.maxWeightKg || 0),
+    );
+    const maxFleetVolumeCbm = Math.max(
+      0,
+      ...vehicles.map((v) => v.maxVolumeCbm || 0),
+    );
     const groups = new Map<string, OrderInputDto[]>();
     for (const order of orders) {
       if (!order.parentOrderId || !order.shipmentUnitId) continue;
@@ -667,9 +673,18 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const previous = this.splitEventEmittedAt.get(parentOrderId);
       if (previous !== undefined && now - previous < SPLIT_EVENT_COOLDOWN_MS)
         continue;
-      const totalWeightKg = group.reduce((sum, o) => sum + (o.weightKg ?? 0), 0);
-      const totalVolumeCbm = group.reduce((sum, o) => sum + (o.volumeCbm ?? 0), 0);
-      if (totalWeightKg <= maxFleetWeightKg && totalVolumeCbm <= maxFleetVolumeCbm)
+      const totalWeightKg = group.reduce(
+        (sum, o) => sum + (o.weightKg ?? 0),
+        0,
+      );
+      const totalVolumeCbm = group.reduce(
+        (sum, o) => sum + (o.volumeCbm ?? 0),
+        0,
+      );
+      if (
+        totalWeightKg <= maxFleetWeightKg &&
+        totalVolumeCbm <= maxFleetVolumeCbm
+      )
         continue;
       const eventId = randomUUID();
       const event = NoSingleVehicleCapacityEventSchema.safeParse({
@@ -704,9 +719,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           [eventId, parentOrderId, JSON.stringify(event.data)],
         );
         this.splitEventEmittedAt.set(parentOrderId, now);
-      } catch (error: any) {
+      } catch (error) {
         this.logger.error(
-          `Could not record split event for order ${parentOrderId}: ${error.message}`,
+          `Could not record split event for order ${parentOrderId}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }

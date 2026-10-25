@@ -1,9 +1,7 @@
 import type { MigrationInterface, QueryRunner } from 'typeorm';
 
 /** One row per manifest of a multi-vehicle approval; part 0 is also the receipt's manifest_id. */
-export class AgentApprovalReceiptParts1760000000007
-  implements MigrationInterface
-{
+export class AgentApprovalReceiptParts1760000000007 implements MigrationInterface {
   name = 'AgentApprovalReceiptParts1760000000007';
   async up(runner: QueryRunner): Promise<void> {
     await runner.query(`CREATE TABLE public.agent_approval_receipt_parts (
@@ -16,6 +14,8 @@ export class AgentApprovalReceiptParts1760000000007
     )`);
   }
   async down(runner: QueryRunner): Promise<void> {
-    await runner.query('DROP TABLE public.agent_approval_receipt_parts RESTRICT');
+    await runner.query(
+      'DROP TABLE public.agent_approval_receipt_parts RESTRICT',
+    );
   }
 }

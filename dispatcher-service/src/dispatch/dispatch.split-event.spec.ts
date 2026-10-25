@@ -1,4 +1,5 @@
 import { DispatchService } from './dispatch.service';
+import type { OrderInputDto, VehicleInputDto } from './dto/dispatch.dto';
 import { NoSingleVehicleCapacityEventSchema } from '../agent/contracts/agent-events';
 
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000001' }));
@@ -9,7 +10,12 @@ const id = (n: number) =>
 const savedEnv = { ...process.env };
 const location = { lat: 10.8, lng: 106.7 };
 
-function unit(n: number, parent: number, weightKg = 300, volumeCbm = 2) {
+function unit(
+  n: number,
+  parent: number,
+  weightKg = 300,
+  volumeCbm = 2,
+): OrderInputDto {
   return {
     orderId: id(n),
     shipmentUnitId: id(n),
@@ -18,14 +24,18 @@ function unit(n: number, parent: number, weightKg = 300, volumeCbm = 2) {
     volumeCbm,
     pickup: location,
     delivery: location,
-  } as any;
+  };
 }
-const vehicles = [{ maxWeightKg: 500, maxVolumeCbm: 4 }] as any[];
+const vehicles = [
+  { maxWeightKg: 500, maxVolumeCbm: 4 },
+] as unknown as VehicleInputDto[];
 
 function fixture(flags = { agent: 'true', split: 'true' }) {
   process.env.AGENT_ENABLED = flags.agent;
   process.env.AGENT_MULTI_VEHICLE_SPLIT_ENABLED = flags.split;
-  const query = jest.fn(async (..._args: unknown[]) => [] as unknown[]);
+  const query = jest.fn<Promise<unknown[]>, [string, unknown[]]>(() =>
+    Promise.resolve([]),
+  );
   const service = new DispatchService(
     { manager: { query } } as any,
     {} as any,
@@ -37,7 +47,9 @@ function fixture(flags = { agent: 'true', split: 'true' }) {
     {} as any,
   );
   const inserted = () =>
-    query.mock.calls.map(([, params]: any) => JSON.parse(params[2]));
+    query.mock.calls.map(
+      ([, params]) => JSON.parse(String(params[2])) as Record<string, unknown>,
+    );
   return { service, query, inserted };
 }
 
@@ -61,7 +73,11 @@ describe('dispatch.no_single_vehicle_capacity.v1 emission', () => {
       totalWeightKg: 600,
       maxFleetWeightKg: 500,
     });
-    expect((f.query.mock.calls[0] as unknown[])[1]).toEqual([event.eventId, id(1), expect.any(String)]);
+    expect(f.query.mock.calls[0][1]).toEqual([
+      event.eventId,
+      id(1),
+      expect.any(String),
+    ]);
   });
 
   it('suppresses a repeat inside five minutes and emits again after it', async () => {
@@ -98,7 +114,11 @@ describe('dispatch.no_single_vehicle_capacity.v1 emission', () => {
   it('skips orders that fit one vehicle and units without a parent', async () => {
     const f = fixture();
     await f.service.emitNoSingleVehicleCapacityEvents(
-      [unit(11, 1, 200, 1), unit(12, 1, 200, 1), { ...unit(13, 2), parentOrderId: undefined }],
+      [
+        unit(11, 1, 200, 1),
+        unit(12, 1, 200, 1),
+        { ...unit(13, 2), parentOrderId: undefined },
+      ],
       vehicles,
     );
     expect(f.query).not.toHaveBeenCalled();
@@ -109,7 +129,10 @@ describe('dispatch.no_single_vehicle_capacity.v1 emission', () => {
     { agent: 'true', split: 'false' },
   ])('does nothing when the feature gate is off (%p)', async (flags) => {
     const f = fixture(flags);
-    await f.service.emitNoSingleVehicleCapacityEvents([unit(11, 1), unit(12, 1)], vehicles);
+    await f.service.emitNoSingleVehicleCapacityEvents(
+      [unit(11, 1), unit(12, 1)],
+      vehicles,
+    );
     expect(f.query).not.toHaveBeenCalled();
   });
 });

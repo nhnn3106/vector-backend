@@ -74,8 +74,7 @@ export type NoSingleVehicleCapacityEvent = z.infer<
 >;
 
 export type AgentEventInput =
-  | RedispatchExhaustedEvent
-  | NoSingleVehicleCapacityEvent;
+  RedispatchExhaustedEvent | NoSingleVehicleCapacityEvent;
 
 export function parseAgentEvent(input: unknown): AgentEventInput {
   const peek = z.object({ eventType: z.string() }).safeParse(input);

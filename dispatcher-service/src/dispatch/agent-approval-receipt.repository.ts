@@ -69,9 +69,17 @@ function projection(row: Record<string, any>): AgentProposalApprovalReceipt {
   });
 }
 
+type ReceiptRow = Record<string, unknown> & {
+  receipt_id: string;
+  case_id: string;
+  decision_fingerprint: string;
+  request_fingerprint: string;
+  action: string;
+};
+
 async function partManifestIds(
   manager: EntityManager,
-  row: Record<string, any>,
+  row: ReceiptRow,
 ): Promise<string[] | null> {
   if (row.action !== 'APPROVE') return null;
   const parts: { manifest_id: string }[] = await manager.query(
@@ -85,10 +93,12 @@ async function partManifestIds(
 }
 
 function multiProjection(
-  row: Record<string, any>,
+  row: ReceiptRow,
   manifestIds: string[] | null,
 ): AgentMultiVehicleApprovalReceipt {
-  const { manifestId: _single, ...base } = projection(row);
+  const base = Object.fromEntries(
+    Object.entries(projection(row)).filter(([key]) => key !== 'manifestId'),
+  );
   return AgentMultiVehicleApprovalReceiptSchema.parse({ ...base, manifestIds });
 }
 
@@ -162,7 +172,7 @@ export class AgentApprovalReceiptRepository {
   ): Promise<AgentMultiVehicleApprovalReceipt | null> {
     const identity = AgentProposalApprovalIdentitySchema.parse(identityInput);
     const request = AgentProposalApprovalRequestSchema.parse(requestInput);
-    const [row] = await this.manager.query(
+    const [row] = await this.manager.query<(ReceiptRow | undefined)[]>(
       'SELECT * FROM public.agent_approval_receipts WHERE idempotency_key=$1',
       [identity.idempotencyKey],
     );
@@ -199,7 +209,7 @@ export class AgentApprovalReceiptRepository {
     createOffers: (manager: EntityManager) => Promise<string[]>,
     validateNew: ((manager: EntityManager) => Promise<void>) | undefined,
     withParts: boolean,
-  ): Promise<{ row: Record<string, any>; manifestIds: string[] | null }> {
+  ): Promise<{ row: ReceiptRow; manifestIds: string[] | null }> {
     if (this.manager.queryRunner?.isTransactionActive)
       throw new ConflictException('APPROVAL_ROOT_TRANSACTION_REQUIRED');
     const input = normalizeApprovalReceiptCommand(command);
@@ -225,10 +235,11 @@ export class AgentApprovalReceiptRepository {
           if (existing) {
             if (existing.request_fingerprint !== input.requestFingerprint)
               throw new ConflictException('APPROVAL_IDEMPOTENCY_CONFLICT');
+            const stored = existing as ReceiptRow;
             return {
-              row: existing,
+              row: stored,
               manifestIds: withParts
-                ? await partManifestIds(manager, existing)
+                ? await partManifestIds(manager, stored)
                 : null,
             };
           }
@@ -270,13 +281,14 @@ export class AgentApprovalReceiptRepository {
               manifestId,
             ],
           );
+          const created = row as ReceiptRow;
           if (withParts && manifestIds)
             for (const [index, id] of manifestIds.entries())
               await manager.query(
                 'INSERT INTO public.agent_approval_receipt_parts (receipt_id,part_index,manifest_id) VALUES($1,$2,$3)',
-                [row.receipt_id, index, id],
+                [created.receipt_id, index, id],
               );
-          return { row, manifestIds };
+          return { row: created, manifestIds };
         },
       );
     } catch (error) {

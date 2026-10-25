@@ -51,7 +51,8 @@ export class DispatchController {
     private readonly manifestEtaService: ManifestEtaService,
     @Optional() private readonly agentApproval?: AgentApprovalService,
     @Optional() private readonly peakHourBatch?: PeakHourBatchService,
-    @Optional() private readonly agentMultiVehicleApproval?: AgentMultiVehicleApprovalService,
+    @Optional()
+    private readonly agentMultiVehicleApproval?: AgentMultiVehicleApprovalService,
   ) {}
 
   @Post('dispatch/batch/trigger')
@@ -112,12 +113,25 @@ export class DispatchController {
   @UseGuards(DispatcherAuthGuard)
   @HttpCode(200)
   @ApiBearerAuth()
-  async approveMultiVehicleProposal(@Param('proposalId') proposalId: string,
-    @Headers('idempotency-key') key: string | undefined, @Body() body: unknown,
-    @Req() request: AuthenticatedDispatcherRequest) {
-    if (!this.agentMultiVehicleApproval) throw new ServiceUnavailableException({ code: 'MULTI_VEHICLE_APPROVAL_API_UNAVAILABLE' });
-    return { data: await this.agentMultiVehicleApproval.decide(proposalId, key, body,
-      request.dispatcher.userId, request.headers.authorization!) };
+  async approveMultiVehicleProposal(
+    @Param('proposalId') proposalId: string,
+    @Headers('idempotency-key') key: string | undefined,
+    @Body() body: unknown,
+    @Req() request: AuthenticatedDispatcherRequest,
+  ) {
+    if (!this.agentMultiVehicleApproval)
+      throw new ServiceUnavailableException({
+        code: 'MULTI_VEHICLE_APPROVAL_API_UNAVAILABLE',
+      });
+    return {
+      data: await this.agentMultiVehicleApproval.decide(
+        proposalId,
+        key,
+        body,
+        request.dispatcher.userId,
+        request.headers.authorization!,
+      ),
+    };
   }
 
   @Post('dispatch/auto-plan')

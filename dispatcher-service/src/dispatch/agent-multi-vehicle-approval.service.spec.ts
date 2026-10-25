@@ -2,13 +2,22 @@ import { AgentMultiVehicleApprovalService } from './agent-multi-vehicle-approval
 import { AgentApprovalReceiptRepository } from './agent-approval-receipt.repository';
 import { AgentMultiVehicleVrpSimulation } from '../agent/runtime/agent-multi-vehicle-vrp.simulation';
 import { VERIFIED_MULTI_VEHICLE_CONSTRAINTS } from '../agent/contracts/vrp-proposal.schemas';
+import type { ApprovedRoute } from './dispatch.service';
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000001' }));
 
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const savedEnv = { ...process.env };
+type MultiVehicleReceipt = Awaited<
+  ReturnType<AgentApprovalReceiptRepository['decideMultiVehicle']>
+>;
 
-const part = (index: number, vehicle: number, driver: number, unit: number) => ({
+const part = (
+  index: number,
+  vehicle: number,
+  driver: number,
+  unit: number,
+) => ({
   partIndex: index,
   vehicleId: id(vehicle),
   driverId: id(driver),
@@ -65,7 +74,7 @@ function fixture() {
     },
   };
   const host = {
-    approval: jest.fn(async () => context),
+    approval: jest.fn(() => Promise.resolve(context)),
     approvalTarget: () => ({
       host: 'test-pg',
       port: 5432,
@@ -87,36 +96,45 @@ function fixture() {
         port: 5432,
       },
     },
-    query: jest.fn(async () => []),
+    query: jest.fn(() => Promise.resolve([])),
   };
   let manifestSeq = 50;
-  const persist = jest.fn(async (_m: unknown, _route: unknown, validate?: () => Promise<void>) => {
-    if (validate) await validate();
-    return { id: id(manifestSeq++) };
-  });
+  const persist = jest.fn(
+    async (
+      _m: unknown,
+      _route: ApprovedRoute,
+      validate?: () => Promise<void>,
+    ) => {
+      if (validate) await validate();
+      return { id: id(manifestSeq++) };
+    },
+  );
   const notify = jest.fn();
   const fingerprints: string[] = [];
   const dispatch = {
-    prepareManualAssignment: jest.fn(async () => ({
-      businessFingerprint: fingerprints.shift() ?? 'stable',
-      persist,
-      notify,
-    })),
+    prepareManualAssignment: jest.fn(() =>
+      Promise.resolve({
+        businessFingerprint: fingerprints.shift() ?? 'stable',
+        persist,
+        notify,
+      }),
+    ),
   };
   jest
     .spyOn(AgentApprovalReceiptRepository.prototype, 'replayMultiVehicle')
     .mockResolvedValue(null);
   const decide = jest
     .spyOn(AgentApprovalReceiptRepository.prototype, 'decideMultiVehicle')
-    .mockImplementation(async (input: any, write, validate) => {
+    .mockImplementation(async (input, write, validate) => {
+      const { action } = input.request as { action: 'APPROVE' | 'REJECT' };
       if (validate) await validate(manager as any);
       const manifestIds =
-        input.request.action === 'APPROVE' ? await write(manager as any) : null;
+        action === 'APPROVE' ? await write(manager as any) : null;
       return {
-        action: input.request.action,
-        status: input.request.action === 'APPROVE' ? 'OFFERED' : 'REJECTED',
+        action,
+        status: action === 'APPROVE' ? 'OFFERED' : 'REJECTED',
         manifestIds,
-      } as any;
+      } as unknown as MultiVehicleReceipt;
     });
   const simulate = jest
     .spyOn(AgentMultiVehicleVrpSimulation.prototype, 'simulate')
@@ -127,8 +145,24 @@ function fixture() {
     host as any,
   );
   const call = (body: any = { decisionId: id(1), action: 'APPROVE' }) =>
-    service.decide(proposal.proposalId, id(11), body, id(12), 'Bearer synthetic-test');
-  return { proposal, context, dispatch, persist, notify, decide, simulate, call, fingerprints };
+    service.decide(
+      proposal.proposalId,
+      id(11),
+      body,
+      id(12),
+      'Bearer synthetic-test',
+    );
+  return {
+    proposal,
+    context,
+    dispatch,
+    persist,
+    notify,
+    decide,
+    simulate,
+    call,
+    fingerprints,
+  };
 }
 
 describe('Multi-vehicle approval orchestration', () => {
@@ -146,11 +180,21 @@ describe('Multi-vehicle approval orchestration', () => {
 
   it('re-verifies VRP, then persists every part with its own route in one receipt', async () => {
     const f = fixture();
-    const receipt: any = await f.call();
-    expect(f.simulate).toHaveBeenCalledWith(id(6), [id(40), id(41)], 'evidence_split');
+    const receipt = await f.call();
+    expect(f.simulate).toHaveBeenCalledWith(
+      id(6),
+      [id(40), id(41)],
+      'evidence_split',
+    );
     expect(f.dispatch.prepareManualAssignment).toHaveBeenCalledTimes(4);
     expect(f.persist).toHaveBeenCalledTimes(2);
-    expect(f.persist.mock.calls.map(([, route]: any) => [route.vehicleId, route.distanceKm, route.stops.length])).toEqual([
+    expect(
+      f.persist.mock.calls.map(([, route]) => [
+        route.vehicleId,
+        route.distanceKm,
+        route.stops.length,
+      ]),
+    ).toEqual([
       [id(20), 5, 2],
       [id(21), 6, 2],
     ]);
@@ -167,7 +211,10 @@ describe('Multi-vehicle approval orchestration', () => {
         { ...f.proposal.splitParts[1], vehicleId: id(20) },
       ],
     };
-    f.simulate.mockResolvedValue({ status: 'FEASIBLE', proposals: [swapped] } as any);
+    f.simulate.mockResolvedValue({
+      status: 'FEASIBLE',
+      proposals: [swapped],
+    } as any);
     await expect(f.call()).rejects.toMatchObject({
       response: { code: 'APPROVAL_ROUTE_MISMATCH' },
     });
@@ -179,15 +226,24 @@ describe('Multi-vehicle approval orchestration', () => {
     const drifted = {
       ...f.proposal,
       proposalId: 'd'.repeat(64),
-      splitParts: f.proposal.splitParts.map((p) => ({ ...p, distanceKm: p.distanceKm + 0.3 })),
+      splitParts: f.proposal.splitParts.map((p) => ({
+        ...p,
+        distanceKm: p.distanceKm + 0.3,
+      })),
     };
-    f.simulate.mockResolvedValue({ status: 'FEASIBLE', proposals: [drifted] } as any);
+    f.simulate.mockResolvedValue({
+      status: 'FEASIBLE',
+      proposals: [drifted],
+    } as any);
     await expect(f.call()).resolves.toMatchObject({ status: 'OFFERED' });
   });
 
   it('returns 503 without persisting when routing is unavailable', async () => {
     const f = fixture();
-    f.simulate.mockResolvedValue({ status: 'UNAVAILABLE', proposals: [] } as any);
+    f.simulate.mockResolvedValue({
+      status: 'UNAVAILABLE',
+      proposals: [],
+    } as any);
     await expect(f.call()).rejects.toMatchObject({
       response: { code: 'APPROVAL_ROUTING_UNAVAILABLE' },
     });
@@ -205,7 +261,11 @@ describe('Multi-vehicle approval orchestration', () => {
 
   it('records REJECT durably without routing or manifest writes', async () => {
     const f = fixture();
-    const receipt: any = await f.call({ decisionId: id(1), action: 'REJECT', reason: 'Too risky' });
+    const receipt = await f.call({
+      decisionId: id(1),
+      action: 'REJECT',
+      reason: 'Too risky',
+    });
     expect(f.decide).toHaveBeenCalledTimes(1);
     expect(receipt).toMatchObject({ status: 'REJECTED', manifestIds: null });
     expect(f.simulate).not.toHaveBeenCalled();
@@ -215,14 +275,16 @@ describe('Multi-vehicle approval orchestration', () => {
   it('returns a committed outcome on retry with the same key', async () => {
     const f = fixture();
     const stored = { status: 'OFFERED', manifestIds: [id(50), id(51)] };
-    (AgentApprovalReceiptRepository.prototype.replayMultiVehicle as jest.Mock).mockResolvedValue(stored);
+    (
+      AgentApprovalReceiptRepository.prototype.replayMultiVehicle as jest.Mock
+    ).mockResolvedValue(stored);
     await expect(f.call()).resolves.toBe(stored);
     expect(f.decide).not.toHaveBeenCalled();
   });
 
   it('does not approve a REDISPATCH_EXHAUSTED decision through this endpoint', async () => {
     const f = fixture();
-    (f.context as any).caseKind = 'REDISPATCH_EXHAUSTED';
+    f.context.caseKind = 'REDISPATCH_EXHAUSTED';
     await expect(f.call()).rejects.toMatchObject({
       response: { code: 'MULTI_VEHICLE_APPROVAL_REFERENCE_NOT_FOUND' },
     });

@@ -1,12 +1,21 @@
-import { AgentAdvisoryOrchestrator } from './agent-advisory.orchestrator';
+import {
+  AgentAdvisoryOrchestrator,
+  type AgentAdvisoryPorts,
+} from './agent-advisory.orchestrator';
 import { AgentRunRepository } from '../persistence/agent-run.repository';
 import { AgentDecisionRepository } from '../persistence/agent-decision.repository';
-import {
-  agentDecisionFromContract,
-  agentDecisionToEnvelope,
-} from '../persistence/agent-decision.mapper';
 import type { AgentRunSnapshot } from '../contracts/agent.schemas';
-import { fixture, id, NOW, ORDER, UNITS } from './agent-multi-vehicle.fixture';
+import {
+  fixture,
+  id,
+  NOW,
+  ORDER,
+  splitSummaryOf,
+  storeDecision,
+  storedDecision,
+  storedSnapshot,
+  UNITS,
+} from './agent-multi-vehicle.fixture';
 
 const splitEvent = {
   eventId: id(50),
@@ -51,45 +60,45 @@ const run: AgentRunSnapshot = {
   errorCode: null,
 };
 
-function setup(options: { withSimulation?: boolean; attestFails?: boolean } = {}) {
+function setup(
+  options: { withSimulation?: boolean; attestFails?: boolean } = {},
+) {
   const sim = fixture();
-  const attestEvent = jest.fn(async () => {
-    if (options.attestFails) throw new Error('AGENT_PRODUCER_EVENT_MISMATCH');
-  });
+  const attestEvent = jest.fn(() =>
+    options.attestFails
+      ? Promise.reject(new Error('AGENT_PRODUCER_EVENT_MISMATCH'))
+      : Promise.resolve(),
+  );
   let claimed = false;
   const runs = {
     readTimeoutMs: 3000,
     admit: jest.fn(),
-    admitMultiVehicleSplit: jest.fn(async () => ({ replayed: false, run })),
-    claimNext: jest.fn(async () => {
-      if (claimed) return null;
+    admitMultiVehicleSplit: jest.fn(() =>
+      Promise.resolve({ replayed: false, run }),
+    ),
+    claimNext: jest.fn(() => {
+      if (claimed) return Promise.resolve(null);
       claimed = true;
-      return {
+      return Promise.resolve({
         run,
         manifestId: null,
         caseKind: 'MULTI_VEHICLE_SPLIT' as const,
         orderId: ORDER,
         shipmentUnitIds: [...UNITS],
         readTimeoutMs: 3000,
-      };
+      });
     }),
     failClaim: jest.fn(),
   };
-  const completeWithDecision = jest.fn(async (_context: unknown, decision: any) =>
-    agentDecisionToEnvelope(
-      agentDecisionFromContract(decision, {
-        id: id(63),
-        caseId: run.caseId,
-        runId: run.runId,
-        caseRef: decision.caseRef,
-        createdAt: NOW,
-      }),
-    ),
-  );
+  const completeWithDecision = jest.fn(storeDecision(run.caseId, run.runId));
   const orchestrator = new AgentAdvisoryOrchestrator(
     runs as unknown as AgentRunRepository,
     { completeWithDecision } as unknown as AgentDecisionRepository,
-    { attestEvent, select: jest.fn(), reads: {} as any },
+    {
+      attestEvent,
+      select: jest.fn(),
+      reads: {} as AgentAdvisoryPorts['reads'],
+    },
     run.leaseOwner!,
     () => NOW,
     undefined,
@@ -111,7 +120,9 @@ describe('AgentAdvisoryOrchestrator MULTI_VEHICLE_SPLIT branch', () => {
 
   it('does not admit a split event the producer cannot attest', async () => {
     const t = setup({ attestFails: true });
-    await expect(t.orchestrator.admit(splitEvent)).rejects.toThrow('EVENT_MISMATCH');
+    await expect(t.orchestrator.admit(splitEvent)).rejects.toThrow(
+      'EVENT_MISMATCH',
+    );
     expect(t.runs.admitMultiVehicleSplit).not.toHaveBeenCalled();
   });
 
@@ -125,9 +136,9 @@ describe('AgentAdvisoryOrchestrator MULTI_VEHICLE_SPLIT branch', () => {
 
   it('stores a schema-valid ADVISORY decision with the split proposal', async () => {
     const t = setup();
-    const stored: any = await t.orchestrator.tick();
+    const stored = await t.orchestrator.tick();
     expect(t.completeWithDecision).toHaveBeenCalledTimes(1);
-    expect(stored).toMatchObject({
+    expect(storedDecision(stored)).toMatchObject({
       executionAuthority: false,
       snapshot: {
         kind: 'ADVISORY',
@@ -136,17 +147,20 @@ describe('AgentAdvisoryOrchestrator MULTI_VEHICLE_SPLIT branch', () => {
         multiVehicleSplitSimulation: { status: 'FEASIBLE' },
       },
     });
-    const proposal = stored.snapshot.multiVehicleSplitSimulation.proposals[0];
-    expect(proposal.splitParts.map((p: any) => p.vehicleId)).toEqual([id(31), id(32)]);
-    expect(proposal.evidenceRefs).toEqual(stored.snapshot.evidenceRefs);
+    const proposal = splitSummaryOf(stored).proposals[0];
+    expect(proposal.splitParts.map((p) => p.vehicleId)).toEqual([
+      id(31),
+      id(32),
+    ]);
+    expect(proposal.evidenceRefs).toEqual(storedSnapshot(stored).evidenceRefs);
     expect(t.runs.failClaim).not.toHaveBeenCalled();
   });
 
   it('stores NO_FEASIBLE_PLAN when no vehicle combination fits', async () => {
     const t = setup();
     t.sim.state.unitsReserved = true;
-    const stored: any = await t.orchestrator.tick();
-    expect(stored.snapshot).toMatchObject({
+    const stored = await t.orchestrator.tick();
+    expect(storedSnapshot(stored)).toMatchObject({
       kind: 'ADVISORY',
       reason: 'MULTI_VEHICLE_SPLIT_NO_FEASIBLE_PLAN',
       multiVehicleSplitSimulation: { proposals: [] },
@@ -158,7 +172,11 @@ describe('AgentAdvisoryOrchestrator MULTI_VEHICLE_SPLIT branch', () => {
     await expect(t.orchestrator.tick()).rejects.toThrow(
       'AGENT_MULTI_VEHICLE_SIMULATION_NOT_CONFIGURED',
     );
-    expect(t.runs.failClaim).toHaveBeenCalledWith(run.runId, run.leaseOwner, '1');
+    expect(t.runs.failClaim).toHaveBeenCalledWith(
+      run.runId,
+      run.leaseOwner,
+      '1',
+    );
     expect(t.completeWithDecision).not.toHaveBeenCalled();
   });
 });
