@@ -103,6 +103,9 @@ describe('CascadingRejectionCase offline DDL (spec T15)', () => {
       normalized(SPLIT_SOURCE_IDENTITY_CHECK),
     );
     expect(normalized(SPLIT_KIND_CHECK)).toContain("'CASCADING_REJECTION'");
+    expect(normalized(CASCADING_KIND_CHECK)).not.toContain(
+      "'MULTI_VEHICLE_SPLIT'",
+    );
     const index = meta.indices.find(
       (entry) => entry.name === 'uq_agent_cases_cascading_warning',
     )!;

@@ -103,7 +103,8 @@ describe('approval receipt persistence contract', () => {
 });
 
 describe('multi-vehicle approval receipt persistence', () => {
-  const m = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const m = (n: number) =>
+    `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
   const receiptRow = (overrides: Record<string, unknown> = {}) => ({
     receipt_id: m(90),
     schema_version: 1,
@@ -112,7 +113,8 @@ describe('multi-vehicle approval receipt persistence', () => {
     decision_id: id,
     proposal_id: hash,
     decision_fingerprint: hash,
-    request_fingerprint: normalizeApprovalReceiptCommand(command()).requestFingerprint,
+    request_fingerprint:
+      normalizeApprovalReceiptCommand(command()).requestFingerprint,
     actor_id: 'operator',
     action: 'APPROVE',
     status: 'OFFERED',
@@ -122,20 +124,29 @@ describe('multi-vehicle approval receipt persistence', () => {
     ...overrides,
   });
 
+  const inTransaction = (manager: unknown) =>
+    jest.fn((_isolation: string, work: (m: unknown) => Promise<unknown>) =>
+      work(manager),
+    );
+
   it('stores part 0 on the receipt and every manifest as an ordered part', async () => {
     const queries: [string, unknown[]][] = [];
     const manager = {
-      query: jest.fn(async (sql: string, params: unknown[] = []) => {
+      query: jest.fn((sql: string, params: unknown[] = []) => {
         queries.push([sql, params]);
-        return sql.startsWith('INSERT INTO public.agent_approval_receipts')
-          ? [receiptRow()]
-          : [];
+        return Promise.resolve(
+          sql.startsWith('INSERT INTO public.agent_approval_receipts')
+            ? [receiptRow()]
+            : [],
+        );
       }),
     };
-    const transaction = jest.fn(async (_isolation, work) => work(manager));
+    const transaction = inTransaction(manager);
     const receipt = await new AgentApprovalReceiptRepository({
       transaction,
-    } as any).decideMultiVehicle(command(), async () => [m(50), m(51)]);
+    } as any).decideMultiVehicle(command(), () =>
+      Promise.resolve([m(50), m(51)]),
+    );
     expect(receipt.manifestIds).toEqual([m(50), m(51)]);
     const receiptInsert = queries.find(([sql]) =>
       sql.startsWith('INSERT INTO public.agent_approval_receipts'),
@@ -152,32 +163,37 @@ describe('multi-vehicle approval receipt persistence', () => {
   });
 
   it('refuses a multi-vehicle approval that produced a single manifest', async () => {
-    const manager = { query: jest.fn(async () => []) };
-    const transaction = jest.fn(async (_isolation, work) => work(manager));
-    await expect(
-      new AgentApprovalReceiptRepository({ transaction } as any).decideMultiVehicle(
-        command(),
-        async () => [m(50)],
+    const manager = {
+      query: jest.fn<Promise<unknown[]>, [string, unknown[]?]>(() =>
+        Promise.resolve([]),
       ),
+    };
+    const transaction = inTransaction(manager);
+    await expect(
+      new AgentApprovalReceiptRepository({
+        transaction,
+      } as any).decideMultiVehicle(command(), () => Promise.resolve([m(50)])),
     ).rejects.toThrow('APPROVAL_MANIFEST_COUNT_INVALID');
     expect(
-      manager.query.mock.calls.some(([sql]: any) => String(sql).startsWith('INSERT')),
+      manager.query.mock.calls.some(([sql]) => sql.startsWith('INSERT')),
     ).toBe(false);
   });
 
   it('replays a committed REJECT without parts', async () => {
     const manager = {
-      query: jest.fn(async () => [
-        receiptRow({
-          action: 'REJECT',
-          status: 'REJECTED',
-          manifest_id: null,
-          request_fingerprint: normalizeApprovalReceiptCommand({
-            ...command(),
-            request: { ...command().request, action: 'REJECT' },
-          }).requestFingerprint,
-        }),
-      ]),
+      query: jest.fn(() =>
+        Promise.resolve([
+          receiptRow({
+            action: 'REJECT',
+            status: 'REJECTED',
+            manifest_id: null,
+            request_fingerprint: normalizeApprovalReceiptCommand({
+              ...command(),
+              request: { ...command().request, action: 'REJECT' },
+            }).requestFingerprint,
+          }),
+        ]),
+      ),
     };
     const replay = await new AgentApprovalReceiptRepository(
       manager as any,
@@ -191,8 +207,10 @@ describe('multi-vehicle approval receipt persistence', () => {
 
   it('does not replay a single-vehicle receipt as a multi-vehicle outcome', async () => {
     const manager = {
-      query: jest.fn(async (sql: string) =>
-        sql.includes('agent_approval_receipt_parts') ? [] : [receiptRow()],
+      query: jest.fn((sql: string) =>
+        Promise.resolve(
+          sql.includes('agent_approval_receipt_parts') ? [] : [receiptRow()],
+        ),
       ),
     };
     await expect(

@@ -92,9 +92,7 @@ export class AgentProducerEventReader {
     const eventId = UuidSchema.parse(eventIdInput).toLowerCase();
     const orderId = UuidSchema.parse(orderIdInput).toLowerCase();
     const rows = z
-      .array(
-        z.strictObject({ payload: NoSingleVehicleCapacityEventSchema }),
-      )
+      .array(z.strictObject({ payload: NoSingleVehicleCapacityEventSchema }))
       .length(1)
       .parse(
         await this.read(

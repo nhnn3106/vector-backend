@@ -74,7 +74,9 @@ describe('retained split event attestation', () => {
     const query = jest.fn(() => Promise.resolve([{ payload: split }]));
     await new AgentProducerEventReader(query).attestEvent(split);
     expect(query).toHaveBeenCalledWith(
-      expect.stringContaining("event_type='dispatch.no_single_vehicle_capacity.v1'"),
+      expect.stringContaining(
+        "event_type='dispatch.no_single_vehicle_capacity.v1'",
+      ),
       [id, order],
     );
   });

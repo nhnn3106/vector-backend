@@ -265,16 +265,25 @@ export class AgentMultiVehicleVrpSimulation {
     largestItemWeight: number,
     largestItemVolume: number,
   ): VehicleCombination[] {
-    const sorted = [...vehicles].sort(
-      (a, b) => b.maxWeightKg - a.maxWeightKg,
-    );
+    const sorted = [...vehicles].sort((a, b) => b.maxWeightKg - a.maxWeightKg);
     const combinations: VehicleCombination[] = [];
     const maxCombinations = 10;
 
-    for (let i = 0; i < sorted.length && combinations.length < maxCombinations; i++) {
-      if (sorted[i].maxWeightKg < largestItemWeight || sorted[i].maxVolumeCbm < largestItemVolume)
+    for (
+      let i = 0;
+      i < sorted.length && combinations.length < maxCombinations;
+      i++
+    ) {
+      if (
+        sorted[i].maxWeightKg < largestItemWeight ||
+        sorted[i].maxVolumeCbm < largestItemVolume
+      )
         continue;
-      for (let j = i + 1; j < sorted.length && combinations.length < maxCombinations; j++) {
+      for (
+        let j = i + 1;
+        j < sorted.length && combinations.length < maxCombinations;
+        j++
+      ) {
         const pair = [sorted[i], sorted[j]];
         const pairWeight = pair.reduce((s, v) => s + v.maxWeightKg, 0);
         const pairVolume = pair.reduce((s, v) => s + v.maxVolumeCbm, 0);
@@ -282,7 +291,11 @@ export class AgentMultiVehicleVrpSimulation {
           combinations.push(pair);
           continue;
         }
-        for (let k = j + 1; k < sorted.length && combinations.length < maxCombinations; k++) {
+        for (
+          let k = j + 1;
+          k < sorted.length && combinations.length < maxCombinations;
+          k++
+        ) {
           const triple = [sorted[i], sorted[j], sorted[k]];
           const tripleWeight = triple.reduce((s, v) => s + v.maxWeightKg, 0);
           const tripleVolume = triple.reduce((s, v) => s + v.maxVolumeCbm, 0);
@@ -337,8 +350,10 @@ export class AgentMultiVehicleVrpSimulation {
       const planParcels = parcels.filter((p) =>
         plan.orderIds.includes(p.orderId),
       );
-      let weight = 0, volume = 0;
-      const picked = new Set<string>(), delivered = new Set<string>();
+      let weight = 0,
+        volume = 0;
+      const picked = new Set<string>(),
+        delivered = new Set<string>();
       for (const [i, stop] of plan.stops.entries()) {
         const parcel = planParcels.find((p) => p.orderId === stop.orderId);
         if (!parcel || stop.sequence !== i + 1)
@@ -375,7 +390,11 @@ export class AgentMultiVehicleVrpSimulation {
     evidenceRef: string,
   ): Promise<MultiVehicleSplitSummary> {
     const orderId = UuidSchema.parse(orderIdInput);
-    const unitIds = z.array(UuidSchema).min(2).parse(shipmentUnitIdsInput).sort();
+    const unitIds = z
+      .array(UuidSchema)
+      .min(2)
+      .parse(shipmentUnitIdsInput)
+      .sort();
     const snapshotAt = this.clock();
     let fingerprint = hash({ orderId, unitIds, snapshotAt });
     const proposals: MultiVehicleSplitSummary['proposals'] = [];
@@ -478,9 +497,7 @@ export class AgentMultiVehicleVrpSimulation {
 
           // Check packing per vehicle
           for (const plan of plans) {
-            const vehicle = combo.find(
-              (v) => v.vehicleId === plan.vehicleId,
-            )!;
+            const vehicle = combo.find((v) => v.vehicleId === plan.vehicleId)!;
             const planParcels = parcels.filter((p) =>
               plan.orderIds.includes(p.orderId),
             );

@@ -6,10 +6,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createAgentExecutionContext } from '../contracts/agent-context';
 import {
   CascadingRejectionEventSchema,
-  RedispatchExhaustedEventSchema,
   parseAgentEvent,
   type CascadingRejectionEvent,
-  type RedispatchExhaustedEvent,
   type AgentEventInput,
 } from '../contracts/agent-events';
 import {
@@ -534,11 +532,15 @@ export class AgentAdvisoryOrchestrator {
       this.drainWaiters.splice(0).forEach((resolve) => resolve());
     }
   }
-  private async tickMultiVehicleSplit(claimed: NonNullable<Awaited<ReturnType<AgentRunRepository['claimNext']>>> & {
-    caseKind: 'MULTI_VEHICLE_SPLIT';
-    orderId: string;
-    shipmentUnitIds: string[];
-  }) {
+  private async tickMultiVehicleSplit(
+    claimed: NonNullable<
+      Awaited<ReturnType<AgentRunRepository['claimNext']>>
+    > & {
+      caseKind: 'MULTI_VEHICLE_SPLIT';
+      orderId: string;
+      shipmentUnitIds: string[];
+    },
+  ) {
     const { run, orderId, shipmentUnitIds } = claimed;
     const caseRef = `case_${createHash('sha256').update(run.caseId).digest('hex').slice(0, 24)}`;
     const evidenceRef = `evidence_${createHash('sha256').update(`multi-vehicle:${orderId}`).digest('hex').slice(0, 24)}`;
@@ -559,8 +561,15 @@ export class AgentAdvisoryOrchestrator {
       this.clock(),
     );
     const summary = await this.bounded(
-      this.multiVehicleSimulation.simulate(orderId, shipmentUnitIds, evidenceRef),
-      Math.max(1, Date.parse(run.runDeadlineAt!) - Date.parse(this.clock()) - 5000),
+      this.multiVehicleSimulation.simulate(
+        orderId,
+        shipmentUnitIds,
+        evidenceRef,
+      ),
+      Math.max(
+        1,
+        Date.parse(run.runDeadlineAt!) - Date.parse(this.clock()) - 5000,
+      ),
     );
     const toolCallId = randomUUID();
     const unavailable =
@@ -643,6 +652,10 @@ export class AgentAdvisoryOrchestrator {
           ? 'MULTI_VEHICLE_SPLIT_PROPOSALS_AVAILABLE'
           : 'MULTI_VEHICLE_SPLIT_NO_FEASIBLE_PLAN',
     });
-    return await this.decisions.completeWithDecision(context, decision, entries);
+    return await this.decisions.completeWithDecision(
+      context,
+      decision,
+      entries,
+    );
   }
 }

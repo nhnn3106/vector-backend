@@ -32,7 +32,10 @@ const unitsOf = (proposal: MultiVehicleSplitProposal) =>
 
 // Distance/ETA include the live driver->pickup leg, so a fresh solve is
 // compared on assignment and stop order, not on metrics.
-const sameAssignment = (a: MultiVehicleSplitProposal, b: MultiVehicleSplitProposal) => {
+const sameAssignment = (
+  a: MultiVehicleSplitProposal,
+  b: MultiVehicleSplitProposal,
+) => {
   const shape = (p: MultiVehicleSplitProposal) =>
     JSON.stringify(
       [...p.splitParts]
@@ -128,7 +131,11 @@ export class AgentMultiVehicleApprovalService {
         try {
           const replay = await new AgentApprovalReceiptRepository(
             this.manifests.manager,
-          ).replayMultiVehicle({ proposalId, idempotencyKey: key }, body, actorId);
+          ).replayMultiVehicle(
+            { proposalId, idempotencyKey: key },
+            body,
+            actorId,
+          );
           if (replay) return replay;
         } catch {
           /* Preserve the original sanitized domain/dependency error. */
@@ -162,7 +169,11 @@ export class AgentMultiVehicleApprovalService {
     const identity = identityResult.data,
       request = requestResult.data;
     const receipts = new AgentApprovalReceiptRepository(this.manifests.manager);
-    const replay = await receipts.replayMultiVehicle(identity, request, actorId);
+    const replay = await receipts.replayMultiVehicle(
+      identity,
+      request,
+      actorId,
+    );
     if (replay) return replay;
 
     const context = await this.context(request.decisionId);
@@ -321,7 +332,9 @@ export class AgentMultiVehicleApprovalService {
       try {
         prepared[index].notify(manifest);
       } catch {
-        this.logger.warn('MULTI_VEHICLE_APPROVAL_COMMITTED_NOTIFICATION_FAILED');
+        this.logger.warn(
+          'MULTI_VEHICLE_APPROVAL_COMMITTED_NOTIFICATION_FAILED',
+        );
       }
     }
     return receipt;

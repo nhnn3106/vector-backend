@@ -1,16 +1,13 @@
 import 'reflect-metadata';
 import { DataSource } from 'typeorm';
 import { AgentMultiVehicleSplitSchema1791763200004 } from './1791763200004-AgentMultiVehicleSplitSchema';
+import { createAgentHostDataSource } from '../host/agent-host.data-source';
 import { AgentCase } from '../entities/agent-case.entity';
 import { AgentAuditLog } from '../entities/agent-audit-log.entity';
 import { AgentRun } from '../entities/agent-run.entity';
 
 const normalized = (sql: string) =>
-  sql
-    .replace(/\s+/g, ' ')
-    .replace(/\(\s+/g, '(')
-    .replace(/\s+\)/g, ')')
-    .trim();
+  sql.replace(/\s+/g, ' ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').trim();
 
 class OfflineMetadataSource extends DataSource {
   async buildOffline(): Promise<void> {
@@ -72,23 +69,32 @@ describe('AgentMultiVehicleSplitSchema offline DDL parity', () => {
 
   it('adds source_shipment_unit_ids as a nullable uuid array', () => {
     const column = meta.findColumnWithPropertyName('sourceShipmentUnitIds')!;
-    expect(column).toMatchObject({ type: 'uuid', isArray: true, isNullable: true });
+    expect(column).toMatchObject({
+      type: 'uuid',
+      isArray: true,
+      isNullable: true,
+    });
     expect(queries).toContain(
       'ALTER TABLE public.agent_cases ADD COLUMN source_shipment_unit_ids uuid[]',
     );
   });
 
   it('is registered with the Agent storage migrations', () => {
-    const { createAgentHostDataSource } = jest.requireActual(
-      '../host/agent-host.data-source',
-    );
     const source = createAgentHostDataSource(
-      { host: 'h', port: 5432, database: 'd', username: 'u', password: 'p', ssl: false },
+      {
+        host: 'h',
+        port: 5432,
+        database: 'd',
+        username: 'u',
+        password: 'p',
+        ssl: false,
+      },
       'storage',
     );
-    expect(
-      (source.options.migrations as Function[]).map((m) => m.name),
-    ).toContain('AgentMultiVehicleSplitSchema1791763200004');
+    const names = (source.options.migrations as (new () => object)[]).map(
+      (migration) => migration.name,
+    );
+    expect(names).toContain('AgentMultiVehicleSplitSchema1791763200004');
   });
 
   it.each(['ck_agent_cases_kind', 'ck_agent_cases_source_identity'])(
@@ -104,7 +110,9 @@ describe('AgentMultiVehicleSplitSchema offline DDL parity', () => {
   );
 
   it('rewrites the audit CASE_REGISTERED check to match the entity', () => {
-    const audit = auditMeta.checks.find((c) => c.name === 'ck_agent_audit_log_case_details')!;
+    const audit = auditMeta.checks.find(
+      (c) => c.name === 'ck_agent_audit_log_case_details',
+    )!;
     expect(audit.expression).toContain("'MULTI_VEHICLE_SPLIT'");
     expect(queries).toContain(
       normalized(

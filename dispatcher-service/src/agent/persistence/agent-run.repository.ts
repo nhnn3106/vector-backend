@@ -288,7 +288,10 @@ export class AgentRunRepository {
   }
   async admitMultiVehicleSplit(input: NoSingleVehicleCapacityEvent) {
     const event = NoSingleVehicleCapacityEventSchema.parse(input);
-    if (!this.configuration.enabled || !this.configuration.multiVehicleSplitEnabled)
+    if (
+      !this.configuration.enabled ||
+      !this.configuration.multiVehicleSplitEnabled
+    )
       throw new Error('AGENT_MULTI_VEHICLE_SPLIT_DISABLED');
     return this.source.transaction(async (manager) => {
       let now = await this.now(manager);

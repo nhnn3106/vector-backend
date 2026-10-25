@@ -48,9 +48,7 @@ function assertSafe(rows: unknown, code: string): void {
     throw new Error(code);
 }
 
-export class AgentMultiVehicleSplitSchema1791763200004
-  implements MigrationInterface
-{
+export class AgentMultiVehicleSplitSchema1791763200004 implements MigrationInterface {
   readonly name = 'AgentMultiVehicleSplitSchema1791763200004';
   private async prepare(runner: QueryRunner) {
     if (

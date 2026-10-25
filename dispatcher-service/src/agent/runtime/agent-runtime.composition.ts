@@ -54,7 +54,10 @@ export function composeAgentAdvisoryRuntime(input: {
       ? new AgentVrpSimulation(input.producerRead, input.simulationHttp)
       : undefined,
     input.simulationHttp && config.multiVehicleSplitEnabled
-      ? new AgentMultiVehicleVrpSimulation(input.producerRead, input.simulationHttp)
+      ? new AgentMultiVehicleVrpSimulation(
+          input.producerRead,
+          input.simulationHttp,
+        )
       : undefined,
     input.reasoningSettings &&
       config.llmEnabled &&

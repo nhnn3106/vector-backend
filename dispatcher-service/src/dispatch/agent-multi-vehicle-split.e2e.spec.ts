@@ -1,13 +1,26 @@
-import { AgentAdvisoryOrchestrator } from '../agent/runtime/agent-advisory.orchestrator';
+import {
+  AgentAdvisoryOrchestrator,
+  type AgentAdvisoryPorts,
+} from '../agent/runtime/agent-advisory.orchestrator';
 import { AgentMultiVehicleVrpSimulation } from '../agent/runtime/agent-multi-vehicle-vrp.simulation';
 import { createAgentSimulationHttp } from '../agent/runtime/agent-simulation.http';
 import {
-  agentDecisionFromContract,
-  agentDecisionToEnvelope,
-} from '../agent/persistence/agent-decision.mapper';
-import { fixture, id, NOW, ORDER, UNITS } from '../agent/runtime/agent-multi-vehicle.fixture';
+  fixture,
+  id,
+  NOW,
+  ORDER,
+  splitSummaryOf,
+  storeDecision,
+  storedDecision,
+  UNITS,
+} from '../agent/runtime/agent-multi-vehicle.fixture';
 import { AgentMultiVehicleApprovalService } from './agent-multi-vehicle-approval.service';
 import { AgentApprovalReceiptRepository } from './agent-approval-receipt.repository';
+import type { ApprovedRoute } from './dispatch.service';
+
+type MultiVehicleReceipt = Awaited<
+  ReturnType<AgentApprovalReceiptRepository['decideMultiVehicle']>
+>;
 
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000001' }));
 jest.mock('../agent/runtime/agent-simulation.http', () => ({
@@ -49,7 +62,10 @@ describe('multi-vehicle split end to end (offline service doubles)', () => {
     process.env.LOCATION_SERVICE_URL = 'http://location.test';
     process.env.AI_ROUTING_SERVICE_URL = 'http://routing.test';
     process.env.INTERNAL_API_KEY = 'synthetic-test-key';
-    jest.useFakeTimers({ now: Date.parse(NOW) + 10_000, doNotFake: ['setTimeout', 'clearTimeout'] });
+    jest.useFakeTimers({
+      now: Date.parse(NOW) + 10_000,
+      doNotFake: ['setTimeout', 'clearTimeout'],
+    });
   });
   afterEach(() => {
     process.env = { ...savedEnv };
@@ -65,36 +81,32 @@ describe('multi-vehicle split end to end (offline service doubles)', () => {
     let claimed = false;
     const runs = {
       readTimeoutMs: 3000,
-      admitMultiVehicleSplit: jest.fn(async () => ({ replayed: false, run })),
-      claimNext: jest.fn(async () => {
-        if (claimed) return null;
+      admitMultiVehicleSplit: jest.fn(() =>
+        Promise.resolve({ replayed: false, run }),
+      ),
+      claimNext: jest.fn(() => {
+        if (claimed) return Promise.resolve(null);
         claimed = true;
-        return {
+        return Promise.resolve({
           run,
           manifestId: null,
           caseKind: 'MULTI_VEHICLE_SPLIT' as const,
           orderId: ORDER,
           shipmentUnitIds: [...UNITS],
           readTimeoutMs: 3000,
-        };
+        });
       }),
       failClaim: jest.fn(),
     };
-    const completeWithDecision = jest.fn(async (_c: unknown, decision: any) =>
-      agentDecisionToEnvelope(
-        agentDecisionFromContract(decision, {
-          id: id(63),
-          caseId: run.caseId,
-          runId: run.runId,
-          caseRef: decision.caseRef,
-          createdAt: NOW,
-        }),
-      ),
-    );
+    const completeWithDecision = jest.fn(storeDecision(run.caseId, run.runId));
     const orchestrator = new AgentAdvisoryOrchestrator(
       runs as any,
       { completeWithDecision } as any,
-      { attestEvent: jest.fn(async () => undefined), select: jest.fn(), reads: {} as any },
+      {
+        attestEvent: jest.fn(() => Promise.resolve()),
+        select: jest.fn(),
+        reads: {} as AgentAdvisoryPorts['reads'],
+      },
       run.leaseOwner,
       () => NOW,
       undefined,
@@ -115,20 +127,23 @@ describe('multi-vehicle split end to end (offline service doubles)', () => {
       correlationId: id(50),
       causationId: null,
     });
-    const decision: any = await orchestrator.tick();
-    const proposal = decision.snapshot.multiVehicleSplitSimulation.proposals[0];
+    const stored = await orchestrator.tick();
+    const decision = storedDecision(stored);
+    const proposal = splitSummaryOf(stored).proposals[0];
     expect(proposal.splitParts).toHaveLength(2);
 
     // 2. Dispatcher: the operator approves; routing is re-run against the same doubles.
     const host = {
-      approval: jest.fn(async () => ({
-        current: true,
-        caseKind: 'MULTI_VEHICLE_SPLIT',
-        sourceManifestId: null,
-        sourceOrderId: ORDER,
-        decisionFingerprint: 'b'.repeat(64),
-        decision,
-      })),
+      approval: jest.fn(() =>
+        Promise.resolve({
+          current: true,
+          caseKind: 'MULTI_VEHICLE_SPLIT',
+          sourceManifestId: null,
+          sourceOrderId: ORDER,
+          decisionFingerprint: 'b'.repeat(64),
+          decision,
+        }),
+      ),
       approvalTarget: () => ({
         host: 'test-pg',
         port: 5432,
@@ -142,33 +157,64 @@ describe('multi-vehicle split end to end (offline service doubles)', () => {
       }),
     };
     const manager = {
-      connection: { options: { type: 'postgres', host: 'test-pg', port: 5432, database: 'test-dispatcher' } },
+      connection: {
+        options: {
+          type: 'postgres',
+          host: 'test-pg',
+          port: 5432,
+          database: 'test-dispatcher',
+        },
+      },
       query: sim.query,
     };
-    const persisted: any[] = [];
+    const persisted: ApprovedRoute[] = [];
     const notified: string[] = [];
     const dispatch = {
-      prepareManualAssignment: jest.fn(async (orderId: string, vehicleId: string, driverId: string, units: string[]) => ({
-        businessFingerprint: `${orderId}:${vehicleId}:${driverId}:${units.join(',')}`,
-        persist: async (_m: unknown, route: any, validate?: () => Promise<void>) => {
-          if (validate) await validate();
-          persisted.push(route);
-          return { id: id(70 + persisted.length) };
-        },
-        notify: (m: any) => notified.push(m.id),
-      })),
+      prepareManualAssignment: jest.fn(
+        (
+          orderId: string,
+          vehicleId: string,
+          driverId: string,
+          units: string[],
+        ) =>
+          Promise.resolve({
+            businessFingerprint: `${orderId}:${vehicleId}:${driverId}:${units.join(',')}`,
+            persist: async (
+              _m: unknown,
+              route: ApprovedRoute,
+              validate?: () => Promise<void>,
+            ) => {
+              if (validate) await validate();
+              persisted.push(route);
+              return { id: id(70 + persisted.length) };
+            },
+            notify: (m: { id: string }) => notified.push(m.id),
+          }),
+      ),
     };
-    jest.spyOn(AgentApprovalReceiptRepository.prototype, 'replayMultiVehicle').mockResolvedValue(null);
+    jest
+      .spyOn(AgentApprovalReceiptRepository.prototype, 'replayMultiVehicle')
+      .mockResolvedValue(null);
     jest
       .spyOn(AgentApprovalReceiptRepository.prototype, 'decideMultiVehicle')
       .mockImplementation(async (_input, write, validate) => {
         if (validate) await validate(manager as any);
-        return { status: 'OFFERED', manifestIds: await write(manager as any) } as any;
+        return {
+          status: 'OFFERED',
+          manifestIds: await write(manager as any),
+        } as unknown as MultiVehicleReceipt;
       });
-    const reverify = jest.spyOn(AgentMultiVehicleVrpSimulation.prototype, 'simulate');
-    const service = new AgentMultiVehicleApprovalService({ manager } as any, dispatch as any, host as any);
+    const reverify = jest.spyOn(
+      AgentMultiVehicleVrpSimulation.prototype,
+      'simulate',
+    );
+    const service = new AgentMultiVehicleApprovalService(
+      { manager } as any,
+      dispatch as any,
+      host as any,
+    );
 
-    const receipt: any = await service.decide(
+    const receipt = await service.decide(
       proposal.proposalId,
       id(80),
       { decisionId: decision.decisionId, action: 'APPROVE' },
@@ -177,8 +223,13 @@ describe('multi-vehicle split end to end (offline service doubles)', () => {
     );
 
     expect(reverify).toHaveBeenCalledTimes(1);
-    expect(receipt).toEqual({ status: 'OFFERED', manifestIds: [id(71), id(72)] });
-    expect(persisted.map((r) => [r.vehicleId, r.shipmentUnitIds, r.stops.length])).toEqual([
+    expect(receipt).toEqual({
+      status: 'OFFERED',
+      manifestIds: [id(71), id(72)],
+    });
+    expect(
+      persisted.map((r) => [r.vehicleId, r.shipmentUnitIds, r.stops.length]),
+    ).toEqual([
       [id(31), [UNITS[0], UNITS[1]], 4],
       [id(32), [UNITS[2]], 2],
     ]);
