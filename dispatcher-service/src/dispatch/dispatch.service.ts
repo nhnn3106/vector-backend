@@ -88,6 +88,9 @@ type PickupCluster = {
   orders: OrderInputDto[];
 };
 
+/** Fleet-wide for a city; location-service still caps the candidate list. */
+const GLOBAL_BATCH_SEARCH_RADIUS_KM = 1000;
+
 type ManifestOfferResolution = Exclude<Manifest['offerResolution'], null>;
 
 type OrderCancellationInstruction = {
@@ -2117,6 +2120,77 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /**
+   * Peak-hour global VRP: every order of the batch against every idle vehicle
+   * in one solver call. No add-on insertion and no radius loop. Orders with a
+   * recently declined offer are returned as `deferredOrders` so the caller
+   * dispatches them through planAutoDispatch, which applies the exclusions.
+   * VRP failure/timeout throws so the caller can fall back.
+   */
+  async planGlobalBatch(
+    orders: OrderInputDto[],
+    opts: { timeoutMs: number },
+  ): Promise<{
+    manifests: Manifest[];
+    unassignedOrderIds: string[];
+    vehiclesConsidered: number;
+    deferredOrders: OrderInputDto[];
+  }> {
+    const declinedByParent = await this.findRecentlyDeclinedOffers(orders);
+    const deferredOrders = orders.filter((order) =>
+      declinedByParent.has(order.parentOrderId || order.orderId),
+    );
+    const batchOrders = orders.filter((order) => !deferredOrders.includes(order));
+    if (batchOrders.length === 0) {
+      return { manifests: [], unassignedOrderIds: [], vehiclesConsidered: 0, deferredOrders };
+    }
+
+    const centerLat =
+      batchOrders.reduce((sum, order) => sum + order.pickup.lat, 0) / batchOrders.length;
+    const centerLng =
+      batchOrders.reduce((sum, order) => sum + order.pickup.lng, 0) / batchOrders.length;
+    const retryContext = this.resolveRetryContext([], undefined);
+    const request: AutoDispatchPlanRequest = { orders: batchOrders } as AutoDispatchPlanRequest;
+    const vehicles = await this.gatherAvailableVehicles(
+      request,
+      centerLng,
+      centerLat,
+      GLOBAL_BATCH_SEARCH_RADIUS_KM,
+      retryContext.excludedVehicleIds,
+      retryContext.excludedDriverIds,
+    );
+
+    const markAllWaiting = async () => {
+      const ids = batchOrders.map((order) => order.orderId);
+      await this.markOrdersWaitingForDriver(
+        this.toParentOrderIds(ids, batchOrders),
+        vehicles.length === 0 ? 'NO_AVAILABLE_DRIVER' : 'NO_CAPACITY',
+      );
+      return { manifests: [], unassignedOrderIds: ids, vehiclesConsidered: vehicles.length, deferredOrders };
+    };
+    if (vehicles.length === 0) return markAllWaiting();
+
+    const effectiveOrders = this.preprocessOrdersForSplitting(batchOrders, vehicles);
+    const vrpResult = await this.callAiRoutingVrp(effectiveOrders, vehicles, opts.timeoutMs);
+    if (!vrpResult?.manifests?.length) return markAllWaiting();
+
+    const persisted = await this.persistVrpResult(
+      vrpResult,
+      batchOrders,
+      vehicles,
+      request,
+      retryContext,
+      false,
+      { offers: [], acceptedOrderIds: new Set<string>() },
+    );
+    return {
+      manifests: persisted.manifests,
+      unassignedOrderIds: persisted.unassignedOrderIds,
+      vehiclesConsidered: vehicles.length,
+      deferredOrders,
+    };
+  }
+
   private isExpressOrder(order: OrderInputDto): boolean {
     return order.serviceType === 'EXPRESS';
   }
@@ -3447,6 +3521,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private async callAiRoutingVrp(
     orders: OrderInputDto[],
     vehicles: VehicleInputDto[],
+    timeoutMs: number = this.aiRoutingVrpTimeoutMs,
   ): Promise<any> {
     const payload = { orders, vehicles };
     this.logger.log(
@@ -3463,7 +3538,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             ...this.internalHeaders(),
           },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(this.aiRoutingVrpTimeoutMs),
+          signal: AbortSignal.timeout(timeoutMs),
         },
       );
 
