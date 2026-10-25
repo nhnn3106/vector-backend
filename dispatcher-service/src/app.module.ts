@@ -31,6 +31,7 @@ import { EscrowAcceptanceOperations1760000000002 } from './migrations/1760000000
 import { AssignmentEventPublisher } from './dispatch/assignment-event-publisher.service';
 import { AssignmentEventOutbox1760000000003 } from './migrations/1760000000003-AssignmentEventOutbox';
 import { AgentApprovalReceipts1760000000004 } from './migrations/1760000000004-AgentApprovalReceipts';
+import { RejectionWarningController } from './dispatch/cascading-rejection/rejection-warning.controller';
 import { DispatchOfferOutcomes1760000000005 } from './migrations/1760000000005-DispatchOfferOutcomes';
 import { DispatchRejectionWarnings1760000000006 } from './migrations/1760000000006-DispatchRejectionWarnings';
 import { RedisModule } from './redis/redis.module';
@@ -138,7 +139,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     DemandModule,
     AgentModule,
   ],
-  controllers: [AppController, DispatchController],
+  controllers: [AppController, DispatchController, RejectionWarningController],
   providers: [
     AgentApprovalService,
     AppService,

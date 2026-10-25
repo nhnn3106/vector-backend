@@ -10,6 +10,7 @@ import { DispatchRejectionWarnings1760000000006 } from '../../migrations/1760000
 import type { RejectionReport } from '../dto/reject-manifest.dto';
 import { CascadingRejectionRecorder } from './cascading-rejection.recorder';
 import { closeOfferInTransaction, type CloseResolution } from './offer-close';
+import { RejectionWarningReader } from './rejection-warning.reader';
 
 // Set only to a disposable, dedicated PostgreSQL database: the suite drops and
 // recreates the dispatcher tables it needs.
@@ -379,6 +380,163 @@ integration('cascading rejection ledger on PostgreSQL', () => {
     expect(row).toMatchObject({
       outcome: 'DRIVER_REJECTED',
       reason_code: 'UNSPECIFIED',
+    });
+  });
+
+  describe('admin warning reader', () => {
+    const reader = () => new RejectionWarningReader(database);
+    const rejectWith = (id: string, report: RejectionReport) =>
+      database.transaction((manager) =>
+        closeOfferInTransaction(manager, id, 'DRIVER_REJECTED', (tx, m) =>
+          recorder.recordClose(tx, m, 'DRIVER_REJECTED', report),
+        ),
+      );
+    async function episode(units = [randomUUID()]) {
+      const parent = await order();
+      await rejectWith(await offer([{ orderId: parent, units }]), {
+        reasonCode: 'INSUFFICIENT_ESCROW',
+        reasonNote: null,
+      });
+      await rejectWith(
+        await offer([{ orderId: parent, units }], randomUUID(), 2),
+        {
+          reasonCode: 'OTHER',
+          reasonNote: '<b>hẻm</b>',
+        },
+      );
+      return { parent, units };
+    }
+    const one = async (parentOrderId: string) => {
+      const [view, ...rest] = await reader().list({ limit: 20, parentOrderId });
+      expect(rest).toHaveLength(0);
+      return view;
+    };
+
+    it('T13: an open episode is ACTIVE with stored snapshot and current counts', async () => {
+      const { parent, units } = await episode();
+      await close(await offer([{ orderId: parent, units }], randomUUID(), 3));
+      const view = await one(parent);
+      expect(view).toMatchObject({
+        lifecycle: 'ACTIVE',
+        lifecycleVerified: true,
+        agentCaseId: null,
+        diagnosticStatus: 'UNKNOWN',
+        threshold: { rejectionCount: 2, distinctDriverCount: 2 },
+        current: { rejectionCount: 3, distinctDriverCount: 3, timeoutCount: 0 },
+      });
+      expect(view.current.reportedReasons).toMatchObject({
+        INSUFFICIENT_ESCROW: 1,
+        OTHER: 1,
+        UNSPECIFIED: 1,
+      });
+      expect(view.timeline.map((e) => e.reasonNote)).toContain('<b>hẻm</b>');
+    });
+
+    it('T13: acceptance resolves; a timeout only ends the counted episode', async () => {
+      const resolved = await episode();
+      await close(
+        await offer(
+          [{ orderId: resolved.parent, units: resolved.units }],
+          randomUUID(),
+          3,
+        ),
+        'OFFER_TIMEOUT',
+      );
+      let view = await one(resolved.parent);
+      expect(view.lifecycle).toBe('ACTIVE');
+      expect(view.current).toMatchObject({
+        rejectionCount: 2,
+        timeoutCount: 1,
+      });
+      expect(view.timeline.at(-1)?.outcome).toBe('OFFER_TIMEOUT');
+      await accept(
+        await offer(
+          [{ orderId: resolved.parent, units: resolved.units }],
+          randomUUID(),
+          1,
+        ),
+      );
+      view = await one(resolved.parent);
+      expect(view.lifecycle).toBe('RESOLVED');
+    });
+
+    it('T13: cancellation, exhaustion, changed scope and expiry', async () => {
+      const canceled = await episode();
+      await database
+        .getRepository(DispatcherOrder)
+        .update({ orderId: canceled.parent }, { dispatchStatus: 'CANCELED' });
+      expect((await one(canceled.parent)).lifecycle).toBe('RESOLVED');
+
+      const exhausted = await episode();
+      const last = await offer(
+        [{ orderId: exhausted.parent, units: exhausted.units }],
+        randomUUID(),
+        4,
+      );
+      await close(last);
+      await database
+        .getRepository(Manifest)
+        .update({ id: last }, { offerResolution: 'RETRY_EXHAUSTED' });
+      expect((await one(exhausted.parent)).lifecycle).toBe('EXHAUSTED');
+
+      const regrouped = await episode();
+      await close(
+        await offer(
+          [{ orderId: regrouped.parent, units: [randomUUID()] }],
+          randomUUID(),
+          3,
+        ),
+      );
+      expect((await one(regrouped.parent)).lifecycle).toBe('SUPERSEDED');
+
+      const expired = await episode();
+      const [start] = await outcomes(expired.parent);
+      await age(start.id, 901);
+      // The snapshot keeps the original start time; age the warning copy too.
+      await database.query(
+        'ALTER TABLE dispatch_rejection_warnings DISABLE TRIGGER trg_dispatch_rejection_warnings_immutable',
+      );
+      try {
+        await database.query(
+          `UPDATE dispatch_rejection_warnings SET threshold_snapshot = jsonb_set(threshold_snapshot,
+             '{streakStartedAt}', to_jsonb(to_char((now() - interval '901 seconds') AT TIME ZONE 'UTC',
+             'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) WHERE parent_order_id = $1`,
+          [expired.parent],
+        );
+      } finally {
+        await database.query(
+          'ALTER TABLE dispatch_rejection_warnings ENABLE TRIGGER trg_dispatch_rejection_warnings_immutable',
+        );
+      }
+      expect((await one(expired.parent)).lifecycle).toBe('STALE');
+    });
+
+    it('T13: a missing order row makes the lifecycle unverified', async () => {
+      const { parent } = await episode();
+      await database.query(
+        'DELETE FROM dispatcher_orders WHERE order_id = $1',
+        [parent],
+      );
+      expect(await one(parent)).toMatchObject({
+        lifecycle: 'ACTIVE',
+        lifecycleVerified: false,
+      });
+    });
+
+    it('T14: lists newest first within the limit with a fixed number of queries', async () => {
+      await episode();
+      await episode();
+      const spy = jest.spyOn(database, 'query');
+      try {
+        const views = await reader().list({ limit: 2 });
+        expect(views).toHaveLength(2);
+        expect(Date.parse(views[0].createdAt)).toBeGreaterThanOrEqual(
+          Date.parse(views[1].createdAt),
+        );
+        expect(spy).toHaveBeenCalledTimes(5);
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 });
