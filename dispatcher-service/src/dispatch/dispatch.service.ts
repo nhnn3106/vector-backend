@@ -4,6 +4,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  forwardRef,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -46,6 +48,7 @@ import { RedispatchExhaustedEventSchema } from '../agent/contracts/agent-events'
 import { lockShipmentUnitReservations } from './shipment-unit-reservation';
 import type { z } from 'zod';
 import type { VrpProposalSchema } from '../agent/contracts/vrp-proposal.schemas';
+import { PeakHourBatchService } from './peak-hour-batch.service';
 
 /**
  * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
@@ -219,6 +222,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly stopStatusEventOutbox: StopStatusEventOutboxService,
     @Optional()
     private readonly manifestEtaService?: ManifestEtaService,
+    @Optional()
+    @Inject(forwardRef(() => PeakHourBatchService))
+    private readonly peakHourBatch?: PeakHourBatchService,
   ) {}
 
   async onModuleInit() {
@@ -1472,10 +1478,23 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     try {
       const orders = await this.gatherCandidateOrders({ orders: [] });
       if (orders && orders.length > 0) {
-        this.logger.log(
-          `Found ${orders.length} unassigned CREATED order unit(s). Triggering auto-dispatch.`,
-        );
-        await this.planAutoDispatch({ orders });
+        let dispatchNow = orders;
+        let batchDue = false;
+        if (this.peakHourBatch) {
+          try {
+            ({ dispatchNow, batchDue } = await this.peakHourBatch.intercept(orders));
+          } catch (err: any) {
+            this.logger.warn(`Peak-hour batch unavailable, dispatching greedily: ${err.message}`);
+          }
+        }
+        if (dispatchNow.length > 0) {
+          this.logger.log(
+            `Found ${dispatchNow.length} unassigned CREATED order unit(s). Triggering auto-dispatch.`,
+          );
+          await this.planAutoDispatch({ orders: dispatchNow });
+        }
+        // EXPRESS above always goes first; the batch runs after it in the same tick.
+        if (batchDue) await this.peakHourBatch!.dispatchDueBatch();
       }
     } catch (err: any) {
       this.logger.error(`Periodic recovery failed: ${err.message}`);
