@@ -26,7 +26,10 @@ import {
 import { AgentDecisionRepository } from '../persistence/agent-decision.repository';
 import { AgentRunRepository } from '../persistence/agent-run.repository';
 import { UuidSchema, ToolResultSchema } from '../contracts/agent.schemas';
-import type { CascadingEvidence } from '../decision/cascading-rejection.advisory';
+import {
+  buildCascadingRejectionAdvisory,
+  type CascadingEvidence,
+} from '../decision/cascading-rejection.advisory';
 
 /** Implementations must use authenticated producer/backend reads, not message or
  * model claims. Runtime composition is deliberately separate from AppModule. */
@@ -133,6 +136,78 @@ export class AgentAdvisoryOrchestrator {
       ...(await this.runs.admitCascading(event)),
     };
   }
+  /** Deterministic diagnosis only: no VRP simulation, no model call and no
+   * proposal. Ledger read failures fail the claim; an Order read failure only
+   * turns its facts into unknown fields (Logic 9). */
+  private async runCascadingInvestigation(
+    claimed: NonNullable<Awaited<ReturnType<AgentRunRepository['claimNext']>>>,
+  ) {
+    const ports = this.ports.cascading;
+    if (!ports) throw new Error('AGENT_CASCADING_PORTS_MISSING');
+    const warningId = UuidSchema.parse(claimed.sourceWarningId).toLowerCase();
+    const { run } = claimed;
+    const caseRef = `case_${createHash('sha256').update(run.caseId).digest('hex').slice(0, 24)}`;
+    const evidence = await this.bounded(
+      ports.cascadingEvidence(warningId),
+      claimed.readTimeoutMs,
+    );
+    if (evidence.warning.id !== warningId)
+      throw new Error('AGENT_SELECTION_SCOPE');
+    const order = await this.bounded(
+      ports.orderFacts(evidence.warning.parentOrderId),
+      claimed.readTimeoutMs,
+    ).catch(() => null);
+    // Logic 10: re-read the lifecycle right before the fenced completion.
+    const latest = await this.bounded(
+      ports.cascadingEvidence(warningId),
+      claimed.readTimeoutMs,
+    );
+    const cascadingRejection = buildCascadingRejectionAdvisory({
+      ...evidence,
+      order,
+      lifecycle: latest.lifecycle,
+    });
+    const context = createAgentExecutionContext(
+      {
+        run,
+        references: {
+          caseRef,
+          orderRefs: [],
+          candidateRefs: [],
+          optionRefs: [],
+          feasibleOptionRefs: [],
+          evidenceRefs: [],
+        },
+      },
+      this.clock(),
+    );
+    // Database timestamps may lead the worker clock slightly; never backdate.
+    const preparedAt = new Date(
+      Math.max(
+        Date.parse(this.clock()),
+        Date.parse(cascadingRejection.evidenceSnapshotAt),
+        Date.parse(cascadingRejection.lifecycleAtCompletion.observedAt),
+      ),
+    ).toISOString();
+    const decision = OfflineDecisionResultSchema.parse({
+      schemaVersion: 1,
+      caseRef,
+      kind: 'ADVISORY',
+      actionable: false,
+      reasoningMode: 'DETERMINISTIC',
+      executionAuthority: false,
+      persistent: false,
+      requiresHumanApproval: true,
+      liveInferenceGate: 'BLOCKED_LIVE_INFERENCE',
+      preparedAt,
+      evidenceRefs: [],
+      missingFields: [],
+      unknownMandatoryConstraints: [],
+      reason: 'CASCADING_REJECTION_REVIEW',
+      cascadingRejection,
+    });
+    return this.decisions.completeWithDecision(context, decision, []);
+  }
   /** Polling durable QUEUED runs recovers an ACK followed by process restart. */
   async tick() {
     if (this.busy) return null;
@@ -141,6 +216,8 @@ export class AgentAdvisoryOrchestrator {
     try {
       claimed = await this.runs.claimNext(this.owner);
       if (!claimed) return null;
+      if (claimed.caseKind === 'CASCADING_REJECTION')
+        return await this.runCascadingInvestigation(claimed);
       const { run, manifestId } = claimed;
       const caseRef = `case_${createHash('sha256').update(run.caseId).digest('hex').slice(0, 24)}`;
       const selection = InvestigationSelectionSchema.parse(
