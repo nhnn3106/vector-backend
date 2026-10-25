@@ -109,3 +109,85 @@ describe('DemandService.getPricingPressure', () => {
     expect(find).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('peak-hour-batch-dispatch DemandService.getFleetPressure', () => {
+  const originalFetch = global.fetch;
+
+  async function build(orders: any[], drivers: any[] | 'down') {
+    const find = jest.fn().mockResolvedValue(orders);
+    global.fetch = jest
+      .fn()
+      .mockImplementation(async () =>
+        drivers === 'down'
+          ? { ok: false, json: async () => ({}) }
+          : { ok: true, json: async () => ({ data: drivers }) },
+      ) as any;
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        DemandService,
+        { provide: getRepositoryToken(DispatcherOrder), useValue: { find } },
+        {
+          provide: 'REDIS_CLIENT',
+          useValue: { get: jest.fn(), set: jest.fn() },
+        },
+      ],
+    }).compile();
+    return { service: moduleRef.get(DemandService), find };
+  }
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const driver = { latitude: 10.8, longitude: 106.7 };
+
+  it('weights waiting orders x2 over all online drivers + 1, with no radius filter', async () => {
+    const { service } = await build(
+      [
+        { pickupLat: 10.7, pickupLng: 106.6, dispatchStatus: 'PENDING' },
+        {
+          pickupLat: 11.5,
+          pickupLng: 107.5,
+          dispatchStatus: 'WAITING_FOR_DRIVER',
+        },
+        { pickupLat: null, pickupLng: null, dispatchStatus: 'PENDING' },
+      ],
+      [driver],
+    );
+    // (1 + 2) / (1 + 1)
+    await expect(service.getFleetPressure()).resolves.toEqual({
+      demandRatio: 1.5,
+    });
+    expect(String((global.fetch as jest.Mock).mock.calls[0][0])).toContain(
+      'radius=1000',
+    );
+  });
+
+  it('returns null when location-service is down (never treated as zero supply)', async () => {
+    const { service } = await build(
+      [{ pickupLat: 10.7, pickupLng: 106.6, dispatchStatus: 'PENDING' }],
+      'down',
+    );
+    await expect(service.getFleetPressure()).resolves.toEqual({
+      demandRatio: null,
+    });
+  });
+
+  it('returns 0 without calling location-service when nothing is pending', async () => {
+    const { service } = await build([], [driver]);
+    await expect(service.getFleetPressure()).resolves.toEqual({
+      demandRatio: 0,
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('caches the result for 30 seconds', async () => {
+    const { service, find } = await build(
+      [{ pickupLat: 10.7, pickupLng: 106.6, dispatchStatus: 'PENDING' }],
+      [],
+    );
+    await service.getFleetPressure();
+    await service.getFleetPressure();
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+});
