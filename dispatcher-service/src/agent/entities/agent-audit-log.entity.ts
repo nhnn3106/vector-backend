@@ -138,7 +138,11 @@ export const AGENT_AUDIT_SCALAR_CHECKS = {
   ),
   ck_agent_audit_log_case_details: eventCheck(
     'CASE_REGISTERED',
-    enumValue('caseKind', ['REDISPATCH_EXHAUSTED', 'SYNTHETIC']),
+    enumValue('caseKind', [
+      'REDISPATCH_EXHAUSTED',
+      'SYNTHETIC',
+      'CASCADING_REJECTION',
+    ]),
   ),
   ck_agent_audit_log_admission_details: eventCheck(
     'RUN_ADMITTED',

@@ -1,6 +1,9 @@
 import { Check, Column, Entity, Index, PrimaryColumn, Unique } from 'typeorm';
 
-export type AgentCaseKind = 'REDISPATCH_EXHAUSTED' | 'SYNTHETIC';
+export type AgentCaseKind =
+  | 'REDISPATCH_EXHAUSTED'
+  | 'SYNTHETIC'
+  | 'CASCADING_REJECTION';
 export type AgentCaseState = 'OPEN' | 'TOMBSTONED';
 
 @Entity('agent_cases')
@@ -9,22 +12,32 @@ export type AgentCaseState = 'OPEN' | 'TOMBSTONED';
   unique: true,
   where: '"case_kind" = \'REDISPATCH_EXHAUSTED\'',
 })
+@Index('uq_agent_cases_cascading_warning', ['sourceWarningId'], {
+  unique: true,
+  where: '"case_kind" = \'CASCADING_REJECTION\'',
+})
 @Index('idx_agent_cases_cooldown', ['cooldownUntil'], {
   where: '"cooldown_until" IS NOT NULL',
 })
 @Check(
   'ck_agent_cases_kind',
-  "\"case_kind\" IN ('REDISPATCH_EXHAUSTED', 'SYNTHETIC')",
+  "\"case_kind\" IN ('REDISPATCH_EXHAUSTED', 'SYNTHETIC', 'CASCADING_REJECTION')",
 )
 @Check('ck_agent_cases_state', "\"state\" IN ('OPEN', 'TOMBSTONED')")
 @Check(
   'ck_agent_cases_source_identity',
   `("case_kind" = 'REDISPATCH_EXHAUSTED'
       AND "source_manifest_id" IS NOT NULL
+      AND "source_warning_id" IS NULL
       AND "episode_key" = 'redispatch-exhausted:' || "source_manifest_id"::text)
     OR ("case_kind" = 'SYNTHETIC'
       AND "source_manifest_id" IS NULL
-      AND "episode_key" = 'synthetic:' || "id"::text)`,
+      AND "source_warning_id" IS NULL
+      AND "episode_key" = 'synthetic:' || "id"::text)
+    OR ("case_kind" = 'CASCADING_REJECTION'
+      AND "source_manifest_id" IS NOT NULL
+      AND "source_warning_id" IS NOT NULL
+      AND "episode_key" = 'cascading-rejection:' || "source_warning_id"::text)`,
 )
 @Check(
   'ck_agent_cases_generation_cursor',
@@ -58,6 +71,10 @@ export class AgentCase {
   // An internal reference, deliberately without a business-table foreign key.
   @Column({ name: 'source_manifest_id', type: 'uuid', nullable: true })
   sourceManifestId: string | null;
+
+  // The dispatcher rejection warning; required only for CASCADING_REJECTION.
+  @Column({ name: 'source_warning_id', type: 'uuid', nullable: true })
+  sourceWarningId: string | null;
 
   @Column({ name: 'episode_key', type: 'varchar', length: 80 })
   episodeKey: string;
