@@ -133,3 +133,51 @@ describe('peak-hour-batch-dispatch recoverUnassignedOrders hook', () => {
     );
   });
 });
+
+describe('peak-hour-batch-dispatch dispatchNewOrders (OrderCreatedEvent path)', () => {
+  const build = (isActive?: () => Promise<boolean>) => {
+    const deps = Array(8).fill({}) as [any, any, any, any, any, any, any, any];
+    const batch = isActive
+      ? ({ isActive: jest.fn(isActive) } as any)
+      : undefined;
+    const service = new DispatchService(...deps, undefined, batch);
+    const plan = jest
+      .spyOn(service, 'planAutoDispatch')
+      .mockResolvedValue({ manifests: [] } as never);
+    return { service, plan };
+  };
+  const standard = order('s1');
+  const express = order('e1', 'EXPRESS');
+
+  it('without the batch service, dispatches immediately (backward compat)', async () => {
+    const { service, plan } = build();
+    await service.dispatchNewOrders([standard, express]);
+    expect(plan).toHaveBeenCalledWith({ orders: [standard, express] });
+  });
+
+  it('off-peak dispatches immediately', async () => {
+    const { service, plan } = build(() => Promise.resolve(false));
+    await service.dispatchNewOrders([standard]);
+    expect(plan).toHaveBeenCalledWith({ orders: [standard] });
+  });
+
+  it('peak: leaves STANDARD for the batch, sends EXPRESS now', async () => {
+    const { service, plan } = build(() => Promise.resolve(true));
+    await service.dispatchNewOrders([standard, express]);
+    expect(plan).toHaveBeenCalledWith({ orders: [express] });
+  });
+
+  it('peak with only STANDARD does not call planAutoDispatch', async () => {
+    const { service, plan } = build(() => Promise.resolve(true));
+    await expect(service.dispatchNewOrders([standard])).resolves.toBeNull();
+    expect(plan).not.toHaveBeenCalled();
+  });
+
+  it('dispatches immediately when the batch state cannot be read', async () => {
+    const { service, plan } = build(() =>
+      Promise.reject(new Error('ECONNREFUSED')),
+    );
+    await service.dispatchNewOrders([standard]);
+    expect(plan).toHaveBeenCalledWith({ orders: [standard] });
+  });
+});
