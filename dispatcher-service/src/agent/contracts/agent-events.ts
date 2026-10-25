@@ -60,6 +60,10 @@ export function redispatchEpisodeKey(manifestId: string): string {
 
 export const CASCADING_REJECTION_WINDOW_SECONDS = 900;
 
+export function cascadingRejectionEpisodeKey(warningId: string): string {
+  return `cascading-rejection:${UuidSchema.parse(warningId).toLowerCase()}`;
+}
+
 /** References and counts only: no driver free text and no claimed root cause. */
 export const CascadingRejectionEventStructuralSchema = z.strictObject({
   eventId: UuidSchema,

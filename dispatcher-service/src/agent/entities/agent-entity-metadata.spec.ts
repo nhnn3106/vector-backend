@@ -54,6 +54,7 @@ describe('AgentCase offline entity metadata', () => {
       'id',
       'case_kind',
       'source_manifest_id',
+      'source_warning_id',
       'episode_key',
       'state',
       'next_generation',
