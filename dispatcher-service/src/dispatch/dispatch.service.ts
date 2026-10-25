@@ -1577,6 +1577,16 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return clusters;
   }
 
+  /** Every dispatchable order unit right now (same source as the recovery cron). */
+  listDispatchableOrders(): Promise<OrderInputDto[]> {
+    return this.gatherCandidateOrders({ orders: [] } as AutoDispatchPlanRequest);
+  }
+
+  /** Pickup-proximity groups, same clustering planAutoDispatch uses. */
+  clusterOrdersForBatch(orders: OrderInputDto[]): OrderInputDto[][] {
+    return this.clusterOrdersByPickup(orders).map((cluster) => cluster.orders);
+  }
+
   /** Load eligible orders server-side before entering the internal snapshot workflow. */
   async planAutoDispatchFromHttp(input: unknown) {
     const request = HttpAutoDispatchPlanRequest.parse(input);
