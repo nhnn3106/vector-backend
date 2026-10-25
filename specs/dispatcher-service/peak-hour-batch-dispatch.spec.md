@@ -330,3 +330,17 @@ Response 200:
   - `dispatch/peak-hour-batch.service.ts` — state machine, timer, orchestration.
   - `dispatch/dto/peak-hour-batch.config.ts` — Zod schemas cho config.
   - `dispatch/peak-hour-batch.service.spec.ts` — unit tests.
+
+### Corrections (sau review IMPL_PLAN, 2026-10-25)
+
+- Correction (Q1): Không có `DemandService.getLatestPressure()`. Thêm `DemandService.getFleetPressure(): Promise<{ demandRatio: number | null }>` (đơn chờ toàn hệ thống / tài xế online, cache 30s). `demandRatio = null` → KHÔNG kích hoạt batch. `DemandModule` export `DemandService`.
+- Correction (Q2): `callAiRoutingVrp` được thêm tham số optional `timeoutMs` (mặc định `aiRoutingVrpTimeoutMs` như cũ). Thay thế ý "Không thay đổi `callAiRoutingVrp`".
+- Correction (Q3): Batch không gọi trực tiếp các method private. Tách đoạn persist của `planAutoDispatch` thành `private persistVrpResult(...)` (hành vi không đổi) và thêm `public DispatchService.planGlobalBatch(orders, { timeoutMs })`: xe fleet-wide (IDLE), không add-on insertion, không vòng mở rộng bán kính; lỗi/timeout VRP → throw để `PeakHourBatchService` fallback.
+- Correction (Q4): Hook batch nằm trong `recoverUnassignedOrders`, nên cả cron 20s lẫn `triggerFastRecoveryCheck` đều tuân batch mode.
+- Correction (Q5): Đơn vượt `maxOrdersPerBatch` được chia thành nhiều sub-batch theo `clusterOrdersByPickup()` và chạy tuần tự TRONG CÙNG lần dispatch. T4 expected đổi thành: "25 đơn → dispatch sớm, chia ≥2 sub-batch trong cùng lần dispatch".
+- Correction (Q6): Không dùng `luxon`. Giờ cao điểm tính bằng `Intl.DateTimeFormat` với `timeZone: 'Asia/Ho_Chi_Minh'`, `hourCycle: 'h23'`. Hỗ trợ window qua nửa đêm (start > end).
+- Correction (Q7): Không có thư viện metrics; bước 20 chỉ làm log có cấu trúc (1 dòng JSON/batch). Metrics thật để spec khác.
+- Correction (Q8): Config chỉ đọc từ env: `PEAK_HOUR_BATCH_ENABLED`, `PEAK_HOUR_BATCH_WINDOWS` (vd `11:00-13:00,17:00-20:00`), `PEAK_HOUR_BATCH_ACCUMULATION_SECONDS`, `PEAK_HOUR_BATCH_MIN_ORDERS`, `PEAK_HOUR_BATCH_MAX_ORDERS`, `PEAK_HOUR_BATCH_USE_DEMAND_PRESSURE`, `PEAK_HOUR_BATCH_DEMAND_THRESHOLD`, `PEAK_HOUR_BATCH_VRP_TIMEOUT_MS`. Parse qua Zod; lỗi → log error, coi như `enabled = false`.
+- Correction (Q9): Window chồng lấn bị chặn bằng `superRefine` trong schema → parse fail → feature tắt (theo Q8).
+- Correction (Q10): Code triển khai trên branch `feature/pt-peak-hour-batch-dispatch` tạo từ branch spec này sau Gate 1.
+- Correction (Bước 0.3): Không dùng scheduler/timer riêng. State machine được tick 20s của `recoverUnassignedOrders` điều khiển (window đóng trễ tối đa ~20s, không mất timer khi restart).
