@@ -140,9 +140,7 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
             serviceType,
           }];
 
-      await this.dispatchService.planAutoDispatch({
-        orders: orderInputs,
-      });
+      await this.dispatchService.dispatchNewOrders(orderInputs);
     } catch (error) {
       console.error(`[Dispatcher] Error processing order:`, error);
     }

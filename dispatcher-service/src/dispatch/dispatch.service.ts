@@ -1599,6 +1599,33 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return clusters;
   }
 
+  /**
+   * Entry point for a freshly created order. While peak batching is active,
+   * STANDARD units stay CREATED for the next recovery tick to batch; EXPRESS
+   * (and everything off-peak, or when the batch state is unreadable) goes now.
+   */
+  async dispatchNewOrders(orders: OrderInputDto[]) {
+    let dispatchNow = orders;
+    if (this.peakHourBatch) {
+      try {
+        if (await this.peakHourBatch.isActive()) {
+          dispatchNow = orders.filter((o) => this.isExpressOrder(o));
+          if (dispatchNow.length < orders.length) {
+            this.logger.log(
+              `Peak batch active: ${orders.length - dispatchNow.length} new order unit(s) left for the next batch.`,
+            );
+          }
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Peak-hour batch unavailable, dispatching new order now: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (dispatchNow.length === 0) return null;
+    return this.planAutoDispatch({ orders: dispatchNow });
+  }
+
   /** Every dispatchable order unit right now (same source as the recovery cron). */
   listDispatchableOrders(): Promise<OrderInputDto[]> {
     return this.gatherCandidateOrders({ orders: [] });
