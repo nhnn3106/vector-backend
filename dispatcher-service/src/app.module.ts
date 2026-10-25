@@ -33,8 +33,6 @@ import { AssignmentEventOutbox1760000000003 } from './migrations/1760000000003-A
 import { AgentApprovalReceipts1760000000004 } from './migrations/1760000000004-AgentApprovalReceipts';
 import { DispatchOfferOutcomes1760000000005 } from './migrations/1760000000005-DispatchOfferOutcomes';
 import { DispatchRejectionWarnings1760000000006 } from './migrations/1760000000006-DispatchRejectionWarnings';
-import { DispatchOfferOutcome } from './entities/dispatch-offer-outcome.entity';
-import { DispatchRejectionWarning } from './entities/dispatch-rejection-warning.entity';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
 import { AgentModule } from './agent/host/agent.module';
@@ -90,8 +88,6 @@ import { ScheduleModule } from '@nestjs/schedule';
           ManifestAddonOffer,
           ArrivalExceptionRequest,
           EscrowAcceptanceOperation,
-          DispatchOfferOutcome,
-          DispatchRejectionWarning,
         ],
         subscribers: [ManifestStopPackageNamesSubscriber],
         synchronize: synchronizeSchema,
@@ -101,6 +97,8 @@ import { ScheduleModule } from '@nestjs/schedule';
           EscrowAcceptanceOperations1760000000002,
           AssignmentEventOutbox1760000000003,
           AgentApprovalReceipts1760000000004,
+          // Ledger tables are migration-only (like agent_approval_receipts):
+          // synchronize must not create them before their triggers exist.
           DispatchOfferOutcomes1760000000005,
           DispatchRejectionWarnings1760000000006,
         ],
@@ -135,8 +133,6 @@ import { ScheduleModule } from '@nestjs/schedule';
       ManifestAddonOffer,
       ArrivalExceptionRequest,
       EscrowAcceptanceOperation,
-      DispatchOfferOutcome,
-      DispatchRejectionWarning,
     ]),
     RedisModule,
     DemandModule,
