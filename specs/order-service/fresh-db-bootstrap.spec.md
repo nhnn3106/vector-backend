@@ -80,6 +80,13 @@ nếu không, C.
    `Below Baseline`/`Ignored`, `validate` pass, không có dòng mới trong `flyway_schema_history`.
 4. Không chạy `flyway:migrate`/`repair` hay khởi động service bản mới trực tiếp vào Neon trước khi bước 3 pass.
 
+## Kết quả kiểm (25/10/2026)
+- Postgres 16 trống: Flyway chạy V0→V13, Hibernate bổ sung phần còn lại, app khởi động.
+- Giả lập DB cũ (thay dòng V0 bằng `BASELINE` version 0): `Successfully validated 15 migrations`,
+  không migration nào chạy, `flyway_schema_history` không đổi (so md5 trước/sau). → Chọn A, không cần C.
+- Neon (SELECT chỉ đọc, `default_transaction_read_only=on`): dòng 1 là `BASELINE` version 0, đã chạy tới V7.
+  V8–V13 còn chờ, sẽ chạy như hiện nay khi deploy, không liên quan V0.
+
 ## Dependencies
 Postgres, Flyway (spring-boot-starter-flyway + flyway-database-postgresql), Hibernate `ddl-auto=update`.
 
