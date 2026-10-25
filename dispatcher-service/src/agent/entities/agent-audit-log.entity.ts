@@ -142,6 +142,7 @@ export const AGENT_AUDIT_SCALAR_CHECKS = {
       'REDISPATCH_EXHAUSTED',
       'SYNTHETIC',
       'CASCADING_REJECTION',
+      'MULTI_VEHICLE_SPLIT',
     ]),
   ),
   ck_agent_audit_log_admission_details: eventCheck(

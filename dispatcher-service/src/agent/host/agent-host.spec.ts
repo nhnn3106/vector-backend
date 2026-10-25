@@ -56,7 +56,7 @@ describe('Agent host configuration and isolated sources offline', () => {
       }),
     ).toThrow('AGENT_HOST_CONFIG_INVALID');
   });
-  it('declares four migrations without initializing or auto-running any', () => {
+  it('declares five migrations without initializing or auto-running any', () => {
     const config = settings();
     const source = createAgentHostDataSource(config.storage, 'storage');
     expect(source.isInitialized).toBe(false);
@@ -67,7 +67,7 @@ describe('Agent host configuration and isolated sources offline', () => {
       installExtensions: false,
       logging: false,
     });
-    expect(source.options.migrations).toHaveLength(4);
+    expect(source.options.migrations).toHaveLength(5);
     const reader = createAgentHostDataSource(config.producer, 'producer');
     expect(reader.options.entities).toEqual([]);
     expect(reader.options.migrations).toEqual([]);

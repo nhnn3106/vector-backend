@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { DispatchReasoningResultSchema } from './dispatch-reasoning.schemas';
-import { VrpSimulationSummarySchema } from './vrp-proposal.schemas';
+import {
+  VrpSimulationSummarySchema,
+  MultiVehicleSplitSummarySchema,
+} from './vrp-proposal.schemas';
 import { RedispatchExhaustedEventStructuralSchema } from './agent-events';
 import { CascadingRejectionAdvisorySchema } from './cascading-rejection-advisory.schemas';
 import {
@@ -54,7 +57,9 @@ export const OfflineDecisionSnapshotSchema = z.strictObject({
   source: z.strictObject({
     manifestId: UuidSchema,
     status: z.literal('REJECTED').nullable(),
-    offerResolution: z.literal('RETRY_EXHAUSTED').nullable(),
+    offerResolution: z
+      .enum(['RETRY_EXHAUSTED', 'NO_SINGLE_VEHICLE_CAPACITY'])
+      .nullable(),
     offerAttempt:
       RedispatchExhaustedEventStructuralSchema.shape.offerAttempt.nullable(),
     maxRedispatchAttempts:
@@ -121,6 +126,8 @@ export const OfflineDecisionReasonSchema = z.enum([
   'SIMULATION_INCOMPLETE',
   'SIMULATION_SCOPE_MISMATCH',
   'INSUFFICIENT_TTL',
+  'MULTI_VEHICLE_SPLIT_PROPOSALS_AVAILABLE',
+  'MULTI_VEHICLE_SPLIT_NO_FEASIBLE_PLAN',
   'CASCADING_REJECTION_REVIEW',
 ]);
 
@@ -163,6 +170,7 @@ export const OfflineDecisionResultSchema = z
       actionable: z.literal(false),
       reason: OfflineDecisionReasonSchema,
       vrpSimulation: VrpSimulationSummarySchema.optional(),
+      multiVehicleSplitSimulation: MultiVehicleSplitSummarySchema.optional(),
       reasoning: DispatchReasoningResultSchema.optional(),
       cascadingRejection: CascadingRejectionAdvisorySchema.optional(),
     }),

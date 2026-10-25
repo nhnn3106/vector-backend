@@ -29,12 +29,19 @@ export class AgentCaseReader {
     if (!row) return null;
     const decision = agentDecisionToEnvelope(row);
     const current = await this.runs.readCase(decision.caseId);
-    if (!current || current.caseKind !== 'REDISPATCH_EXHAUSTED') return null;
+    if (
+      !current ||
+      (current.caseKind !== 'REDISPATCH_EXHAUSTED' &&
+        current.caseKind !== 'MULTI_VEHICLE_SPLIT')
+    )
+      return null;
     const latest = current.runs[0];
     return {
       decision,
       decisionFingerprint: row.payloadFingerprint,
+      caseKind: current.caseKind,
       sourceManifestId: current.sourceManifestId,
+      sourceOrderId: current.sourceOrderId,
       current:
         current.state === 'OPEN' &&
         latest?.runId === decision.runId &&

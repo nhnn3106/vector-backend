@@ -3,8 +3,12 @@ import { z } from 'zod';
 import {
   CASCADING_REJECTION_WINDOW_SECONDS,
   CascadingRejectionEventSchema,
+  NoSingleVehicleCapacityEventSchema,
   RedispatchExhaustedEventSchema,
+  parseAgentEvent,
+  type AgentEventInput,
   type CascadingRejectionEvent,
+  type NoSingleVehicleCapacityEvent,
   type RedispatchExhaustedEvent,
 } from '../contracts/agent-events';
 import { FingerprintSchema, UuidSchema } from '../contracts/agent.schemas';
@@ -80,9 +84,39 @@ export class AgentProducerEventReader {
       throw new Error('AGENT_PRODUCER_SCOPE');
     return event;
   }
-  async attestEvent(input: RedispatchExhaustedEvent): Promise<void> {
-    const event = RedispatchExhaustedEventSchema.parse(input);
-    const retained = await this.retainedByManifest(event.manifestId);
+  /** Looked up by event id: one order may retain several split events, each after its cooldown. */
+  async retainedSplitEvent(
+    eventIdInput: string,
+    orderIdInput: string,
+  ): Promise<NoSingleVehicleCapacityEvent> {
+    const eventId = UuidSchema.parse(eventIdInput).toLowerCase();
+    const orderId = UuidSchema.parse(orderIdInput).toLowerCase();
+    const rows = z
+      .array(
+        z.strictObject({ payload: NoSingleVehicleCapacityEventSchema }),
+      )
+      .length(1)
+      .parse(
+        await this.read(
+          `SELECT payload FROM public.stop_status_event_outbox
+       WHERE id=$1 AND aggregate_type='Order' AND aggregate_id=$2 AND event_type='dispatch.no_single_vehicle_capacity.v1' LIMIT 2`,
+          [eventId, orderId],
+        ),
+      );
+    const event = rows[0].payload;
+    if (
+      event.eventId.toLowerCase() !== eventId ||
+      event.orderId.toLowerCase() !== orderId
+    )
+      throw new Error('AGENT_PRODUCER_SCOPE');
+    return event;
+  }
+  async attestEvent(input: AgentEventInput): Promise<void> {
+    const event = parseAgentEvent(input);
+    const retained =
+      event.eventType === 'dispatch.no_single_vehicle_capacity.v1'
+        ? await this.retainedSplitEvent(event.eventId, event.orderId)
+        : await this.retainedByManifest(event.manifestId);
     if (!isDeepStrictEqual(event, retained))
       throw new Error('AGENT_PRODUCER_EVENT_MISMATCH');
   }

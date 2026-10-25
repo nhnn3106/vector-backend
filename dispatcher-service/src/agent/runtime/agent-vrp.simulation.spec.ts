@@ -457,6 +457,7 @@ describe('RETRY_EXHAUSTED real simulation adapter with offline service doubles',
         id(22),
         () => now,
         f.simulation,
+        undefined,
         reasoning,
       );
       const event = {

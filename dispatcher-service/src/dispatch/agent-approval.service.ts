@@ -143,7 +143,7 @@ export class AgentApprovalService {
       });
     const snapshot = context.decision.snapshot;
     const sourceManifestId = context.sourceManifestId;
-    if (!sourceManifestId)
+    if (context.caseKind !== 'REDISPATCH_EXHAUSTED' || !sourceManifestId)
       throw new NotFoundException({ code: 'APPROVAL_REFERENCE_NOT_FOUND' });
     if (
       !context.current ||

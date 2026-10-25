@@ -45,10 +45,17 @@ const migration = new AgentFoundationSchema1791763200000();
 const quoteColumns = (names: string[]) =>
   names.map((name) => `"${name}"`).join(', ');
 const normalized = (sql: string) => sql.replace(/\s+/g, ' ').trim();
-// Objects added or redefined by CascadingRejectionCase1791763200003; that
-// migration's spec owns their parity with the current entity metadata.
-const LATER_COLUMNS = new Set(['source_warning_id']);
-const LATER_INDEXES = new Set(['uq_agent_cases_cascading_warning']);
+// Objects added or redefined by CascadingRejectionCase1791763200003 and
+// AgentMultiVehicleSplitSchema1791763200004; their specs own parity with the entity.
+const LATER_COLUMNS = new Set([
+  'source_warning_id',
+  'source_order_id',
+  'source_shipment_unit_ids',
+]);
+const LATER_INDEXES = new Set([
+  'uq_agent_cases_cascading_warning',
+  'uq_agent_cases_split_order',
+]);
 const LATER_CHECKS = new Set([
   'ck_agent_cases_kind',
   'ck_agent_cases_source_identity',

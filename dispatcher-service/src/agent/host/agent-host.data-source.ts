@@ -17,6 +17,7 @@ import { AgentFoundationSchema1791763200000 } from '../migrations/1791763200000-
 import { AgentFoundationIntegrity1791763200001 } from '../migrations/1791763200001-AgentFoundationIntegrity';
 import { AgentDecisionStorage1791763200002 } from '../migrations/1791763200002-AgentDecisionStorage';
 import { CascadingRejectionCase1791763200003 } from '../migrations/1791763200003-CascadingRejectionCase';
+import { AgentMultiVehicleSplitSchema1791763200004 } from '../migrations/1791763200004-AgentMultiVehicleSplitSchema';
 
 /** Runtime-only connection factory; constructing never initializes or migrates. */
 export function createAgentHostDataSource(
@@ -54,6 +55,7 @@ export function createAgentHostDataSource(
             AgentFoundationIntegrity1791763200001,
             AgentDecisionStorage1791763200002,
             CascadingRejectionCase1791763200003,
+            AgentMultiVehicleSplitSchema1791763200004,
           ]
         : [],
     migrationsTableName: 'agent_migrations',

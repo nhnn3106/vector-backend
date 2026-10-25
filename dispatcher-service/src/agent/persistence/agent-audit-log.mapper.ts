@@ -75,6 +75,7 @@ export const AgentAuditLogSnapshotSchema = z
           'REDISPATCH_EXHAUSTED',
           'SYNTHETIC',
           'CASCADING_REJECTION',
+          'MULTI_VEHICLE_SPLIT',
         ]),
       }),
     }),

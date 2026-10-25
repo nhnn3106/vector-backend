@@ -16,6 +16,7 @@ import { ManifestStopPackageNamesSubscriber } from './entities/manifest-stop-pac
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
 import { AgentApprovalService } from './dispatch/agent-approval.service';
+import { AgentMultiVehicleApprovalService } from './dispatch/agent-multi-vehicle-approval.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
 import { PeakHourBatchService } from './dispatch/peak-hour-batch.service';
 import { DriverAuthGuard } from './dispatch/driver-auth.guard';
@@ -34,6 +35,7 @@ import { AgentApprovalReceipts1760000000004 } from './migrations/1760000000004-A
 import { RejectionWarningController } from './dispatch/cascading-rejection/rejection-warning.controller';
 import { DispatchOfferOutcomes1760000000005 } from './migrations/1760000000005-DispatchOfferOutcomes';
 import { DispatchRejectionWarnings1760000000006 } from './migrations/1760000000006-DispatchRejectionWarnings';
+import { AgentApprovalReceiptParts1760000000007 } from './migrations/1760000000007-AgentApprovalReceiptParts';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
 import { AgentModule } from './agent/host/agent.module';
@@ -102,6 +104,7 @@ import { ScheduleModule } from '@nestjs/schedule';
           // synchronize must not create them before their triggers exist.
           DispatchOfferOutcomes1760000000005,
           DispatchRejectionWarnings1760000000006,
+          AgentApprovalReceiptParts1760000000007,
         ],
         // Ordering (synchronize, then migrations) is handled by dataSourceFactory.
         migrationsRun: false,
@@ -142,6 +145,7 @@ import { ScheduleModule } from '@nestjs/schedule';
   controllers: [AppController, DispatchController, RejectionWarningController],
   providers: [
     AgentApprovalService,
+    AgentMultiVehicleApprovalService,
     AppService,
     DispatchService,
     DispatchGateway,

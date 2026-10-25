@@ -8,6 +8,11 @@ import {
   CASCADING_SOURCE_IDENTITY_CHECK,
   CascadingRejectionCase1791763200003,
 } from './1791763200003-CascadingRejectionCase';
+import {
+  SPLIT_AUDIT_CASE_CHECK,
+  SPLIT_KIND_CHECK,
+  SPLIT_SOURCE_IDENTITY_CHECK,
+} from './1791763200004-AgentMultiVehicleSplitSchema';
 
 const normalized = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 
@@ -74,6 +79,8 @@ describe('CascadingRejectionCase offline DDL (spec T15)', () => {
     expect(sql.join('\n')).not.toMatch(/DEFAULT|UPDATE |DELETE |INSERT /);
   });
 
+  // AgentMultiVehicleSplitSchema1791763200004 rewrites these CHECKs again, so the
+  // current entity matches its frozen DDL; 0003's own DDL is asserted below.
   it('matches the current AgentCase entity metadata', async () => {
     const source = new OfflineMetadataSource({
       type: 'postgres',
@@ -90,11 +97,12 @@ describe('CascadingRejectionCase offline DDL (spec T15)', () => {
       meta.checks.map((check) => [check.name, normalized(check.expression)]),
     );
     expect(checks.get('ck_agent_cases_kind')).toBe(
-      normalized(CASCADING_KIND_CHECK),
+      normalized(SPLIT_KIND_CHECK),
     );
     expect(checks.get('ck_agent_cases_source_identity')).toBe(
-      normalized(CASCADING_SOURCE_IDENTITY_CHECK),
+      normalized(SPLIT_SOURCE_IDENTITY_CHECK),
     );
+    expect(normalized(SPLIT_KIND_CHECK)).toContain("'CASCADING_REJECTION'");
     const index = meta.indices.find(
       (entry) => entry.name === 'uq_agent_cases_cascading_warning',
     )!;
@@ -114,7 +122,10 @@ describe('CascadingRejectionCase offline DDL (spec T15)', () => {
         (entry) => entry.name === 'ck_agent_audit_log_case_details',
       )!;
     expect(normalized(check.expression)).toBe(
-      normalized(CASCADING_AUDIT_CASE_CHECK),
+      normalized(SPLIT_AUDIT_CASE_CHECK),
+    );
+    expect(normalized(CASCADING_AUDIT_CASE_CHECK)).toContain(
+      "'CASCADING_REJECTION'",
     );
   });
 

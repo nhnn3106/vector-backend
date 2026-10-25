@@ -7,6 +7,7 @@ export const AGENT_DLQ = `${AGENT_EVENT_QUEUE}.dead`;
 export const AGENT_EVENT_ROUTING_KEYS = [
   'dispatch.redispatch_exhausted.v1',
   'dispatch.cascading_rejection.v1',
+  'dispatch.no_single_vehicle_capacity.v1',
 ] as const;
 /** Explicit installation only. No connection, environment or AppModule import.
  * The broker delivers bounded retries on the quorum queue and dead-letters poison

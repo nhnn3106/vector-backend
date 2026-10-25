@@ -126,6 +126,7 @@ describe('persisted outbox event routing', () => {
     'task.status.changed',
     'dispatch.redispatch_exhausted.v1',
     'dispatch.cascading_rejection.v1',
+    'dispatch.no_single_vehicle_capacity.v1',
   ])(
     'publishes the persisted %s routing key with unchanged payload and ID',
     async (eventType) => {

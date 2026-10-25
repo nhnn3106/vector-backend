@@ -1,5 +1,5 @@
 import { enqueueAssignmentEvents } from './assignment-event-outbox';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -44,7 +44,10 @@ import { StopStatusEventOutboxService } from './stop-status-event-outbox.service
 import { EscrowAcceptance } from './escrow-acceptance';
 import { EscrowAcceptanceOperation, EscrowReceipt } from '../entities/escrow-acceptance-operation.entity';
 import { shippingFeeShare } from './shipping-fee-share';
-import { RedispatchExhaustedEventSchema } from '../agent/contracts/agent-events';
+import {
+  NoSingleVehicleCapacityEventSchema,
+  RedispatchExhaustedEventSchema,
+} from '../agent/contracts/agent-events';
 import { lockShipmentUnitReservations } from './shipment-unit-reservation';
 import type { z } from 'zod';
 import type { VrpProposalSchema } from '../agent/contracts/vrp-proposal.schemas';
@@ -100,10 +103,24 @@ type PickupCluster = {
   orders: OrderInputDto[];
 };
 
+const SPLIT_EVENT_COOLDOWN_MS = 5 * 60 * 1000;
 /** Fleet-wide for a city; location-service still caps the candidate list. */
 const GLOBAL_BATCH_SEARCH_RADIUS_KM = 1000;
 
 type ManifestOfferResolution = Exclude<Manifest['offerResolution'], null>;
+
+/** The approved route fields persist() applies; a VRP proposal or one split part. */
+export type ApprovedRoute = Pick<
+  z.infer<typeof VrpProposalSchema>,
+  | 'driverId'
+  | 'vehicleId'
+  | 'parentOrderId'
+  | 'shipmentUnitIds'
+  | 'expiresAt'
+  | 'distanceKm'
+  | 'estimatedMinutes'
+  | 'stops'
+>;
 
 type OrderCancellationInstruction = {
   orderId: string;
@@ -126,6 +143,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private isRecoveringUnassignedOrders = false;
   private escrowRecoveryRunning = false;
   private readonly dispatchAttentionNotifiedAt = new Map<string, number>();
+  private readonly splitEventEmittedAt = new Map<string, number>();
   /** Populated by the last gatherAvailableVehicles() call; used to classify why a batch has no vehicle. */
   private lastVehicleSearchDiagnostics: {
     availableDrivers: number;
@@ -217,6 +235,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     'AI_ROUTING_VRP_TIMEOUT_MS',
     30_000,
   );
+
+  private readonly agentConfig: { multiVehicleSplitEnabled: boolean } | null =
+    (() => {
+      const enabled = process.env.AGENT_ENABLED;
+      const split = process.env.AGENT_MULTI_VEHICLE_SPLIT_ENABLED;
+      if (enabled !== 'true' || split !== 'true') return null;
+      return { multiVehicleSplitEnabled: true };
+    })();
 
   constructor(
     @InjectRepository(Manifest)
@@ -616,6 +642,74 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       firstStopChanged: Boolean(offer.proposedMetrics?.firstStopChanged),
       expiresAt: offer.expiresAt?.toISOString?.() ?? null,
     });
+  }
+
+  /**
+   * Hands oversized split orders to the Agent. At most one event per parent
+   * order per cooldown window; the Agent dedups episodes, this bounds outbox churn.
+   */
+  async emitNoSingleVehicleCapacityEvents(
+    orders: OrderInputDto[],
+    vehicles: VehicleInputDto[],
+  ): Promise<void> {
+    if (!this.agentConfig?.multiVehicleSplitEnabled) return;
+    const maxFleetWeightKg = Math.max(0, ...vehicles.map((v) => v.maxWeightKg || 0));
+    const maxFleetVolumeCbm = Math.max(0, ...vehicles.map((v) => v.maxVolumeCbm || 0));
+    const groups = new Map<string, OrderInputDto[]>();
+    for (const order of orders) {
+      if (!order.parentOrderId || !order.shipmentUnitId) continue;
+      const group = groups.get(order.parentOrderId) ?? [];
+      group.push(order);
+      groups.set(order.parentOrderId, group);
+    }
+    const now = Date.now();
+    for (const [parentOrderId, group] of groups) {
+      const previous = this.splitEventEmittedAt.get(parentOrderId);
+      if (previous !== undefined && now - previous < SPLIT_EVENT_COOLDOWN_MS)
+        continue;
+      const totalWeightKg = group.reduce((sum, o) => sum + (o.weightKg ?? 0), 0);
+      const totalVolumeCbm = group.reduce((sum, o) => sum + (o.volumeCbm ?? 0), 0);
+      if (totalWeightKg <= maxFleetWeightKg && totalVolumeCbm <= maxFleetVolumeCbm)
+        continue;
+      const eventId = randomUUID();
+      const event = NoSingleVehicleCapacityEventSchema.safeParse({
+        eventId,
+        eventVersion: 1,
+        eventType: 'dispatch.no_single_vehicle_capacity.v1',
+        aggregateType: 'Order',
+        orderId: parentOrderId,
+        shipmentUnitIds: [
+          ...new Set(group.map((o) => o.shipmentUnitId!.toLowerCase())),
+        ].sort(),
+        totalWeightKg,
+        totalVolumeCbm,
+        maxFleetWeightKg,
+        maxFleetVolumeCbm,
+        occurredAt: new Date(now).toISOString(),
+        correlationId: eventId,
+        causationId: null,
+      });
+      // An event the Agent would reject only dead-letters; keep it out of the outbox.
+      if (!event.success) {
+        this.logger.warn(
+          `Split event for order ${parentOrderId} skipped: incomplete capacity data.`,
+        );
+        continue;
+      }
+      try {
+        await this.manifestRepo.manager.query(
+          `INSERT INTO stop_status_event_outbox
+           (id, aggregate_type, aggregate_id, event_type, payload)
+           VALUES ($1, 'Order', $2, 'dispatch.no_single_vehicle_capacity.v1', $3::jsonb)`,
+          [eventId, parentOrderId, JSON.stringify(event.data)],
+        );
+        this.splitEventEmittedAt.set(parentOrderId, now);
+      } catch (error: any) {
+        this.logger.error(
+          `Could not record split event for order ${parentOrderId}: ${error.message}`,
+        );
+      }
+    }
   }
 
   /**
@@ -2008,6 +2102,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       } else if (vehicles.length === 0) {
         finalCode = 'NO_DRIVER_IN_RADIUS';
       }
+
+      if (finalCode === 'NO_CAPACITY')
+        await this.emitNoSingleVehicleCapacityEvents(orders, vehicles);
 
       return {
         success: addon.acceptedOrderIds.size > 0,
@@ -5657,7 +5754,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const approvalLocation = captureApprovalState ? await this.fetchDriverCurrentLocation(driverId) : null;
     if (captureApprovalState && !approvalLocation) throw new ConflictException('NO_FRESH_LOCATION');
     const businessFingerprint = createHash('sha256').update(JSON.stringify({ order, vehicle, payload, approvalLocation })).digest('hex');
-    const persist = async (manager: EntityManager, approved?: z.infer<typeof VrpProposalSchema>, validateLocked?: () => Promise<void>) => {
+    const persist = async (manager: EntityManager, approved?: ApprovedRoute, validateLocked?: () => Promise<void>) => {
         await lockShipmentUnitReservations(manager, [{ orderId: order.id, shipmentUnitIds: payload.unitIds }]);
         if (validateLocked) await validateLocked();
         if (approved) {
