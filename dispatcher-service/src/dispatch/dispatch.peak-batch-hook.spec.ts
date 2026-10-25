@@ -16,22 +16,27 @@ import { DispatcherOrder } from '../entities/dispatcher-order.entity';
 import { ManifestAddonOffer } from '../entities/manifest-addon-offer.entity';
 import { ArrivalExceptionRequest } from '../entities/arrival-exception-request.entity';
 
-const order = (id: string, serviceType = 'STANDARD') => ({ orderId: id, serviceType }) as any;
+const order = (id: string, serviceType = 'STANDARD') =>
+  ({ orderId: id, serviceType }) as any;
 
 describe('peak-hour-batch-dispatch recoverUnassignedOrders hook', () => {
   const build = (peakHourBatch?: any) => {
     const deps = Array(8).fill({}) as [any, any, any, any, any, any, any, any];
     const service = new DispatchService(...deps, undefined, peakHourBatch);
     const calls: string[] = [];
-    jest.spyOn(service as any, 'gatherCandidateOrders').mockResolvedValue([order('s1'), order('e1', 'EXPRESS')]);
-    const plan = jest.spyOn(service, 'planAutoDispatch').mockImplementation(async () => {
-      calls.push('planAutoDispatch');
-      return {} as any;
-    });
+    jest
+      .spyOn(service as any, 'gatherCandidateOrders')
+      .mockResolvedValue([order('s1'), order('e1', 'EXPRESS')]);
+    const plan = jest
+      .spyOn(service, 'planAutoDispatch')
+      .mockImplementation(() => {
+        calls.push('planAutoDispatch');
+        return Promise.resolve({} as never);
+      });
     if (peakHourBatch) {
-      peakHourBatch.dispatchDueBatch = jest.fn(async () => {
+      peakHourBatch.dispatchDueBatch = jest.fn(() => {
         calls.push('dispatchDueBatch');
-        return null;
+        return Promise.resolve(null);
       });
     }
     return { service, plan, calls };
@@ -40,22 +45,33 @@ describe('peak-hour-batch-dispatch recoverUnassignedOrders hook', () => {
   it('without the batch service, dispatches every order greedily (backward compat)', async () => {
     const { service, plan } = build();
     await service.recoverUnassignedOrders();
-    expect(plan).toHaveBeenCalledWith({ orders: [order('s1'), order('e1', 'EXPRESS')] });
+    expect(plan).toHaveBeenCalledWith({
+      orders: [order('s1'), order('e1', 'EXPRESS')],
+    });
   });
 
   it('feature off: intercept passes everything through, no batch run', async () => {
     const batch: any = {
-      intercept: jest.fn(async (orders: any[]) => ({ dispatchNow: orders, batchDue: false })),
+      intercept: jest.fn((orders: unknown[]) =>
+        Promise.resolve({ dispatchNow: orders, batchDue: false }),
+      ),
     };
     const { service, plan } = build(batch);
     await service.recoverUnassignedOrders();
-    expect(plan).toHaveBeenCalledWith({ orders: [order('s1'), order('e1', 'EXPRESS')] });
+    expect(plan).toHaveBeenCalledWith({
+      orders: [order('s1'), order('e1', 'EXPRESS')],
+    });
     expect(batch.dispatchDueBatch).not.toHaveBeenCalled();
   });
 
   it('dispatches EXPRESS first, then the due batch, in the same tick', async () => {
     const batch: any = {
-      intercept: jest.fn(async () => ({ dispatchNow: [order('e1', 'EXPRESS')], batchDue: true })),
+      intercept: jest.fn(() =>
+        Promise.resolve({
+          dispatchNow: [order('e1', 'EXPRESS')],
+          batchDue: true,
+        }),
+      ),
     };
     const { service, plan, calls } = build(batch);
     await service.recoverUnassignedOrders();
@@ -64,7 +80,11 @@ describe('peak-hour-batch-dispatch recoverUnassignedOrders hook', () => {
   });
 
   it('accumulating with nothing to release skips planAutoDispatch', async () => {
-    const batch: any = { intercept: jest.fn(async () => ({ dispatchNow: [], batchDue: false })) };
+    const batch: any = {
+      intercept: jest.fn(() =>
+        Promise.resolve({ dispatchNow: [], batchDue: false }),
+      ),
+    };
     const { service, plan } = build(batch);
     await service.recoverUnassignedOrders();
     expect(plan).not.toHaveBeenCalled();
@@ -72,10 +92,14 @@ describe('peak-hour-batch-dispatch recoverUnassignedOrders hook', () => {
   });
 
   it('falls back to greedy when the batch service throws (e.g. Redis down)', async () => {
-    const batch: any = { intercept: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) };
+    const batch: any = {
+      intercept: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')),
+    };
     const { service, plan } = build(batch);
     await service.recoverUnassignedOrders();
-    expect(plan).toHaveBeenCalledWith({ orders: [order('s1'), order('e1', 'EXPRESS')] });
+    expect(plan).toHaveBeenCalledWith({
+      orders: [order('s1'), order('e1', 'EXPRESS')],
+    });
   });
 
   it('Nest resolves the DispatchService <-> PeakHourBatchService cycle', async () => {
@@ -83,9 +107,16 @@ describe('peak-hour-batch-dispatch recoverUnassignedOrders hook', () => {
       providers: [
         DispatchService,
         PeakHourBatchService,
-        ...[Manifest, ManifestStop, DispatcherOrder, ManifestAddonOffer, ArrivalExceptionRequest].map(
-          (entity) => ({ provide: getRepositoryToken(entity), useValue: {} }),
-        ),
+        ...[
+          Manifest,
+          ManifestStop,
+          DispatcherOrder,
+          ManifestAddonOffer,
+          ArrivalExceptionRequest,
+        ].map((entity) => ({
+          provide: getRepositoryToken(entity),
+          useValue: {},
+        })),
         { provide: DispatchGateway, useValue: {} },
         { provide: ArrivalGeofenceService, useValue: {} },
         { provide: StopStatusEventOutboxService, useValue: {} },
@@ -94,7 +125,11 @@ describe('peak-hour-batch-dispatch recoverUnassignedOrders hook', () => {
       ],
     }).compile();
     const dispatch = moduleRef.get(DispatchService);
-    expect((dispatch as any).peakHourBatch).toBe(moduleRef.get(PeakHourBatchService));
-    expect((moduleRef.get(PeakHourBatchService) as any).dispatch).toBe(dispatch);
+    expect((dispatch as any).peakHourBatch).toBe(
+      moduleRef.get(PeakHourBatchService),
+    );
+    expect((moduleRef.get(PeakHourBatchService) as any).dispatch).toBe(
+      dispatch,
+    );
   });
 });

@@ -43,24 +43,37 @@ describe('peak-hour-batch-dispatch config', () => {
   });
 
   it.each([
-    ['overlapping windows', { PEAK_HOUR_BATCH_WINDOWS: '11:00-13:00,12:30-14:00' }],
-    ['overlap through midnight', { PEAK_HOUR_BATCH_WINDOWS: '22:00-02:00,01:00-03:00' }],
+    [
+      'overlapping windows',
+      { PEAK_HOUR_BATCH_WINDOWS: '11:00-13:00,12:30-14:00' },
+    ],
+    [
+      'overlap through midnight',
+      { PEAK_HOUR_BATCH_WINDOWS: '22:00-02:00,01:00-03:00' },
+    ],
     ['malformed window', { PEAK_HOUR_BATCH_WINDOWS: '11h-13h' }],
     ['out-of-range number', { PEAK_HOUR_BATCH_ACCUMULATION_SECONDS: '5' }],
     ['non-numeric number', { PEAK_HOUR_BATCH_MAX_ORDERS: 'abc' }],
   ])('turns the feature off on %s', (_label, env) => {
-    const { config, error } = readPeakHourBatchConfig({ PEAK_HOUR_BATCH_ENABLED: 'true', ...env });
+    const { config, error } = readPeakHourBatchConfig({
+      PEAK_HOUR_BATCH_ENABLED: 'true',
+      ...env,
+    });
     expect(config.enabled).toBe(false);
     expect(error).toBeDefined();
   });
 
   it('accepts adjacent windows', () => {
-    const { error } = readPeakHourBatchConfig({ PEAK_HOUR_BATCH_WINDOWS: '11:00-13:00,13:00-14:00' });
+    const { error } = readPeakHourBatchConfig({
+      PEAK_HOUR_BATCH_WINDOWS: '11:00-13:00,13:00-14:00',
+    });
     expect(error).toBeUndefined();
   });
 
   it('parses a comma-separated window list', () => {
-    expect(parseWindowList(' 11:00-13:00 , 17:00-20:00 ')).toEqual(defaults.windows);
+    expect(parseWindowList(' 11:00-13:00 , 17:00-20:00 ')).toEqual(
+      defaults.windows,
+    );
   });
 
   describe('isWithinWindows (Asia/Ho_Chi_Minh)', () => {
@@ -78,7 +91,9 @@ describe('peak-hour-batch-dispatch config', () => {
 
     it('uses Vietnam time, not the host clock', () => {
       // 04:30 UTC = 11:30 in Vietnam.
-      expect(isWithinWindows(new Date('2026-10-25T04:30:00Z'), defaults.windows)).toBe(true);
+      expect(
+        isWithinWindows(new Date('2026-10-25T04:30:00Z'), defaults.windows),
+      ).toBe(true);
     });
 
     it('supports a window past midnight', () => {
