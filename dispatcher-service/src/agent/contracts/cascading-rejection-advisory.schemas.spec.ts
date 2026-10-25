@@ -42,7 +42,9 @@ const cascadingAdvisoryFixture = () => ({
   },
 });
 
-const envelope = (cascadingRejection: unknown = cascadingAdvisoryFixture()) => ({
+const envelope = (
+  cascadingRejection: unknown = cascadingAdvisoryFixture(),
+) => ({
   schemaVersion: 1,
   caseRef: 'case_one',
   kind: 'ADVISORY',

@@ -110,7 +110,9 @@ describe('CascadingRejectionCase offline DDL (spec T15)', () => {
     await source.buildOffline();
     const check = source
       .getMetadata(AgentAuditLog)
-      .checks.find((entry) => entry.name === 'ck_agent_audit_log_case_details')!;
+      .checks.find(
+        (entry) => entry.name === 'ck_agent_audit_log_case_details',
+      )!;
     expect(normalized(check.expression!)).toBe(
       normalized(CASCADING_AUDIT_CASE_CHECK),
     );
@@ -134,9 +136,9 @@ describe('CascadingRejectionCase offline DDL (spec T15)', () => {
     await expect(migration.down(runner)).rejects.toThrow(
       'AGENT_CASCADING_DOWN_NONEMPTY',
     );
-    expect(
-      query.mock.calls.some(([sql]) => sql.includes('DROP COLUMN')),
-    ).toBe(false);
+    expect(query.mock.calls.some(([sql]) => sql.includes('DROP COLUMN'))).toBe(
+      false,
+    );
   });
 
   it('restores the legacy constraints on an empty down', async () => {

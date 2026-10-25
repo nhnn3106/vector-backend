@@ -15,7 +15,9 @@ export const CASCADING_SOURCE_IDENTITY_CHECK = `("case_kind" = 'REDISPATCH_EXHAU
       AND "source_manifest_id" IS NOT NULL
       AND "source_warning_id" IS NOT NULL
       AND "episode_key" = 'cascading-rejection:' || "source_warning_id"::text)`;
-const auditCaseCheck = (kinds: string) => `(CASE WHEN "event_code" <> 'CASE_REGISTERED' THEN TRUE ELSE
+const auditCaseCheck = (
+  kinds: string,
+) => `(CASE WHEN "event_code" <> 'CASE_REGISTERED' THEN TRUE ELSE
     CASE WHEN jsonb_typeof("details") = 'object' THEN
     ("details" ?& ARRAY['caseKind']::text[] AND "details" - ARRAY['caseKind']::text[] = '{}'::jsonb
     AND ((jsonb_typeof(("details" -> 'caseKind')) = 'string' AND ("details" ->> 'caseKind') IN (${kinds})))) IS TRUE ELSE FALSE END END) IS TRUE`;
