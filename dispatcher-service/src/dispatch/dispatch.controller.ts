@@ -16,6 +16,7 @@ import { InternalApiKeyGuard } from '../demand/internal-api-key.guard';
 import { ManifestEtaService } from './manifest-eta.service';
 import { PeakHourBatchService } from './peak-hour-batch.service';
 import { TriggerBatchSchema } from './dto/peak-hour-batch.dto';
+import { RejectManifestBodySchema } from './dto/reject-manifest.dto';
 import {
   ManifestViewerAuthGuard,
   type ManifestViewerRequest,
@@ -351,12 +352,20 @@ export class DispatchController {
   })
   @ApiParam({ name: 'id', description: 'Manifest UUID' })
   @ApiResponse({ status: 200, description: 'Manifest rejected.' })
+  @ApiResponse({ status: 400, description: 'Invalid rejection reason body.' })
   async rejectManifest(
     @Param('id') id: string,
     @Req() request: AuthenticatedDriverRequest,
+    @Body() body?: unknown,
   ) {
+    // Validate before ownership/close so a bad body never closes the offer.
+    const parsed = RejectManifestBodySchema.safeParse(body ?? {});
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues);
     await this.dispatchService.assertManifestOwner(id, request.driver.id);
-    const manifest = await this.dispatchService.rejectManifest(id);
+    const manifest = await this.dispatchService.rejectManifest(
+      id,
+      parsed.data,
+    );
     return { success: true, data: manifest };
   }
 
