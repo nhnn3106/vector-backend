@@ -1,7 +1,7 @@
 # fresh-db-bootstrap
 
-> Trạng thái: **ĐỀ XUẤT, chờ Nhân (nhnn3106) chọn phương án.** Chưa có code. Các trường còn
-> `depends` bên dưới chỉ điền xong khi Nhân chọn; theo TEAM_WORKFLOW spec chưa sẵn sàng để code.
+> Trạng thái: **ĐÃ DUYỆT (Nhân, 25/10/2026): phương án A, dự phòng C.** Kiểm trên bản sao Neon ở local
+> trước; nếu V0 không được bỏ qua sạch trên DB đã baseline 0 thì chuyển sang C.
 
 ## Service
 vector-backend/order-service
@@ -29,7 +29,7 @@ V1–V13 (Neon dùng chung, EC2).
 
 ## API / Interface
 Không đổi HTTP/AMQP. Chỉ thêm file trong `src/main/resources/db/migration/` (hoặc callback) và có thể một
-thuộc tính `spring.flyway.*`. Phương án cụ thể: **depends** (Nhân chọn).
+thuộc tính `spring.flyway.*`. Phương án: A (`V0__baseline_hibernate_tables.sql`), dự phòng C.
 
 ## Phương án
 
@@ -64,7 +64,7 @@ fix này, chỉ ghi để Nhân cân nhắc.
 **Đề xuất của người viết spec:** A nếu bước kiểm xác nhận V0 được bỏ qua sạch trên DB đã baseline 0;
 nếu không, C.
 
-## Logic (sau khi chọn A — sẽ chỉnh nếu chọn khác)
+## Logic (phương án A)
 1. Thêm `V0__baseline_hibernate_tables.sql`: `CREATE TABLE IF NOT EXISTS` cho từng bảng entity mà V1–V13
    ALTER/REFERENCES/UPDATE, với PK + đúng các cột mà V1–V13 dùng (kiểu khớp entity).
 2. Không sửa V1–V13, không đổi `application.properties`.
