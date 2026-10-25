@@ -146,3 +146,79 @@ describe('scoped Agent operator projection offline', () => {
     );
   });
 });
+describe('cascading rejection case reads (spec T14)', () => {
+  const warningId = '11111111-1111-4111-8111-111111111111';
+  const cascading = () => {
+    const record = {
+      caseId: id,
+      caseKind: 'CASCADING_REJECTION',
+      sourceManifestId: id,
+      sourceWarningId: warningId,
+      state: 'OPEN',
+      runs: [
+        {
+          runId: id,
+          status: 'SUCCEEDED',
+          outcome: 'ADVISORY',
+          createdAt: '2026-10-25T00:00:01.000Z',
+          finishedAt: '2026-10-25T00:00:02.000Z',
+        },
+      ],
+    };
+    const snapshot = { kind: 'ADVISORY', reason: 'CASCADING_REJECTION_REVIEW' };
+    const findOne = jest.fn(async () => ({ id }));
+    const reader = new AgentCaseReader(
+      { getRepository: () => ({ findOne }) } as unknown as DataSource,
+      {
+        readCase: jest.fn(async () => record),
+      } as unknown as AgentRunRepository,
+      {
+        readByRun: jest.fn(async () => ({
+          decisionId: id,
+          durable: true,
+          storedAt: '2026-10-25T00:00:02.000Z',
+          snapshot,
+        })),
+      } as unknown as AgentDecisionRepository,
+    );
+    return { reader, findOne, record, snapshot };
+  };
+  it('reads a cascading case by episode key with its discriminator', async () => {
+    const f = cascading();
+    const result = await f.reader.byEpisode(`cascading-rejection:${warningId}`);
+    expect(f.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          episodeKey: `cascading-rejection:${warningId}`,
+          caseKind: 'CASCADING_REJECTION',
+        },
+      }),
+    );
+    expect(result).toMatchObject({
+      caseKind: 'CASCADING_REJECTION',
+      sourceWarningId: warningId,
+      decision: { snapshot: f.snapshot },
+    });
+  });
+  it.each([
+    `redispatch-exhausted:${warningId}`,
+    `cascading-rejection:AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA`,
+    'cascading-rejection:not-a-uuid',
+  ])('rejects episode key %s before storage access', async (key) => {
+    const f = cascading();
+    await expect(f.reader.byEpisode(key)).rejects.toThrow(
+      'AGENT_EPISODE_KEY_INVALID',
+    );
+    expect(f.findOne).not.toHaveBeenCalled();
+  });
+  it('keeps exhausted views untagged and approval exhausted-only', async () => {
+    const exhausted = fixture();
+    const view = await exhausted.reader.read(id);
+    expect(view).not.toHaveProperty('caseKind');
+    expect(view).not.toHaveProperty('sourceWarningId');
+    const f = cascading();
+    expect(await f.reader.read(id)).toMatchObject({
+      caseKind: 'CASCADING_REJECTION',
+    });
+  });
+});

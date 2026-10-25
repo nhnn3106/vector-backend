@@ -161,6 +161,13 @@ export class AgentHostService implements OnModuleInit, OnModuleDestroy {
       this.readFailure(error);
     }
   }
+  async byEpisode(episodeKey: string) {
+    try {
+      return await this.reader().byEpisode(episodeKey);
+    } catch (error) {
+      this.readFailure(error);
+    }
+  }
   async byManifest(id: string) {
     try {
       return await this.reader().byManifest(id);
