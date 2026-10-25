@@ -122,7 +122,11 @@ describe('persisted outbox event routing', () => {
     return channel;
   }
 
-  it.each(['task.status.changed', 'dispatch.redispatch_exhausted.v1'])(
+  it.each([
+    'task.status.changed',
+    'dispatch.redispatch_exhausted.v1',
+    'dispatch.cascading_rejection.v1',
+  ])(
     'publishes the persisted %s routing key with unchanged payload and ID',
     async (eventType) => {
       const channel = broker();

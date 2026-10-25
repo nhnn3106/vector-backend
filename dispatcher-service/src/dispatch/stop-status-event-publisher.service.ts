@@ -21,6 +21,7 @@ export class StopStatusEventPublisher {
   protected readonly supportedRoutingKeys: readonly string[] = [
     'task.status.changed',
     'dispatch.redispatch_exhausted.v1',
+    'dispatch.cascading_rejection.v1',
   ];
   private running = false;
 
