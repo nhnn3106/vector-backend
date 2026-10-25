@@ -123,4 +123,28 @@ describe('authenticated Agent read-only HTTP API offline', () => {
       .expect(404);
     expect(open).not.toHaveBeenCalled();
   });
+  it('serves by-episode reads with no-store and validates the key first', async () => {
+    const warning = '11111111-1111-4111-8111-111111111111';
+    const byEpisode = jest.spyOn(host, 'byEpisode');
+    await request(app.getHttpServer() as Server)
+      .get('/api/v1/agent/cases/by-episode/redispatch-exhausted:x')
+      .set('Authorization', bearer())
+      .expect(400);
+    expect(byEpisode).not.toHaveBeenCalled();
+    byEpisode.mockResolvedValueOnce(null);
+    await request(app.getHttpServer() as Server)
+      .get(`/api/v1/agent/cases/by-episode/cascading-rejection:${warning}`)
+      .set('Authorization', bearer())
+      .expect(404);
+    byEpisode.mockResolvedValueOnce({ caseId: id } as never);
+    const response = await request(app.getHttpServer() as Server)
+      .get(`/api/v1/agent/cases/by-episode/cascading-rejection:${warning}`)
+      .set('Authorization', bearer())
+      .expect(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body).toEqual({ data: { caseId: id } });
+    await request(app.getHttpServer() as Server)
+      .get(`/api/v1/agent/cases/by-episode/cascading-rejection:${warning}`)
+      .expect(401);
+  });
 });

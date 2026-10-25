@@ -5,8 +5,10 @@ import { OfflineDecisionResultSchema } from '../contracts/offline-decision.schem
 import { createHash, randomUUID } from 'node:crypto';
 import { createAgentExecutionContext } from '../contracts/agent-context';
 import {
+  CascadingRejectionEventSchema,
   RedispatchExhaustedEventSchema,
   parseAgentEvent,
+  type CascadingRejectionEvent,
   type RedispatchExhaustedEvent,
   type AgentEventInput,
 } from '../contracts/agent-events';
@@ -27,6 +29,10 @@ import {
 import { AgentDecisionRepository } from '../persistence/agent-decision.repository';
 import { AgentRunRepository } from '../persistence/agent-run.repository';
 import { UuidSchema, ToolResultSchema } from '../contracts/agent.schemas';
+import {
+  buildCascadingRejectionAdvisory,
+  type CascadingEvidence,
+} from '../decision/cascading-rejection.advisory';
 
 /** Implementations must use authenticated producer/backend reads, not message or
  * model claims. Runtime composition is deliberately separate from AppModule. */
@@ -34,6 +40,16 @@ export interface AgentAdvisoryPorts {
   attestEvent(event: AgentEventInput): Promise<void>;
   select(manifestId: string, caseRef: string): Promise<InvestigationSelection>;
   reads: InvestigationReadPorts;
+  /** Required only when the cascading-rejection child flag is enabled. */
+  cascading?: AgentCascadingPorts;
+}
+export interface AgentCascadingPorts {
+  attestCascadingEvent(event: CascadingRejectionEvent): Promise<void>;
+  cascadingEvidence(
+    warningId: string,
+  ): Promise<Omit<CascadingEvidence, 'order'>>;
+  /** One authenticated Order detail read; a failure becomes unknown fields. */
+  orderFacts(parentOrderId: string): Promise<CascadingEvidence['order']>;
 }
 export class AgentAdvisoryOrchestrator {
   private busy = false;
@@ -91,11 +107,112 @@ export class AgentAdvisoryOrchestrator {
 
   /** Broker ACK is allowed only after this transaction completes. */
   async admit(input: unknown) {
+    if (
+      typeof input === 'object' &&
+      input !== null &&
+      'eventType' in input &&
+      input.eventType === 'dispatch.cascading_rejection.v1'
+    )
+      return this.admitCascading(input);
     const event = parseAgentEvent(input);
     await this.bounded(this.ports.attestEvent(event), this.runs.readTimeoutMs);
     if (event.eventType === 'dispatch.no_single_vehicle_capacity.v1')
       return this.runs.admitMultiVehicleSplit(event);
     return this.runs.admit(event);
+  }
+  /** A disabled child flag is a durable decision not to diagnose: the caller ACKs
+   * without creating a case. The exhausted path keeps its requeue behavior. */
+  private async admitCascading(input: unknown): Promise<
+    | { disposition: 'DISABLED' }
+    | (Awaited<ReturnType<AgentRunRepository['admitCascading']>> & {
+        disposition: 'ADMITTED';
+      })
+  > {
+    const event = CascadingRejectionEventSchema.parse(input);
+    if (!this.runs.cascadingRejectionEnabled)
+      return { disposition: 'DISABLED' };
+    const ports = this.ports.cascading;
+    if (!ports) throw new Error('AGENT_CASCADING_PORTS_MISSING');
+    await this.bounded(
+      ports.attestCascadingEvent(event),
+      this.runs.readTimeoutMs,
+    );
+    return {
+      disposition: 'ADMITTED',
+      ...(await this.runs.admitCascading(event)),
+    };
+  }
+  /** Deterministic diagnosis only: no VRP simulation, no model call and no
+   * proposal. Ledger read failures fail the claim; an Order read failure only
+   * turns its facts into unknown fields (Logic 9). */
+  private async runCascadingInvestigation(
+    claimed: NonNullable<Awaited<ReturnType<AgentRunRepository['claimNext']>>>,
+  ) {
+    const ports = this.ports.cascading;
+    if (!ports) throw new Error('AGENT_CASCADING_PORTS_MISSING');
+    const warningId = UuidSchema.parse(claimed.sourceWarningId).toLowerCase();
+    const { run } = claimed;
+    const caseRef = `case_${createHash('sha256').update(run.caseId).digest('hex').slice(0, 24)}`;
+    const evidence = await this.bounded(
+      ports.cascadingEvidence(warningId),
+      claimed.readTimeoutMs,
+    );
+    if (evidence.warning.id !== warningId)
+      throw new Error('AGENT_SELECTION_SCOPE');
+    const order = await this.bounded(
+      ports.orderFacts(evidence.warning.parentOrderId),
+      claimed.readTimeoutMs,
+    ).catch(() => null);
+    // Logic 10: re-read the lifecycle right before the fenced completion.
+    const latest = await this.bounded(
+      ports.cascadingEvidence(warningId),
+      claimed.readTimeoutMs,
+    );
+    const cascadingRejection = buildCascadingRejectionAdvisory({
+      ...evidence,
+      order,
+      lifecycle: latest.lifecycle,
+    });
+    const context = createAgentExecutionContext(
+      {
+        run,
+        references: {
+          caseRef,
+          orderRefs: [],
+          candidateRefs: [],
+          optionRefs: [],
+          feasibleOptionRefs: [],
+          evidenceRefs: [],
+        },
+      },
+      this.clock(),
+    );
+    // Database timestamps may lead the worker clock slightly; never backdate.
+    const preparedAt = new Date(
+      Math.max(
+        Date.parse(this.clock()),
+        Date.parse(cascadingRejection.evidenceSnapshotAt),
+        Date.parse(cascadingRejection.lifecycleAtCompletion.observedAt),
+      ),
+    ).toISOString();
+    const decision = OfflineDecisionResultSchema.parse({
+      schemaVersion: 1,
+      caseRef,
+      kind: 'ADVISORY',
+      actionable: false,
+      reasoningMode: 'DETERMINISTIC',
+      executionAuthority: false,
+      persistent: false,
+      requiresHumanApproval: true,
+      liveInferenceGate: 'BLOCKED_LIVE_INFERENCE',
+      preparedAt,
+      evidenceRefs: [],
+      missingFields: [],
+      unknownMandatoryConstraints: [],
+      reason: 'CASCADING_REJECTION_REVIEW',
+      cascadingRejection,
+    });
+    return this.decisions.completeWithDecision(context, decision, []);
   }
   /** Polling durable QUEUED runs recovers an ACK followed by process restart. */
   async tick() {
@@ -105,6 +222,8 @@ export class AgentAdvisoryOrchestrator {
     try {
       claimed = await this.runs.claimNext(this.owner);
       if (!claimed) return null;
+      if (claimed.caseKind === 'CASCADING_REJECTION')
+        return await this.runCascadingInvestigation(claimed);
       if (claimed.caseKind === 'MULTI_VEHICLE_SPLIT') {
         return await this.tickMultiVehicleSplit(claimed);
       }

@@ -1,10 +1,10 @@
 import type { MigrationInterface, QueryRunner } from 'typeorm';
 
 /** One row per manifest of a multi-vehicle approval; part 0 is also the receipt's manifest_id. */
-export class AgentApprovalReceiptParts1760000000005
+export class AgentApprovalReceiptParts1760000000007
   implements MigrationInterface
 {
-  name = 'AgentApprovalReceiptParts1760000000005';
+  name = 'AgentApprovalReceiptParts1760000000007';
   async up(runner: QueryRunner): Promise<void> {
     await runner.query(`CREATE TABLE public.agent_approval_receipt_parts (
       receipt_id uuid NOT NULL, part_index smallint NOT NULL, manifest_id uuid NOT NULL,

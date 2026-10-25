@@ -5,6 +5,7 @@ import {
   MultiVehicleSplitSummarySchema,
 } from './vrp-proposal.schemas';
 import { RedispatchExhaustedEventStructuralSchema } from './agent-events';
+import { CascadingRejectionAdvisorySchema } from './cascading-rejection-advisory.schemas';
 import {
   AgentRecommendationSchema,
   CandidateReferenceSchema,
@@ -127,6 +128,7 @@ export const OfflineDecisionReasonSchema = z.enum([
   'INSUFFICIENT_TTL',
   'MULTI_VEHICLE_SPLIT_PROPOSALS_AVAILABLE',
   'MULTI_VEHICLE_SPLIT_NO_FEASIBLE_PLAN',
+  'CASCADING_REJECTION_REVIEW',
 ]);
 
 const resultCommon = {
@@ -170,6 +172,7 @@ export const OfflineDecisionResultSchema = z
       vrpSimulation: VrpSimulationSummarySchema.optional(),
       multiVehicleSplitSimulation: MultiVehicleSplitSummarySchema.optional(),
       reasoning: DispatchReasoningResultSchema.optional(),
+      cascadingRejection: CascadingRejectionAdvisorySchema.optional(),
     }),
     z.strictObject({
       ...resultCommon,
@@ -186,6 +189,33 @@ export const OfflineDecisionResultSchema = z
     }),
   ])
   .superRefine((result, ctx) => {
+    if (
+      result.kind === 'ADVISORY' &&
+      (result.reason === 'CASCADING_REJECTION_REVIEW') !==
+        (result.cascadingRejection !== undefined)
+    )
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Cascading advisory must use its own reason',
+      });
+    // Deterministic diagnostics only: no VRP proposal and no model text. Its
+    // evidence references point at the dispatcher ledger, not agent evidence rows.
+    if (
+      result.kind === 'ADVISORY' &&
+      result.cascadingRejection &&
+      (result.vrpSimulation ||
+        result.reasoning ||
+        result.evidenceRefs.length ||
+        result.liveInferenceGate !== 'BLOCKED_LIVE_INFERENCE' ||
+        Date.parse(result.cascadingRejection.evidenceSnapshotAt) >
+          Date.parse(result.preparedAt) ||
+        Date.parse(result.cascadingRejection.lifecycleAtCompletion.observedAt) >
+          Date.parse(result.preparedAt))
+    )
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Invalid cascading rejection advisory scope',
+      });
     if (result.kind === 'ADVISORY' && result.vrpSimulation) {
       const summary = result.vrpSimulation;
       if (

@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { DataSource } from 'typeorm';
-import { AgentMultiVehicleSplitSchema1791763200003 } from './1791763200003-AgentMultiVehicleSplitSchema';
+import { AgentMultiVehicleSplitSchema1791763200004 } from './1791763200004-AgentMultiVehicleSplitSchema';
 import { AgentCase } from '../entities/agent-case.entity';
 import { AgentAuditLog } from '../entities/agent-audit-log.entity';
 import { AgentRun } from '../entities/agent-run.entity';
@@ -37,7 +37,7 @@ function runner(rows: unknown = [{ safe: true }]) {
 }
 
 describe('AgentMultiVehicleSplitSchema offline DDL parity', () => {
-  const migration = new AgentMultiVehicleSplitSchema1791763200003();
+  const migration = new AgentMultiVehicleSplitSchema1791763200004();
   let meta: ReturnType<OfflineMetadataSource['getMetadata']>;
   let auditMeta: ReturnType<OfflineMetadataSource['getMetadata']>;
   let queries: string[];
@@ -88,7 +88,7 @@ describe('AgentMultiVehicleSplitSchema offline DDL parity', () => {
     );
     expect(
       (source.options.migrations as Function[]).map((m) => m.name),
-    ).toContain('AgentMultiVehicleSplitSchema1791763200003');
+    ).toContain('AgentMultiVehicleSplitSchema1791763200004');
   });
 
   it.each(['ck_agent_cases_kind', 'ck_agent_cases_source_identity'])(

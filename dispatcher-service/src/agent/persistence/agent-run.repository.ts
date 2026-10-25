@@ -18,12 +18,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import { AgentConfigSchema, type AgentConfig } from '../agent-config';
 import {
+  CascadingRejectionEventSchema,
   RedispatchExhaustedEventSchema,
+  cascadingRejectionEpisodeKey,
   redispatchEpisodeKey,
   NoSingleVehicleCapacityEventSchema,
   multiVehicleSplitEpisodeKey,
   type NoSingleVehicleCapacityEvent,
 } from '../contracts/agent-events';
+import { CASCADING_REJECTION_POLICY_VERSION } from '../contracts/cascading-rejection-advisory.schemas';
+import type { AgentCaseKind } from '../entities/agent-case.entity';
 import { UuidSchema } from '../contracts/agent.schemas';
 import { AgentCase } from '../entities/agent-case.entity';
 import { AgentRun } from '../entities/agent-run.entity';
@@ -47,6 +51,11 @@ const historyMs = 90 * 86400000;
 export class AgentRunRepository {
   get readTimeoutMs(): number {
     return this.configuration.readTimeoutMs;
+  }
+  get cascadingRejectionEnabled(): boolean {
+    return (
+      this.configuration.enabled && this.configuration.cascadingRejectionEnabled
+    );
   }
   constructor(
     private readonly source: DataSource,
@@ -81,6 +90,7 @@ export class AgentRunRepository {
       caseKind: agentCase.caseKind,
       sourceManifestId: agentCase.sourceManifestId,
       sourceOrderId: agentCase.sourceOrderId,
+      sourceWarningId: agentCase.sourceWarningId,
       state: agentCase.state,
       runs: runs.map(agentRunToSnapshot),
     };
@@ -129,14 +139,49 @@ export class AgentRunRepository {
   async admit(input: unknown) {
     const event = RedispatchExhaustedEventSchema.parse(input);
     if (!this.configuration.enabled) throw new Error('AGENT_DISABLED');
+    return this.admitEpisode({
+      caseKind: 'REDISPATCH_EXHAUSTED',
+      sourceManifestId: event.manifestId,
+      sourceWarningId: null,
+      episode: redispatchEpisodeKey(event.manifestId.toLowerCase()),
+      policyVersion: 'retry-exhausted-mvp.v1',
+    });
+  }
+  /** Same quota, lease, fencing and deadline rules as the exhausted case; the
+   * input must first be attested against the retained warning and ledger. */
+  async admitCascading(input: unknown) {
+    const event = CascadingRejectionEventSchema.parse(input);
+    if (!this.cascadingRejectionEnabled) throw new Error('AGENT_DISABLED');
+    return this.admitEpisode({
+      caseKind: 'CASCADING_REJECTION',
+      sourceManifestId: event.manifestId.toLowerCase(),
+      sourceWarningId: event.warningId.toLowerCase(),
+      episode: cascadingRejectionEpisodeKey(event.warningId),
+      policyVersion: CASCADING_REJECTION_POLICY_VERSION,
+    });
+  }
+  private async admitEpisode(input: {
+    caseKind: Exclude<AgentCaseKind, 'SYNTHETIC'>;
+    sourceManifestId: string;
+    sourceWarningId: string | null;
+    episode: string;
+    policyVersion: string;
+  }) {
+    const { episode } = input;
     return this.source.transaction(async (manager) => {
       let now = await this.now(manager);
-      const episode = redispatchEpisodeKey(event.manifestId.toLowerCase());
       const inserted = await manager.query<{ id: string }[]>(
         `INSERT INTO public.agent_cases
-        (id,case_kind,source_manifest_id,episode_key,state,next_generation,created_at,updated_at)
-        VALUES ($1,'REDISPATCH_EXHAUSTED',$2,$3,'OPEN',0,$4,$4) ON CONFLICT (episode_key) DO NOTHING RETURNING id`,
-        [randomUUID(), event.manifestId, episode, now],
+        (id,case_kind,source_manifest_id,source_warning_id,episode_key,state,next_generation,created_at,updated_at)
+        VALUES ($1,$2,$3,$4,$5,'OPEN',0,$6,$6) ON CONFLICT (episode_key) DO NOTHING RETURNING id`,
+        [
+          randomUUID(),
+          input.caseKind,
+          input.sourceManifestId,
+          input.sourceWarningId,
+          episode,
+          now,
+        ],
       );
       const agentCase = await manager
         .getRepository(AgentCase)
@@ -146,6 +191,8 @@ export class AgentRunRepository {
         .getOneOrFail();
       now = await this.now(manager);
       if (agentCase.state !== 'OPEN') throw new Error('AGENT_CASE_CLOSED');
+      if (agentCase.caseKind !== input.caseKind)
+        throw new Error('AGENT_CASE_KIND_CONFLICT');
       // One initial run per exhausted episode. Cursor survives history retention;
       // a missing retained run must not silently restart the same episode.
       const existing = await manager
@@ -163,7 +210,7 @@ export class AgentRunRepository {
       const run = agentRunFromSnapshot(
         {
           schemaVersion: 1,
-          policyVersion: 'retry-exhausted-mvp.v1',
+          policyVersion: input.policyVersion,
           runId: randomUUID(),
           caseId: agentCase.id,
           generation: 0,
@@ -230,7 +277,7 @@ export class AgentRunRepository {
       );
       if (inserted.length)
         await this.audit(manager, agentCase.id, null, now, 'CASE_REGISTERED', {
-          caseKind: 'REDISPATCH_EXHAUSTED',
+          caseKind: input.caseKind,
         });
       await this.audit(manager, agentCase.id, run.id, now, 'RUN_ADMITTED', {
         generation: '0',
@@ -502,8 +549,9 @@ export class AgentRunRepository {
       }
       return {
         run: agentRunToSnapshot(run),
+        caseKind: agentCase.caseKind,
         manifestId: agentCase.sourceManifestId!,
-        caseKind: agentCase.caseKind as 'REDISPATCH_EXHAUSTED',
+        sourceWarningId: agentCase.sourceWarningId,
         readTimeoutMs: config.readTimeoutMs,
       };
     });

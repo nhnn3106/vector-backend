@@ -3,6 +3,12 @@ import { AgentAdvisoryOrchestrator } from './agent-advisory.orchestrator';
 
 export const AGENT_EVENT_QUEUE = 'dispatcher.agent.redispatch_exhausted.v1';
 export const AGENT_DLQ = `${AGENT_EVENT_QUEUE}.dead`;
+/** Both keys share the existing queue, delivery limit and DLQ; routing is by eventType. */
+export const AGENT_EVENT_ROUTING_KEYS = [
+  'dispatch.redispatch_exhausted.v1',
+  'dispatch.cascading_rejection.v1',
+  'dispatch.no_single_vehicle_capacity.v1',
+] as const;
 /** Explicit installation only. No connection, environment or AppModule import.
  * The broker delivers bounded retries on the quorum queue and dead-letters poison
  * input; successful durable admission is ACKed independently of investigation. */
@@ -38,16 +44,8 @@ export class AgentEventConsumer {
         'x-overflow': 'reject-publish',
       },
     });
-    await this.channel.bindQueue(
-      AGENT_EVENT_QUEUE,
-      'vector.events',
-      'dispatch.redispatch_exhausted.v1',
-    );
-    await this.channel.bindQueue(
-      AGENT_EVENT_QUEUE,
-      'vector.events',
-      'dispatch.no_single_vehicle_capacity.v1',
-    );
+    for (const key of AGENT_EVENT_ROUTING_KEYS)
+      await this.channel.bindQueue(AGENT_EVENT_QUEUE, 'vector.events', key);
     await this.channel.prefetch(1);
     const consumer = await this.channel.consume(
       AGENT_EVENT_QUEUE,
@@ -86,7 +84,14 @@ export class AgentEventConsumer {
       return;
     }
     try {
-      await this.orchestrator.admit(input);
+      const result = await this.orchestrator.admit(input);
+      if (
+        typeof result === 'object' &&
+        result !== null &&
+        'disposition' in result &&
+        result.disposition === 'DISABLED'
+      )
+        this.reportFailure('AGENT_CASCADING_DISABLED_ACK');
       this.channel.ack(message);
     } catch {
       this.reportFailure('AGENT_ADMISSION_FAILED');

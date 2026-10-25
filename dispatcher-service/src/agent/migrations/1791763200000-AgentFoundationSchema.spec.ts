@@ -42,17 +42,27 @@ const entities = [
   AgentAuditLog,
 ];
 const migration = new AgentFoundationSchema1791763200000();
-// Owned by 1791763200003-AgentMultiVehicleSplitSchema, asserted in its own spec.
-const laterColumns = new Set(['source_order_id', 'source_shipment_unit_ids']);
-const laterIndexes = new Set(['uq_agent_cases_split_order']);
-const laterRewrittenChecks = new Set([
+const quoteColumns = (names: string[]) =>
+  names.map((name) => `"${name}"`).join(', ');
+const normalized = (sql: string) => sql.replace(/\s+/g, ' ').trim();
+// Objects added or redefined by CascadingRejectionCase1791763200003 and
+// AgentMultiVehicleSplitSchema1791763200004; their specs own parity with the entity.
+const LATER_COLUMNS = new Set([
+  'source_warning_id',
+  'source_order_id',
+  'source_shipment_unit_ids',
+]);
+const LATER_INDEXES = new Set([
+  'uq_agent_cases_cascading_warning',
+  'uq_agent_cases_split_order',
+]);
+const LATER_CHECKS = new Set([
   'ck_agent_cases_kind',
   'ck_agent_cases_source_identity',
   'ck_agent_audit_log_case_details',
 ]);
-const quoteColumns = (names: string[]) =>
-  names.map((name) => `"${name}"`).join(', ');
-const normalized = (sql: string) => sql.replace(/\s+/g, ' ').trim();
+const frozenColumns = (meta: EntityMetadata) =>
+  meta.columns.filter((column) => !LATER_COLUMNS.has(column.databaseName));
 
 class OfflineMetadataSource extends DataSource {
   async buildOffline(): Promise<void> {
@@ -183,9 +193,7 @@ describe('AgentFoundationSchema offline DDL parity', () => {
           .split('\n')
           .map((line) => line.trim().replace(/,$/, '')),
       ).toEqual(
-        meta.columns
-          .filter((column) => !laterColumns.has(column.databaseName))
-          .map(
+        frozenColumns(meta).map(
           (column) =>
             `"${column.databaseName}" ${columnType(column)}${column.isNullable ? '' : ' NOT NULL'}`,
         ),
@@ -208,7 +216,7 @@ describe('AgentFoundationSchema offline DDL parity', () => {
           `CONSTRAINT "${key.name}" UNIQUE (${quoteColumns(key.columns.map((column) => column.databaseName))})`,
         );
       for (const check of meta.checks.filter(
-        (check) => !laterRewrittenChecks.has(check.name!),
+        (entry) => !LATER_CHECKS.has(entry.name),
       ))
         expect(normalized(sql)).toContain(
           normalized(`CONSTRAINT "${check.name}" CHECK (${check.expression})`),
@@ -217,11 +225,7 @@ describe('AgentFoundationSchema offline DDL parity', () => {
   );
 
   it('covers 151 columns, ten PKs, ten UNIQUE keys and 81 CHECKs without adding schema objects', () => {
-    expect(
-      source.entityMetadatas
-        .flatMap((meta) => meta.columns)
-        .filter((column) => !laterColumns.has(column.databaseName)),
-    ).toHaveLength(151);
+    expect(source.entityMetadatas.flatMap(frozenColumns)).toHaveLength(151);
     const create = queries
       .filter((sql) => sql.startsWith('CREATE TABLE'))
       .join('\n');
@@ -274,12 +278,12 @@ describe('AgentFoundationSchema offline DDL parity', () => {
     const expected = entities.flatMap((entity) => {
       const meta = source.getMetadata(entity);
       return meta.indices
-        .filter((index) => !laterIndexes.has(index.name))
+        .filter((index) => !LATER_INDEXES.has(index.name))
         .map((index) =>
-        normalized(
-          `CREATE ${index.isUnique ? 'UNIQUE ' : ''}INDEX "${index.name}" ON public."${meta.tableName}" (${quoteColumns(index.columns.map((column) => column.databaseName))})${index.where ? ` WHERE ${index.where}` : ''}`,
-        ),
-      );
+          normalized(
+            `CREATE ${index.isUnique ? 'UNIQUE ' : ''}INDEX "${index.name}" ON public."${meta.tableName}" (${quoteColumns(index.columns.map((column) => column.databaseName))})${index.where ? ` WHERE ${index.where}` : ''}`,
+          ),
+        );
     });
     expect(actual).toEqual(expected);
     expect(

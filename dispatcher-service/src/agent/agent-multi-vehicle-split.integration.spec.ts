@@ -7,7 +7,8 @@ import { AgentMultiVehicleVrpSimulation } from './runtime/agent-multi-vehicle-vr
 import { AgentFoundationSchema1791763200000 } from './migrations/1791763200000-AgentFoundationSchema';
 import { AgentFoundationIntegrity1791763200001 } from './migrations/1791763200001-AgentFoundationIntegrity';
 import { AgentDecisionStorage1791763200002 } from './migrations/1791763200002-AgentDecisionStorage';
-import { AgentMultiVehicleSplitSchema1791763200003 } from './migrations/1791763200003-AgentMultiVehicleSplitSchema';
+import { CascadingRejectionCase1791763200003 } from './migrations/1791763200003-CascadingRejectionCase';
+import { AgentMultiVehicleSplitSchema1791763200004 } from './migrations/1791763200004-AgentMultiVehicleSplitSchema';
 import { AgentApprovalReceiptRepository } from '../dispatch/agent-approval-receipt.repository';
 import { Merchant } from '../entities/merchant.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -23,7 +24,7 @@ import { ArrivalExceptionRequest1760000000001 } from '../migrations/176000000000
 import { EscrowAcceptanceOperations1760000000002 } from '../migrations/1760000000002-EscrowAcceptanceOperations';
 import { AssignmentEventOutbox1760000000003 } from '../migrations/1760000000003-AssignmentEventOutbox';
 import { AgentApprovalReceipts1760000000004 } from '../migrations/1760000000004-AgentApprovalReceipts';
-import { AgentApprovalReceiptParts1760000000005 } from '../migrations/1760000000005-AgentApprovalReceiptParts';
+import { AgentApprovalReceiptParts1760000000007 } from '../migrations/1760000000007-AgentApprovalReceiptParts';
 
 // Set only to disposable, dedicated PostgreSQL databases: these suites run and
 // revert schema migrations and truncate Agent tables.
@@ -56,7 +57,8 @@ const agentMigrations = () => [
   new AgentFoundationSchema1791763200000(),
   new AgentFoundationIntegrity1791763200001(),
   new AgentDecisionStorage1791763200002(),
-  new AgentMultiVehicleSplitSchema1791763200003(),
+  new CascadingRejectionCase1791763200003(),
+  new AgentMultiVehicleSplitSchema1791763200004(),
 ];
 async function inTransaction(source: DataSource, work: (runner: any) => Promise<void>) {
   const runner = source.createQueryRunner();
@@ -72,6 +74,14 @@ async function inTransaction(source: DataSource, work: (runner: any) => Promise<
     await runner.release();
   }
 }
+const insertCascadingCase = (source: DataSource) => {
+  const warningId = randomUUID();
+  return source.query(
+    `INSERT INTO public.agent_cases (id,case_kind,source_manifest_id,source_warning_id,episode_key,state,next_generation,created_at,updated_at)
+     VALUES ($1,'CASCADING_REJECTION',$2,$3,$4,'OPEN',0,now(),now())`,
+    [randomUUID(), randomUUID(), warningId, `cascading-rejection:${warningId}`],
+  );
+};
 const splitColumns = async (source: DataSource) =>
   (
     await source.query(
@@ -109,7 +119,7 @@ agentSuite('Agent storage: multi-vehicle split on PostgreSQL', () => {
     if (source?.isInitialized) await source.destroy();
   });
 
-  it('applies migrations 0000 through 0003 on PostgreSQL', async () => {
+  it('applies migrations 0000 through 0004 on PostgreSQL', async () => {
     const columns = await source.query(
       `SELECT column_name, udt_name FROM information_schema.columns
        WHERE table_name='agent_cases' AND column_name IN ('source_order_id','source_shipment_unit_ids') ORDER BY column_name`,
@@ -158,8 +168,12 @@ agentSuite('Agent storage: multi-vehicle split on PostgreSQL', () => {
     ).rejects.toThrow(/ck_agent_cases_source_identity/);
   });
 
-  it('refuses to revert 0003 while split cases exist, then reverts and re-applies once emptied', async () => {
-    const split = new AgentMultiVehicleSplitSchema1791763200003();
+  it('keeps CASCADING_REJECTION cases valid after the split migration', async () => {
+    await expect(insertCascadingCase(source)).resolves.toBeDefined();
+  });
+
+  it('refuses to revert 0004 while split cases exist, then reverts and re-applies once emptied', async () => {
+    const split = new AgentMultiVehicleSplitSchema1791763200004();
     await expect(inTransaction(source, (runner) => split.down(runner))).rejects.toThrow(
       'AGENT_MULTI_VEHICLE_SPLIT_DOWN_NONEMPTY',
     );
@@ -170,6 +184,8 @@ agentSuite('Agent storage: multi-vehicle split on PostgreSQL', () => {
       await inTransaction(source, (runner) => migration.up(runner));
     await inTransaction(source, (runner) => split.down(runner));
     expect(await splitColumns(source)).toBe(0);
+    // down restores the 0003 (cascading) definitions, not the pre-cascading ones.
+    await expect(insertCascadingCase(source)).resolves.toBeDefined();
     await expect(
       source.query(
         `INSERT INTO public.agent_cases (id,case_kind,source_manifest_id,episode_key,state,next_generation,created_at,updated_at)
@@ -206,7 +222,7 @@ dispatcherSuite('Dispatcher: multi-vehicle approval receipts on PostgreSQL', () 
         EscrowAcceptanceOperations1760000000002,
         AssignmentEventOutbox1760000000003,
         AgentApprovalReceipts1760000000004,
-        AgentApprovalReceiptParts1760000000005,
+        AgentApprovalReceiptParts1760000000007,
       ],
       migrationsRun: false,
     });
@@ -309,7 +325,7 @@ dispatcherSuite('Dispatcher: multi-vehicle approval receipts on PostgreSQL', () 
     await expect(reserved([randomUUID()])).resolves.toBe(false);
   });
 
-  it('reverts and re-applies migration 0005', async () => {
+  it('reverts and re-applies migration 0007', async () => {
     await source.query('TRUNCATE public.agent_approval_receipt_parts');
     await source.undoLastMigration();
     const gone = await source.query(`SELECT to_regclass('public.agent_approval_receipt_parts') AS t`);
