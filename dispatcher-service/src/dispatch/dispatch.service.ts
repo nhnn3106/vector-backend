@@ -1955,6 +1955,27 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    return this.persistVrpResult(
+      vrpResult,
+      orders,
+      vehicles,
+      request,
+      resolvedRetryContext,
+      isExpressBatch,
+      addon,
+    );
+  }
+
+  /** Steps 4–5 of planAutoDispatch: persist a VRP result as offers and update order tracking. */
+  private async persistVrpResult(
+    vrpResult: any,
+    orders: OrderInputDto[],
+    vehicles: VehicleInputDto[],
+    request: AutoDispatchPlanRequest,
+    resolvedRetryContext: DispatchRetryContext,
+    isExpressBatch: boolean,
+    addon: { offers: ManifestAddonOffer[]; acceptedOrderIds: Set<string> },
+  ) {
     // 4. Persist new manifests. Changes to an active manifest are staged as an
     // add-on offer and do not alter its route until the driver accepts.
     const savedManifests: Manifest[] = [];
