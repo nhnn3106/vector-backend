@@ -61,7 +61,10 @@ export class DemandService {
   /** Chỉ đếm đơn còn chờ được tạo trong ngần này phút — đơn kẹt lâu hơn là việc của điều phối viên. */
   private readonly pressureWindowMinutes = readPositiveNumberEnv('DEMAND_PRICING_WINDOW_MINUTES', 60);
   private readonly pressureCache = new Map<string, { expiresAt: number; value: DemandPressure }>();
-  private fleetPressureCache: { expiresAt: number; value: { demandRatio: number | null } } | null = null;
+  private fleetPressureCache: {
+    expiresAt: number;
+    value: { demandRatio: number | null };
+  } | null = null;
 
   constructor(
     @InjectRepository(DispatcherOrder)
@@ -202,19 +205,32 @@ export class DemandService {
         createdAt: MoreThanOrEqual(cutoff),
       },
     });
-    const located = orders.filter((o) => o.pickupLat != null && o.pickupLng != null);
+    const located = orders.filter(
+      (o) => o.pickupLat != null && o.pickupLng != null,
+    );
     let value: { demandRatio: number | null } = { demandRatio: 0 };
     if (located.length > 0) {
-      const lat = located.reduce((s, o) => s + (o.pickupLat as number), 0) / located.length;
-      const lng = located.reduce((s, o) => s + (o.pickupLng as number), 0) / located.length;
+      const lat =
+        located.reduce((s, o) => s + (o.pickupLat as number), 0) /
+        located.length;
+      const lng =
+        located.reduce((s, o) => s + (o.pickupLng as number), 0) /
+        located.length;
       const weightedDemand = located.reduce(
-        (s, o) => s + (o.dispatchStatus === 'WAITING_FOR_DRIVER' ? WAITING_WEIGHT : 1),
+        (s, o) =>
+          s + (o.dispatchStatus === 'WAITING_FOR_DRIVER' ? WAITING_WEIGHT : 1),
         0,
       );
-      const drivers = await this.fetchFreshDrivers(lat, lng, FLEET_PRESSURE_RADIUS_KM);
+      const drivers = await this.fetchFreshDrivers(
+        lat,
+        lng,
+        FLEET_PRESSURE_RADIUS_KM,
+      );
       value = {
         demandRatio:
-          drivers === null ? null : Number((weightedDemand / (drivers.length + 1)).toFixed(3)),
+          drivers === null
+            ? null
+            : Number((weightedDemand / (drivers.length + 1)).toFixed(3)),
       };
     }
     this.fleetPressureCache = { expiresAt: now + PRESSURE_CACHE_MS, value };

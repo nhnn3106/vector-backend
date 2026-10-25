@@ -1482,9 +1482,12 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         let batchDue = false;
         if (this.peakHourBatch) {
           try {
-            ({ dispatchNow, batchDue } = await this.peakHourBatch.intercept(orders));
-          } catch (err: any) {
-            this.logger.warn(`Peak-hour batch unavailable, dispatching greedily: ${err.message}`);
+            ({ dispatchNow, batchDue } =
+              await this.peakHourBatch.intercept(orders));
+          } catch (err) {
+            this.logger.warn(
+              `Peak-hour batch unavailable, dispatching greedily: ${(err as Error).message}`,
+            );
           }
         }
         if (dispatchNow.length > 0) {
@@ -1598,7 +1601,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   /** Every dispatchable order unit right now (same source as the recovery cron). */
   listDispatchableOrders(): Promise<OrderInputDto[]> {
-    return this.gatherCandidateOrders({ orders: [] } as AutoDispatchPlanRequest);
+    return this.gatherCandidateOrders({ orders: [] });
   }
 
   /** Pickup-proximity groups, same clustering planAutoDispatch uses. */
@@ -2169,17 +2172,26 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const deferredOrders = orders.filter((order) =>
       declinedByParent.has(order.parentOrderId || order.orderId),
     );
-    const batchOrders = orders.filter((order) => !deferredOrders.includes(order));
+    const batchOrders = orders.filter(
+      (order) => !deferredOrders.includes(order),
+    );
     if (batchOrders.length === 0) {
-      return { manifests: [], unassignedOrderIds: [], vehiclesConsidered: 0, deferredOrders };
+      return {
+        manifests: [],
+        unassignedOrderIds: [],
+        vehiclesConsidered: 0,
+        deferredOrders,
+      };
     }
 
     const centerLat =
-      batchOrders.reduce((sum, order) => sum + order.pickup.lat, 0) / batchOrders.length;
+      batchOrders.reduce((sum, order) => sum + order.pickup.lat, 0) /
+      batchOrders.length;
     const centerLng =
-      batchOrders.reduce((sum, order) => sum + order.pickup.lng, 0) / batchOrders.length;
+      batchOrders.reduce((sum, order) => sum + order.pickup.lng, 0) /
+      batchOrders.length;
     const retryContext = this.resolveRetryContext([], undefined);
-    const request: AutoDispatchPlanRequest = { orders: batchOrders } as AutoDispatchPlanRequest;
+    const request: AutoDispatchPlanRequest = { orders: batchOrders };
     const vehicles = await this.gatherAvailableVehicles(
       request,
       centerLng,
@@ -2195,12 +2207,24 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         this.toParentOrderIds(ids, batchOrders),
         vehicles.length === 0 ? 'NO_AVAILABLE_DRIVER' : 'NO_CAPACITY',
       );
-      return { manifests: [], unassignedOrderIds: ids, vehiclesConsidered: vehicles.length, deferredOrders };
+      return {
+        manifests: [],
+        unassignedOrderIds: ids,
+        vehiclesConsidered: vehicles.length,
+        deferredOrders,
+      };
     };
     if (vehicles.length === 0) return markAllWaiting();
 
-    const effectiveOrders = this.preprocessOrdersForSplitting(batchOrders, vehicles);
-    const vrpResult = await this.callAiRoutingVrp(effectiveOrders, vehicles, opts.timeoutMs);
+    const effectiveOrders = this.preprocessOrdersForSplitting(
+      batchOrders,
+      vehicles,
+    );
+    const vrpResult = (await this.callAiRoutingVrp(
+      effectiveOrders,
+      vehicles,
+      opts.timeoutMs,
+    )) as { manifests?: unknown[]; unassignedOrders?: string[] } | null;
     if (!vrpResult?.manifests?.length) return markAllWaiting();
 
     const persisted = await this.persistVrpResult(
@@ -2214,7 +2238,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     );
     return {
       manifests: persisted.manifests,
-      unassignedOrderIds: persisted.unassignedOrderIds,
+      unassignedOrderIds: vrpResult.unassignedOrders ?? [],
       vehiclesConsidered: vehicles.length,
       deferredOrders,
     };

@@ -22,7 +22,12 @@ const toMinutes = (hour: number, minute: number) => hour * 60 + minute;
 const windowRanges = (w: PeakHourWindow): Array<[number, number]> => {
   const start = toMinutes(w.startHour, w.startMinute);
   const end = toMinutes(w.endHour, w.endMinute);
-  return start < end ? [[start, end]] : [[start, 1440], [0, end]];
+  return start < end
+    ? [[start, end]]
+    : [
+        [start, 1440],
+        [0, end],
+      ];
 };
 
 export const PeakHourBatchConfigSchema = z
@@ -38,14 +43,27 @@ export const PeakHourBatchConfigSchema = z
   })
   .superRefine((config, ctx) => {
     config.windows.forEach((w, index) => {
-      if (toMinutes(w.startHour, w.startMinute) === toMinutes(w.endHour, w.endMinute)) {
-        ctx.addIssue({ code: 'custom', path: ['windows', index], message: 'EMPTY_WINDOW' });
+      if (
+        toMinutes(w.startHour, w.startMinute) ===
+        toMinutes(w.endHour, w.endMinute)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['windows', index],
+          message: 'EMPTY_WINDOW',
+        });
       }
     });
-    const ranges = config.windows.flatMap(windowRanges).sort((a, b) => a[0] - b[0]);
+    const ranges = config.windows
+      .flatMap(windowRanges)
+      .sort((a, b) => a[0] - b[0]);
     for (let i = 1; i < ranges.length; i++) {
       if (ranges[i][0] < ranges[i - 1][1]) {
-        ctx.addIssue({ code: 'custom', path: ['windows'], message: 'OVERLAPPING_WINDOWS' });
+        ctx.addIssue({
+          code: 'custom',
+          path: ['windows'],
+          message: 'OVERLAPPING_WINDOWS',
+        });
         return;
       }
     }
@@ -64,8 +82,15 @@ export function parseWindowList(raw: string): PeakHourWindow[] {
     .map((part) => {
       const match = WINDOW_PATTERN.exec(part);
       if (!match) throw new Error(`INVALID_WINDOW: ${part}`);
-      const [startHour, startMinute, endHour, endMinute] = match.slice(1).map(Number);
-      return PeakHourWindowSchema.parse({ startHour, startMinute, endHour, endMinute });
+      const [startHour, startMinute, endHour, endMinute] = match
+        .slice(1)
+        .map(Number);
+      return PeakHourWindowSchema.parse({
+        startHour,
+        startMinute,
+        endHour,
+        endMinute,
+      });
     });
 }
 
@@ -73,12 +98,19 @@ const readNumber = (value: string | undefined) =>
   value === undefined || value.trim() === '' ? undefined : Number(value);
 
 const readBoolean = (value: string | undefined) =>
-  value === undefined || value.trim() === '' ? undefined : value.trim().toLowerCase() === 'true';
+  value === undefined || value.trim() === ''
+    ? undefined
+    : value.trim().toLowerCase() === 'true';
 
-export type PeakHourConfigReadResult = { config: PeakHourBatchConfig; error?: string };
+export type PeakHourConfigReadResult = {
+  config: PeakHourBatchConfig;
+  error?: string;
+};
 
 /** Invalid env never half-enables the feature: any error yields enabled=false. */
-export function readPeakHourBatchConfig(env: NodeJS.ProcessEnv): PeakHourConfigReadResult {
+export function readPeakHourBatchConfig(
+  env: NodeJS.ProcessEnv,
+): PeakHourConfigReadResult {
   const fallback = { ...PeakHourBatchConfigSchema.parse({}), enabled: false };
   try {
     const result = PeakHourBatchConfigSchema.safeParse({
@@ -86,14 +118,17 @@ export function readPeakHourBatchConfig(env: NodeJS.ProcessEnv): PeakHourConfigR
       windows: env.PEAK_HOUR_BATCH_WINDOWS?.trim()
         ? parseWindowList(env.PEAK_HOUR_BATCH_WINDOWS)
         : undefined,
-      accumulationWindowSeconds: readNumber(env.PEAK_HOUR_BATCH_ACCUMULATION_SECONDS),
+      accumulationWindowSeconds: readNumber(
+        env.PEAK_HOUR_BATCH_ACCUMULATION_SECONDS,
+      ),
       minOrdersForBatch: readNumber(env.PEAK_HOUR_BATCH_MIN_ORDERS),
       maxOrdersPerBatch: readNumber(env.PEAK_HOUR_BATCH_MAX_ORDERS),
       useDemandPressure: readBoolean(env.PEAK_HOUR_BATCH_USE_DEMAND_PRESSURE),
       demandPressureThreshold: readNumber(env.PEAK_HOUR_BATCH_DEMAND_THRESHOLD),
       vrpBatchTimeoutMs: readNumber(env.PEAK_HOUR_BATCH_VRP_TIMEOUT_MS),
     });
-    if (!result.success) return { config: fallback, error: result.error.message };
+    if (!result.success)
+      return { config: fallback, error: result.error.message };
     return { config: result.data };
   } catch (error) {
     return { config: fallback, error: (error as Error).message };
@@ -112,7 +147,12 @@ export function minuteOfDay(now: Date, timeZone = PEAK_HOUR_TIME_ZONE): number {
   const formatter =
     timeZone === PEAK_HOUR_TIME_ZONE
       ? clockFormatter
-      : new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+      : new Intl.DateTimeFormat('en-GB', {
+          timeZone,
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23',
+        });
   const parts = formatter.formatToParts(now);
   const hour = Number(parts.find((p) => p.type === 'hour')?.value);
   const minute = Number(parts.find((p) => p.type === 'minute')?.value);

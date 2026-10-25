@@ -13,14 +13,16 @@ import { DemandService } from '../demand/demand.service';
 import { DispatchGateway } from './dispatch.gateway';
 import { DispatchService } from './dispatch.service';
 import type { OrderInputDto } from './dto/dispatch.dto';
-import { isWithinWindows, readPeakHourBatchConfig } from './dto/peak-hour-batch.config';
+import {
+  isWithinWindows,
+  readPeakHourBatchConfig,
+} from './dto/peak-hour-batch.config';
 import type { PeakHourBatchConfig } from './dto/peak-hour-batch.config';
 import type {
   BatchResult,
   BatchSource,
   BatchState,
   BatchStatusResponse,
-  BatchStrategy,
   LastBatchSummary,
   TriggerBatchDto,
 } from './dto/peak-hour-batch.dto';
@@ -65,7 +67,10 @@ export class PeakHourBatchService implements OnModuleInit {
       this.config = config;
     } else {
       const read = readPeakHourBatchConfig(process.env);
-      if (read.error) this.logger.error(`Invalid PEAK_HOUR_BATCH_* config, feature disabled: ${read.error}`);
+      if (read.error)
+        this.logger.error(
+          `Invalid PEAK_HOUR_BATCH_* config, feature disabled: ${read.error}`,
+        );
       this.config = read.config;
     }
   }
@@ -75,7 +80,9 @@ export class PeakHourBatchService implements OnModuleInit {
     if (!this.config.enabled) return;
     const state = await this.loadState();
     if (state?.status === 'DISPATCHING' && !(await this.redis.get(LOCK_KEY))) {
-      this.logger.warn(`Clearing batch ${state.batchId} left DISPATCHING by a previous process.`);
+      this.logger.warn(
+        `Clearing batch ${state.batchId} left DISPATCHING by a previous process.`,
+      );
       await this.clearState();
     }
   }
@@ -97,13 +104,15 @@ export class PeakHourBatchService implements OnModuleInit {
     const standard = orders.filter((o) => o.serviceType !== 'EXPRESS');
     let state = await this.loadState();
 
-    if (state?.status === 'DISPATCHING') return { dispatchNow: express, batchDue: false };
+    if (state?.status === 'DISPATCHING')
+      return { dispatchNow: express, batchDue: false };
 
     if (!state) {
       const source = await this.activeSource(now);
       if (!source) return { dispatchNow: orders, batchDue: false };
-      if (standard.length === 0) return { dispatchNow: express, batchDue: false };
-      state = await this.openWindow(now, source);
+      if (standard.length === 0)
+        return { dispatchNow: express, batchDue: false };
+      state = this.openWindow(now, source);
     }
 
     state.accumulatedOrders = standard.length;
@@ -132,8 +141,12 @@ export class PeakHourBatchService implements OnModuleInit {
       throw new ConflictException('A batch dispatch is already running.');
     }
     this.logger.log(`Manual batch trigger: ${dto.reason}`);
-    const result = await this.runBatch(state, { maxOrders: dto.maxOrders, manual: true });
-    if (!result) throw new ConflictException('A batch dispatch is already running.');
+    const result = await this.runBatch(state, {
+      maxOrders: dto.maxOrders,
+      manual: true,
+    });
+    if (!result)
+      throw new ConflictException('A batch dispatch is already running.');
     return result;
   }
 
@@ -146,7 +159,8 @@ export class PeakHourBatchService implements OnModuleInit {
     ]);
     return {
       mode: active ? 'PEAK_BATCH' : 'GREEDY_SEQUENTIAL',
-      isPeakHour: this.config.enabled && isWithinWindows(now, this.config.windows),
+      isPeakHour:
+        this.config.enabled && isWithinWindows(now, this.config.windows),
       currentBatch: state
         ? {
             batchId: state.batchId,
@@ -167,11 +181,14 @@ export class PeakHourBatchService implements OnModuleInit {
     if (!this.config.useDemandPressure) return null;
     try {
       const { demandRatio } = await this.demand.getFleetPressure();
-      return demandRatio !== null && demandRatio >= this.config.demandPressureThreshold
+      return demandRatio !== null &&
+        demandRatio >= this.config.demandPressureThreshold
         ? 'DEMAND_PRESSURE'
         : null;
     } catch (error) {
-      this.logger.warn(`Fleet pressure unavailable, staying greedy: ${(error as Error).message}`);
+      this.logger.warn(
+        `Fleet pressure unavailable, staying greedy: ${(error as Error).message}`,
+      );
       return null;
     }
   }
@@ -180,7 +197,10 @@ export class PeakHourBatchService implements OnModuleInit {
   private shouldClose(state: BatchState, now: Date): boolean {
     if (now.getTime() >= Date.parse(state.windowClosesAt)) return true;
     if (state.accumulatedOrders >= this.config.maxOrdersPerBatch) return true;
-    return state.source === 'TIME_WINDOW' && !isWithinWindows(now, this.config.windows);
+    return (
+      state.source === 'TIME_WINDOW' &&
+      !isWithinWindows(now, this.config.windows)
+    );
   }
 
   private newState(now: Date, source: BatchSource): BatchState {
@@ -189,14 +209,18 @@ export class PeakHourBatchService implements OnModuleInit {
       status: 'ACCUMULATING',
       source,
       windowOpensAt: now.toISOString(),
-      windowClosesAt: new Date(now.getTime() + this.config.accumulationWindowSeconds * 1000).toISOString(),
+      windowClosesAt: new Date(
+        now.getTime() + this.config.accumulationWindowSeconds * 1000,
+      ).toISOString(),
       accumulatedOrders: 0,
     };
   }
 
-  private async openWindow(now: Date, source: BatchSource): Promise<BatchState> {
+  private openWindow(now: Date, source: BatchSource): BatchState {
     const state = this.newState(now, source);
-    this.logger.log(`Opening peak batch ${state.batchId} (${source}) until ${state.windowClosesAt}.`);
+    this.logger.log(
+      `Opening peak batch ${state.batchId} (${source}) until ${state.windowClosesAt}.`,
+    );
     return state;
   }
 
@@ -206,7 +230,8 @@ export class PeakHourBatchService implements OnModuleInit {
   ): Promise<BatchResult | null> {
     const lockTtl = Math.ceil(this.config.vrpBatchTimeoutMs / 1000) + 60;
     if (!(await this.acquireLock(lockTtl))) {
-      if (opts.manual) throw new ConflictException('A batch dispatch is already running.');
+      if (opts.manual)
+        throw new ConflictException('A batch dispatch is already running.');
       return null;
     }
     const startedAt = Date.now();
@@ -245,25 +270,34 @@ export class PeakHourBatchService implements OnModuleInit {
       manifestsCreated: outcomes.reduce((sum, o) => sum + o.manifests, 0),
       unassignedOrderIds: outcomes.flatMap((o) => o.unassigned),
       durationMs: Date.now() - startedAt,
-      strategy: (outcomes.some((o) => o.usedGlobalVrp) ? 'GLOBAL_VRP' : 'GREEDY_FALLBACK') as BatchStrategy,
+      strategy: outcomes.some((o) => o.usedGlobalVrp)
+        ? 'GLOBAL_VRP'
+        : 'GREEDY_FALLBACK',
     };
     await this.finish(result);
     return result;
   }
 
   /** Global VRP; on failure halve by pickup cluster and retry once; then greedy (E3). */
-  private async dispatchChunk(chunk: OrderInputDto[], batchId: string): Promise<ChunkOutcome[]> {
+  private async dispatchChunk(
+    chunk: OrderInputDto[],
+    batchId: string,
+  ): Promise<ChunkOutcome[]> {
     try {
       return await this.globalVrp(chunk);
     } catch (error) {
-      this.logger.warn(`Batch ${batchId}: global VRP failed for ${chunk.length} orders (${(error as Error).message}); splitting.`);
+      this.logger.warn(
+        `Batch ${batchId}: global VRP failed for ${chunk.length} orders (${(error as Error).message}); splitting.`,
+      );
     }
     const outcomes: ChunkOutcome[] = [];
     for (const half of this.halve(chunk)) {
       try {
         outcomes.push(...(await this.globalVrp(half)));
       } catch (error) {
-        this.logger.warn(`Batch ${batchId}: half-batch VRP failed (${(error as Error).message}); greedy fallback.`);
+        this.logger.warn(
+          `Batch ${batchId}: half-batch VRP failed (${(error as Error).message}); greedy fallback.`,
+        );
         outcomes.push(await this.greedy(half));
       }
     }
@@ -282,15 +316,17 @@ export class PeakHourBatchService implements OnModuleInit {
         usedGlobalVrp: true,
       },
     ];
-    if (planned.deferredOrders.length > 0) outcomes.push(await this.greedy(planned.deferredOrders));
+    if (planned.deferredOrders.length > 0)
+      outcomes.push(await this.greedy(planned.deferredOrders));
     return outcomes;
   }
 
   private async greedy(orders: OrderInputDto[]): Promise<ChunkOutcome> {
-    const result: any = await this.dispatch.planAutoDispatch({ orders } as any);
+    const result: { manifests?: unknown[]; unassignedOrderIds?: string[] } =
+      await this.dispatch.planAutoDispatch({ orders });
     return {
-      manifests: result?.manifests?.length ?? 0,
-      unassigned: result?.unassignedOrderIds ?? [],
+      manifests: result.manifests?.length ?? 0,
+      unassigned: result.unassignedOrderIds ?? [],
       vehicles: 0,
       usedGlobalVrp: false,
     };
@@ -332,7 +368,8 @@ export class PeakHourBatchService implements OnModuleInit {
   }
 
   private async finish(result: BatchResult): Promise<void> {
-    const ordersDispatched = result.ordersIncluded - result.unassignedOrderIds.length;
+    const ordersDispatched =
+      result.ordersIncluded - result.unassignedOrderIds.length;
     const summary: LastBatchSummary = {
       batchId: result.batchId,
       completedAt: this.now().toISOString(),
@@ -341,7 +378,12 @@ export class PeakHourBatchService implements OnModuleInit {
       unassignedCount: result.unassignedOrderIds.length,
       durationMs: result.durationMs,
     };
-    await this.redis.set(LAST_KEY, JSON.stringify(summary), 'EX', LAST_TTL_SECONDS);
+    await this.redis.set(
+      LAST_KEY,
+      JSON.stringify(summary),
+      'EX',
+      LAST_TTL_SECONDS,
+    );
     this.gateway.emitBatchCompleted({
       batchId: result.batchId,
       manifestsCreated: result.manifestsCreated,
@@ -364,7 +406,9 @@ export class PeakHourBatchService implements OnModuleInit {
   }
 
   private async acquireLock(ttlSeconds: number): Promise<boolean> {
-    return (await this.redis.set(LOCK_KEY, '1', 'EX', ttlSeconds, 'NX')) === 'OK';
+    return (
+      (await this.redis.set(LOCK_KEY, '1', 'EX', ttlSeconds, 'NX')) === 'OK'
+    );
   }
 
   private async releaseLock(): Promise<void> {

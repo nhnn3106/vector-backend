@@ -310,11 +310,19 @@ export class DispatchGateway
     this.server.to(STAFF_ROOM).emit('manifest.updated', payload);
   }
 
-  emitBatchAccumulating(payload: { batchId: string; windowClosesAt: string; accumulatedOrders: number }) {
+  emitBatchAccumulating(payload: {
+    batchId: string;
+    windowClosesAt: string;
+    accumulatedOrders: number;
+  }) {
     this.server.to(STAFF_ROOM).emit('dispatch:batch_accumulating', payload);
   }
 
-  emitBatchDispatching(payload: { batchId: string; totalOrders: number; totalVehicles: number | null }) {
+  emitBatchDispatching(payload: {
+    batchId: string;
+    totalOrders: number;
+    totalVehicles: number | null;
+  }) {
     this.server.to(STAFF_ROOM).emit('dispatch:batch_dispatching', payload);
   }
 

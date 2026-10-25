@@ -57,11 +57,16 @@ export class DispatchController {
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Chạy batch dispatch VRP toàn cục ngay',
-    description: 'Gom toàn bộ đơn STANDARD đang chờ và xe rảnh, chạy một lần VRP toàn cục bất kể giờ cao điểm. 409 nếu đang có batch chạy.',
+    description:
+      'Gom toàn bộ đơn STANDARD đang chờ và xe rảnh, chạy một lần VRP toàn cục bất kể giờ cao điểm. 409 nếu đang có batch chạy.',
   })
-  @ApiResponse({ status: 409, description: 'A batch dispatch is already running.' })
+  @ApiResponse({
+    status: 409,
+    description: 'A batch dispatch is already running.',
+  })
   async triggerBatch(@Body() body: unknown) {
-    if (!this.peakHourBatch) throw new ServiceUnavailableException({ code: 'PEAK_BATCH_UNAVAILABLE' });
+    if (!this.peakHourBatch)
+      throw new ServiceUnavailableException({ code: 'PEAK_BATCH_UNAVAILABLE' });
     const parsed = TriggerBatchSchema.safeParse(body ?? {});
     if (!parsed.success) throw new BadRequestException(parsed.error.issues);
     return this.peakHourBatch.triggerManual(parsed.data);
@@ -73,7 +78,8 @@ export class DispatchController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Trạng thái batch dispatch giờ cao điểm' })
   async batchStatus() {
-    if (!this.peakHourBatch) throw new ServiceUnavailableException({ code: 'PEAK_BATCH_UNAVAILABLE' });
+    if (!this.peakHourBatch)
+      throw new ServiceUnavailableException({ code: 'PEAK_BATCH_UNAVAILABLE' });
     return this.peakHourBatch.getStatus();
   }
 
