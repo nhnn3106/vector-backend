@@ -268,9 +268,8 @@ describe('cascading evidence re-read (spec T13 agent side, T15)', () => {
       null,
     ],
   ])('projects %s', async (_, overrides, expected) => {
-    const evidence = await source(
-      overrides as Parameters<typeof source>[0],
-    ).reader.cascadingEvidence(warningId);
+    const evidence =
+      await source(overrides).reader.cascadingEvidence(warningId);
     expect(evidence.lifecycle.lifecycle).toBe(expected);
   });
 

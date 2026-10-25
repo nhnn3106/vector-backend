@@ -87,7 +87,7 @@ describe('CascadingRejectionCase offline DDL (spec T15)', () => {
     expect(column.type).toBe('uuid');
     expect(column.isNullable).toBe(true);
     const checks = new Map(
-      meta.checks.map((check) => [check.name, normalized(check.expression!)]),
+      meta.checks.map((check) => [check.name, normalized(check.expression)]),
     );
     expect(checks.get('ck_agent_cases_kind')).toBe(
       normalized(CASCADING_KIND_CHECK),
@@ -113,7 +113,7 @@ describe('CascadingRejectionCase offline DDL (spec T15)', () => {
       .checks.find(
         (entry) => entry.name === 'ck_agent_audit_log_case_details',
       )!;
-    expect(normalized(check.expression!)).toBe(
+    expect(normalized(check.expression)).toBe(
       normalized(CASCADING_AUDIT_CASE_CHECK),
     );
   });

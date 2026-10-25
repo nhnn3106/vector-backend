@@ -1,9 +1,7 @@
 import { Check, Column, Entity, Index, PrimaryColumn, Unique } from 'typeorm';
 
 export type AgentCaseKind =
-  | 'REDISPATCH_EXHAUSTED'
-  | 'SYNTHETIC'
-  | 'CASCADING_REJECTION';
+  'REDISPATCH_EXHAUSTED' | 'SYNTHETIC' | 'CASCADING_REJECTION';
 export type AgentCaseState = 'OPEN' | 'TOMBSTONED';
 
 @Entity('agent_cases')

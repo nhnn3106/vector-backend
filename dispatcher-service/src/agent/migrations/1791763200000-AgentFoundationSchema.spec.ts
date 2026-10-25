@@ -271,12 +271,12 @@ describe('AgentFoundationSchema offline DDL parity', () => {
     const expected = entities.flatMap((entity) => {
       const meta = source.getMetadata(entity);
       return meta.indices
-        .filter((index) => !LATER_INDEXES.has(index.name!))
+        .filter((index) => !LATER_INDEXES.has(index.name))
         .map((index) =>
-        normalized(
-          `CREATE ${index.isUnique ? 'UNIQUE ' : ''}INDEX "${index.name}" ON public."${meta.tableName}" (${quoteColumns(index.columns.map((column) => column.databaseName))})${index.where ? ` WHERE ${index.where}` : ''}`,
-        ),
-      );
+          normalized(
+            `CREATE ${index.isUnique ? 'UNIQUE ' : ''}INDEX "${index.name}" ON public."${meta.tableName}" (${quoteColumns(index.columns.map((column) => column.databaseName))})${index.where ? ` WHERE ${index.where}` : ''}`,
+          ),
+        );
     });
     expect(actual).toEqual(expected);
     expect(
