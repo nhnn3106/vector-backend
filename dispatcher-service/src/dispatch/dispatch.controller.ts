@@ -14,6 +14,8 @@ import type { AuthenticatedDriverRequest } from './driver-auth.guard';
 import { DispatcherAuthGuard } from './dispatcher-auth.guard';
 import { InternalApiKeyGuard } from '../demand/internal-api-key.guard';
 import { ManifestEtaService } from './manifest-eta.service';
+import { PeakHourBatchService } from './peak-hour-batch.service';
+import { TriggerBatchSchema } from './dto/peak-hour-batch.dto';
 import {
   ManifestViewerAuthGuard,
   type ManifestViewerRequest,
@@ -46,7 +48,34 @@ export class DispatchController {
     private readonly dispatchService: DispatchService,
     private readonly manifestEtaService: ManifestEtaService,
     @Optional() private readonly agentApproval?: AgentApprovalService,
+    @Optional() private readonly peakHourBatch?: PeakHourBatchService,
   ) {}
+
+  @Post('dispatch/batch/trigger')
+  @UseGuards(DispatcherAuthGuard)
+  @HttpCode(200)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Chạy batch dispatch VRP toàn cục ngay',
+    description: 'Gom toàn bộ đơn STANDARD đang chờ và xe rảnh, chạy một lần VRP toàn cục bất kể giờ cao điểm. 409 nếu đang có batch chạy.',
+  })
+  @ApiResponse({ status: 409, description: 'A batch dispatch is already running.' })
+  async triggerBatch(@Body() body: unknown) {
+    if (!this.peakHourBatch) throw new ServiceUnavailableException({ code: 'PEAK_BATCH_UNAVAILABLE' });
+    const parsed = TriggerBatchSchema.safeParse(body ?? {});
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues);
+    return this.peakHourBatch.triggerManual(parsed.data);
+  }
+
+  @Get('dispatch/batch/status')
+  @UseGuards(DispatcherAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Trạng thái batch dispatch giờ cao điểm' })
+  async batchStatus() {
+    if (!this.peakHourBatch) throw new ServiceUnavailableException({ code: 'PEAK_BATCH_UNAVAILABLE' });
+    return this.peakHourBatch.getStatus();
+  }
 
   @Post('dispatch/agent-proposals/:proposalId/approval')
   @UseGuards(DispatcherAuthGuard)
