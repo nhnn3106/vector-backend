@@ -49,6 +49,15 @@ import { lockShipmentUnitReservations } from './shipment-unit-reservation';
 import type { z } from 'zod';
 import type { VrpProposalSchema } from '../agent/contracts/vrp-proposal.schemas';
 import { PeakHourBatchService } from './peak-hour-batch.service';
+import {
+  CascadingRejectionRecorder,
+  cascadingRejectionEnabled,
+} from './cascading-rejection/cascading-rejection.recorder';
+import { closeOfferInTransaction } from './cascading-rejection/offer-close';
+import {
+  type RejectionReport,
+  UNSPECIFIED_REJECTION,
+} from './dto/reject-manifest.dto';
 
 /**
  * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
@@ -140,6 +149,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv(
     'MANIFEST_MAX_REDISPATCH_ATTEMPTS',
     3,
+  );
+  private readonly cascadingRejection = new CascadingRejectionRecorder(
+    this.maxManifestRedispatchAttempts,
   );
   /** Drivers who recently rejected or expired an offer are excluded during this cooldown. */
   private readonly declinedOfferCooldownMinutes = this.readPositiveIntegerEnv(
@@ -3869,6 +3881,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       locked.status = 'ASSIGNED';
       locked.stops = await manager.getRepository(ManifestStop).find({ where: { manifestId: id } });
       await enqueueAssignmentEvents(manager, operation.id, locked, locked.stops.filter(stop => stop.stopType === 'PICKUP'));
+      // Only a fully successful acceptance (escrow included) breaks a rejection streak.
+      if (cascadingRejectionEnabled())
+        await this.cascadingRejection.recordAcceptance(manager, locked);
       return locked;
     }, () => true, async () => {
       await this.assertAcceptancePrerequisites(manifest);
@@ -4374,8 +4389,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return { redispatchable, needsManualIntervention };
   }
 
-  async rejectManifest(id: string) {
-    const manifest = await this.closeOfferedManifest(id, 'DRIVER_REJECTED');
+  async rejectManifest(
+    id: string,
+    report: RejectionReport = UNSPECIFIED_REJECTION,
+  ) {
+    const manifest = await this.closeOfferedManifest(
+      id,
+      'DRIVER_REJECTED',
+      report,
+    );
     if (!manifest) {
       throw new ConflictException('Manifest is not in OFFERED status');
     }
@@ -4396,47 +4418,31 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Atomically wins the OFFERED -> REJECTED transition. An accept or another
-   * timeout worker that already changed the status makes this a no-op.
+   * timeout worker that already changed the status makes this a no-op. With
+   * detection enabled, the outcome ledger commits with the transition.
    */
   private async closeOfferedManifest(
     id: string,
     resolution: Exclude<ManifestOfferResolution, 'RETRY_EXHAUSTED'>,
+    report: RejectionReport | null = null,
   ): Promise<Manifest | null> {
-    const manifest = await this.manifestRepo.findOne({
-      where: { id },
-      relations: { stops: true },
-    });
-    if (!manifest) {
-      throw new NotFoundException('Manifest not found');
-    }
-
-    const result = await this.manifestRepo
-      .createQueryBuilder()
-      .update(Manifest)
-      .set({ status: 'REJECTED', offerResolution: resolution })
-      .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
-      .execute();
-    if (!result.affected) {
-      return null;
-    }
-
-    await this.stopRepo
-      .createQueryBuilder()
-      .update(ManifestStop)
-      .set({ status: 'CANCELED' })
-      .where('manifest_id = :manifestId AND status = :pending', {
-        manifestId: id,
-        pending: 'PENDING',
-      })
-      .execute();
-    manifest.status = 'REJECTED';
-    manifest.offerResolution = resolution;
-    manifest.stops.forEach((stop) => {
-      if (stop.status === 'PENDING') {
-        stop.status = 'CANCELED';
-      }
-    });
-    return manifest;
+    const record = cascadingRejectionEnabled();
+    return this.manifestRepo.manager.transaction((manager) =>
+      closeOfferInTransaction(
+        manager,
+        id,
+        resolution,
+        record
+          ? (tx, manifest) =>
+              this.cascadingRejection.recordClose(
+                tx,
+                manifest,
+                resolution,
+                report,
+              )
+          : undefined,
+      ),
+    );
   }
 
   private async handleClosedManifestOffer(manifest: Manifest): Promise<void> {

@@ -31,6 +31,8 @@ import { EscrowAcceptanceOperations1760000000002 } from './migrations/1760000000
 import { AssignmentEventPublisher } from './dispatch/assignment-event-publisher.service';
 import { AssignmentEventOutbox1760000000003 } from './migrations/1760000000003-AssignmentEventOutbox';
 import { AgentApprovalReceipts1760000000004 } from './migrations/1760000000004-AgentApprovalReceipts';
+import { DispatchOfferOutcomes1760000000005 } from './migrations/1760000000005-DispatchOfferOutcomes';
+import { DispatchRejectionWarnings1760000000006 } from './migrations/1760000000006-DispatchRejectionWarnings';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
 import { AgentModule } from './agent/host/agent.module';
@@ -95,6 +97,10 @@ import { ScheduleModule } from '@nestjs/schedule';
           EscrowAcceptanceOperations1760000000002,
           AssignmentEventOutbox1760000000003,
           AgentApprovalReceipts1760000000004,
+          // Ledger tables are migration-only (like agent_approval_receipts):
+          // synchronize must not create them before their triggers exist.
+          DispatchOfferOutcomes1760000000005,
+          DispatchRejectionWarnings1760000000006,
         ],
         // Ordering (synchronize, then migrations) is handled by dataSourceFactory.
         migrationsRun: false,
