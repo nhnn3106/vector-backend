@@ -4,8 +4,9 @@ export class ArrivalExceptionRequest1760000000001 implements MigrationInterface 
   name = 'ArrivalExceptionRequest1760000000001';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"');
     await queryRunner.query(
-      `CREATE TABLE "arrival_exception_requests" (
+      `CREATE TABLE IF NOT EXISTS "arrival_exception_requests" (
         "id" uuid NOT NULL DEFAULT uuid_generate_v4(),
         "manifest_id" uuid NOT NULL,
         "stop_id" uuid NOT NULL,
