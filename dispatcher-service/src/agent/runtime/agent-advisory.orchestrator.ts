@@ -4,7 +4,9 @@ import { OfflineDecisionResultSchema } from '../contracts/offline-decision.schem
 import { createHash, randomUUID } from 'node:crypto';
 import { createAgentExecutionContext } from '../contracts/agent-context';
 import {
+  CascadingRejectionEventSchema,
   RedispatchExhaustedEventSchema,
+  type CascadingRejectionEvent,
   type RedispatchExhaustedEvent,
 } from '../contracts/agent-events';
 import {
@@ -24,6 +26,7 @@ import {
 import { AgentDecisionRepository } from '../persistence/agent-decision.repository';
 import { AgentRunRepository } from '../persistence/agent-run.repository';
 import { UuidSchema, ToolResultSchema } from '../contracts/agent.schemas';
+import type { CascadingEvidence } from '../decision/cascading-rejection.advisory';
 
 /** Implementations must use authenticated producer/backend reads, not message or
  * model claims. Runtime composition is deliberately separate from AppModule. */
@@ -31,6 +34,16 @@ export interface AgentAdvisoryPorts {
   attestEvent(event: RedispatchExhaustedEvent): Promise<void>;
   select(manifestId: string, caseRef: string): Promise<InvestigationSelection>;
   reads: InvestigationReadPorts;
+  /** Required only when the cascading-rejection child flag is enabled. */
+  cascading?: AgentCascadingPorts;
+}
+export interface AgentCascadingPorts {
+  attestCascadingEvent(event: CascadingRejectionEvent): Promise<void>;
+  cascadingEvidence(
+    warningId: string,
+  ): Promise<Omit<CascadingEvidence, 'order'>>;
+  /** One authenticated Order detail read; a failure becomes unknown fields. */
+  orderFacts(parentOrderId: string): Promise<CascadingEvidence['order']>;
 }
 export class AgentAdvisoryOrchestrator {
   private busy = false;
@@ -87,9 +100,38 @@ export class AgentAdvisoryOrchestrator {
 
   /** Broker ACK is allowed only after this transaction completes. */
   async admit(input: unknown) {
+    if (
+      typeof input === 'object' &&
+      input !== null &&
+      'eventType' in input &&
+      input.eventType === 'dispatch.cascading_rejection.v1'
+    )
+      return this.admitCascading(input);
     const event = RedispatchExhaustedEventSchema.parse(input);
     await this.bounded(this.ports.attestEvent(event), this.runs.readTimeoutMs);
     return this.runs.admit(event);
+  }
+  /** A disabled child flag is a durable decision not to diagnose: the caller ACKs
+   * without creating a case. The exhausted path keeps its requeue behavior. */
+  private async admitCascading(input: unknown): Promise<
+    | { disposition: 'DISABLED' }
+    | (Awaited<ReturnType<AgentRunRepository['admitCascading']>> & {
+        disposition: 'ADMITTED';
+      })
+  > {
+    const event = CascadingRejectionEventSchema.parse(input);
+    if (!this.runs.cascadingRejectionEnabled)
+      return { disposition: 'DISABLED' };
+    const ports = this.ports.cascading;
+    if (!ports) throw new Error('AGENT_CASCADING_PORTS_MISSING');
+    await this.bounded(
+      ports.attestCascadingEvent(event),
+      this.runs.readTimeoutMs,
+    );
+    return {
+      disposition: 'ADMITTED',
+      ...(await this.runs.admitCascading(event)),
+    };
   }
   /** Polling durable QUEUED runs recovers an ACK followed by process restart. */
   async tick() {
