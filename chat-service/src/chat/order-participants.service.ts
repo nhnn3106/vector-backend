@@ -146,7 +146,7 @@ export class OrderParticipantsService {
     return [...new Set(userIds.filter((id): id is string => !!id))];
   }
 
-  private async resolveUserIdForDriver(driverId: string): Promise<string | undefined> {
+  async resolveUserIdForDriver(driverId: string): Promise<string | undefined> {
     const fleetUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
     try {
       const response = await fetch(`${fleetUrl}/api/v1/drivers/${encodeURIComponent(driverId)}`, {
@@ -164,7 +164,7 @@ export class OrderParticipantsService {
     }
   }
 
-  private internalHeaders(): Record<string, string> {
+  internalHeaders(): Record<string, string> {
     const key = process.env.INTERNAL_API_KEY;
     return key ? { 'X-Internal-Api-Key': key } : {};
   }
