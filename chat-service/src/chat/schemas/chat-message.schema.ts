@@ -6,8 +6,13 @@ export type CallLogStatus = 'COMPLETED' | 'MISSED' | 'REJECTED';
 
 @Schema({ timestamps: true })
 export class ChatMessage extends Document {
-  @Prop({ required: true })
-  orderId: string;
+  /** Hội thoại theo đơn (doanh nghiệp ↔ tài xế). Có đúng một trong orderId / incidentId. */
+  @Prop()
+  orderId?: string;
+
+  /** Hội thoại theo sự cố (tài xế ↔ quản trị viên) — doanh nghiệp không thấy. */
+  @Prop()
+  incidentId?: string;
 
   @Prop({ required: true })
   senderId: string;
@@ -35,3 +40,11 @@ export class ChatMessage extends Document {
 
 export const ChatMessageSchema = SchemaFactory.createForClass(ChatMessage);
 ChatMessageSchema.index({ orderId: 1, createdAt: 1 });
+ChatMessageSchema.index({ incidentId: 1, createdAt: 1 });
+ChatMessageSchema.pre('validate', function (next) {
+  if (!this.orderId === !this.incidentId) {
+    next(new Error('A chat message belongs to exactly one order or one incident.'));
+    return;
+  }
+  next();
+});

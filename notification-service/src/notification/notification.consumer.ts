@@ -136,27 +136,35 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
         }).then((notification) => this.notificationGateway.notifyUser(payload.customerId, notification));
         return;
       case 'chat.message.created':
+        // incidentId = hội thoại sự cố (chỉ admin nhắn tài xế mới tới đây).
         await this.notificationService.createAndNotify({
           userId: payload.recipientId,
-          title: 'Tin nhắn mới',
+          title: payload.incidentId ? `Quản trị viên · Sự cố ${payload.threadCode ?? ''}`.trim() : 'Tin nhắn mới',
           body: payload.content,
           type: 'CHAT_MESSAGE',
-          data: { orderId: payload.orderId, senderId: payload.senderId },
+          data: payload.incidentId
+            ? { incidentId: payload.incidentId, incidentCode: payload.threadCode, senderId: payload.senderId }
+            : { orderId: payload.orderId, senderId: payload.senderId },
         }).then((notification) => this.notificationGateway.notifyUser(payload.recipientId, notification));
         return;
       case 'chat.call.missed': {
         // Cuộc gọi thoại trong app không đổ chuông được khi app/trang đã đóng
         // (chỉ có socket), nên báo nhỡ qua push để người nhận gọi lại.
+        const callerRole = String(payload.callerRole ?? '').replace(/^ROLE_/, '');
         const caller =
           payload.callerName ||
-          (String(payload.callerRole ?? '').replace(/^ROLE_/, '') === 'DRIVER' ? 'Tài xế' : 'Doanh nghiệp');
-        const orderLabel = payload.orderCode || payload.orderId;
+          (callerRole === 'DRIVER' ? 'Tài xế' : callerRole === 'SUPER_ADMIN' ? 'Quản trị viên' : 'Doanh nghiệp');
+        const subject = payload.incidentId
+          ? `sự cố ${payload.threadCode || payload.incidentId}`
+          : `đơn ${payload.orderCode || payload.orderId}`;
         await this.notificationService.createAndNotify({
           userId: payload.recipientId,
           title: 'Cuộc gọi nhỡ',
-          body: `${caller} đã gọi cho bạn về đơn ${orderLabel}.`,
+          body: `${caller} đã gọi cho bạn về ${subject}.`,
           type: 'MISSED_CALL',
-          data: { kind: 'MISSED_CALL', orderId: payload.orderId, orderCode: payload.orderCode, callerId: payload.callerId },
+          data: payload.incidentId
+            ? { kind: 'MISSED_CALL', incidentId: payload.incidentId, incidentCode: payload.threadCode, callerId: payload.callerId }
+            : { kind: 'MISSED_CALL', orderId: payload.orderId, orderCode: payload.orderCode, callerId: payload.callerId },
         }).then((notification) => this.notificationGateway.notifyUser(payload.recipientId, notification));
         return;
       }
