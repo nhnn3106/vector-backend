@@ -12,6 +12,10 @@ import {
   AgentProposalApprovalRequestSchema,
   type AgentProposalApprovalReceipt,
 } from './dto/agent-proposal-approval.schemas';
+import {
+  AgentMultiVehicleApprovalReceiptSchema,
+  type AgentMultiVehicleApprovalReceipt,
+} from './dto/agent-multi-vehicle-proposal-approval.schemas';
 
 export type ApprovalReceiptCommand = {
   identity: unknown;
@@ -63,6 +67,39 @@ function projection(row: Record<string, any>): AgentProposalApprovalReceipt {
     manifestId: row.manifest_id,
     createdAt: new Date(row.created_at).toISOString(),
   });
+}
+
+type ReceiptRow = Record<string, unknown> & {
+  receipt_id: string;
+  case_id: string;
+  decision_fingerprint: string;
+  request_fingerprint: string;
+  action: string;
+};
+
+async function partManifestIds(
+  manager: EntityManager,
+  row: ReceiptRow,
+): Promise<string[] | null> {
+  if (row.action !== 'APPROVE') return null;
+  const parts: { manifest_id: string }[] = await manager.query(
+    'SELECT manifest_id FROM public.agent_approval_receipt_parts WHERE receipt_id=$1 ORDER BY part_index',
+    [row.receipt_id],
+  );
+  // A single-vehicle receipt reusing this key is not a multi-vehicle outcome.
+  if (parts.length < 2)
+    throw new ConflictException('APPROVAL_IDEMPOTENCY_CONFLICT');
+  return parts.map((part) => part.manifest_id);
+}
+
+function multiProjection(
+  row: ReceiptRow,
+  manifestIds: string[] | null,
+): AgentMultiVehicleApprovalReceipt {
+  const base = Object.fromEntries(
+    Object.entries(projection(row)).filter(([key]) => key !== 'manifestId'),
+  );
+  return AgentMultiVehicleApprovalReceiptSchema.parse({ ...base, manifestIds });
 }
 
 /** No HTTP/DI/runtime activation here. The callback must only do local DB writes. */
@@ -119,6 +156,60 @@ export class AgentApprovalReceiptRepository {
     createOffer: (manager: EntityManager) => Promise<string>,
     validateNew?: (manager: EntityManager) => Promise<void>,
   ): Promise<AgentProposalApprovalReceipt> {
+    const { row } = await this.arbitrate(
+      command,
+      async (manager) => [await createOffer(manager)],
+      validateNew,
+      false,
+    );
+    return projection(row);
+  }
+
+  async replayMultiVehicle(
+    identityInput: unknown,
+    requestInput: unknown,
+    actorId: string,
+  ): Promise<AgentMultiVehicleApprovalReceipt | null> {
+    const identity = AgentProposalApprovalIdentitySchema.parse(identityInput);
+    const request = AgentProposalApprovalRequestSchema.parse(requestInput);
+    const [row] = await this.manager.query<(ReceiptRow | undefined)[]>(
+      'SELECT * FROM public.agent_approval_receipts WHERE idempotency_key=$1',
+      [identity.idempotencyKey],
+    );
+    if (!row) return null;
+    const normalized = normalizeApprovalReceiptCommand({
+      identity,
+      request,
+      actorId,
+      caseId: row.case_id,
+      decisionFingerprint: row.decision_fingerprint,
+    });
+    if (row.request_fingerprint !== normalized.requestFingerprint)
+      throw new ConflictException('APPROVAL_IDEMPOTENCY_CONFLICT');
+    return multiProjection(row, await partManifestIds(this.manager, row));
+  }
+
+  /** createOffers returns one manifest id per split part, in part order. */
+  async decideMultiVehicle(
+    command: ApprovalReceiptCommand,
+    createOffers: (manager: EntityManager) => Promise<string[]>,
+    validateNew?: (manager: EntityManager) => Promise<void>,
+  ): Promise<AgentMultiVehicleApprovalReceipt> {
+    const { row, manifestIds } = await this.arbitrate(
+      command,
+      createOffers,
+      validateNew,
+      true,
+    );
+    return multiProjection(row, manifestIds);
+  }
+
+  private async arbitrate(
+    command: ApprovalReceiptCommand,
+    createOffers: (manager: EntityManager) => Promise<string[]>,
+    validateNew: ((manager: EntityManager) => Promise<void>) | undefined,
+    withParts: boolean,
+  ): Promise<{ row: ReceiptRow; manifestIds: string[] | null }> {
     if (this.manager.queryRunner?.isTransactionActive)
       throw new ConflictException('APPROVAL_ROOT_TRANSACTION_REQUIRED');
     const input = normalizeApprovalReceiptCommand(command);
@@ -144,7 +235,13 @@ export class AgentApprovalReceiptRepository {
           if (existing) {
             if (existing.request_fingerprint !== input.requestFingerprint)
               throw new ConflictException('APPROVAL_IDEMPOTENCY_CONFLICT');
-            return projection(existing);
+            const stored = existing as ReceiptRow;
+            return {
+              row: stored,
+              manifestIds: withParts
+                ? await partManifestIds(manager, stored)
+                : null,
+            };
           }
           const [decided] = await manager.query(
             'SELECT receipt_id FROM public.agent_approval_receipts WHERE proposal_id=$1',
@@ -152,10 +249,18 @@ export class AgentApprovalReceiptRepository {
           );
           if (decided) throw new ConflictException('PROPOSAL_ALREADY_DECIDED');
           if (validateNew) await validateNew(manager);
-          const manifestId =
+          const manifestIds =
             input.action === 'APPROVE'
-              ? UuidSchema.parse(await createOffer(manager)).toLowerCase()
+              ? (await createOffers(manager)).map((id) =>
+                  UuidSchema.parse(id).toLowerCase(),
+                )
               : null;
+          if (
+            manifestIds &&
+            (withParts ? manifestIds.length < 2 : manifestIds.length !== 1)
+          )
+            throw new ConflictException('APPROVAL_MANIFEST_COUNT_INVALID');
+          const manifestId = manifestIds?.[0] ?? null;
           const [row] = await manager.query(
             `INSERT INTO public.agent_approval_receipts
           (receipt_id,schema_version,idempotency_key,case_id,decision_id,proposal_id,
@@ -176,7 +281,14 @@ export class AgentApprovalReceiptRepository {
               manifestId,
             ],
           );
-          return projection(row);
+          const created = row as ReceiptRow;
+          if (withParts && manifestIds)
+            for (const [index, id] of manifestIds.entries())
+              await manager.query(
+                'INSERT INTO public.agent_approval_receipt_parts (receipt_id,part_index,manifest_id) VALUES($1,$2,$3)',
+                [created.receipt_id, index, id],
+              );
+          return { row: created, manifestIds };
         },
       );
     } catch (error) {

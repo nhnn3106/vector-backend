@@ -1,5 +1,6 @@
 import { BadRequestException, Controller, Post, Get, Patch, Body, Param, NotFoundException, Query, Req, UseGuards, ForbiddenException, Headers, Header, ParseUUIDPipe, Optional, HttpCode, ServiceUnavailableException } from '@nestjs/common';
 import { AgentApprovalService } from './agent-approval.service';
+import { AgentMultiVehicleApprovalService } from './agent-multi-vehicle-approval.service';
 import type { AuthenticatedDispatcherRequest } from './dispatcher-auth.guard';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth, ApiBody, ApiHeader } from '@nestjs/swagger';
 import { DELIVERY_FAILURE_REASONS, StopStatusUpdateDto } from './dto/stop-status.dto';
@@ -14,6 +15,9 @@ import type { AuthenticatedDriverRequest } from './driver-auth.guard';
 import { DispatcherAuthGuard } from './dispatcher-auth.guard';
 import { InternalApiKeyGuard } from '../demand/internal-api-key.guard';
 import { ManifestEtaService } from './manifest-eta.service';
+import { PeakHourBatchService } from './peak-hour-batch.service';
+import { TriggerBatchSchema } from './dto/peak-hour-batch.dto';
+import { RejectManifestBodySchema } from './dto/reject-manifest.dto';
 import {
   ManifestViewerAuthGuard,
   type ManifestViewerRequest,
@@ -46,7 +50,42 @@ export class DispatchController {
     private readonly dispatchService: DispatchService,
     private readonly manifestEtaService: ManifestEtaService,
     @Optional() private readonly agentApproval?: AgentApprovalService,
+    @Optional() private readonly peakHourBatch?: PeakHourBatchService,
+    @Optional()
+    private readonly agentMultiVehicleApproval?: AgentMultiVehicleApprovalService,
   ) {}
+
+  @Post('dispatch/batch/trigger')
+  @UseGuards(DispatcherAuthGuard)
+  @HttpCode(200)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Chạy batch dispatch VRP toàn cục ngay',
+    description:
+      'Gom toàn bộ đơn STANDARD đang chờ và xe rảnh, chạy một lần VRP toàn cục bất kể giờ cao điểm. 409 nếu đang có batch chạy.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'A batch dispatch is already running.',
+  })
+  async triggerBatch(@Body() body: unknown) {
+    if (!this.peakHourBatch)
+      throw new ServiceUnavailableException({ code: 'PEAK_BATCH_UNAVAILABLE' });
+    const parsed = TriggerBatchSchema.safeParse(body ?? {});
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues);
+    return this.peakHourBatch.triggerManual(parsed.data);
+  }
+
+  @Get('dispatch/batch/status')
+  @UseGuards(DispatcherAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Trạng thái batch dispatch giờ cao điểm' })
+  async batchStatus() {
+    if (!this.peakHourBatch)
+      throw new ServiceUnavailableException({ code: 'PEAK_BATCH_UNAVAILABLE' });
+    return this.peakHourBatch.getStatus();
+  }
 
   @Post('dispatch/agent-proposals/:proposalId/approval')
   @UseGuards(DispatcherAuthGuard)
@@ -68,6 +107,31 @@ export class DispatchController {
     @Query('decisionId') decisionId: string, @Req() request: AuthenticatedDispatcherRequest) {
     if (!this.agentApproval) throw new ServiceUnavailableException({ code: 'APPROVAL_API_UNAVAILABLE' });
     return { data: await this.agentApproval.read(proposalId, decisionId, request.dispatcher.userId) };
+  }
+
+  @Post('dispatch/agent-multi-vehicle-proposals/:proposalId/approval')
+  @UseGuards(DispatcherAuthGuard)
+  @HttpCode(200)
+  @ApiBearerAuth()
+  async approveMultiVehicleProposal(
+    @Param('proposalId') proposalId: string,
+    @Headers('idempotency-key') key: string | undefined,
+    @Body() body: unknown,
+    @Req() request: AuthenticatedDispatcherRequest,
+  ) {
+    if (!this.agentMultiVehicleApproval)
+      throw new ServiceUnavailableException({
+        code: 'MULTI_VEHICLE_APPROVAL_API_UNAVAILABLE',
+      });
+    return {
+      data: await this.agentMultiVehicleApproval.decide(
+        proposalId,
+        key,
+        body,
+        request.dispatcher.userId,
+        request.headers.authorization!,
+      ),
+    };
   }
 
   @Post('dispatch/auto-plan')
@@ -316,12 +380,20 @@ export class DispatchController {
   })
   @ApiParam({ name: 'id', description: 'Manifest UUID' })
   @ApiResponse({ status: 200, description: 'Manifest rejected.' })
+  @ApiResponse({ status: 400, description: 'Invalid rejection reason body.' })
   async rejectManifest(
     @Param('id') id: string,
     @Req() request: AuthenticatedDriverRequest,
+    @Body() body?: unknown,
   ) {
+    // Validate before ownership/close so a bad body never closes the offer.
+    const parsed = RejectManifestBodySchema.safeParse(body ?? {});
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues);
     await this.dispatchService.assertManifestOwner(id, request.driver.id);
-    const manifest = await this.dispatchService.rejectManifest(id);
+    const manifest = await this.dispatchService.rejectManifest(
+      id,
+      parsed.data,
+    );
     return { success: true, data: manifest };
   }
 

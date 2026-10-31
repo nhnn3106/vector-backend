@@ -7,6 +7,7 @@ import {
   AgentVrpSimulation,
   type AgentSimulationHttp,
 } from './agent-vrp.simulation';
+import { AgentMultiVehicleVrpSimulation } from './agent-multi-vehicle-vrp.simulation';
 import type { Channel } from 'amqplib';
 import type { DataSource } from 'typeorm';
 import { AgentConfigSchema, type AgentConfig } from '../agent-config';
@@ -51,6 +52,12 @@ export function composeAgentAdvisoryRuntime(input: {
     undefined,
     input.simulationHttp
       ? new AgentVrpSimulation(input.producerRead, input.simulationHttp)
+      : undefined,
+    input.simulationHttp && config.multiVehicleSplitEnabled
+      ? new AgentMultiVehicleVrpSimulation(
+          input.producerRead,
+          input.simulationHttp,
+        )
       : undefined,
     input.reasoningSettings &&
       config.llmEnabled &&

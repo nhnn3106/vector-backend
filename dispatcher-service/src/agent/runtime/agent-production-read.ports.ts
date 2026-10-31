@@ -17,7 +17,10 @@ import {
   UtcTimestampSchema,
 } from '../contracts/agent.schemas';
 import { AgentProducerEventReader } from './agent-producer-event.reader';
-import type { AgentAdvisoryPorts } from './agent-advisory.orchestrator';
+import type {
+  AgentAdvisoryPorts,
+  AgentCascadingPorts,
+} from './agent-advisory.orchestrator';
 
 export type AgentBusinessRead = (
   sql: string,
@@ -58,6 +61,54 @@ export class AgentProductionReadPorts implements AgentAdvisoryPorts {
   attestEvent(input: Parameters<AgentProducerEventReader['attestEvent']>[0]) {
     return this.producer.attestEvent(input);
   }
+  readonly cascading: AgentCascadingPorts = {
+    attestCascadingEvent: (event) => this.producer.attestCascadingEvent(event),
+    cascadingEvidence: (warningId) =>
+      this.producer.cascadingEvidence(warningId),
+    orderFacts: async (parentOrderIdInput) => {
+      const parentOrderId = UuidSchema.parse(parentOrderIdInput).toLowerCase();
+      try {
+        // OrderController returns ApiResponse<OrderResponse>.
+        const raw = z
+          .object({ data: z.record(z.string(), z.unknown()) })
+          .parse(
+            await this.get('order', `/api/v1/orders/${parentOrderId}`),
+          ).data;
+        if (String(raw.id).toLowerCase() !== parentOrderId) return null;
+        const text = (value: unknown) =>
+          typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value)
+            ? value
+            : null;
+        const items = z
+          .array(z.object({ declaredValue: z.unknown() }).passthrough())
+          .max(100)
+          .safeParse(raw.items);
+        const values = items.success
+          ? items.data.map((item) =>
+              typeof item.declaredValue === 'number' ||
+              typeof item.declaredValue === 'string'
+                ? Number(item.declaredValue)
+                : Number.NaN,
+            )
+          : [];
+        // A recorded attribute only; never a basis for lowering declared value.
+        const declared =
+          values.length &&
+          values.every((v) => Number.isSafeInteger(v) && v >= 0)
+            ? String(values.reduce((sum, v) => sum + v, 0))
+            : null;
+        return {
+          ORDER_STATUS: text(raw.status),
+          PAYMENT_STATUS: text(raw.paymentStatus),
+          SERVICE_TYPE: text(raw.serviceType),
+          DECLARED_VALUE_TOTAL: declared,
+        };
+      } catch {
+        // Dependency and malformed-response failures stay unknown evidence.
+        return null;
+      }
+    },
+  };
   private async manifest(id: string) {
     const rows = z
       .array(rowSchema)

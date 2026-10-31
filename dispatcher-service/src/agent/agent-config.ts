@@ -10,6 +10,8 @@ export const AgentConfigSchema = z
     enabled: z.boolean(),
     llmEnabled: z.boolean(),
     retentionEnabled: z.boolean(),
+    multiVehicleSplitEnabled: z.boolean(),
+    cascadingRejectionEnabled: z.boolean(),
     maxToolExecutions: bounded(AGENT_HARD_CAPS.toolExecutions),
     maxToolProjectionBytes: bounded(AGENT_HARD_CAPS.toolProjectionBytes),
     maxInputProjectionBytes: bounded(AGENT_HARD_CAPS.inputProjectionBytes),
@@ -40,8 +42,15 @@ export const AgentConfigSchema = z
   .superRefine((config, ctx) => {
     const issue = (message: string) =>
       ctx.addIssue({ code: 'custom', message });
-    if ((config.llmEnabled || config.retentionEnabled) && !config.enabled)
+    if (
+      (config.llmEnabled ||
+        config.retentionEnabled ||
+        config.cascadingRejectionEnabled) &&
+      !config.enabled
+    )
       issue('Child flags require Agent enabled');
+    if (config.multiVehicleSplitEnabled && !config.enabled)
+      issue('Multi-vehicle split requires Agent enabled');
     if (config.llmEnabled && config.liveInferenceGate !== 'OPERATOR_APPROVED')
       issue('BLOCKED_LIVE_INFERENCE');
     if (config.maxToolProjectionBytes > config.maxInputProjectionBytes)
@@ -68,6 +77,8 @@ const defaults = Object.freeze({
   enabled: false,
   llmEnabled: false,
   retentionEnabled: false,
+  multiVehicleSplitEnabled: false,
+  cascadingRejectionEnabled: false,
   maxToolExecutions: 8,
   maxToolProjectionBytes: 8192,
   maxInputProjectionBytes: 49152,
@@ -98,6 +109,8 @@ const booleanKeys = {
   AGENT_ENABLED: 'enabled',
   AGENT_LLM_ENABLED: 'llmEnabled',
   AGENT_RETENTION_ENABLED: 'retentionEnabled',
+  AGENT_MULTI_VEHICLE_SPLIT_ENABLED: 'multiVehicleSplitEnabled',
+  AGENT_CASCADING_REJECTION_ENABLED: 'cascadingRejectionEnabled',
 } as const;
 const integerKeys = {
   AGENT_MAX_TOOL_EXECUTIONS: 'maxToolExecutions',

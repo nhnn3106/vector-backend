@@ -1,6 +1,10 @@
 import { Check, Column, Entity, Index, PrimaryColumn, Unique } from 'typeorm';
 
-export type AgentCaseKind = 'REDISPATCH_EXHAUSTED' | 'SYNTHETIC';
+export type AgentCaseKind =
+  | 'REDISPATCH_EXHAUSTED'
+  | 'SYNTHETIC'
+  | 'CASCADING_REJECTION'
+  | 'MULTI_VEHICLE_SPLIT';
 export type AgentCaseState = 'OPEN' | 'TOMBSTONED';
 
 @Entity('agent_cases')
@@ -9,22 +13,45 @@ export type AgentCaseState = 'OPEN' | 'TOMBSTONED';
   unique: true,
   where: '"case_kind" = \'REDISPATCH_EXHAUSTED\'',
 })
+@Index('uq_agent_cases_cascading_warning', ['sourceWarningId'], {
+  unique: true,
+  where: '"case_kind" = \'CASCADING_REJECTION\'',
+})
+@Index('uq_agent_cases_split_order', ['sourceOrderId'], {
+  unique: true,
+  where: '"case_kind" = \'MULTI_VEHICLE_SPLIT\'',
+})
 @Index('idx_agent_cases_cooldown', ['cooldownUntil'], {
   where: '"cooldown_until" IS NOT NULL',
 })
 @Check(
   'ck_agent_cases_kind',
-  "\"case_kind\" IN ('REDISPATCH_EXHAUSTED', 'SYNTHETIC')",
+  "\"case_kind\" IN ('REDISPATCH_EXHAUSTED', 'SYNTHETIC', 'CASCADING_REJECTION', 'MULTI_VEHICLE_SPLIT')",
 )
 @Check('ck_agent_cases_state', "\"state\" IN ('OPEN', 'TOMBSTONED')")
 @Check(
   'ck_agent_cases_source_identity',
   `("case_kind" = 'REDISPATCH_EXHAUSTED'
       AND "source_manifest_id" IS NOT NULL
+      AND "source_shipment_unit_ids" IS NULL
+      AND "source_warning_id" IS NULL
       AND "episode_key" = 'redispatch-exhausted:' || "source_manifest_id"::text)
+    OR ("case_kind" = 'MULTI_VEHICLE_SPLIT'
+      AND "source_order_id" IS NOT NULL
+      AND "source_warning_id" IS NULL
+      AND "source_shipment_unit_ids" IS NOT NULL
+      AND cardinality("source_shipment_unit_ids") BETWEEN 2 AND 100
+      AND "episode_key" = 'multi-vehicle-split:' || "source_order_id"::text)
     OR ("case_kind" = 'SYNTHETIC'
       AND "source_manifest_id" IS NULL
-      AND "episode_key" = 'synthetic:' || "id"::text)`,
+      AND "source_warning_id" IS NULL
+      AND "source_shipment_unit_ids" IS NULL
+      AND "episode_key" = 'synthetic:' || "id"::text)
+    OR ("case_kind" = 'CASCADING_REJECTION'
+      AND "source_manifest_id" IS NOT NULL
+      AND "source_warning_id" IS NOT NULL
+      AND "source_shipment_unit_ids" IS NULL
+      AND "episode_key" = 'cascading-rejection:' || "source_warning_id"::text)`,
 )
 @Check(
   'ck_agent_cases_generation_cursor',
@@ -58,6 +85,22 @@ export class AgentCase {
   // An internal reference, deliberately without a business-table foreign key.
   @Column({ name: 'source_manifest_id', type: 'uuid', nullable: true })
   sourceManifestId: string | null;
+
+  // The dispatcher rejection warning; required only for CASCADING_REJECTION.
+  @Column({ name: 'source_warning_id', type: 'uuid', nullable: true })
+  sourceWarningId: string | null;
+
+  @Column({ name: 'source_order_id', type: 'uuid', nullable: true })
+  sourceOrderId: string | null;
+
+  // Units named by the attested producer event; the worker never re-reads the producer outbox.
+  @Column({
+    name: 'source_shipment_unit_ids',
+    type: 'uuid',
+    array: true,
+    nullable: true,
+  })
+  sourceShipmentUnitIds: string[] | null;
 
   @Column({ name: 'episode_key', type: 'varchar', length: 80 })
   episodeKey: string;

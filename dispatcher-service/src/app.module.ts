@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import type { DataSourceOptions } from 'typeorm';
+import { bootstrapDataSource } from './database/fresh-db-bootstrap';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { Merchant } from './entities/merchant.entity';
@@ -14,7 +16,9 @@ import { ManifestStopPackageNamesSubscriber } from './entities/manifest-stop-pac
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
 import { AgentApprovalService } from './dispatch/agent-approval.service';
+import { AgentMultiVehicleApprovalService } from './dispatch/agent-multi-vehicle-approval.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
+import { PeakHourBatchService } from './dispatch/peak-hour-batch.service';
 import { DriverAuthGuard } from './dispatch/driver-auth.guard';
 import { ManifestEtaService } from './dispatch/manifest-eta.service';
 import { ManifestViewerAuthGuard } from './dispatch/manifest-viewer-auth.guard';
@@ -28,6 +32,10 @@ import { EscrowAcceptanceOperations1760000000002 } from './migrations/1760000000
 import { AssignmentEventPublisher } from './dispatch/assignment-event-publisher.service';
 import { AssignmentEventOutbox1760000000003 } from './migrations/1760000000003-AssignmentEventOutbox';
 import { AgentApprovalReceipts1760000000004 } from './migrations/1760000000004-AgentApprovalReceipts';
+import { RejectionWarningController } from './dispatch/cascading-rejection/rejection-warning.controller';
+import { DispatchOfferOutcomes1760000000005 } from './migrations/1760000000005-DispatchOfferOutcomes';
+import { DispatchRejectionWarnings1760000000006 } from './migrations/1760000000006-DispatchRejectionWarnings';
+import { AgentApprovalReceiptParts1760000000007 } from './migrations/1760000000007-AgentApprovalReceiptParts';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
 import { AgentModule } from './agent/host/agent.module';
@@ -64,50 +72,60 @@ import { ScheduleModule } from '@nestjs/schedule';
 @Module({
   imports: [
     ScheduleModule.forRoot(),
-    TypeOrmModule.forRoot({
-      type: 'postgres',
-      host: dbHost,
-      port: dbPort,
-      username: dbUser,
-      password: dbPassword,
-      database: dbName,
-      ssl: isSsl ? { rejectUnauthorized: false } : false,
-      entities: [
-        Merchant,
-        DispatcherOrder,
-        ExternalHub,
-        Zone,
-        Manifest,
-        ManifestStop,
-        ManifestAddonOffer,
-        ArrivalExceptionRequest,
-        EscrowAcceptanceOperation,
-      ],
-      subscribers: [ManifestStopPackageNamesSubscriber],
-      synchronize: synchronizeSchema,
-      migrations: [
-        StopStatusEventOutbox1760000000000,
-        ArrivalExceptionRequest1760000000001,
-        EscrowAcceptanceOperations1760000000002,
-        AssignmentEventOutbox1760000000003,
-        AgentApprovalReceipts1760000000004,
-      ],
-      migrationsRun: true,
-      // Neon can briefly fail DNS/TLS or terminate an idle pooled socket. Bound
-      // each attempt, reuse healthy connections and let Nest retry startup long
-      // enough for transient provider/network recovery without retrying writes.
-      connectTimeoutMS: dbConnectTimeoutMs,
-      retryAttempts: dbRetryAttempts,
-      retryDelay: dbRetryDelayMs,
-      verboseRetryLog: true,
-      extra: {
-        max: dbPoolSize,
-        idleTimeoutMillis: dbIdleTimeoutMs,
-        connectionTimeoutMillis: dbConnectTimeoutMs,
-        keepAlive: true,
-        keepAliveInitialDelayMillis: 10_000,
-        maxUses: 7_500,
-      },
+    TypeOrmModule.forRootAsync({
+      useFactory: () => ({
+        type: 'postgres',
+        host: dbHost,
+        port: dbPort,
+        username: dbUser,
+        password: dbPassword,
+        database: dbName,
+        ssl: isSsl ? { rejectUnauthorized: false } : false,
+        entities: [
+          Merchant,
+          DispatcherOrder,
+          ExternalHub,
+          Zone,
+          Manifest,
+          ManifestStop,
+          ManifestAddonOffer,
+          ArrivalExceptionRequest,
+          EscrowAcceptanceOperation,
+        ],
+        subscribers: [ManifestStopPackageNamesSubscriber],
+        synchronize: synchronizeSchema,
+        migrations: [
+          StopStatusEventOutbox1760000000000,
+          ArrivalExceptionRequest1760000000001,
+          EscrowAcceptanceOperations1760000000002,
+          AssignmentEventOutbox1760000000003,
+          AgentApprovalReceipts1760000000004,
+          // Ledger tables are migration-only (like agent_approval_receipts):
+          // synchronize must not create them before their triggers exist.
+          DispatchOfferOutcomes1760000000005,
+          DispatchRejectionWarnings1760000000006,
+          AgentApprovalReceiptParts1760000000007,
+        ],
+        // Ordering (synchronize, then migrations) is handled by dataSourceFactory.
+        migrationsRun: false,
+        // Neon can briefly fail DNS/TLS or terminate an idle pooled socket. Bound
+        // each attempt, reuse healthy connections and let Nest retry startup long
+        // enough for transient provider/network recovery without retrying writes.
+        connectTimeoutMS: dbConnectTimeoutMs,
+        retryAttempts: dbRetryAttempts,
+        retryDelay: dbRetryDelayMs,
+        verboseRetryLog: true,
+        extra: {
+          max: dbPoolSize,
+          idleTimeoutMillis: dbIdleTimeoutMs,
+          connectionTimeoutMillis: dbConnectTimeoutMs,
+          keepAlive: true,
+          keepAliveInitialDelayMillis: 10_000,
+          maxUses: 7_500,
+        },
+      }),
+      dataSourceFactory: (options) =>
+        bootstrapDataSource(options as DataSourceOptions, synchronizeSchema),
     }),
     TypeOrmModule.forFeature([
       Merchant,
@@ -124,12 +142,14 @@ import { ScheduleModule } from '@nestjs/schedule';
     DemandModule,
     AgentModule,
   ],
-  controllers: [AppController, DispatchController],
+  controllers: [AppController, DispatchController, RejectionWarningController],
   providers: [
     AgentApprovalService,
+    AgentMultiVehicleApprovalService,
     AppService,
     DispatchService,
     DispatchGateway,
+    PeakHourBatchService,
     DriverAuthGuard,
     ManifestEtaService,
     ManifestViewerAuthGuard,

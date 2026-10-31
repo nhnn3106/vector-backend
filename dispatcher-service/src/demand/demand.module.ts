@@ -11,5 +11,6 @@ import { InternalApiKeyGuard } from './internal-api-key.guard';
   imports: [TypeOrmModule.forFeature([DispatcherOrder]), RedisModule],
   controllers: [DemandController],
   providers: [DemandService, DriverAuthGuard, InternalApiKeyGuard],
+  exports: [DemandService],
 })
 export class DemandModule {}

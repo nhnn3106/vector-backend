@@ -310,6 +310,32 @@ export class DispatchGateway
     this.server.to(STAFF_ROOM).emit('manifest.updated', payload);
   }
 
+  emitBatchAccumulating(payload: {
+    batchId: string;
+    windowClosesAt: string;
+    accumulatedOrders: number;
+  }) {
+    this.server.to(STAFF_ROOM).emit('dispatch:batch_accumulating', payload);
+  }
+
+  emitBatchDispatching(payload: {
+    batchId: string;
+    totalOrders: number;
+    totalVehicles: number | null;
+  }) {
+    this.server.to(STAFF_ROOM).emit('dispatch:batch_dispatching', payload);
+  }
+
+  emitBatchCompleted(payload: {
+    batchId: string;
+    manifestsCreated: number;
+    ordersDispatched: number;
+    unassignedCount: number;
+    durationMs: number;
+  }) {
+    this.server.to(STAFF_ROOM).emit('dispatch:batch_completed', payload);
+  }
+
   emitManifestUpdated(driverId: string, payload: any) {
     this.emitToDriver(driverId, 'manifest.updated', payload);
   }

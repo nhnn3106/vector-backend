@@ -6,6 +6,9 @@ import { UuidSchema } from '../contracts/agent.schemas';
 import { AgentDecision } from '../entities/agent-decision.entity';
 import { agentDecisionToEnvelope } from '../persistence/agent-decision.mapper';
 
+export const CASCADING_EPISODE_KEY_PATTERN =
+  /^cascading-rejection:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /** Operator view deliberately omits worker leases, config, evidence payloads and audit. */
 export class AgentCaseReader {
   constructor(
@@ -26,12 +29,19 @@ export class AgentCaseReader {
     if (!row) return null;
     const decision = agentDecisionToEnvelope(row);
     const current = await this.runs.readCase(decision.caseId);
-    if (!current || current.caseKind !== 'REDISPATCH_EXHAUSTED') return null;
+    if (
+      !current ||
+      (current.caseKind !== 'REDISPATCH_EXHAUSTED' &&
+        current.caseKind !== 'MULTI_VEHICLE_SPLIT')
+    )
+      return null;
     const latest = current.runs[0];
     return {
       decision,
       decisionFingerprint: row.payloadFingerprint,
+      caseKind: current.caseKind,
       sourceManifestId: current.sourceManifestId,
+      sourceOrderId: current.sourceOrderId,
       current:
         current.state === 'OPEN' &&
         latest?.runId === decision.runId &&
@@ -43,13 +53,25 @@ export class AgentCaseReader {
     const record = await this.runs.readCase(
       UuidSchema.parse(caseIdInput).toLowerCase(),
     );
-    if (!record || record.caseKind !== 'REDISPATCH_EXHAUSTED') return null;
+    if (
+      !record ||
+      (record.caseKind !== 'REDISPATCH_EXHAUSTED' &&
+        record.caseKind !== 'CASCADING_REJECTION')
+    )
+      return null;
     const run = record.runs[0] ?? null;
     const stored = run
       ? await this.decisions.readByRun(record.caseId, run.runId)
       : null;
     return {
       caseId: record.caseId,
+      // Exhausted views keep their existing shape; only the new kind is tagged.
+      ...(record.caseKind === 'CASCADING_REJECTION'
+        ? {
+            caseKind: record.caseKind,
+            sourceWarningId: record.sourceWarningId,
+          }
+        : {}),
       sourceManifestId: record.sourceManifestId,
       state: record.state,
       run: run
@@ -73,6 +95,16 @@ export class AgentCaseReader {
             }
           : null,
     };
+  }
+  /** Admin-web joins a dispatcher warning to its diagnosis by this key. */
+  async byEpisode(episodeKeyInput: string) {
+    if (!CASCADING_EPISODE_KEY_PATTERN.test(episodeKeyInput))
+      throw new Error('AGENT_EPISODE_KEY_INVALID');
+    const row = await this.storage.getRepository(AgentCase).findOne({
+      where: { episodeKey: episodeKeyInput, caseKind: 'CASCADING_REJECTION' },
+      select: { id: true },
+    });
+    return row ? this.read(row.id) : null;
   }
   async byManifest(manifestIdInput: string) {
     const row = await this.storage.getRepository(AgentCase).findOne({

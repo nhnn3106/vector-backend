@@ -1,9 +1,11 @@
 import { enqueueAssignmentEvents } from './assignment-event-outbox';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  forwardRef,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -42,10 +44,23 @@ import { StopStatusEventOutboxService } from './stop-status-event-outbox.service
 import { EscrowAcceptance } from './escrow-acceptance';
 import { EscrowAcceptanceOperation, EscrowReceipt } from '../entities/escrow-acceptance-operation.entity';
 import { shippingFeeShare } from './shipping-fee-share';
-import { RedispatchExhaustedEventSchema } from '../agent/contracts/agent-events';
+import {
+  NoSingleVehicleCapacityEventSchema,
+  RedispatchExhaustedEventSchema,
+} from '../agent/contracts/agent-events';
 import { lockShipmentUnitReservations } from './shipment-unit-reservation';
 import type { z } from 'zod';
 import type { VrpProposalSchema } from '../agent/contracts/vrp-proposal.schemas';
+import { PeakHourBatchService } from './peak-hour-batch.service';
+import {
+  CascadingRejectionRecorder,
+  cascadingRejectionEnabled,
+} from './cascading-rejection/cascading-rejection.recorder';
+import { closeOfferInTransaction } from './cascading-rejection/offer-close';
+import {
+  type RejectionReport,
+  UNSPECIFIED_REJECTION,
+} from './dto/reject-manifest.dto';
 
 /**
  * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
@@ -88,7 +103,24 @@ type PickupCluster = {
   orders: OrderInputDto[];
 };
 
+const SPLIT_EVENT_COOLDOWN_MS = 5 * 60 * 1000;
+/** Fleet-wide for a city; location-service still caps the candidate list. */
+const GLOBAL_BATCH_SEARCH_RADIUS_KM = 1000;
+
 type ManifestOfferResolution = Exclude<Manifest['offerResolution'], null>;
+
+/** The approved route fields persist() applies; a VRP proposal or one split part. */
+export type ApprovedRoute = Pick<
+  z.infer<typeof VrpProposalSchema>,
+  | 'driverId'
+  | 'vehicleId'
+  | 'parentOrderId'
+  | 'shipmentUnitIds'
+  | 'expiresAt'
+  | 'distanceKm'
+  | 'estimatedMinutes'
+  | 'stops'
+>;
 
 type OrderCancellationInstruction = {
   orderId: string;
@@ -111,6 +143,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private isRecoveringUnassignedOrders = false;
   private escrowRecoveryRunning = false;
   private readonly dispatchAttentionNotifiedAt = new Map<string, number>();
+  private readonly splitEventEmittedAt = new Map<string, number>();
   /** Populated by the last gatherAvailableVehicles() call; used to classify why a batch has no vehicle. */
   private lastVehicleSearchDiagnostics: {
     availableDrivers: number;
@@ -134,6 +167,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly maxManifestRedispatchAttempts = this.readPositiveIntegerEnv(
     'MANIFEST_MAX_REDISPATCH_ATTEMPTS',
     3,
+  );
+  private readonly cascadingRejection = new CascadingRejectionRecorder(
+    this.maxManifestRedispatchAttempts,
   );
   /** Drivers who recently rejected or expired an offer are excluded during this cooldown. */
   private readonly declinedOfferCooldownMinutes = this.readPositiveIntegerEnv(
@@ -200,6 +236,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     30_000,
   );
 
+  private readonly agentConfig: { multiVehicleSplitEnabled: boolean } | null =
+    (() => {
+      const enabled = process.env.AGENT_ENABLED;
+      const split = process.env.AGENT_MULTI_VEHICLE_SPLIT_ENABLED;
+      if (enabled !== 'true' || split !== 'true') return null;
+      return { multiVehicleSplitEnabled: true };
+    })();
+
   constructor(
     @InjectRepository(Manifest)
     private readonly manifestRepo: Repository<Manifest>,
@@ -216,6 +260,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     private readonly stopStatusEventOutbox: StopStatusEventOutboxService,
     @Optional()
     private readonly manifestEtaService?: ManifestEtaService,
+    @Optional()
+    @Inject(forwardRef(() => PeakHourBatchService))
+    private readonly peakHourBatch?: PeakHourBatchService,
   ) {}
 
   async onModuleInit() {
@@ -595,6 +642,89 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       firstStopChanged: Boolean(offer.proposedMetrics?.firstStopChanged),
       expiresAt: offer.expiresAt?.toISOString?.() ?? null,
     });
+  }
+
+  /**
+   * Hands oversized split orders to the Agent. At most one event per parent
+   * order per cooldown window; the Agent dedups episodes, this bounds outbox churn.
+   */
+  async emitNoSingleVehicleCapacityEvents(
+    orders: OrderInputDto[],
+    vehicles: VehicleInputDto[],
+  ): Promise<void> {
+    if (!this.agentConfig?.multiVehicleSplitEnabled) return;
+    const maxFleetWeightKg = Math.max(
+      0,
+      ...vehicles.map((v) => v.maxWeightKg || 0),
+    );
+    const maxFleetVolumeCbm = Math.max(
+      0,
+      ...vehicles.map((v) => v.maxVolumeCbm || 0),
+    );
+    const groups = new Map<string, OrderInputDto[]>();
+    for (const order of orders) {
+      if (!order.parentOrderId || !order.shipmentUnitId) continue;
+      const group = groups.get(order.parentOrderId) ?? [];
+      group.push(order);
+      groups.set(order.parentOrderId, group);
+    }
+    const now = Date.now();
+    for (const [parentOrderId, group] of groups) {
+      const previous = this.splitEventEmittedAt.get(parentOrderId);
+      if (previous !== undefined && now - previous < SPLIT_EVENT_COOLDOWN_MS)
+        continue;
+      const totalWeightKg = group.reduce(
+        (sum, o) => sum + (o.weightKg ?? 0),
+        0,
+      );
+      const totalVolumeCbm = group.reduce(
+        (sum, o) => sum + (o.volumeCbm ?? 0),
+        0,
+      );
+      if (
+        totalWeightKg <= maxFleetWeightKg &&
+        totalVolumeCbm <= maxFleetVolumeCbm
+      )
+        continue;
+      const eventId = randomUUID();
+      const event = NoSingleVehicleCapacityEventSchema.safeParse({
+        eventId,
+        eventVersion: 1,
+        eventType: 'dispatch.no_single_vehicle_capacity.v1',
+        aggregateType: 'Order',
+        orderId: parentOrderId,
+        shipmentUnitIds: [
+          ...new Set(group.map((o) => o.shipmentUnitId!.toLowerCase())),
+        ].sort(),
+        totalWeightKg,
+        totalVolumeCbm,
+        maxFleetWeightKg,
+        maxFleetVolumeCbm,
+        occurredAt: new Date(now).toISOString(),
+        correlationId: eventId,
+        causationId: null,
+      });
+      // An event the Agent would reject only dead-letters; keep it out of the outbox.
+      if (!event.success) {
+        this.logger.warn(
+          `Split event for order ${parentOrderId} skipped: incomplete capacity data.`,
+        );
+        continue;
+      }
+      try {
+        await this.manifestRepo.manager.query(
+          `INSERT INTO stop_status_event_outbox
+           (id, aggregate_type, aggregate_id, event_type, payload)
+           VALUES ($1, 'Order', $2, 'dispatch.no_single_vehicle_capacity.v1', $3::jsonb)`,
+          [eventId, parentOrderId, JSON.stringify(event.data)],
+        );
+        this.splitEventEmittedAt.set(parentOrderId, now);
+      } catch (error) {
+        this.logger.error(
+          `Could not record split event for order ${parentOrderId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
   }
 
   /**
@@ -1469,10 +1599,26 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     try {
       const orders = await this.gatherCandidateOrders({ orders: [] });
       if (orders && orders.length > 0) {
-        this.logger.log(
-          `Found ${orders.length} unassigned CREATED order unit(s). Triggering auto-dispatch.`,
-        );
-        await this.planAutoDispatch({ orders });
+        let dispatchNow = orders;
+        let batchDue = false;
+        if (this.peakHourBatch) {
+          try {
+            ({ dispatchNow, batchDue } =
+              await this.peakHourBatch.intercept(orders));
+          } catch (err) {
+            this.logger.warn(
+              `Peak-hour batch unavailable, dispatching greedily: ${(err as Error).message}`,
+            );
+          }
+        }
+        if (dispatchNow.length > 0) {
+          this.logger.log(
+            `Found ${dispatchNow.length} unassigned CREATED order unit(s). Triggering auto-dispatch.`,
+          );
+          await this.planAutoDispatch({ orders: dispatchNow });
+        }
+        // EXPRESS above always goes first; the batch runs after it in the same tick.
+        if (batchDue) await this.peakHourBatch!.dispatchDueBatch();
       }
     } catch (err: any) {
       this.logger.error(`Periodic recovery failed: ${err.message}`);
@@ -1572,6 +1718,43 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     return clusters;
+  }
+
+  /**
+   * Entry point for a freshly created order. While peak batching is active,
+   * STANDARD units stay CREATED for the next recovery tick to batch; EXPRESS
+   * (and everything off-peak, or when the batch state is unreadable) goes now.
+   */
+  async dispatchNewOrders(orders: OrderInputDto[]) {
+    let dispatchNow = orders;
+    if (this.peakHourBatch) {
+      try {
+        if (await this.peakHourBatch.isActive()) {
+          dispatchNow = orders.filter((o) => this.isExpressOrder(o));
+          if (dispatchNow.length < orders.length) {
+            this.logger.log(
+              `Peak batch active: ${orders.length - dispatchNow.length} new order unit(s) left for the next batch.`,
+            );
+          }
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Peak-hour batch unavailable, dispatching new order now: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (dispatchNow.length === 0) return null;
+    return this.planAutoDispatch({ orders: dispatchNow });
+  }
+
+  /** Every dispatchable order unit right now (same source as the recovery cron). */
+  listDispatchableOrders(): Promise<OrderInputDto[]> {
+    return this.gatherCandidateOrders({ orders: [] });
+  }
+
+  /** Pickup-proximity groups, same clustering planAutoDispatch uses. */
+  clusterOrdersForBatch(orders: OrderInputDto[]): OrderInputDto[][] {
+    return this.clusterOrdersByPickup(orders).map((cluster) => cluster.orders);
   }
 
   /** Load eligible orders server-side before entering the internal snapshot workflow. */
@@ -1935,6 +2118,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         finalCode = 'NO_DRIVER_IN_RADIUS';
       }
 
+      if (finalCode === 'NO_CAPACITY')
+        await this.emitNoSingleVehicleCapacityEvents(orders, vehicles);
+
       return {
         success: addon.acceptedOrderIds.size > 0,
         message:
@@ -1955,6 +2141,27 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    return this.persistVrpResult(
+      vrpResult,
+      orders,
+      vehicles,
+      request,
+      resolvedRetryContext,
+      isExpressBatch,
+      addon,
+    );
+  }
+
+  /** Steps 4–5 of planAutoDispatch: persist a VRP result as offers and update order tracking. */
+  private async persistVrpResult(
+    vrpResult: any,
+    orders: OrderInputDto[],
+    vehicles: VehicleInputDto[],
+    request: AutoDispatchPlanRequest,
+    resolvedRetryContext: DispatchRetryContext,
+    isExpressBatch: boolean,
+    addon: { offers: ManifestAddonOffer[]; acceptedOrderIds: Set<string> },
+  ) {
     // 4. Persist new manifests. Changes to an active manifest are staged as an
     // add-on offer and do not alter its route until the driver accepts.
     const savedManifests: Manifest[] = [];
@@ -2093,6 +2300,98 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       unassignedOrderIds: vrpResult.unassignedOrders || [],
       manifests: savedManifests,
       addonOffers,
+    };
+  }
+
+  /**
+   * Peak-hour global VRP: every order of the batch against every idle vehicle
+   * in one solver call. No add-on insertion and no radius loop. Orders with a
+   * recently declined offer are returned as `deferredOrders` so the caller
+   * dispatches them through planAutoDispatch, which applies the exclusions.
+   * VRP failure/timeout throws so the caller can fall back.
+   */
+  async planGlobalBatch(
+    orders: OrderInputDto[],
+    opts: { timeoutMs: number },
+  ): Promise<{
+    manifests: Manifest[];
+    unassignedOrderIds: string[];
+    vehiclesConsidered: number;
+    deferredOrders: OrderInputDto[];
+  }> {
+    const declinedByParent = await this.findRecentlyDeclinedOffers(orders);
+    const deferredOrders = orders.filter((order) =>
+      declinedByParent.has(order.parentOrderId || order.orderId),
+    );
+    const batchOrders = orders.filter(
+      (order) => !deferredOrders.includes(order),
+    );
+    if (batchOrders.length === 0) {
+      return {
+        manifests: [],
+        unassignedOrderIds: [],
+        vehiclesConsidered: 0,
+        deferredOrders,
+      };
+    }
+
+    const centerLat =
+      batchOrders.reduce((sum, order) => sum + order.pickup.lat, 0) /
+      batchOrders.length;
+    const centerLng =
+      batchOrders.reduce((sum, order) => sum + order.pickup.lng, 0) /
+      batchOrders.length;
+    const retryContext = this.resolveRetryContext([], undefined);
+    const request: AutoDispatchPlanRequest = { orders: batchOrders };
+    const vehicles = await this.gatherAvailableVehicles(
+      request,
+      centerLng,
+      centerLat,
+      GLOBAL_BATCH_SEARCH_RADIUS_KM,
+      retryContext.excludedVehicleIds,
+      retryContext.excludedDriverIds,
+    );
+
+    const markAllWaiting = async () => {
+      const ids = batchOrders.map((order) => order.orderId);
+      await this.markOrdersWaitingForDriver(
+        this.toParentOrderIds(ids, batchOrders),
+        vehicles.length === 0 ? 'NO_AVAILABLE_DRIVER' : 'NO_CAPACITY',
+      );
+      return {
+        manifests: [],
+        unassignedOrderIds: ids,
+        vehiclesConsidered: vehicles.length,
+        deferredOrders,
+      };
+    };
+    if (vehicles.length === 0) return markAllWaiting();
+
+    const effectiveOrders = this.preprocessOrdersForSplitting(
+      batchOrders,
+      vehicles,
+    );
+    const vrpResult = (await this.callAiRoutingVrp(
+      effectiveOrders,
+      vehicles,
+      opts.timeoutMs,
+    )) as { manifests?: unknown[]; unassignedOrders?: string[] } | null;
+    if (!vrpResult?.manifests?.length) return markAllWaiting();
+
+    const persisted = await this.persistVrpResult(
+      vrpResult,
+      batchOrders,
+      vehicles,
+      request,
+      retryContext,
+      false,
+      { offers: [], acceptedOrderIds: new Set<string>() },
+    );
+    return {
+      manifests: persisted.manifests,
+      unassignedOrderIds: vrpResult.unassignedOrders ?? [],
+      vehiclesConsidered: vehicles.length,
+      deferredOrders,
     };
   }
 
@@ -3426,6 +3725,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private async callAiRoutingVrp(
     orders: OrderInputDto[],
     vehicles: VehicleInputDto[],
+    timeoutMs: number = this.aiRoutingVrpTimeoutMs,
   ): Promise<any> {
     const payload = { orders, vehicles };
     this.logger.log(
@@ -3442,7 +3742,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             ...this.internalHeaders(),
           },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(this.aiRoutingVrpTimeoutMs),
+          signal: AbortSignal.timeout(timeoutMs),
         },
       );
 
@@ -3693,6 +3993,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       locked.status = 'ASSIGNED';
       locked.stops = await manager.getRepository(ManifestStop).find({ where: { manifestId: id } });
       await enqueueAssignmentEvents(manager, operation.id, locked, locked.stops.filter(stop => stop.stopType === 'PICKUP'));
+      // Only a fully successful acceptance (escrow included) breaks a rejection streak.
+      if (cascadingRejectionEnabled())
+        await this.cascadingRejection.recordAcceptance(manager, locked);
       return locked;
     }, () => true, async () => {
       await this.assertAcceptancePrerequisites(manifest);
@@ -4198,8 +4501,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     return { redispatchable, needsManualIntervention };
   }
 
-  async rejectManifest(id: string) {
-    const manifest = await this.closeOfferedManifest(id, 'DRIVER_REJECTED');
+  async rejectManifest(
+    id: string,
+    report: RejectionReport = UNSPECIFIED_REJECTION,
+  ) {
+    const manifest = await this.closeOfferedManifest(
+      id,
+      'DRIVER_REJECTED',
+      report,
+    );
     if (!manifest) {
       throw new ConflictException('Manifest is not in OFFERED status');
     }
@@ -4220,47 +4530,31 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Atomically wins the OFFERED -> REJECTED transition. An accept or another
-   * timeout worker that already changed the status makes this a no-op.
+   * timeout worker that already changed the status makes this a no-op. With
+   * detection enabled, the outcome ledger commits with the transition.
    */
   private async closeOfferedManifest(
     id: string,
     resolution: Exclude<ManifestOfferResolution, 'RETRY_EXHAUSTED'>,
+    report: RejectionReport | null = null,
   ): Promise<Manifest | null> {
-    const manifest = await this.manifestRepo.findOne({
-      where: { id },
-      relations: { stops: true },
-    });
-    if (!manifest) {
-      throw new NotFoundException('Manifest not found');
-    }
-
-    const result = await this.manifestRepo
-      .createQueryBuilder()
-      .update(Manifest)
-      .set({ status: 'REJECTED', offerResolution: resolution })
-      .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
-      .execute();
-    if (!result.affected) {
-      return null;
-    }
-
-    await this.stopRepo
-      .createQueryBuilder()
-      .update(ManifestStop)
-      .set({ status: 'CANCELED' })
-      .where('manifest_id = :manifestId AND status = :pending', {
-        manifestId: id,
-        pending: 'PENDING',
-      })
-      .execute();
-    manifest.status = 'REJECTED';
-    manifest.offerResolution = resolution;
-    manifest.stops.forEach((stop) => {
-      if (stop.status === 'PENDING') {
-        stop.status = 'CANCELED';
-      }
-    });
-    return manifest;
+    const record = cascadingRejectionEnabled();
+    return this.manifestRepo.manager.transaction((manager) =>
+      closeOfferInTransaction(
+        manager,
+        id,
+        resolution,
+        record
+          ? (tx, manifest) =>
+              this.cascadingRejection.recordClose(
+                tx,
+                manifest,
+                resolution,
+                report,
+              )
+          : undefined,
+      ),
+    );
   }
 
   private async handleClosedManifestOffer(manifest: Manifest): Promise<void> {
@@ -5475,7 +5769,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const approvalLocation = captureApprovalState ? await this.fetchDriverCurrentLocation(driverId) : null;
     if (captureApprovalState && !approvalLocation) throw new ConflictException('NO_FRESH_LOCATION');
     const businessFingerprint = createHash('sha256').update(JSON.stringify({ order, vehicle, payload, approvalLocation })).digest('hex');
-    const persist = async (manager: EntityManager, approved?: z.infer<typeof VrpProposalSchema>, validateLocked?: () => Promise<void>) => {
+    const persist = async (manager: EntityManager, approved?: ApprovedRoute, validateLocked?: () => Promise<void>) => {
         await lockShipmentUnitReservations(manager, [{ orderId: order.id, shipmentUnitIds: payload.unitIds }]);
         if (validateLocked) await validateLocked();
         if (approved) {

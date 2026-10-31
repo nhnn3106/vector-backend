@@ -71,7 +71,12 @@ export const AgentAuditLogSnapshotSchema = z
       eventCode: z.literal('CASE_REGISTERED'),
       runId: z.null(),
       details: z.strictObject({
-        caseKind: z.enum(['REDISPATCH_EXHAUSTED', 'SYNTHETIC']),
+        caseKind: z.enum([
+          'REDISPATCH_EXHAUSTED',
+          'SYNTHETIC',
+          'CASCADING_REJECTION',
+          'MULTI_VEHICLE_SPLIT',
+        ]),
       }),
     }),
     base.extend({
