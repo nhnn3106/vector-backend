@@ -1,3 +1,4 @@
+import asyncio
 import math
 import logging
 import json
@@ -203,6 +204,17 @@ except ImportError:
     logger.warning("Google OR-Tools is not installed. Falling back to heuristic VRP solver.")
 
 
+
+_SOLVER_SLOT: Optional[asyncio.Semaphore] = None
+
+
+def _solver_slot() -> asyncio.Semaphore:
+    """Một bài toán OR-Tools mỗi lúc (tạo lười trong event loop đang chạy)."""
+    global _SOLVER_SLOT
+    if _SOLVER_SLOT is None:
+        _SOLVER_SLOT = asyncio.Semaphore(1)
+    return _SOLVER_SLOT
+
 class VrpService:
     """
     Capacitated Vehicle Routing Problem with Pickup and Delivery (VRP-PDP)
@@ -312,7 +324,7 @@ class VrpService:
                     result = await self._solve_with_ortools(orders, vehicles, forbidden, pinned)
                     if result is None:
                         break
-                    rejected = self._packing_rejects(result, orders, vehicles)
+                    rejected = await asyncio.to_thread(self._packing_rejects, result, orders, vehicles)
                     if trace is not None:
                         trace["solver"]["outcome"] = "SOLUTION"
                         trace["rejected"] = bool(rejected)
@@ -800,7 +812,11 @@ class VrpService:
         )
         search_parameters.time_limit.seconds = 3
 
-        solution = routing.SolveWithParameters(search_parameters)
+        # OR-Tools chạy tới 3 s và gọi lại các callback Python: chạy trong luồng
+        # riêng để event loop vẫn phục vụ báo giá; mỗi lúc một bài toán để các
+        # lần giải không tranh CPU/GIL của nhau (kiểm thử tải 10/11/2026).
+        async with _solver_slot():
+            solution = await asyncio.to_thread(routing.SolveWithParameters, search_parameters)
         if not solution:
             logger.warning("OR-Tools solver found no feasible solution within time limit.")
             return None

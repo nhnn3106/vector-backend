@@ -18,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 DEPLOY_DIR=deploy
 TAGS="$DEPLOY_DIR/tags.env"
-APP_SERVICES="iam-service fleet-service order-service payment-service storage-service dispatcher-service location-service notification-service chat-service api-gateway ai-routing-service"
+APP_SERVICES="iam-service fleet-service order-service payment-service storage-service dispatcher-service location-service notification-service chat-service api-gateway ai-routing-service ai-routing-pricing"
 # t3.medium khởi động 5 service Java cùng lúc mất vài phút.
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-600}
 

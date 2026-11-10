@@ -242,7 +242,8 @@ async def optimize_vrp(request: OptimizeVrpRequest):
 
 
 @router.post("/routing/check-packing")
-async def check_packing(request: PackingCheckRequest):
+def check_packing(request: PackingCheckRequest):
+    # Hàm thường (không async): FastAPI chạy trong threadpool, xếp 3D không chặn event loop.
     """
     Can these parcels be arranged together in the vehicle's cargo box? Same
     3D packing VRP applies to a planned manifest — used by manual dispatch.

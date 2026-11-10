@@ -17,6 +17,12 @@ import {
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, LessThanOrEqual, MoreThan, Raw, Repository, EntityManager } from 'typeorm';
+import {
+  DEFAULT_RECOVERY_BATCH_OPTIONS,
+  parentIdOf,
+  RecoveryAttemptMeta,
+  selectRecoveryBatch,
+} from './recovery-batch';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -1638,7 +1644,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * take longer than the tick interval under load.
    */
   @Cron('*/20 * * * * *')
-  async recoverUnassignedOrders() {
+  async recoverUnassignedOrders(ignoreBackoff = false) {
     if (this.isRecoveringUnassignedOrders) {
       this.logger.debug(
         'Previous recovery tick is still running; skipping this tick.',
@@ -1647,7 +1653,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
     this.isRecoveringUnassignedOrders = true;
     try {
-      const orders = await this.gatherCandidateOrders({ orders: [] });
+      const waiting = await this.gatherCandidateOrders({ orders: [] });
+      const orders = await this.limitRecoveryBatch(waiting, ignoreBackoff);
       if (orders && orders.length > 0) {
         let dispatchNow = orders;
         let batchDue = false;
@@ -1678,6 +1685,41 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Giới hạn lượt điều phối lại: lùi dần theo số lần thử và tối đa N đơn cha
+   * mỗi lượt (xem recovery-batch.ts). Lỗi đọc dispatcher_orders thì giữ nguyên
+   * danh sách — không được làm đơn bị bỏ quên.
+   */
+  private async limitRecoveryBatch(
+    orders: OrderInputDto[] | undefined,
+    ignoreBackoff: boolean,
+  ): Promise<OrderInputDto[]> {
+    if (!orders || orders.length === 0) return orders ?? [];
+    let meta = new Map<string, RecoveryAttemptMeta>();
+    try {
+      const parents = this.uniqueIds(orders.map(parentIdOf));
+      const rows = await this.orderRepo.find({
+        where: { orderId: In(parents) },
+        select: { orderId: true, dispatchAttemptCount: true, lastDispatchAttemptAt: true, createdAt: true },
+      });
+      meta = new Map(rows.map((row) => [row.orderId, {
+        attempts: row.dispatchAttemptCount ?? 0,
+        lastAttemptAt: row.lastDispatchAttemptAt ?? null,
+        createdAt: row.createdAt ?? null,
+      }]));
+    } catch (err) {
+      this.logger.warn(`Could not read dispatch attempts, recovering without backoff: ${(err as Error).message}`);
+    }
+    const { selected, deferred, capped } = selectRecoveryBatch(
+      orders, meta, new Date(), DEFAULT_RECOVERY_BATCH_OPTIONS, ignoreBackoff);
+    if (deferred > 0 || capped > 0) {
+      this.logger.log(
+        `Recovery batch: ${selected.length} unit(s) this tick; ${deferred} order(s) backing off, ${capped} left for later ticks.`,
+      );
+    }
+    return selected;
+  }
+
+  /**
    * Fire-and-forget accelerant for recoverUnassignedOrders(): called from
    * places where the fleet just became more capable of taking an order
    * (a driver came online, GPS came back, a BUSY driver freed capacity by
@@ -1687,7 +1729,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    */
   triggerFastRecoveryCheck(reason: string): void {
     this.logger.debug(`Fast recovery check triggered: ${reason}`);
-    this.recoverUnassignedOrders().catch((err: any) =>
+    // Đội xe vừa có thêm khả năng nhận: thử lại ngay, bỏ qua khoảng chờ lùi dần.
+    this.recoverUnassignedOrders(true).catch((err: any) =>
       this.logger.error(
         `Fast recovery check (${reason}) failed: ${err.message}`,
       ),

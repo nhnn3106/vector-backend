@@ -31,3 +31,6 @@ services:
     image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:api-gateway-${API_GATEWAY_TAG:-latest}
   ai-routing-service:
     image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:ai-routing-service-${AI_ROUTING_SERVICE_TAG:-latest}
+  # Cùng image với ai-routing-service (cùng tag) — xem docker-compose.yml.
+  ai-routing-pricing:
+    image: ${IMAGE_REPO:?Đặt IMAGE_REPO trong deploy/ec2.env}:ai-routing-service-${AI_ROUTING_SERVICE_TAG:-latest}
