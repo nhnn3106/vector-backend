@@ -402,6 +402,11 @@ services:
     environment:
       - OSRM_URL=http://osrm:5000
       - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
+      # glibc tạo mỗi luồng một arena; solver chạy trong luồng nên RAM phân mảnh và
+      # tăng dần (kiểm thử tải 11/11/2026). 2 arena giảm đỉnh RAM khoảng 20%.
+      - MALLOC_ARENA_MAX=2
+      - VRP_MAX_IDLE_VEHICLES=${VRP_MAX_IDLE_VEHICLES:-40}
+      - VRP_NEAREST_IDLE_PER_ORDER=${VRP_NEAREST_IDLE_PER_ORDER:-6}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       # Bang gia cuoc. Xem app/config/pricing_config.py; mac dinh o day trung
       # voi mac dinh trong ma, de doi gia khong phai build lai image.
