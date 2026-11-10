@@ -46,6 +46,7 @@ public class OrderController {
     private final OrderService orderService;
     private final CustomerOrderService customerOrderService;
     private final fit.iuh.se.orderservice.service.OrderCreationService orderCreationService;
+    private final fit.iuh.se.orderservice.service.PendingPaymentService pendingPaymentService;
 
     @Operation(summary = "Get a delivery quote", description = "Calculates the route-based shipping fee, including any active surge pricing")
     @PostMapping("/quote")
@@ -271,6 +272,34 @@ public class OrderController {
         CancellationPolicyService.ActorContext actor = authorizeCancellation(id, authentication);
         CancellationResultResponse result = orderService.cancelOrder(id, request, operationKey, actor);
         return ResponseEntity.ok(ApiResponse.success("Order cancellation processed successfully", result));
+    }
+
+    @Operation(summary = "Thanh toán lại cước bằng ví cho đơn PREPAID chưa giữ được cước (ví không đủ)")
+    @PostMapping("/{id}/payment/retry")
+    public ResponseEntity<ApiResponse<OrderResponse>> retryPendingPayment(@PathVariable UUID id, Authentication authentication) {
+        return pendingPaymentResponse(pendingPaymentService.retry(id, pendingPaymentOwner(authentication)));
+    }
+
+    @Operation(summary = "Đổi đơn PREPAID chưa giữ được cước sang COD")
+    @PostMapping("/{id}/payment/switch-to-cod")
+    public ResponseEntity<ApiResponse<OrderResponse>> switchPendingPaymentToCod(@PathVariable UUID id, Authentication authentication) {
+        return pendingPaymentResponse(pendingPaymentService.switchToCod(id, pendingPaymentOwner(authentication)));
+    }
+
+    @Operation(summary = "Huỷ đơn PREPAID chưa giữ được cước")
+    @PostMapping("/{id}/payment/cancel")
+    public ResponseEntity<ApiResponse<OrderResponse>> cancelPendingPayment(@PathVariable UUID id, Authentication authentication) {
+        return pendingPaymentResponse(pendingPaymentService.cancel(id, pendingPaymentOwner(authentication)));
+    }
+
+    /** Admin được thao tác thay mọi doanh nghiệp; còn lại chỉ trên đơn của chính mình. */
+    private UUID pendingPaymentOwner(Authentication authentication) {
+        return CallerIdentity.hasAnyRole(authentication, CROSS_CUSTOMER_ROLES) ? null : CallerIdentity.userId(authentication);
+    }
+
+    private ResponseEntity<ApiResponse<OrderResponse>> pendingPaymentResponse(
+            fit.iuh.se.orderservice.service.PendingPaymentService.Outcome outcome) {
+        return ResponseEntity.status(outcome.httpStatus()).body(ApiResponse.success(outcome.message(), outcome.order()));
     }
 
     private CancellationPolicyService.ActorContext authorizeCancellation(

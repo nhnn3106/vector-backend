@@ -5,6 +5,8 @@ import fit.iuh.se.iamservice.dto.response.DriverKycResponse;
 import fit.iuh.se.iamservice.dto.response.EnterpriseKycResponse;
 import fit.iuh.se.iamservice.model.VerifyStatus;
 import fit.iuh.se.iamservice.service.AdminKycService;
+import fit.iuh.se.iamservice.service.DocumentExpiry;
+import fit.iuh.se.iamservice.service.DriverDocumentExpiryMonitor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -24,6 +26,7 @@ import java.util.UUID;
 public class AdminKycController {
 
     private final AdminKycService adminKycService;
+    private final DriverDocumentExpiryMonitor driverDocumentExpiryMonitor;
 
     @GetMapping("/drivers")
     @PreAuthorize("hasAuthority('SUPER_ADMIN')")
@@ -53,6 +56,16 @@ public class AdminKycController {
             Authentication authentication) {
         UUID adminId = extractUserId(authentication);
         return ResponseEntity.ok(adminKycService.verifyDriver(id, request, adminId));
+    }
+
+    /**
+     * Chạy ngay lượt kiểm hạn GPLX / đăng kiểm (bình thường chạy 7h sáng mỗi
+     * ngày): báo tài xế sắp hết hạn, thu hồi KYC tài xế đã hết hạn.
+     */
+    @PostMapping("/drivers/document-expiry/check")
+    @PreAuthorize("hasAuthority('SUPER_ADMIN')")
+    public ResponseEntity<DriverDocumentExpiryMonitor.CheckResult> checkDriverDocumentExpiry() {
+        return ResponseEntity.ok(driverDocumentExpiryMonitor.checkAll(DocumentExpiry.today()));
     }
 
     @PutMapping("/enterprises/{id}/verify")

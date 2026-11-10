@@ -12,4 +12,6 @@ public interface UserEventPublisherService {
     void publishDriverDocumentSubmitted(DriverDocumentSubmittedEvent event);
     void publishKycReviewed(fit.iuh.se.iamservice.dto.event.KycReviewedEvent event);
     void publishAccountLockChanged(fit.iuh.se.iamservice.dto.event.UserAccountLockChangedEvent event);
+    /** notification-service lưu chuông + push cho từng userIds; broadcastId chống gửi trùng. */
+    void publishNotificationBroadcast(java.util.Map<String, Object> payload);
 }

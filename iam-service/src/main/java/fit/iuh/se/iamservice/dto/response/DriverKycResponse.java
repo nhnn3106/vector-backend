@@ -28,6 +28,7 @@ public class DriverKycResponse {
     private String licenseClass;
     private String licenseFrontUrl;
     private String licenseBackUrl;
+    private String licenseExpiryDate;
     private String vehicleImageUrl;
     private String vehiclePlateNumber;
     private String vehicleType;

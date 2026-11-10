@@ -9,6 +9,7 @@ import fit.iuh.se.iamservice.model.VerifyStatus;
 import fit.iuh.se.iamservice.repository.DriverRepository;
 import fit.iuh.se.iamservice.repository.DriverVehicleDocumentRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
+import fit.iuh.se.iamservice.service.DocumentExpiry;
 import fit.iuh.se.iamservice.service.DriverDocumentService;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
 import lombok.RequiredArgsConstructor;
@@ -16,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.UUID;
 
 @Slf4j
@@ -39,6 +41,41 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
         if (isMotorbike(request.getVehicleType())) {
             return AuthResponse.builder().status(400)
                     .message("Vector chỉ nhận xe tải hoặc xe van chở hàng, không nhận xe máy.").build();
+        }
+        if (trimToNull(request.getNationalIdFrontImageUrl()) == null
+                || trimToNull(request.getNationalIdBackImageUrl()) == null) {
+            return AuthResponse.builder().status(400)
+                    .message("Vui lòng chụp ảnh CCCD cả mặt trước và mặt sau.").build();
+        }
+
+        // Tài xế có thể sửa tay hạn AI đã đọc, nên kiểm lại ở đây chứ không chỉ ở bước quét.
+        LocalDate today = DocumentExpiry.today();
+        String licenseExpiryDate;
+        DocumentExpiry.Parsed licenseExpiry = DocumentExpiry.parse(request.getLicenseExpiryDate());
+        if (licenseExpiry instanceof DocumentExpiry.NoExpiry) {
+            licenseExpiryDate = "Không thời hạn";
+        } else if (licenseExpiry instanceof DocumentExpiry.Dated dated) {
+            if (DocumentExpiry.isExpired(dated.date(), today)) {
+                return AuthResponse.builder().status(400)
+                        .message("Giấy phép lái xe đã hết hạn (hạn đến ngày " + DocumentExpiry.format(dated.date())
+                                + "). Vui lòng dùng GPLX còn hạn.").build();
+            }
+            licenseExpiryDate = DocumentExpiry.format(dated.date());
+        } else {
+            return AuthResponse.builder().status(400)
+                    .message("Vui lòng nhập hạn GPLX theo dạng dd/MM/yyyy.").build();
+        }
+        String inspectionExpiryDate;
+        if (DocumentExpiry.parse(request.getVehicleInspectionExpiryDate()) instanceof DocumentExpiry.Dated dated) {
+            if (DocumentExpiry.isExpired(dated.date(), today)) {
+                return AuthResponse.builder().status(400)
+                        .message("Giấy đăng kiểm đã hết hạn (hạn đến ngày " + DocumentExpiry.format(dated.date())
+                                + "). Vui lòng đăng kiểm lại xe.").build();
+            }
+            inspectionExpiryDate = DocumentExpiry.format(dated.date());
+        } else {
+            return AuthResponse.builder().status(400)
+                    .message("Vui lòng nhập hạn đăng kiểm theo dạng dd/MM/yyyy.").build();
         }
 
         // Sửa thông tin định danh chỉ khi hồ sơ chưa được duyệt (nộp lại sau khi bị từ chối).
@@ -78,12 +115,15 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
         }
         driverRepository.save(driver);
 
-        // The license photo already has a home on Driver itself; write
-        // through instead of duplicating it in the vehicle-document table.
+        // The license and CCCD photos already have a home on Driver itself;
+        // write through instead of duplicating them in the vehicle-document table.
         if (request.getLicenseImageUrl() != null && !request.getLicenseImageUrl().isBlank()) {
             driver.setLicenseFrontUrl(request.getLicenseImageUrl());
-            driverRepository.save(driver);
         }
+        driver.setNationalIdFrontUrl(request.getNationalIdFrontImageUrl().trim());
+        driver.setNationalIdBackUrl(request.getNationalIdBackImageUrl().trim());
+        driver.setLicenseExpiryDate(licenseExpiryDate);
+        driverRepository.save(driver);
         // Selfie chụp khi đăng ký là ảnh đại diện của tài xế (admin đối chiếu với
         // GPLX khi duyệt KYC; doanh nghiệp thấy khi tài xế nhận đơn của họ).
         if (request.getPortraitImageUrl() != null && !request.getPortraitImageUrl().isBlank()) {
@@ -101,7 +141,7 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
         document.setVehicleBoxLengthCm(request.getVehicleBoxLengthCm());
         document.setVehicleBoxWidthCm(request.getVehicleBoxWidthCm());
         document.setVehicleBoxHeightCm(request.getVehicleBoxHeightCm());
-        document.setVehicleInspectionExpiryDate(request.getVehicleInspectionExpiryDate());
+        document.setVehicleInspectionExpiryDate(inspectionExpiryDate);
         driverVehicleDocumentRepository.save(document);
 
         try {
@@ -122,7 +162,7 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
                     .vehicleBoxLengthCm(request.getVehicleBoxLengthCm())
                     .vehicleBoxWidthCm(request.getVehicleBoxWidthCm())
                     .vehicleBoxHeightCm(request.getVehicleBoxHeightCm())
-                    .vehicleInspectionExpiryDate(request.getVehicleInspectionExpiryDate())
+                    .vehicleInspectionExpiryDate(inspectionExpiryDate)
                     .build());
         } catch (Exception e) {
             // The record is already saved; fleet-service's alias copy will

@@ -19,6 +19,8 @@ public class RabbitMQConfig {
     public static final String USER_BUSINESS_VERIFIED_ROUTING_KEY = "user.business.verified";
     /** notification-service nghe để báo kết quả duyệt KYC cho tài xế/doanh nghiệp. */
     public static final String KYC_REVIEWED_ROUTING_KEY = "user.kyc.reviewed";
+    /** notification-service: chuông + push cho danh sách userIds (vd. báo giấy tờ sắp hết hạn). */
+    public static final String NOTIFICATION_BROADCAST_ROUTING_KEY = "notification.broadcast";
     
     // --- Queues for Dispatcher ---
     public static final String DISPATCHER_ENTERPRISE_CREATED_QUEUE = "dispatcher.enterprise_created.queue";

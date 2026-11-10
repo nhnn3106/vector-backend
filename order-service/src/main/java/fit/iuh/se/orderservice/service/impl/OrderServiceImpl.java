@@ -98,6 +98,7 @@ public class OrderServiceImpl implements OrderService {
     private final CancellationPolicyService cancellationPolicyService;
     private final CancellationRequestClaimService cancellationRequestClaimService;
     private final fit.iuh.se.orderservice.service.EnterpriseLoyaltyService loyalty;
+    private final fit.iuh.se.orderservice.service.DispatcherPickupStatusClient pickupStatusClient;
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
@@ -392,6 +393,7 @@ public class OrderServiceImpl implements OrderService {
 
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + id));
+        reconcilePickedUpUnits(order);
         List<ShipmentUnit> units = order.getShipmentUnits() == null
                 ? List.of() : new ArrayList<>(order.getShipmentUnits());
         if (order.getStatus() == OrderStatus.PAYMENT_PENDING) {
@@ -465,6 +467,7 @@ public class OrderServiceImpl implements OrderService {
         if (order.getStatus() == OrderStatus.DELIVERED || order.getStatus() == OrderStatus.CANCELED) {
             throw new BadRequestException("Order cannot be cancelled in status: " + order.getStatus());
         }
+        reconcilePickedUpUnits(order);
 
         List<ShipmentUnit> units = order.getShipmentUnits() == null
                 ? List.of()
@@ -546,7 +549,10 @@ public class OrderServiceImpl implements OrderService {
         // hoàn lại ngay, bất kể huỷ trước hay sau khi lấy hàng. An toàn khi gọi
         // trùng với nhánh huỷ/trả hàng của FleetEventListener vì payment-service
         // tự no-op nếu không còn escrow để hoàn.
-        if (cancelledOrder.getDriverId() != null && cancelledOrder.getStatus() == OrderStatus.CANCELED) {
+        // Không dựa vào order.driverId: với ký quỹ theo kiện, tài xế được ghi lên
+        // ShipmentUnit ngay lúc nhận chuyến còn order.driverId có thể vẫn null
+        // (BUG-02) — refundForCancellation tự tìm tài xế từ các kiện và no-op nếu không có ai.
+        if (cancelledOrder.getStatus() == OrderStatus.CANCELED) {
             driverEscrowService.refundForCancellation(cancelledOrder);
         }
 
@@ -634,6 +640,43 @@ private void cancelLegacyOrder(
                 );
     }
 }
+
+    /**
+     * Trước khi phân loại kiện "huỷ trước / sau khi lấy hàng": kiện đã có tài xế
+     * mà bản sao trạng thái ở đây chưa ghi nhận lấy hàng thì hỏi dispatcher (nơi
+     * tài xế cập nhật điểm dừng). Kiện mà điểm PICKUP đã COMPLETED được coi là đã
+     * lấy, để huỷ đi nhánh hoàn hàng thay vì huỷ hẳn khi hàng đang trên xe (BUG-01).
+     * Không hỏi được dispatcher mà có kiện tài xế đang đi lấy thì từ chối huỷ để
+     * doanh nghiệp thử lại, tránh huỷ nhầm hàng đã lên xe.
+     */
+    private void reconcilePickedUpUnits(Order order) {
+        List<ShipmentUnit> candidates = order.getShipmentUnits() == null ? List.of()
+                : order.getShipmentUnits().stream()
+                        .filter(unit -> unit.getStatus() == ShipmentUnitStatus.ASSIGNED
+                                || unit.getStatus() == ShipmentUnitStatus.PICKING_UP
+                                || (unit.getStatus() == ShipmentUnitStatus.CREATED && unit.getDriverId() != null))
+                        .toList();
+        if (candidates.isEmpty()) {
+            return;
+        }
+        java.util.Optional<fit.iuh.se.orderservice.service.DispatcherPickupStatusClient.CompletedPickups> pickups =
+                pickupStatusClient.completedPickups(order.getId());
+        if (pickups.isEmpty()) {
+            if (candidates.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.PICKING_UP)) {
+                throw new fit.iuh.se.orderservice.exception.ConflictException(
+                        "Không xác minh được tài xế đã lấy hàng hay chưa. Vui lòng thử huỷ lại sau ít phút.");
+            }
+            return;
+        }
+        for (ShipmentUnit unit : candidates) {
+            if (pickups.get().covers(unit.getId())) {
+                log.info("Order {} unit {}: dispatcher reports pickup completed while local status is {} — treating as picked up for cancellation",
+                        order.getOrderCode(), unit.getId(), unit.getStatus());
+                unit.setStatus(ShipmentUnitStatus.PICKED_UP);
+                unit.setPickupProgress(fit.iuh.se.orderservice.enums.PickupProgress.COMPLETED);
+            }
+        }
+    }
 
     /**
      * Huỷ một phần kiện (các kiện khác đã giao / đang chở): kiện chưa lên xe mà

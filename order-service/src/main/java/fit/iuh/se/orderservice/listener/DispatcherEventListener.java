@@ -124,6 +124,8 @@ public class DispatcherEventListener {
                 return;
             }
 
+            // Giữ điểm lấy gốc trước khi ghi đè — chia cước theo km cần nó (BUG-03).
+            contact.rememberOriginPickupIfMissing();
             boolean changed = false;
             if (!Objects.equals(contact.getSenderAddress(), event.getPickupAddress())) {
                 contact.setSenderAddress(event.getPickupAddress());

@@ -31,8 +31,19 @@ public class DriverVehicleDocumentRequest {
     @Size(max = 500, message = "Portrait image URL must not exceed 500 characters")
     private String portraitImageUrl;
 
+    /** Ảnh CCCD hai mặt - admin đối chiếu số CCCD tài xế khai khi duyệt KYC. */
+    @Size(max = 500, message = "National ID front image URL must not exceed 500 characters")
+    private String nationalIdFrontImageUrl;
+
+    @Size(max = 500, message = "National ID back image URL must not exceed 500 characters")
+    private String nationalIdBackImageUrl;
+
     @Size(max = 500, message = "License image URL must not exceed 500 characters")
     private String licenseImageUrl;
+
+    /** Hạn GPLX dd/MM/yyyy hoặc "Không thời hạn". */
+    @Size(max = 20, message = "License expiry date must not exceed 20 characters")
+    private String licenseExpiryDate;
 
     @Size(max = 500, message = "Vehicle image URL must not exceed 500 characters")
     private String vehicleImageUrl;

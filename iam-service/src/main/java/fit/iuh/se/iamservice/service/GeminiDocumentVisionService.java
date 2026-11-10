@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.DriverLicenseFields;
+import fit.iuh.se.iamservice.dto.response.NationalIdFields;
 import fit.iuh.se.iamservice.dto.response.VehicleRegistrationFields;
 import fit.iuh.se.iamservice.enums.DocumentType;
 import lombok.extern.slf4j.Slf4j;
@@ -18,19 +19,33 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Reads Vietnamese driver's license / vehicle inspection certificate photos
- * via Google AI Studio (Gemini) and returns structured fields for the
- * driver-app registration form to pre-fill. Read-only: never persists
- * anything itself.
+ * Reads Vietnamese citizen ID (CCCD) / driver's license / vehicle inspection
+ * certificate photos via Google AI Studio (Gemini) and returns structured
+ * fields for the driver-app registration form to pre-fill. Read-only: never
+ * persists anything itself. A license or inspection certificate whose printed
+ * expiry date has already passed is refused here, so the driver learns about
+ * it while still holding the paper rather than after admin review.
  */
 @Slf4j
 @Service
 public class GeminiDocumentVisionService {
+
+    private static final String NATIONAL_ID_PROMPT = """
+            Bạn là hệ thống trích xuất dữ liệu từ ảnh MẶT TRƯỚC Căn cước công dân (CCCD) / thẻ Căn cước
+            Việt Nam. Đọc ảnh được cung cấp và trả về CHÍNH XÁC các trường theo schema đã cho,
+            để chuỗi rỗng ("") cho trường nào không đọc được hoặc không có trên ảnh.
+            Không suy đoán, không bịa thêm thông tin không xuất hiện trên ảnh.
+
+            - nationalId: "Số/No." hoặc "Số định danh cá nhân" — chỉ gồm chữ số, bỏ mọi khoảng trắng/dấu chấm.
+            - fullName: "Họ và tên/Full name", giữ nguyên dấu tiếng Việt.
+            - dateOfBirth: "Ngày sinh/Date of birth", định dạng dd/MM/yyyy.
+            """;
 
     private static final String DRIVER_LICENSE_PROMPT = """
             Bạn là hệ thống trích xuất dữ liệu từ ảnh Giấy phép lái xe (GPLX) Việt Nam.
@@ -64,7 +79,7 @@ public class GeminiDocumentVisionService {
               đơn vị khác. Nếu giấy không ghi kích thước thùng hàng riêng (ví dụ xe không phải xe
               tải thùng), để trống.
 
-            Định dạng ngày tháng dd/MM/yyyy.
+            Định dạng ngày tháng dd/MM/yyyy. inspectionExpiryDate là "Có hiệu lực đến hết ngày" / "Valid until".
             """;
 
     private final RestClient restClient;
@@ -120,10 +135,20 @@ public class GeminiDocumentVisionService {
 
             String extractedJson = extractModelJson(rawResponse);
             Object fields = switch (documentType) {
+                case NATIONAL_ID -> normalizeNationalId(objectMapper.readValue(extractedJson, NationalIdFields.class));
                 case DRIVER_LICENSE -> objectMapper.readValue(extractedJson, DriverLicenseFields.class);
                 case VEHICLE_REGISTRATION -> toVehicleRegistrationFields(
                         objectMapper.readValue(extractedJson, VehicleRegistrationRawFields.class));
             };
+
+            String expiredMessage = expiredDocumentMessage(fields);
+            if (expiredMessage != null) {
+                return AuthResponse.builder()
+                        .status(422)
+                        .message(expiredMessage)
+                        .data(fields)
+                        .build();
+            }
 
             return AuthResponse.builder()
                     .status(200)
@@ -148,6 +173,37 @@ public class GeminiDocumentVisionService {
         }
     }
 
+    /**
+     * Thông báo chặn khi hạn in trên giấy đã qua (theo ngày giờ Việt Nam).
+     * Không đọc được hạn thì không chặn ở đây — bước nộp hồ sơ bắt tài xế
+     * nhập hạn và kiểm lại.
+     */
+    static String expiredDocumentMessage(Object fields) {
+        LocalDate today = DocumentExpiry.today();
+        if (fields instanceof DriverLicenseFields license) {
+            return DocumentExpiry.dateOf(license.getExpiryDate())
+                    .filter(expiry -> DocumentExpiry.isExpired(expiry, today))
+                    .map(expiry -> "Giấy phép lái xe đã hết hạn (hạn đến ngày " + DocumentExpiry.format(expiry) + ")"
+                            + ". Vui lòng dùng GPLX còn hạn.")
+                    .orElse(null);
+        }
+        if (fields instanceof VehicleRegistrationFields vehicle) {
+            return DocumentExpiry.dateOf(vehicle.getInspectionExpiryDate())
+                    .filter(expiry -> DocumentExpiry.isExpired(expiry, today))
+                    .map(expiry -> "Giấy đăng kiểm đã hết hạn (hạn đến ngày " + DocumentExpiry.format(expiry) + ")"
+                            + ". Vui lòng đăng kiểm lại xe trước khi đăng ký.")
+                    .orElse(null);
+        }
+        return null;
+    }
+
+    private static NationalIdFields normalizeNationalId(NationalIdFields fields) {
+        if (fields.getNationalId() != null) {
+            fields.setNationalId(fields.getNationalId().replaceAll("\\D", ""));
+        }
+        return fields;
+    }
+
     private String extractModelJson(String rawResponse) throws IOException {
         JsonNode root = objectMapper.readTree(rawResponse);
         String text = root.path("candidates").path(0).path("content").path("parts").path(0).path("text").asText();
@@ -158,8 +214,11 @@ public class GeminiDocumentVisionService {
     }
 
     private Map<String, Object> buildGeminiRequest(DocumentType documentType, String base64Image, String mimeType) {
-        String prompt = documentType == DocumentType.DRIVER_LICENSE
-                ? DRIVER_LICENSE_PROMPT : VEHICLE_REGISTRATION_PROMPT;
+        String prompt = switch (documentType) {
+            case NATIONAL_ID -> NATIONAL_ID_PROMPT;
+            case DRIVER_LICENSE -> DRIVER_LICENSE_PROMPT;
+            case VEHICLE_REGISTRATION -> VEHICLE_REGISTRATION_PROMPT;
+        };
 
         return Map.of(
                 "contents", List.of(Map.of(
@@ -184,6 +243,16 @@ public class GeminiDocumentVisionService {
     }
 
     private Map<String, Object> buildResponseSchema(DocumentType documentType) {
+        if (documentType == DocumentType.NATIONAL_ID) {
+            return Map.of(
+                    "type", "OBJECT",
+                    "properties", Map.of(
+                            "nationalId", Map.of("type", "STRING"),
+                            "fullName", Map.of("type", "STRING"),
+                            "dateOfBirth", Map.of("type", "STRING")
+                    )
+            );
+        }
         if (documentType == DocumentType.DRIVER_LICENSE) {
             return Map.of(
                     "type", "OBJECT",

@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { Server, Socket } from 'socket.io';
 import { ChatService } from './chat.service';
 import { OrderParticipantsService } from './order-participants.service';
+import { IncidentParticipantsService } from './incident-participants.service';
 import { CallLogStatus } from './schemas/chat-message.schema';
+import { ChatThread, SUPPORT_ADMINS_ROOM, isSupportUser, threadRoom } from './chat-thread';
 
-/** Phía gọi/nhận trong cuộc gọi — client dùng để hiện "Tài xế" / "Doanh nghiệp". */
-export type CallParty = 'BUSINESS' | 'DRIVER';
+/** Phía gọi/nhận trong cuộc gọi — client dùng để hiện "Tài xế" / "Doanh nghiệp" / "Quản trị viên". */
+export type CallParty = 'BUSINESS' | 'DRIVER' | 'ADMIN';
 
 export type CallEndReason =
   | 'HANGUP'
@@ -24,8 +26,12 @@ type IceServer = { urls: string | string[]; username?: string; credential?: stri
 
 type ActiveCall = {
   callId: string;
-  orderId: string;
-  orderCode?: string;
+  /** Đơn (doanh nghiệp ↔ tài xế) hoặc sự cố (tài xế ↔ quản trị viên). */
+  thread: ChatThread;
+  /** Mã đơn hoặc "INC-xxxxxx" để hiện trên màn hình gọi và push cuộc gọi nhỡ. */
+  threadCode?: string;
+  /** Nhỡ thì push cho bên nhận không — admin dùng web nên không push. */
+  pushMissed: boolean;
   callerUserId: string;
   /** Role thô trong JWT của người gọi, ghi vào senderRole của dòng nhật ký. */
   callerRole: string;
@@ -42,6 +48,7 @@ type ActiveCall = {
 };
 
 const RING_TIMEOUT_MS = 30_000;
+const ADMIN_DISPLAY_NAME = 'Quản trị viên';
 const MAX_SIGNAL_BYTES = 32_000;
 
 export const userRoom = (userId: string) => `user_${userId}`;
@@ -55,8 +62,20 @@ export class CallError extends Error {
   }
 }
 
+type CallPlan = {
+  threadCode?: string;
+  callerParty: CallParty;
+  callerName?: string;
+  calleeUserIds: string[];
+  /** Tên bên nhận để người gọi thấy trên màn hình gọi. */
+  calleeName?: string;
+  pushMissed: boolean;
+  offlineMessage: string;
+};
+
 /**
- * Signaling cho cuộc gọi thoại WebRTC giữa doanh nghiệp và tài xế của đơn.
+ * Signaling cho cuộc gọi thoại WebRTC giữa doanh nghiệp và tài xế của đơn,
+ * hoặc giữa tài xế và quản trị viên trong một sự cố.
  * Âm thanh đi thẳng P2P giữa hai máy (hoặc qua TURN), chat-service chỉ chuyển
  * offer/answer/ICE candidate và giữ trạng thái đổ chuông trong bộ nhớ — chạy
  * một instance nên không cần Redis; restart thì các cuộc gọi đang diễn ra rớt.
@@ -72,6 +91,7 @@ export class CallService {
   constructor(
     private readonly chatService: ChatService,
     private readonly orderParticipants: OrderParticipantsService,
+    private readonly incidentParticipants: IncidentParticipantsService,
   ) {}
 
   bindServer(server: Server): void {
@@ -101,56 +121,30 @@ export class CallService {
 
   async invite(
     client: CallSocket,
-    orderId: string,
+    thread: ChatThread,
   ): Promise<{ callId: string; iceServers: IceServer[]; calleeName?: string }> {
     const userId = client.data.userId;
     if (this.callIdByUser.has(userId)) {
       throw new CallError('IN_CALL', 'Bạn đang trong một cuộc gọi khác.');
     }
 
-    let participants;
-    try {
-      participants = await this.orderParticipants.resolveParticipants(orderId);
-    } catch {
-      throw new CallError('UNAVAILABLE', 'Không kiểm tra được đơn hàng lúc này. Thử lại sau.');
-    }
-
     const callerRole = client.data.roles[0] ?? 'CUSTOMER';
-    const roles = client.data.roles.map((role) => role.replace(/^ROLE_/, ''));
-    let callerParty: CallParty;
-    let callerName: string | undefined;
-    let calleeUserIds: string[];
-    /** Tên bên nhận để người gọi thấy trên màn hình gọi; tài xế gọi thì là tên người gửi trên đơn. */
-    let calleeName: string | undefined;
-    if (userId === participants.customerId) {
-      callerParty = 'BUSINESS';
-      callerName = participants.senderName;
-      calleeUserIds = await this.orderParticipants.driverUserIds(participants);
-      if (!calleeUserIds.length) {
-        throw new CallError('NO_DRIVER', 'Đơn này chưa có tài xế nhận.');
-      }
-    } else if (roles.includes('DRIVER')) {
-      const driver = await this.orderParticipants.resolveDriverForUser(userId);
-      if (!driver || !participants.driverIds.includes(driver.id)) {
-        throw new CallError('FORBIDDEN', 'Bạn không còn giữ kiện của đơn này.');
-      }
-      callerParty = 'DRIVER';
-      callerName = driver.fullName;
-      calleeName = participants.senderName;
-      calleeUserIds = [participants.customerId];
-    } else {
-      throw new CallError('FORBIDDEN', 'Chỉ doanh nghiệp đặt đơn và tài xế của đơn được gọi thoại.');
-    }
+    const plan =
+      thread.kind === 'ORDER'
+        ? await this.planOrderCall(client, thread.id)
+        : await this.planIncidentCall(client, thread.id);
+    const { callerParty, callerName, calleeUserIds, calleeName, threadCode } = plan;
 
     const logMissed = (missedUserIds: string[]) =>
       this.logCall({
-        orderId,
-        orderCode: participants.orderCode,
+        thread,
+        threadCode,
+        callerParty,
         callerUserId: userId,
         callerRole,
         callerName,
         status: 'MISSED',
-        missedUserIds,
+        missedUserIds: plan.pushMissed ? missedUserIds : [],
       });
 
     const online: string[] = [];
@@ -160,12 +154,7 @@ export class CallService {
     }
     if (!online.length) {
       void logMissed(calleeUserIds);
-      throw new CallError(
-        'OFFLINE',
-        callerParty === 'BUSINESS'
-          ? 'Tài xế đang không mở ứng dụng. Đã báo cuộc gọi nhỡ cho tài xế.'
-          : 'Doanh nghiệp đang không mở trang quản lý. Đã báo cuộc gọi nhỡ.',
-      );
+      throw new CallError('OFFLINE', plan.offlineMessage);
     }
     const free = online.filter((calleeId) => !this.callIdByUser.has(calleeId));
     if (!free.length) {
@@ -179,8 +168,9 @@ export class CallService {
 
     const call: ActiveCall = {
       callId: randomUUID(),
-      orderId,
-      orderCode: participants.orderCode,
+      thread,
+      threadCode,
+      pushMissed: plan.pushMissed,
       callerUserId: userId,
       callerRole,
       callerParty,
@@ -196,13 +186,14 @@ export class CallService {
 
     this.server.to(free.map(userRoom)).emit('call_incoming', {
       callId: call.callId,
-      orderId,
-      orderCode: call.orderCode,
+      ...(thread.kind === 'ORDER'
+        ? { orderId: thread.id, orderCode: threadCode }
+        : { incidentId: thread.id, incidentCode: threadCode }),
       callerParty,
       callerName,
       iceServers: this.iceServers(),
     });
-    this.logger.log(`Call ${call.callId} order=${orderId} ${callerParty} ${userId} -> ${free.join(',')}`);
+    this.logger.log(`Call ${call.callId} ${threadRoom(thread)} ${callerParty} ${userId} -> ${free.join(',')}`);
     return { callId: call.callId, iceServers: this.iceServers(), calleeName };
   }
 
@@ -298,14 +289,15 @@ export class CallService {
     }
     this.logger.log(`Call ${call.callId} ended: ${reason}${durationSec !== undefined ? ` after ${durationSec}s` : ''}`);
     void this.logCall({
-      orderId: call.orderId,
-      orderCode: call.orderCode,
+      thread: call.thread,
+      threadCode: call.threadCode,
+      callerParty: call.callerParty,
       callerUserId: call.callerUserId,
       callerRole: call.callerRole,
       callerName: call.callerName,
       status,
       durationSec,
-      missedUserIds: status === 'MISSED' ? call.calleeUserIds : [],
+      missedUserIds: status === 'MISSED' && call.pushMissed ? call.calleeUserIds : [],
     });
   }
 
@@ -314,8 +306,9 @@ export class CallService {
   }
 
   private async logCall(input: {
-    orderId: string;
-    orderCode?: string;
+    thread: ChatThread;
+    threadCode?: string;
+    callerParty: CallParty;
     callerUserId: string;
     callerRole: string;
     callerName?: string;
@@ -325,8 +318,8 @@ export class CallService {
   }): Promise<void> {
     try {
       const saved = await this.chatService.saveCallLog({
-        orderId: input.orderId,
-        orderCode: input.orderCode,
+        thread: input.thread,
+        threadCode: input.threadCode,
         callerId: input.callerUserId,
         callerRole: input.callerRole,
         callerName: input.callerName,
@@ -334,9 +327,101 @@ export class CallService {
         durationSec: input.durationSec,
         missedUserIds: input.missedUserIds,
       });
-      this.server.to(`order_${input.orderId}`).emit('receive_message', saved);
+      this.server.to(threadRoom(input.thread)).emit('receive_message', saved);
+      if (input.thread.kind === 'INCIDENT' && input.callerParty === 'DRIVER') {
+        this.server.to(SUPPORT_ADMINS_ROOM).emit('incident_message', { incidentId: input.thread.id, message: saved });
+      }
     } catch (error: any) {
-      this.logger.warn(`Could not log call for order ${input.orderId}: ${error.message}`);
+      this.logger.warn(`Could not log call for ${threadRoom(input.thread)}: ${error.message}`);
     }
+  }
+
+  private async planOrderCall(client: CallSocket, orderId: string): Promise<CallPlan> {
+    const userId = client.data.userId;
+    let participants;
+    try {
+      participants = await this.orderParticipants.resolveParticipants(orderId);
+    } catch {
+      throw new CallError('UNAVAILABLE', 'Không kiểm tra được đơn hàng lúc này. Thử lại sau.');
+    }
+
+    const roles = client.data.roles.map((role) => role.replace(/^ROLE_/, ''));
+    if (userId === participants.customerId) {
+      const calleeUserIds = await this.orderParticipants.driverUserIds(participants);
+      if (!calleeUserIds.length) {
+        throw new CallError('NO_DRIVER', 'Đơn này chưa có tài xế nhận.');
+      }
+      return {
+        threadCode: participants.orderCode,
+        callerParty: 'BUSINESS',
+        callerName: participants.senderName,
+        calleeUserIds,
+        pushMissed: true,
+        offlineMessage: 'Tài xế đang không mở ứng dụng. Đã báo cuộc gọi nhỡ cho tài xế.',
+      };
+    }
+    if (roles.includes('DRIVER')) {
+      const driver = await this.orderParticipants.resolveDriverForUser(userId);
+      if (!driver || !participants.driverIds.includes(driver.id)) {
+        throw new CallError('FORBIDDEN', 'Bạn không còn giữ kiện của đơn này.');
+      }
+      return {
+        threadCode: participants.orderCode,
+        callerParty: 'DRIVER',
+        callerName: driver.fullName,
+        // Tài xế gọi thì thấy tên người gửi trên đơn.
+        calleeName: participants.senderName,
+        calleeUserIds: [participants.customerId],
+        pushMissed: true,
+        offlineMessage: 'Doanh nghiệp đang không mở trang quản lý. Đã báo cuộc gọi nhỡ.',
+      };
+    }
+    throw new CallError('FORBIDDEN', 'Chỉ doanh nghiệp đặt đơn và tài xế của đơn được gọi thoại.');
+  }
+
+  /**
+   * Admin gọi thì đổ chuông máy tài xế của sự cố. Tài xế gọi thì đổ chuông mọi
+   * admin đang mở web (socket trong SUPPORT_ADMINS_ROOM), ai nghe trước giữ máy.
+   */
+  private async planIncidentCall(client: CallSocket, incidentId: string): Promise<CallPlan> {
+    const userId = client.data.userId;
+    let participants;
+    try {
+      participants = await this.incidentParticipants.resolve(incidentId);
+    } catch {
+      throw new CallError('UNAVAILABLE', 'Không kiểm tra được sự cố lúc này. Thử lại sau.');
+    }
+    if (participants.closed) {
+      throw new CallError('FORBIDDEN', 'Sự cố đã xử lý xong, không gọi được nữa.');
+    }
+
+    if (isSupportUser(client.data.roles)) {
+      if (!participants.driverUserId) {
+        throw new CallError('NO_DRIVER', 'Không tìm thấy tài khoản của tài xế.');
+      }
+      return {
+        threadCode: participants.incidentCode,
+        callerParty: 'ADMIN',
+        callerName: ADMIN_DISPLAY_NAME,
+        calleeName: participants.driverName,
+        calleeUserIds: [participants.driverUserId],
+        pushMissed: true,
+        offlineMessage: 'Tài xế đang không mở ứng dụng. Đã báo cuộc gọi nhỡ cho tài xế.',
+      };
+    }
+    if (participants.driverUserId && userId === participants.driverUserId) {
+      const sockets = await this.server.in(SUPPORT_ADMINS_ROOM).fetchSockets();
+      const adminUserIds = [...new Set(sockets.map((socket) => socket.data?.userId as string).filter(Boolean))];
+      return {
+        threadCode: participants.incidentCode,
+        callerParty: 'DRIVER',
+        callerName: participants.driverName,
+        calleeName: ADMIN_DISPLAY_NAME,
+        calleeUserIds: adminUserIds,
+        pushMissed: false,
+        offlineMessage: 'Hiện chưa có quản trị viên trực tuyến. Vui lòng nhắn tin hoặc thử lại sau.',
+      };
+    }
+    throw new CallError('FORBIDDEN', 'Chỉ tài xế của sự cố và quản trị viên được gọi thoại.');
   }
 }

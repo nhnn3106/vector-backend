@@ -28,7 +28,12 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import fit.iuh.se.iamservice.service.DocumentExpiry;
+
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -74,6 +79,10 @@ public class AdminKycServiceImpl implements AdminKycService {
         User admin = userRepository.findById(adminId)
                 .orElseThrow(() -> new RuntimeException("Admin not found"));
 
+        if (request.getStatus() == VerifyStatus.APPROVED) {
+            rejectIfDocumentsExpired(driver);
+        }
+
         driver.setVerifyStatus(request.getStatus());
         driver.setRejectReason(rejectReason);
         driver.setVerifiedBy(admin);
@@ -112,6 +121,28 @@ public class AdminKycServiceImpl implements AdminKycService {
 
         Driver savedDriver = driverRepository.save(driver);
         return mapToDriverResponse(savedDriver);
+    }
+
+    /**
+     * Không cho duyệt hồ sơ có GPLX hoặc giấy đăng kiểm đã hết hạn — cùng cách hiểu
+     * "hết hạn" với job theo dõi giấy tờ ({@link DocumentExpiry}), nếu không job
+     * 7h sáng sẽ thu hồi ngay hồ sơ admin vừa duyệt.
+     */
+    private void rejectIfDocumentsExpired(Driver driver) {
+        LocalDate today = DocumentExpiry.today();
+        List<String> expired = new ArrayList<>();
+        DocumentExpiry.dateOf(driver.getLicenseExpiryDate())
+                .filter(date -> DocumentExpiry.isExpired(date, today))
+                .ifPresent(date -> expired.add("GPLX hết hạn ngày " + DocumentExpiry.format(date)));
+        driverVehicleDocumentRepository.findByDriverId(driver.getId())
+                .map(DriverVehicleDocument::getVehicleInspectionExpiryDate)
+                .flatMap(DocumentExpiry::dateOf)
+                .filter(date -> DocumentExpiry.isExpired(date, today))
+                .ifPresent(date -> expired.add("giấy đăng kiểm hết hạn ngày " + DocumentExpiry.format(date)));
+        if (!expired.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Không thể duyệt hồ sơ: " + String.join(", ", expired) + ". Vui lòng yêu cầu tài xế cập nhật giấy tờ.");
+        }
     }
 
     @Override
@@ -202,6 +233,7 @@ public class AdminKycServiceImpl implements AdminKycService {
                 .licenseClass(driver.getLicenseClass())
                 .licenseFrontUrl(driver.getLicenseFrontUrl())
                 .licenseBackUrl(driver.getLicenseBackUrl())
+                .licenseExpiryDate(driver.getLicenseExpiryDate())
                 .vehicleImageUrl(vehicleDocument != null ? vehicleDocument.getVehicleImageUrl() : null)
                 .vehiclePlateNumber(vehicleDocument != null ? vehicleDocument.getVehiclePlateNumber() : null)
                 .vehicleType(vehicleDocument != null ? vehicleDocument.getVehicleType() : null)

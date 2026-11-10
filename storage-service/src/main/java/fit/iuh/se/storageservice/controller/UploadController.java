@@ -123,6 +123,23 @@ public class UploadController {
         ));
     }
 
+    @GetMapping("/driver/national-id/presigned-url")
+    public ResponseEntity<Map<String, String>> getDriverNationalIdPresignedUrl(
+            @RequestParam String fileName,
+            @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
+            @RequestParam(required = false) String driverId,
+            Authentication authentication) {
+        requireRole(authentication, "ROLE_DRIVER");
+
+        log.info("Request presigned URL for driver national ID: {}, contentType: {}", fileName, contentType);
+        S3Service.PresignedUrlResponse response = s3Service.generatePresignedUrl(fileName, contentType, "driver-national-ids", authentication.getName());
+
+        return ResponseEntity.ok(Map.of(
+                "uploadUrl", response.uploadUrl(),
+                "fileUrl", response.fileUrl()
+        ));
+    }
+
     @GetMapping("/driver/license/presigned-url")
     public ResponseEntity<Map<String, String>> getDriverLicensePresignedUrl(
             @RequestParam String fileName,

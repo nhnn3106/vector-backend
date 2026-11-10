@@ -20,6 +20,7 @@ import { AgentMultiVehicleApprovalService } from './dispatch/agent-multi-vehicle
 import { DispatchGateway } from './dispatch/dispatch.gateway';
 import { PeakHourBatchService } from './dispatch/peak-hour-batch.service';
 import { DriverAuthGuard } from './dispatch/driver-auth.guard';
+import { ManifestListAuthGuard } from './dispatch/manifest-list-auth.guard';
 import { ManifestEtaService } from './dispatch/manifest-eta.service';
 import { ManifestViewerAuthGuard } from './dispatch/manifest-viewer-auth.guard';
 import { ArrivalGeofenceService } from './dispatch/arrival-geofence.service';
@@ -151,6 +152,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     DispatchGateway,
     PeakHourBatchService,
     DriverAuthGuard,
+    ManifestListAuthGuard,
     ManifestEtaService,
     ManifestViewerAuthGuard,
     ArrivalGeofenceService,
