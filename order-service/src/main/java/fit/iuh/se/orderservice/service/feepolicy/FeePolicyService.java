@@ -84,6 +84,13 @@ public class FeePolicyService {
     private final ObjectMapper json = new ObjectMapper();
     private final Map<UUID, FeePolicy> policyCache = new ConcurrentHashMap<>();
     private Clock clock = Clock.systemUTC();
+    /**
+     * Chính sách hiện hành đọc ở mỗi lần báo giá/tạo đơn: giữ tối đa {@link #CURRENT_TTL}
+     * và không bao giờ quá ngày áp dụng của lịch kế tiếp, nên tới giờ vẫn đổi đúng lúc.
+     */
+    static final Duration CURRENT_TTL = Duration.ofSeconds(30);
+    private record CachedCurrent(Effective effective, OffsetDateTime validUntil) {}
+    private volatile CachedCurrent currentCache;
 
     public FeePolicyService(
             JdbcTemplate jdbc,
@@ -126,7 +133,28 @@ public class FeePolicyService {
     }
 
     public Effective current() {
-        return effectiveAt(now());
+        OffsetDateTime now = now();
+        CachedCurrent cached = currentCache;
+        if (cached != null && now.isBefore(cached.validUntil())) {
+            return cached.effective();
+        }
+        Effective effective = effectiveAt(now);
+        OffsetDateTime validUntil = now.plus(CURRENT_TTL);
+        List<OffsetDateTime> next = jdbc.query("""
+                SELECT effective_at FROM fee_policy_schedules
+                WHERE status IN ('SCHEDULED', 'APPLIED') AND effective_at > ?
+                ORDER BY effective_at LIMIT 1
+                """, (rs, i) -> rs.getObject("effective_at", OffsetDateTime.class), now);
+        if (!next.isEmpty() && next.get(0) != null && next.get(0).isBefore(validUntil)) {
+            validUntil = next.get(0);
+        }
+        currentCache = new CachedCurrent(effective, validUntil);
+        return effective;
+    }
+
+    /** Bỏ cache chính sách hiện hành (sau khi hẹn/huỷ lịch). */
+    void evictCurrent() {
+        currentCache = null;
     }
 
     public FeePolicy policyAt(OffsetDateTime at) {
@@ -237,6 +265,7 @@ public class FeePolicyService {
                 """, id, policy == null ? "RESET" : "UPDATE", write(after), write(before), effectiveAt, cleanReason,
                 actorId, actorName, now(), replaced.map(Schedule::id).orElse(null));
         history("SCHEDULE", id, actorId, actorName, cleanReason);
+        evictCurrent();
         return find(id);
     }
 
@@ -252,6 +281,7 @@ public class FeePolicyService {
                 WHERE id = ?
                 """, now(), actorName, cleanReason, schedule.id());
         history("CANCEL", id, actorId, actorName, cleanReason);
+        evictCurrent();
         return find(id);
     }
 
