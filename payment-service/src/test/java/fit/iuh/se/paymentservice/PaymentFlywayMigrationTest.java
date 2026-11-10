@@ -18,17 +18,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Testcontainers(disabledWithoutDocker = true)
 class PaymentFlywayMigrationTest {
     /**
-     * Số script trong db/migration (
-     *  V1 cod_settlements
-        V2 transaction-type constraint
-        V3 drop deposit_balance
-        V4 return-fee transaction types
-        V5 driver escrows
-        V6 cod settlement collection kind
-        V7 prepaid hold idempotency, V8 platform revenue entries, V9 handoff fare transfer type
-        ).
+     * Số script V*.sql trong db/migration — đếm từ classpath để thêm migration mới
+     * không phải sửa lại hằng số này.
      */
-    private static final int MIGRATION_COUNT = 9;
+    private static final int MIGRATION_COUNT = countVersionedMigrations();
+
+    private static int countVersionedMigrations() {
+        try {
+            java.net.URL dir = PaymentFlywayMigrationTest.class.getClassLoader().getResource("db/migration");
+            if (dir == null) {
+                throw new IllegalStateException("db/migration not found on classpath");
+            }
+            try (java.util.stream.Stream<java.nio.file.Path> files = java.nio.file.Files.list(java.nio.file.Paths.get(dir.toURI()))) {
+                int count = (int) files.map(p -> p.getFileName().toString())
+                        .filter(name -> name.matches("V\\d+__.+\\.sql"))
+                        .count();
+                if (count == 0) {
+                    throw new IllegalStateException("no versioned migrations found in " + dir);
+                }
+                return count;
+            }
+        } catch (Exception e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
