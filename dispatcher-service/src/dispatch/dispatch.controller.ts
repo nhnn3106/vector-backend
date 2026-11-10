@@ -11,6 +11,8 @@ import {
   ManualAssignRequest,
 } from './dto/dispatch.dto';
 import { DriverAuthGuard } from './driver-auth.guard';
+import { ManifestListAuthGuard } from './manifest-list-auth.guard';
+import type { ManifestListRequest } from './manifest-list-auth.guard';
 import type { AuthenticatedDriverRequest } from './driver-auth.guard';
 import { DispatcherAuthGuard } from './dispatcher-auth.guard';
 import { InternalApiKeyGuard } from '../demand/internal-api-key.guard';
@@ -253,19 +255,37 @@ export class DispatchController {
   }
 
   @Get('manifests')
+  @UseGuards(ManifestListAuthGuard)
   @ApiOperation({
     summary: 'Get all Manifests',
     description:
       'Retrieve all delivery manifests with associated stops and driver/vehicle assignments.',
   })
   @ApiResponse({ status: 200, description: 'List of manifests.' })
-  async getAllManifests() {
-    const manifests = await this.dispatchService.getAllManifests();
+  async getAllManifests(@Req() request: ManifestListRequest) {
+    const viewer = request.manifestListViewer;
+    const manifests =
+      viewer.kind === 'ADMIN'
+        ? await this.dispatchService.getAllManifests()
+        : await this.dispatchService.getManifestsVisibleToDriver(viewer.driverId);
     return {
       success: true,
       count: manifests.length,
       data: manifests,
     };
+  }
+
+  /**
+   * order-service hỏi lúc doanh nghiệp huỷ đơn: kiện nào đã thực sự được lấy
+   * (điểm PICKUP đã COMPLETED). Bản sao trạng thái kiện bên order-service cập
+   * nhật qua RabbitMQ nên có thể trễ vài giây — huỷ đúng lúc đó từng bị coi là
+   * "huỷ trước khi lấy" dù hàng đã trên xe (BUG-01).
+   */
+  @Get('dispatch/internal/orders/:orderId/completed-pickups')
+  @UseGuards(InternalApiKeyGuard)
+  @ApiOperation({ summary: 'Shipment units whose pickup stop is already completed (internal, for cancellation)' })
+  async getCompletedPickups(@Param('orderId', ParseUUIDPipe) orderId: string) {
+    return this.dispatchService.getCompletedPickups(orderId);
   }
 
   @Get('manifests/open')

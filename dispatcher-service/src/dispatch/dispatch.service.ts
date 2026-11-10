@@ -1422,6 +1422,56 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Chặn gán tay khi số dư khả dụng của tài xế nhỏ hơn tiền hàng phải ký quỹ.
+   * Đọc số dư cùng nguồn với điều phối tự động; fleet/payment lỗi thì cho qua
+   * (bước giữ ký quỹ lúc tài xế nhận chuyến vẫn chặn như cũ).
+   */
+  private async assertManualAssignEscrow(
+    driverId: string,
+    declaredValue: number,
+    plateNumber: string,
+  ): Promise<void> {
+    const required = Number(declaredValue) || 0;
+    if (required <= 0) return;
+    let balance: number;
+    try {
+      const driverResponse = await fetch(
+        `${this.fleetServiceUrl}/api/v1/drivers/${driverId}`,
+        { headers: this.internalHeaders(), signal: AbortSignal.timeout(this.fleetRequestTimeoutMs) },
+      );
+      if (!driverResponse.ok) throw new Error(`fleet HTTP ${driverResponse.status}`);
+      const driver = await driverResponse.json();
+      const userId = driver?.userId ? String(driver.userId) : null;
+      if (!userId) throw new Error('driver has no userId');
+      const balanceResponse = await fetch(
+        `${this.paymentServiceUrl}/api/v1/payments/internal/driver-balances`,
+        {
+          method: 'POST',
+          headers: this.internalHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ driverIds: [userId] }),
+          signal: AbortSignal.timeout(3_000),
+        },
+      );
+      if (!balanceResponse.ok) throw new Error(`payment HTTP ${balanceResponse.status}`);
+      const balances: Record<string, number | string> = await balanceResponse.json();
+      balance = Number(balances[userId]);
+    } catch (error: any) {
+      this.logger.warn(
+        `Could not read balance of driver ${driverId} for manual assignment (${error.message}); skipping the escrow check.`,
+      );
+      return;
+    }
+    if (!Number.isFinite(balance)) return;
+    if (balance < required) {
+      const vnd = (value: number) => `${Math.round(value).toLocaleString('vi-VN')} đ`;
+      throw new ConflictException({
+        code: 'INSUFFICIENT_DRIVER_ESCROW',
+        message: `Tài xế của xe ${plateNumber} chỉ còn ${vnd(balance)} khả dụng, không đủ ký quỹ tiền hàng ${vnd(required)} của đơn. Hãy chọn tài xế khác.`,
+      });
+    }
+  }
+
+  /**
    * Phòng hờ trước khi tài xế xác nhận LẤY HÀNG: gọi lại đúng lần giữ của
    * chuyến (idempotent theo holdKey). Đã giữ lúc nhận chuyến thì qua ngay;
    * chưa giữ (chuyến tạo trước khi có bước giữ đồng bộ, lỗi lạ) thì giữ bây
@@ -5320,6 +5370,41 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Các kiện của đơn đã được lấy thật (điểm PICKUP COMPLETED) — nguồn gốc của
+   * sự thật cho bước huỷ đơn bên order-service. wholeOrder = true khi có điểm
+   * lấy cũ không ghi shipmentUnitIds (lấy cả đơn).
+   */
+  async getCompletedPickups(orderId: string): Promise<{ wholeOrder: boolean; unitIds: string[] }> {
+    const stops = await this.stopRepo.find({
+      where: { orderId, stopType: 'PICKUP', status: 'COMPLETED' },
+      select: { id: true, shipmentUnitIds: true },
+    });
+    const unitIds = new Set<string>();
+    let wholeOrder = false;
+    for (const stop of stops) {
+      if (!stop.shipmentUnitIds || stop.shipmentUnitIds.length === 0) wholeOrder = true;
+      else stop.shipmentUnitIds.forEach((id) => unitIds.add(id));
+    }
+    return { wholeOrder, unitIds: [...unitIds] };
+  }
+
+  /**
+   * Danh sách chuyến một tài xế được xem: chuyến đứng tên mình (kể cả đề nghị
+   * đang chào mình) và các chuyến chào mở chưa có ai nhận — đúng những gì app
+   * tài xế vẫn lọc ra trước đây, nhưng giờ lọc ở server.
+   */
+  async getManifestsVisibleToDriver(driverId: string): Promise<Manifest[]> {
+    return this.manifestRepo.find({
+      where: [
+        { driverId },
+        { driverId: IsNull(), status: 'OFFERED', offerExpiresAt: MoreThan(new Date()) },
+      ],
+      relations: { stops: true },
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  /**
    * Returns only the active/past trip identity required by an order-tracking
    * surface. A parent order can be split into shipment units, so matching on
    * both the parent order id and its unit ids keeps the relation accurate
@@ -5721,6 +5806,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         );
       }
     }
+
+    // Như điều phối tự động (attachEscrowCapacities): tài xế phải đủ số dư khả
+    // dụng để ký quỹ tiền hàng — trước đây gán tay vẫn chào cho tài xế thiếu
+    // tiền, tới lúc bấm nhận mới hỏng (409) và mất một lượt chào của đơn.
+    await this.assertManualAssignEscrow(driverId, totalDeclaredValue, vehicle.plateNumber);
 
     const distanceKm =
       order.contact.senderLat && order.contact.receiverLat

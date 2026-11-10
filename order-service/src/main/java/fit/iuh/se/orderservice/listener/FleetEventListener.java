@@ -597,7 +597,8 @@ public class FleetEventListener {
 
         if (fullyDelivered || mixedButSettled) {
             settleDeliveryPerDriver(order, units);
-        } else if (targetStatus == OrderStatus.CANCELED && order.getDriverId() != null) {
+        } else if (targetStatus == OrderStatus.CANCELED) {
+            // Tài xế lấy từ ShipmentUnit.driverId (order.driverId có thể chưa được ghi).
             driverEscrowService.refundForCancellation(order);
         }
     }
@@ -696,7 +697,8 @@ public class FleetEventListener {
                                     BigDecimal baseShippingFee) {
         BigDecimal totalDeclaredValue = computeTotalDeclaredValue(order);
         HandoffFareSplit.Point pickup = order.getContact() == null ? null
-                : new HandoffFareSplit.Point(order.getContact().getSenderLat(), order.getContact().getSenderLng());
+                : new HandoffFareSplit.Point(order.getContact().pickupLatForFareSplit(),
+                        order.getContact().pickupLngForFareSplit());
         HandoffFareSplit.Point dropoff = order.getContact() == null ? null
                 : new HandoffFareSplit.Point(order.getContact().getReceiverLat(), order.getContact().getReceiverLng());
         Map<UUID, List<ShipmentUnitHandoff>> handoffsByUnit = handoffs.stream()

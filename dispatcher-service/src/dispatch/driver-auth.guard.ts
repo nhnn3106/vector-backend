@@ -9,7 +9,7 @@ import {
 import { createHmac, timingSafeEqual } from 'crypto';
 import { Request } from 'express';
 
-type JwtClaims = {
+export type JwtClaims = {
   sub?: string;
   exp?: number;
   roles?: string[];
@@ -45,7 +45,7 @@ export class DriverAuthGuard implements CanActivate {
     return true;
   }
 
-  private verifyToken(token: string): JwtClaims {
+  protected verifyToken(token: string): JwtClaims {
     const [encodedHeader, encodedClaims, encodedSignature, ...extra] =
       token.split('.');
     if (!encodedHeader || !encodedClaims || !encodedSignature || extra.length) {
@@ -94,14 +94,14 @@ export class DriverAuthGuard implements CanActivate {
     return claims;
   }
 
-  private hasDriverRole(roles?: string[]): boolean {
+  protected hasDriverRole(roles?: string[]): boolean {
     return (
       Array.isArray(roles) &&
       roles.some((role) => role === 'DRIVER' || role === 'ROLE_DRIVER')
     );
   }
 
-  private async resolveDriver(
+  protected async resolveDriver(
     userId: string,
   ): Promise<{ id: string; userId: string }> {
     const fleetUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';

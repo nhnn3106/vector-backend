@@ -10,6 +10,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
@@ -156,18 +158,34 @@ public class DriverEscrowService {
         if (driverIds.isEmpty() && order.getDriverId() != null) {
             driverIds.add(order.getDriverId());
         }
-        for (UUID driverId : driverIds) {
-            String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/refund"
-                    + "?driverId=" + driverId
-                    + "&orderId=" + order.getId()
-                    + "&orderCode=" + order.getOrderCode()
-                    + "&paymentMethod=" + order.getPaymentMethod()
-                    + "&amount=" + totalDeclaredValue;
-            if (!postWithRetry(url, "hoàn escrow huỷ đơn", order.getId())) {
-                recordFailure(order, driverId,
-                        "CẢNH BÁO: Không hoàn được escrow cho tài xế " + driverId
-                                + " khi huỷ đơn — cần kiểm tra thủ công.");
+        Runnable refund = () -> {
+            for (UUID driverId : driverIds) {
+                String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/refund"
+                        + "?driverId=" + driverId
+                        + "&orderId=" + order.getId()
+                        + "&orderCode=" + order.getOrderCode()
+                        + "&paymentMethod=" + order.getPaymentMethod()
+                        + "&amount=" + totalDeclaredValue;
+                if (!postWithRetry(url, "hoàn escrow huỷ đơn", order.getId())) {
+                    recordFailure(order, driverId,
+                            "CẢNH BÁO: Không hoàn được escrow cho tài xế " + driverId
+                                    + " khi huỷ đơn — cần kiểm tra thủ công.");
+                }
             }
+        };
+        // payment-service đọc ngược hợp đồng thu hộ từ order-service (kiện nào đứng
+        // tên tài xế). Khi huỷ chạy đua với sự kiện nhận chuyến, chính transaction
+        // này mới ghi tài xế lên kiện — gọi ngay thì payment chưa thấy và trả 404
+        // (BUG-02). Đợi commit xong mới gọi.
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    refund.run();
+                }
+            });
+        } else {
+            refund.run();
         }
     }
 
