@@ -58,6 +58,16 @@ public class OrderContact {
     @Column(name = "sender_lng")
     private Double senderLng;
 
+    /**
+     * Toạ độ lấy hàng gốc lúc tạo đơn. senderLat/Lng có thể bị đổi sang điểm bàn
+     * giao khi điều phối lại sau sự cố; chia cước theo km phải đo từ điểm gốc.
+     */
+    @Column(name = "origin_sender_lat")
+    private Double originSenderLat;
+
+    @Column(name = "origin_sender_lng")
+    private Double originSenderLng;
+
     // Receiver Information
 
     /** Tên gợi nhớ điểm giao hàng — nội bộ doanh nghiệp, xem senderLabel. */
@@ -87,4 +97,25 @@ public class OrderContact {
 
     @Column(name = "receiver_lng")
     private Double receiverLng;
+
+    @PrePersist
+    void rememberOriginPickup() {
+        rememberOriginPickupIfMissing();
+    }
+
+    /** Ghi lại điểm lấy gốc (một lần) trước khi senderLat/Lng bị ghi đè. */
+    public void rememberOriginPickupIfMissing() {
+        if (originSenderLat == null && originSenderLng == null) {
+            originSenderLat = senderLat;
+            originSenderLng = senderLng;
+        }
+    }
+
+    public Double pickupLatForFareSplit() {
+        return originSenderLat != null ? originSenderLat : senderLat;
+    }
+
+    public Double pickupLngForFareSplit() {
+        return originSenderLng != null ? originSenderLng : senderLng;
+    }
 }

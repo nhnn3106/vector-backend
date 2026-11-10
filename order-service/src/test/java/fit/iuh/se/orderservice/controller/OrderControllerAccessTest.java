@@ -22,7 +22,7 @@ class OrderControllerAccessTest {
 
     private final OrderService orderService = mock(OrderService.class);
     private final CustomerOrderService customerOrderService = mock(CustomerOrderService.class);
-    private final OrderController controller = new OrderController(orderService, customerOrderService, null);
+    private final OrderController controller = new OrderController(orderService, customerOrderService, null, null);
 
     private static Authentication as(UUID userId, String role) {
         return new UsernamePasswordAuthenticationToken(userId.toString(), null,

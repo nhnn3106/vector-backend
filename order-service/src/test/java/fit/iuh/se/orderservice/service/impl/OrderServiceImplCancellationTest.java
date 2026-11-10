@@ -70,7 +70,16 @@ class OrderServiceImplCancellationTest {
     @Mock private CancellationRequestClaimService cancellationRequestClaimService;
     @Spy private CancellationPolicyService cancellationPolicyService = new CancellationPolicyService();
 
+    @Mock private fit.iuh.se.orderservice.service.DispatcherPickupStatusClient pickupStatusClient;
+
     @InjectMocks private OrderServiceImpl orderService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void dispatcherReportsNoCompletedPickup() {
+        org.mockito.Mockito.lenient().when(pickupStatusClient.completedPickups(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(
+                        new fit.iuh.se.orderservice.service.DispatcherPickupStatusClient.CompletedPickups(false, java.util.List.of())));
+    }
 
     @Test
     void structuredCancellationPersistsPerUnitMixedOutcomeAndTypedEvent() {

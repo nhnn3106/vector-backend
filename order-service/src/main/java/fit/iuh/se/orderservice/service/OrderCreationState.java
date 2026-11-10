@@ -146,6 +146,101 @@ public class OrderCreationState {
         }
     }
 
+    /**
+     * Đơn PREPAID bị payment từ chối giữ cước (ví không đủ) được giữ lại ở
+     * PAYMENT_PENDING để doanh nghiệp nạp thêm rồi thanh toán lại, đổi sang
+     * COD hoặc huỷ. Mở lại lần giữ cước bằng một operationId mới (payment coi
+     * mỗi operationId là một lần giữ riêng); voucher đã trả lúc bị từ chối nên
+     * phải giữ lại lần nữa. Trả về operationId mới để gọi payment ngay.
+     */
+    @Transactional
+    public UUID reopenHold(UUID orderId, UUID owner) {
+        Order order = lockRejectedPending(orderId, owner);
+        reserveVoucherAgain(order);
+        UUID operationId = UUID.randomUUID();
+        entityManager.createNativeQuery("""
+                UPDATE prepaid_hold_intents SET operation_id = :next, status = 'PENDING', attempt_count = 0,
+                    next_attempt_at = CURRENT_TIMESTAMP, last_attempt_at = NULL, completed_at = NULL,
+                    last_error_code = NULL, last_error_message = NULL, updated_at = CURRENT_TIMESTAMP
+                WHERE order_id = :order AND status = 'FAILED_TERMINAL'
+                """).setParameter("next", operationId).setParameter("order", orderId).executeUpdate();
+        entityManager.createNativeQuery("""
+                UPDATE order_create_operations SET status = 'PENDING', completed_at = NULL, http_status = NULL,
+                    response_snapshot = NULL, updated_at = CURRENT_TIMESTAMP
+                WHERE order_id = :order
+                """).setParameter("order", orderId).executeUpdate();
+        histories.save(OrderHistory.builder().orderId(orderId).status(OrderStatus.PAYMENT_PENDING)
+                .description("Doanh nghiệp thanh toán lại cước bằng ví").updatedByUserId(owner).build());
+        return operationId;
+    }
+
+    /** Đổi đơn bị từ chối giữ cước sang COD: người nhận trả giá trị khai báo + cước. */
+    @Transactional
+    public void switchToCod(UUID orderId, UUID owner) {
+        Order order = lockRejectedPending(orderId, owner);
+        reserveVoucherAgain(order);
+        order.setPaymentMethod("COD");
+        order.setPaymentStatus(OrderPaymentStatuses.UNPAID);
+        order.setStatus(OrderStatus.CREATED);
+        OrderCreateOperation operation = entityManager.createQuery(
+                        "select o from OrderCreateOperation o where o.orderId = :order", OrderCreateOperation.class)
+                .setParameter("order", orderId).setLockMode(LockModeType.PESSIMISTIC_WRITE).getSingleResult();
+        complete(operation, order);
+        histories.save(OrderHistory.builder().orderId(orderId).status(OrderStatus.PAYMENT_PENDING)
+                .description("Doanh nghiệp đổi phương thức thanh toán sang COD").updatedByUserId(owner).build());
+        entityManager.flush();
+        afterCommit(order);
+    }
+
+    /** Huỷ đơn bị từ chối giữ cước: chưa giữ tiền, chưa điều phối nên chỉ cần đóng đơn. */
+    @Transactional
+    public Order cancelPending(UUID orderId, UUID owner) {
+        Order order = lockRejectedPending(orderId, owner);
+        loyalty.releaseReservation(order);
+        order.setStatus(OrderStatus.CANCELED);
+        order.setPaymentStatus(OrderPaymentStatuses.UNPAID);
+        if (order.getShipmentUnits() != null) {
+            order.getShipmentUnits().forEach(unit -> unit.setStatus(ShipmentUnitStatus.CANCELED));
+        }
+        histories.save(OrderHistory.builder().orderId(orderId).status(OrderStatus.CANCELED)
+                .description("Doanh nghiệp huỷ đơn chưa thanh toán được cước").updatedByUserId(owner).build());
+        entityManager.flush();
+        return order;
+    }
+
+    private void reserveVoucherAgain(Order order) {
+        try {
+            loyalty.consume(order);
+        } catch (ConflictException unavailable) {
+            throw new ConflictException("Voucher áp cho đơn này đã hết hạn hoặc đã dùng cho đơn khác. "
+                    + "Vui lòng huỷ đơn và tạo lại.");
+        }
+    }
+
+    private Order lockRejectedPending(UUID orderId, UUID owner) {
+        orders.lockForStatusChange(orderId);
+        Order order = orders.findById(orderId)
+                .orElseThrow(() -> new fit.iuh.se.orderservice.exception.ResourceNotFoundException("Không tìm thấy đơn hàng."));
+        if (owner != null && !owner.equals(order.getCustomerId())) {
+            throw new fit.iuh.se.orderservice.exception.ForbiddenException("Bạn chỉ thao tác được trên đơn của chính mình.");
+        }
+        if (order.getStatus() != OrderStatus.PAYMENT_PENDING) {
+            throw new ConflictException("Đơn không ở trạng thái chờ thanh toán.");
+        }
+        PrepaidHoldIntent intent = intents.findByOrderId(orderId)
+                .orElseThrow(() -> new ConflictException("Đơn không có lần giữ cước nào."));
+        entityManager.refresh(intent);
+        if (intent.getStatus() != PrepaidHoldIntentStatus.FAILED_TERMINAL) {
+            throw new ConflictException("Hệ thống đang giữ cước cho đơn này, vui lòng chờ trong giây lát.");
+        }
+        if ("PAYMENT_OUTCOME_UNKNOWN_RETRY_EXHAUSTED".equals(intent.getLastErrorCode())) {
+            // Không biết payment đã giữ tiền hay chưa: thao tác lại có thể trừ ví 2 lần.
+            throw new ConflictException("Chưa xác định được kết quả giữ cước của đơn này; quản trị viên đang đối soát.");
+        }
+        entityManager.detach(intent);
+        return order;
+    }
+
     private PrepaidHoldIntent current(PrepaidHoldIntent claim) {
         PrepaidHoldIntent intent = entityManager.find(PrepaidHoldIntent.class, claim.getOperationId(), LockModeType.PESSIMISTIC_WRITE);
         return intent == null || terminal(intent) || intent.getAttemptCount() != claim.getAttemptCount() ? null : intent;

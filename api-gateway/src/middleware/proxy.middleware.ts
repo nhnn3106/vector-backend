@@ -270,6 +270,12 @@ export class ProxyMiddleware implements NestMiddleware {
       console.log(`[API Gateway] Routing to Chat Service: ${this.chatServiceUrl}`);
       return this.chatProxy(req, res, next);
     }
+    // /api/v1/dispatch/orders/{id}/handoff-location là API của dispatcher nhưng
+    // chứa "/orders": phải khớp tiền tố /dispatch trước nhánh "/orders" bên dưới.
+    if (/^\/api\/v1\/dispatch(?:\/|$)/.test(pathname)) {
+      console.log(`[API Gateway] Routing to Dispatcher Service: ${this.dispatcherServiceUrl}`);
+      return this.dispatcherProxy(req, res, next);
+    }
     if (pathname.includes('/orders')) {
       console.log(`[API Gateway] Routing to Order Service: ${this.orderServiceUrl}`);
       return this.orderProxy(req, res, next);
