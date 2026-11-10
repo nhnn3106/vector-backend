@@ -5,7 +5,6 @@ import fit.iuh.se.orderservice.entities.PrepaidHoldIntent;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.PrepaidHoldIntentStatus;
 import fit.iuh.se.orderservice.exception.ConflictException;
-import fit.iuh.se.orderservice.mapper.OrderMapper;
 import fit.iuh.se.orderservice.repositories.PrepaidHoldIntentRepository;
 import fit.iuh.se.orderservice.service.impl.OrderServiceImpl;
 import lombok.RequiredArgsConstructor;
@@ -24,7 +23,6 @@ public class PendingPaymentService {
     private final PrepaidHoldReconciler reconciler;
     private final PrepaidHoldIntentRepository intents;
     private final OrderServiceImpl orders;
-    private final OrderMapper mapper;
 
     public record Outcome(int httpStatus, String message, OrderResponse order) { }
 
@@ -52,6 +50,8 @@ public class PendingPaymentService {
     }
 
     public Outcome cancel(UUID orderId, UUID owner) {
-        return new Outcome(200, "Đã huỷ đơn.", mapper.toResponse(state.cancelPending(orderId, owner)));
+        state.cancelPending(orderId, owner);
+        // Đọc lại trong transaction: không còn open-in-view nên không map entity đã tách khỏi session.
+        return new Outcome(200, "Đã huỷ đơn.", orders.getOrderById(orderId));
     }
 }
