@@ -5,6 +5,7 @@ import json
 import hashlib
 import os
 from collections import Counter
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -224,12 +225,55 @@ except ImportError:
 _SOLVER_SLOT: Optional[asyncio.Semaphore] = None
 
 
+_SOLVER_SLOT_LOOP: Optional[asyncio.AbstractEventLoop] = None
+
+
 def _solver_slot() -> asyncio.Semaphore:
-    """Một bài toán OR-Tools mỗi lúc (tạo lười trong event loop đang chạy)."""
-    global _SOLVER_SLOT
-    if _SOLVER_SLOT is None:
+    """Một bài toán OR-Tools mỗi lúc (tạo lười, gắn với event loop đang chạy).
+
+    Semaphore của asyncio gắn với event loop đầu tiên dùng nó; tạo lại khi loop đổi
+    (test chạy mỗi ca một loop) để không lỗi "bound to a different event loop".
+    """
+    global _SOLVER_SLOT, _SOLVER_SLOT_LOOP
+    loop = asyncio.get_running_loop()
+    if _SOLVER_SLOT is None or _SOLVER_SLOT_LOOP is not loop:
         _SOLVER_SLOT = asyncio.Semaphore(1)
+        _SOLVER_SLOT_LOOP = loop
     return _SOLVER_SLOT
+
+
+# Hàng chờ giải có giới hạn. Dispatcher gọi VRP cho từng đơn mới và bỏ cuộc sau 30 s;
+# kiểm thử tải 11/11/2026: ≈ 5.900 lời gọi quá hạn vẫn nằm chờ ở đây, chiếm RAM rồi
+# được giải cho không ai nhận. Đầy hàng hoặc chờ quá lâu thì trả 503 ngay — đơn đó
+# được dispatcher gom vào lượt điều phối lại (nhiều đơn một bài toán). Lời gọi 1 đơn
+# (đơn vừa tạo) chỉ được chờ khi hàng trống, để lượt gom nhiều đơn luôn còn chỗ.
+MAX_WAITING_SOLVES = _positive_int_env("VRP_MAX_WAITING", 2)
+MAX_WAIT_SECONDS = _positive_int_env("VRP_MAX_WAIT_SEC", 20)
+_waiting_solves = 0
+
+
+class VrpBusyError(Exception):
+    """Bộ giải đang bận; người gọi nên thử lại sau."""
+
+
+@asynccontextmanager
+async def _admitted_solver_slot(order_count: int = 2):
+    global _waiting_solves
+    slot = _solver_slot()
+    limit = MAX_WAITING_SOLVES if order_count > 1 else 1
+    if slot.locked() and _waiting_solves >= limit:
+        raise VrpBusyError(f"VRP solver busy ({_waiting_solves} request(s) already waiting)")
+    _waiting_solves += 1
+    try:
+        await asyncio.wait_for(slot.acquire(), MAX_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        raise VrpBusyError(f"VRP solver busy (waited {MAX_WAIT_SECONDS}s)") from None
+    finally:
+        _waiting_solves -= 1
+    try:
+        yield
+    finally:
+        slot.release()
 
 class VrpService:
     """
@@ -323,18 +367,18 @@ class VrpService:
 
         # 1. Prefer Google OR-Tools if available
         if ORTOOLS_AVAILABLE and len(orders) > 0:
-            try:
-                # Mỗi lúc chỉ một bài toán (dựng mô hình + giải + sửa xếp thùng) nằm trong RAM;
-                # các lời gọi khác xếp hàng ở đây thay vì cùng dựng mô hình song song.
-                async with _solver_slot():
+            # Mỗi lúc chỉ một bài toán (dựng mô hình + giải + sửa xếp thùng) nằm trong RAM;
+            # các lời gọi khác chờ ở đây (có giới hạn, VrpBusyError -> HTTP 503).
+            async with _admitted_solver_slot(len(orders)):
+                try:
                     result = await self._solve_ortools_with_repairs(
                         orders, self._candidate_vehicles(orders, vehicles))
-                if result is not None:
-                    logger.info(f"OR-Tools solver successfully optimized {result.totalManifests} manifests.")
-                    return result
-            except Exception as e:
-                _reason("SOLVER_ERROR")
-                logger.error(f"OR-Tools solver encountered error: {e}. Falling back to heuristic.", exc_info=True)
+                    if result is not None:
+                        logger.info(f"OR-Tools solver successfully optimized {result.totalManifests} manifests.")
+                        return result
+                except Exception as e:
+                    _reason("SOLVER_ERROR")
+                    logger.error(f"OR-Tools solver encountered error: {e}. Falling back to heuristic.", exc_info=True)
 
         # 2. Fallback to Nearest Neighbor Heuristic with Precedence & Capacity
         logger.info("Executing robust Nearest-Neighbor PDP Heuristic solver...")

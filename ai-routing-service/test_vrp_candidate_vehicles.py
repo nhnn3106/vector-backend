@@ -84,3 +84,88 @@ def test_concurrent_solves_run_one_at_a_time(monkeypatch):
     results = asyncio.run(run())
     assert all(r.success for r in results)
     assert active["max"] == 1
+
+
+def _fresh_queue(monkeypatch, waiting=2, wait_sec=20):
+    monkeypatch.setattr(vrp_module, "_SOLVER_SLOT", None)
+    monkeypatch.setattr(vrp_module, "_waiting_solves", 0)
+    monkeypatch.setattr(vrp_module, "MAX_WAITING_SOLVES", waiting)
+    monkeypatch.setattr(vrp_module, "MAX_WAIT_SECONDS", wait_sec)
+
+
+def test_full_queue_rejects_immediately(monkeypatch):
+    _fresh_queue(monkeypatch, waiting=1)
+
+    async def run():
+        slot = vrp_module._solver_slot()
+        await slot.acquire()                      # một bài đang giải
+        waiter = asyncio.create_task(_enter_and_leave())
+        await asyncio.sleep(0)                    # một bài đang chờ -> hàng đầy
+        with pytest.raises(vrp_module.VrpBusyError):
+            async with vrp_module._admitted_solver_slot():
+                pass
+        slot.release()
+        await waiter
+        assert vrp_module._waiting_solves == 0
+        assert not slot.locked()
+
+    async def _enter_and_leave():
+        async with vrp_module._admitted_solver_slot():
+            pass
+
+    asyncio.run(run())
+
+
+def test_waiting_too_long_rejects(monkeypatch):
+    _fresh_queue(monkeypatch, waiting=5, wait_sec=1)
+
+    async def run():
+        slot = vrp_module._solver_slot()
+        await slot.acquire()
+        with pytest.raises(vrp_module.VrpBusyError):
+            async with vrp_module._admitted_solver_slot():
+                pass
+        assert vrp_module._waiting_solves == 0
+        slot.release()
+
+    asyncio.run(run())
+
+
+def test_busy_returns_503(monkeypatch):
+    from fastapi.testclient import TestClient
+    from main import app
+    from app.api import routes
+
+    async def busy(_request):
+        raise vrp_module.VrpBusyError("VRP solver busy")
+
+    monkeypatch.setattr(routes.vrp_service, "optimize_routes", busy)
+    res = TestClient(app).post("/api/v1/routing/optimize-vrp", json=_request(1, 1).model_dump(mode="json"))
+    assert res.status_code == 503
+    assert res.headers.get("retry-after") == "20"
+    assert "busy" in res.json()["detail"]
+
+
+def test_single_order_waits_only_when_queue_empty_batches_still_fit(monkeypatch):
+    _fresh_queue(monkeypatch, waiting=2)
+
+    async def hold(order_count):
+        async with vrp_module._admitted_solver_slot(order_count):
+            pass
+
+    async def run():
+        slot = vrp_module._solver_slot()
+        await slot.acquire()                       # đang giải
+        single = asyncio.create_task(hold(1))      # 1 đơn vào chờ (hàng trống)
+        await asyncio.sleep(0)
+        with pytest.raises(vrp_module.VrpBusyError):
+            async with vrp_module._admitted_solver_slot(1):   # 1 đơn nữa: từ chối
+                pass
+        batch = asyncio.create_task(hold(40))      # lượt gom nhiều đơn vẫn vào được
+        await asyncio.sleep(0)
+        assert vrp_module._waiting_solves == 2
+        slot.release()
+        await asyncio.gather(single, batch)
+        assert vrp_module._waiting_solves == 0
+
+    asyncio.run(run())

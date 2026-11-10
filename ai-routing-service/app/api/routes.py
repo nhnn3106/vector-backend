@@ -20,7 +20,7 @@ from app.services.osrm_service import OsrmService
 from app.services.pricing_override_store import get_pricing_provider
 from app.services.pricing_service import PricingService
 from app.services.route_insertion import RouteInsertionService
-from app.services.vrp_service import VrpOptimizationService
+from app.services.vrp_service import VrpBusyError, VrpOptimizationService
 from app.services.weather_service import WeatherService
 
 router = APIRouter()
@@ -231,6 +231,9 @@ async def optimize_vrp(request: OptimizeVrpRequest):
     """
     try:
         return await vrp_service.optimize_routes(request)
+    except VrpBusyError as e:
+        # Hàng chờ giải đã đầy: trả nhanh để dispatcher gom đơn vào lượt điều phối lại.
+        raise HTTPException(status_code=503, detail=str(e), headers={"Retry-After": "20"})
     except Exception as e:
         provenance = getattr(e, "vrp_provenance", None)
         if provenance is not None:
