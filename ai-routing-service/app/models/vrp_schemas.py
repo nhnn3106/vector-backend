@@ -229,3 +229,27 @@ class InsertOrdersResponse(BaseModel):
     additionalDistanceKm: float = 0.0
     maxOldDeliveryDelayMin: float = 0.0
     provider: Literal["osrm", "haversine"] = "osrm"
+
+
+class InsertOrdersBatchRequest(BaseModel):
+    """Thử chèn cùng một nhóm đơn vào nhiều xe đang chạy trong một lời gọi.
+
+    Trước đây dispatcher gọi /routing/insert-orders cho từng xe song song (kiểm thử
+    tải 11/11/2026: nhiều lời gọi hết thời gian chờ khi ai-routing bận).
+    """
+    vehicles: List[VehicleDispatchInput] = Field(..., min_length=1, max_length=50)
+    orders: List[OrderDispatchInput] = Field(..., min_length=1)
+    maxDelayMin: float = Field(default=2.0, ge=0)
+    serviceMinutes: ServiceMinutes = Field(default_factory=ServiceMinutes)
+    timeBudgetMs: int = Field(default=1500, ge=0, le=10000, description="Local-search budget per vehicle")
+    maxAdditionalMin: Optional[float] = Field(default=None, ge=0)
+
+
+class InsertOrdersBatchItem(BaseModel):
+    vehicleId: str
+    result: Optional[InsertOrdersResponse] = None
+    error: Optional[str] = None
+
+
+class InsertOrdersBatchResponse(BaseModel):
+    results: List[InsertOrdersBatchItem]

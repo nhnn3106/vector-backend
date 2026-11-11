@@ -409,6 +409,11 @@ services:
       - MALLOC_ARENA_MAX=2
       - VRP_MAX_IDLE_VEHICLES=${VRP_MAX_IDLE_VEHICLES:-40}
       - VRP_NEAREST_IDLE_PER_ORDER=${VRP_NEAREST_IDLE_PER_ORDER:-6}
+      # Báo giá nhớ quãng đường/thời gian theo cặp toạ độ trong Redis (không nhớ giá).
+      - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - QUOTE_ROUTE_CACHE_TTL_SEC=${QUOTE_ROUTE_CACHE_TTL_SEC:-600}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       # Bang gia cuoc. Xem app/config/pricing_config.py; mac dinh o day trung
       # voi mac dinh trong ma, de doi gia khong phai build lai image.

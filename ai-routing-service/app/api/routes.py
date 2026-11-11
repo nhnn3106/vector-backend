@@ -8,6 +8,8 @@ from hmac import compare_digest
 from os import environ
 from app.models.schemas import PricingQuoteRequest, PricingRequest, RouteRequest
 from app.models.vrp_schemas import (
+    InsertOrdersBatchRequest,
+    InsertOrdersBatchResponse,
     InsertOrdersRequest,
     InsertOrdersResponse,
     OptimizeVrpRequest,
@@ -19,6 +21,7 @@ from app.services.mapbox_service import MapboxService
 from app.services.osrm_service import OsrmService
 from app.services.pricing_override_store import get_pricing_provider
 from app.services.pricing_service import PricingService
+from app.services.route_cache import RouteSummaryCache
 from app.services.route_insertion import RouteInsertionService
 from app.services.vrp_service import VrpBusyError, VrpOptimizationService
 from app.services.weather_service import WeatherService
@@ -32,6 +35,7 @@ pricing_service = PricingService(provider=get_pricing_provider())
 vrp_service = VrpOptimizationService()
 route_insertion_service = RouteInsertionService()
 weather_service = WeatherService()
+quote_route_cache = RouteSummaryCache()
 MAX_ETA_ROUTE_LOCATIONS = 100
 MAX_ETA_ROUTE_LEGS = 99
 INTERNAL_API_KEY_HEADER = "X-Internal-Api-Key"
@@ -173,11 +177,15 @@ async def quote_pricing(request: PricingQuoteRequest):
 
     coords = [(location.longitude, location.latitude) for location in request.locations]
 
-    async def route():
+    async def load_route():
         try:
-            return await osrm_service.get_route(coords)
+            return await osrm_service.get_route(coords, include_geometry=False)
         except Exception:
             return await mapbox_service.get_route(coords)
+
+    async def route():
+        # Báo giá chỉ cần quãng đường + thời gian: nhớ theo cặp toạ độ (Redis).
+        return await quote_route_cache.get_or_load(coords, load_route)
 
     try:
         # Thời tiết lấy song song với tìm đường; không bao giờ ném lỗi (None = không biết).
@@ -265,4 +273,14 @@ async def insert_orders(request: InsertOrdersRequest):
         return await route_insertion_service.insert_orders(request)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Route insertion failed: {str(e)}")
+
+
+@router.post("/routing/insert-orders-batch", response_model=InsertOrdersBatchResponse)
+async def insert_orders_batch(request: InsertOrdersBatchRequest):
+    """
+    Same as /routing/insert-orders for several running vehicles in one call: the
+    dispatcher sends its candidate vehicles once instead of one request each.
+    Results come back in the same order as `vehicles`.
+    """
+    return await route_insertion_service.insert_orders_batch(request)
 

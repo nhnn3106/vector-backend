@@ -6,9 +6,10 @@ import {
   OnGatewayInit,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Inject, Logger, OnModuleInit } from '@nestjs/common';
+import { Inject, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import Redis from 'ioredis';
+import { DriverManifestListCache } from './driver-manifest-list.cache';
 
 type JwtClaims = {
   sub?: string;
@@ -58,7 +59,10 @@ export class DispatchGateway
   @WebSocketServer() server: Server;
   private logger: Logger = new Logger('DispatchGateway');
 
-  constructor(@Inject('REDIS_CLIENT') private readonly redisClient: Redis) {}
+  constructor(
+    @Inject('REDIS_CLIENT') private readonly redisClient: Redis,
+    @Optional() private readonly manifestListCache?: DriverManifestListCache,
+  ) {}
 
   /**
    * Token bi thu hoi (dang nhap o thiet bi khac, doi mat khau, ...) van co the
@@ -197,6 +201,9 @@ export class DispatchGateway
   }
 
   private emitToDriver(driverId: string, event: string, payload: any): number {
+    // Mọi sự kiện gửi tài xế đều đi sau một thay đổi chuyến của họ: bỏ đệm
+    // GET /manifests để lần tải lại (app tải ngay khi nhận sự kiện) thấy dữ liệu mới.
+    void this.manifestListCache?.invalidate(driverId);
     const count = this.connectedSocketCount(driverId);
     if (count > 0) {
       this.server.to(this.driverRoom(driverId)).emit(event, payload);

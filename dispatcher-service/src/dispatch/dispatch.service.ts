@@ -256,6 +256,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     'AI_ROUTING_INSERT_TIMEOUT_MS',
     8_000,
   );
+  /** Một lời gọi chèn đơn cho cả nhóm xe đang chạy (ai-routing xử lý lần lượt từng xe). */
+  private readonly aiRoutingInsertBatchTimeoutMs = this.readPositiveIntegerEnv(
+    'AI_ROUTING_INSERT_BATCH_TIMEOUT_MS',
+    15_000,
+  );
 
   private readonly aiRoutingVrpTimeoutMs = this.readPositiveIntegerEnv(
     'AI_ROUTING_VRP_TIMEOUT_MS',
@@ -3134,12 +3139,89 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * caller then simply makes no add-on offer (the orders fall through to idle
    * vehicles) instead of guessing a route with a lower-quality fallback.
    */
+  /** Tham số chèn đơn chung cho insert-orders và insert-orders-batch. */
+  private insertOrdersParams(
+    orders: OrderInputDto[],
+    options: { maxAdditionalMin?: number | null } = {},
+  ) {
+    const service = readServiceDurationSeconds();
+    return {
+      orders,
+      // Stopping for any pickup costs a full pickup service time. With
+      // only the bare detour tolerance, a new pickup that sits right on
+      // the way could never go before an old delivery and was always
+      // pushed to after it (deliver order 1, drive back, pick order 2).
+      maxDelayMin: this.addonMaxDelayMinutes + service.PICKUP / 60,
+      maxAdditionalMin:
+        options.maxAdditionalMin === undefined
+          ? this.addonMaxExtraMinutes
+          : options.maxAdditionalMin,
+      serviceMinutes: {
+        PICKUP: service.PICKUP / 60,
+        DELIVERY: service.DELIVERY / 60,
+      },
+    };
+  }
+
+  /**
+   * Thử chèn cùng nhóm đơn vào nhiều xe đang chạy bằng MỘT lời gọi (kiểm thử
+   * tải 11/11/2026: gọi insert-orders song song cho từng xe làm ai-routing quá
+   * tải, nhiều lời gọi hết thời gian chờ). Kết quả theo đúng thứ tự `vehicles`;
+   * xe lỗi/không chèn được là null. ai-routing bản cũ chưa có endpoint (404/405)
+   * thì quay về gọi từng xe như trước, để thứ tự deploy hai service không quan trọng.
+   */
+  private async callAiRoutingInsertBatch(
+    orders: OrderInputDto[],
+    vehicles: VehicleInputDto[],
+  ): Promise<Array<any | null>> {
+    if (vehicles.length === 0) return [];
+    try {
+      const res = await fetch(
+        `${this.aiRoutingUrl}/api/v1/routing/insert-orders-batch`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ vehicles, ...this.insertOrdersParams(orders) }),
+          signal: AbortSignal.timeout(this.aiRoutingInsertBatchTimeoutMs),
+        },
+      );
+      if (res.status === 404 || res.status === 405) {
+        return Promise.all(
+          vehicles.map((vehicle) => this.callAiRoutingInsert(orders, vehicle)),
+        );
+      }
+      if (!res.ok) {
+        this.logger.warn(
+          `AI Routing insert-orders-batch returned HTTP ${res.status}; no add-on offers this round.`,
+        );
+        return vehicles.map(() => null);
+      }
+      const body: any = await res.json();
+      const byVehicle = new Map<string, any>(
+        (body?.results ?? []).map((item: any) => [item.vehicleId, item]),
+      );
+      return vehicles.map((vehicle) => {
+        const item = byVehicle.get(vehicle.vehicleId);
+        if (item?.error) {
+          this.logger.warn(
+            `AI Routing insertion failed for vehicle ${vehicle.vehicleId}: ${item.error}`,
+          );
+        }
+        return item?.result ?? null;
+      });
+    } catch (error: any) {
+      this.logger.warn(
+        `AI Routing insert-orders-batch failed for ${vehicles.length} vehicle(s): ${error.message}`,
+      );
+      return vehicles.map(() => null);
+    }
+  }
+
   private async callAiRoutingInsert(
     orders: OrderInputDto[],
     vehicle: VehicleInputDto,
     options: { maxAdditionalMin?: number | null } = {},
   ): Promise<any | null> {
-    const service = readServiceDurationSeconds();
     try {
       const res = await fetch(
         `${this.aiRoutingUrl}/api/v1/routing/insert-orders`,
@@ -3148,20 +3230,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             vehicle,
-            orders,
-            // Stopping for any pickup costs a full pickup service time. With
-            // only the bare detour tolerance, a new pickup that sits right on
-            // the way could never go before an old delivery and was always
-            // pushed to after it (deliver order 1, drive back, pick order 2).
-            maxDelayMin: this.addonMaxDelayMinutes + service.PICKUP / 60,
-            maxAdditionalMin:
-              options.maxAdditionalMin === undefined
-                ? this.addonMaxExtraMinutes
-                : options.maxAdditionalMin,
-            serviceMinutes: {
-              PICKUP: service.PICKUP / 60,
-              DELIVERY: service.DELIVERY / 60,
-            },
+            ...this.insertOrdersParams(orders, options),
           }),
           signal: AbortSignal.timeout(this.aiRoutingInsertTimeoutMs),
         },
@@ -3266,12 +3335,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
       if (pool.length === 0) break;
 
-      const answers = await Promise.all(
-        pool.map(async (vehicle) => ({
-          vehicle,
-          insertion: await this.callAiRoutingInsert(remaining, vehicle),
-        })),
-      );
+      const insertions = await this.callAiRoutingInsertBatch(remaining, pool);
+      const answers = pool.map((vehicle, index) => ({
+        vehicle,
+        insertion: insertions[index],
+      }));
       const viable = answers.filter(
         (answer) =>
           answer.insertion?.plan && answer.insertion.acceptedOrderIds?.length,
