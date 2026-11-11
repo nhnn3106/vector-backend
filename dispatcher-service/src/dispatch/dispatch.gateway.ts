@@ -376,6 +376,18 @@ export class DispatchGateway
   }
 
   /** Pushes the "are you OK?" prompt to a single driver's socket — this one must never go to every client. */
+  /** fleet-service tự đổi trạng thái tài xế (vd. tắt nhận chuyến vì mất GPS). */
+  emitDriverStatusChanged(
+    driverId: string,
+    payload: { previousStatus?: string; newStatus: string; reason?: string },
+  ) {
+    const count = this.emitToDriver(driverId, 'driver.status.changed', payload);
+    this.logger.log(
+      `Emitted driver.status.changed ${payload.newStatus} (${payload.reason ?? '-'}) to driver ${driverId} (${count} socket)`,
+    );
+    return count;
+  }
+
   emitAccidentCheckRequired(driverId: string, payload: any) {
     const count = this.emitToDriver(
       driverId,
