@@ -276,6 +276,16 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
       );
       return;
     }
+    // fleet-service tự tắt nhận chuyến (mất GPS): không có gì để điều phối lại,
+    // chỉ báo app để nút trạng thái không còn hiện "đang nhận chuyến".
+    if (data.newStatus === 'OFFLINE') {
+      this.dispatchGateway.emitDriverStatusChanged(data.driverId, {
+        previousStatus: data.previousStatus,
+        newStatus: data.newStatus,
+        reason: data.reason,
+      });
+      return;
+    }
     this.dispatchService.triggerFastRecoveryCheck(
       `driver ${data.driverId} became AVAILABLE (was ${data.previousStatus || 'unknown'})`,
     );

@@ -3,6 +3,7 @@ package iuh.fit.se.fleetservice.listener;
 import iuh.fit.se.fleetservice.config.RabbitMQConfig;
 import iuh.fit.se.fleetservice.dto.event.DriverConnectionLostEvent;
 import iuh.fit.se.fleetservice.dto.event.DriverLocationRecoveredEvent;
+import iuh.fit.se.fleetservice.dto.event.DriverStatusChangedEvent;
 import iuh.fit.se.fleetservice.dto.event.IncidentReportedEvent;
 import iuh.fit.se.fleetservice.entity.Drivers;
 import iuh.fit.se.fleetservice.entity.Incidents;
@@ -102,10 +103,18 @@ public class LocationEventListener {
                 eventPublisher.publishIncidentReported(incidentEvent);
             } else {
                 logger.info("Driver {} lost connection but is not BUSY (status: {}). Ignoring incident.", driver.getId(), driver.getStatus());
-                // Optionally update status to OFFLINE if AVAILABLE
+                // AVAILABLE nhưng không còn gửi GPS: tắt nhận chuyến (dispatch cũng đã bỏ qua
+                // vì vị trí cũ) và báo cho app, nếu không tài xế vẫn tưởng mình đang online.
                 if (driver.getStatus() == DriverStatus.AVAILABLE) {
                     driver.setStatus(DriverStatus.OFFLINE);
                     driversRepository.save(driver);
+                    eventPublisher.publishDriverStatusChanged(DriverStatusChangedEvent.builder()
+                            .driverId(driver.getId())
+                            .previousStatus(DriverStatus.AVAILABLE.name())
+                            .newStatus(DriverStatus.OFFLINE.name())
+                            .reason("LOCATION_TIMEOUT")
+                            .timestamp(java.time.LocalDateTime.now())
+                            .build());
                 }
             }
         } else {
