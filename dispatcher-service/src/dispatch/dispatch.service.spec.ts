@@ -1449,6 +1449,14 @@ describe('DispatchService — add-on insertion (route re-sequencing)', () => {
         .mockResolvedValue([
           { vehicleId: 'veh-1', driverId: 'drv-1', pendingStops: [] },
         ]);
+      // Lô chèn đơn đi qua callAiRoutingInsert từng xe để giữ nguyên các giả lập bên dưới.
+      jest
+        .spyOn(service as any, 'callAiRoutingInsertBatch')
+        .mockImplementation((orders: any, vehicles: any) =>
+          Promise.all(
+            vehicles.map((v: any) => (service as any).callAiRoutingInsert(orders, v)),
+          ),
+        );
       jest.spyOn(service as any, 'callAiRoutingInsert').mockResolvedValue({
         success: true,
         acceptedOrderIds: ['unit-1'],
@@ -1535,6 +1543,14 @@ describe('DispatchService — add-on insertion (route re-sequencing)', () => {
       jest
         .spyOn(service as any, 'gatherAvailableVehicles')
         .mockResolvedValue([{ vehicleId: 'veh-1', driverId: 'drv-1' }]);
+      // Lô chèn đơn đi qua callAiRoutingInsert từng xe để giữ nguyên các giả lập bên dưới.
+      jest
+        .spyOn(service as any, 'callAiRoutingInsertBatch')
+        .mockImplementation((orders: any, vehicles: any) =>
+          Promise.all(
+            vehicles.map((v: any) => (service as any).callAiRoutingInsert(orders, v)),
+          ),
+        );
       const call = jest.spyOn(service as any, 'callAiRoutingInsert');
 
       call.mockResolvedValueOnce(null);

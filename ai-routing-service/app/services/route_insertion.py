@@ -18,6 +18,7 @@ Algorithm: cheapest insertion of each new pair with O(1) candidate checks
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -25,6 +26,9 @@ from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from app.models.vrp_schemas import (
+    InsertOrdersBatchItem,
+    InsertOrdersBatchRequest,
+    InsertOrdersBatchResponse,
     InsertOrdersRequest,
     InsertOrdersResponse,
     ManifestPlanResponse,
@@ -465,6 +469,16 @@ class RouteInsertionService:
             return InsertOrdersResponse(success=True, rejectedOrders=rejected)
 
         travel, distance, provider = await self._matrix(nodes)
+        # Tìm kiếm cục bộ là Python thuần (tới timeBudgetMs): chạy trong luồng riêng
+        # để event loop vẫn phục vụ request khác.
+        return await asyncio.to_thread(
+            self._solve_insertion,
+            request, vehicle, nodes, travel, distance, provider, old, candidates, rejected,
+        )
+
+    def _solve_insertion(
+        self, request, vehicle, nodes, travel, distance, provider, old, candidates, rejected,
+    ) -> InsertOrdersResponse:
         solver = RouteInsertionSolver(
             nodes,
             travel,
@@ -493,6 +507,29 @@ class RouteInsertionService:
         return self._build_response(
             vehicle, nodes, solver, distance, old, seq, accepted_ids, rejected, provider
         )
+
+    async def insert_orders_batch(self, request: InsertOrdersBatchRequest) -> InsertOrdersBatchResponse:
+        """Chèn cùng nhóm đơn vào từng xe, lần lượt (không tranh CPU với nhau).
+
+        Lỗi của một xe chỉ làm xe đó không có kết quả; các xe còn lại vẫn được thử.
+        """
+        results: List[InsertOrdersBatchItem] = []
+        for vehicle in request.vehicles:
+            single = InsertOrdersRequest(
+                vehicle=vehicle,
+                orders=request.orders,
+                maxDelayMin=request.maxDelayMin,
+                serviceMinutes=request.serviceMinutes,
+                timeBudgetMs=request.timeBudgetMs,
+                maxAdditionalMin=request.maxAdditionalMin,
+            )
+            try:
+                results.append(InsertOrdersBatchItem(
+                    vehicleId=vehicle.vehicleId, result=await self.insert_orders(single)))
+            except Exception as e:  # noqa: BLE001 — một xe lỗi không làm hỏng cả lô
+                logger.warning("Insertion failed for vehicle %s: %s", vehicle.vehicleId, e)
+                results.append(InsertOrdersBatchItem(vehicleId=vehicle.vehicleId, error=str(e)))
+        return InsertOrdersBatchResponse(results=results)
 
     # ------------------------------------------------------------------ helpers
     @staticmethod

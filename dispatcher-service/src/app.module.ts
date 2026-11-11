@@ -1,3 +1,4 @@
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import type { DataSourceOptions } from 'typeorm';
@@ -21,6 +22,8 @@ import { DispatchGateway } from './dispatch/dispatch.gateway';
 import { PeakHourBatchService } from './dispatch/peak-hour-batch.service';
 import { DriverAuthGuard } from './dispatch/driver-auth.guard';
 import { ManifestListAuthGuard } from './dispatch/manifest-list-auth.guard';
+import { DriverManifestListCache } from './dispatch/driver-manifest-list.cache';
+import { DriverManifestListInvalidationInterceptor } from './dispatch/driver-manifest-list-invalidation.interceptor';
 import { ManifestEtaService } from './dispatch/manifest-eta.service';
 import { ManifestViewerAuthGuard } from './dispatch/manifest-viewer-auth.guard';
 import { ArrivalGeofenceService } from './dispatch/arrival-geofence.service';
@@ -153,6 +156,8 @@ import { ScheduleModule } from '@nestjs/schedule';
     PeakHourBatchService,
     DriverAuthGuard,
     ManifestListAuthGuard,
+    DriverManifestListCache,
+    { provide: APP_INTERCEPTOR, useClass: DriverManifestListInvalidationInterceptor },
     ManifestEtaService,
     ManifestViewerAuthGuard,
     ArrivalGeofenceService,
