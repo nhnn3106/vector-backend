@@ -42,6 +42,18 @@ def _positive_int_env(name: str, default: int) -> int:
 MAX_IDLE_VEHICLES = _positive_int_env("VRP_MAX_IDLE_VEHICLES", 40)
 NEAREST_IDLE_PER_ORDER = _positive_int_env("VRP_NEAREST_IDLE_PER_ORDER", 6)
 
+# Thời gian tìm kiếm cục bộ (GUIDED_LOCAL_SEARCH luôn chạy hết giới hạn): trước là 3 s
+# cố định, nên bài 1 đơn cũng đốt 3 s CPU (kiểm thử tải lần 4, 11/11/2026). Giờ tính
+# theo số điểm dừng: SOLVE_MS_PER_STOP mỗi điểm, kẹp trong [SOLVE_MIN_MS, SOLVE_MAX_MS].
+SOLVE_MS_PER_STOP = _positive_int_env("VRP_SOLVE_MS_PER_STOP", 100)
+SOLVE_MIN_MS = _positive_int_env("VRP_SOLVE_MIN_MS", 300)
+SOLVE_MAX_MS = _positive_int_env("VRP_SOLVE_MAX_MS", 3000)
+
+
+def _solve_time_limit_ms(stop_count: int) -> int:
+    """Giới hạn thời gian giải theo số điểm dừng (đón + giao mới + điểm dở dang)."""
+    return max(SOLVE_MIN_MS, min(SOLVE_MAX_MS, SOLVE_MS_PER_STOP * max(0, stop_count)))
+
 # Context binding is task-local; each invocation owns a fresh trace and resets it.
 _execution_trace: ContextVar[Optional[dict]] = ContextVar("vrp_execution_trace", default=None)
 
@@ -694,12 +706,9 @@ class VrpService:
             manager = pywrapcp.RoutingIndexManager(num_nodes, num_vehicles, starts, ends)
             routing = pywrapcp.RoutingModel(manager)
 
-            def distance_callback(from_index: int, to_index: int) -> int:
-                from_node = manager.IndexToNode(from_index)
-                to_node = manager.IndexToNode(to_index)
-                return distance_matrix[from_node][to_node]
-
-            transit_callback_index = routing.RegisterTransitCallback(distance_callback)
+            # Ma trận/vector đăng ký thẳng vào OR-Tools (C++) thay vì callback Python:
+            # bộ giải không phải gọi ngược vào Python (và giữ GIL) cho mỗi cung.
+            transit_callback_index = routing.RegisterTransitMatrix(distance_matrix)
             routing.SetArcCostEvaluatorOfAllVehicles(transit_callback_index)
 
             routing.AddDimension(
@@ -712,12 +721,7 @@ class VrpService:
             distance_dimension = routing.GetDimensionOrDie("Distance")
 
             # Time Dimension
-            def time_callback(from_index: int, to_index: int) -> int:
-                from_node = manager.IndexToNode(from_index)
-                to_node = manager.IndexToNode(to_index)
-                return time_matrix[from_node][to_node]
-
-            time_callback_index = routing.RegisterTransitCallback(time_callback)
+            time_callback_index = routing.RegisterTransitMatrix(time_matrix)
             routing.AddDimension(
                 time_callback_index,
                 1440, # allow waiting time up to 24 hours
@@ -727,11 +731,7 @@ class VrpService:
             )
             time_dimension = routing.GetDimensionOrDie("Time")
 
-            def weight_callback(from_index: int) -> int:
-                from_node = manager.IndexToNode(from_index)
-                return weight_demands[from_node]
-
-            weight_callback_index = routing.RegisterUnaryTransitCallback(weight_callback)
+            weight_callback_index = routing.RegisterUnaryTransitVector(weight_demands)
             routing.AddDimensionWithVehicleCapacity(
                 weight_callback_index,
                 0,
@@ -740,11 +740,7 @@ class VrpService:
                 "Weight"
             )
 
-            def volume_callback(from_index: int) -> int:
-                from_node = manager.IndexToNode(from_index)
-                return volume_demands[from_node]
-
-            volume_callback_index = routing.RegisterUnaryTransitCallback(volume_callback)
+            volume_callback_index = routing.RegisterUnaryTransitVector(volume_demands)
             routing.AddDimensionWithVehicleCapacity(
                 volume_callback_index,
                 0,
@@ -761,22 +757,16 @@ class VrpService:
             total_weight_demands = [max(0, d) for d in weight_demands]
             total_volume_demands = [max(0, d) for d in volume_demands]
 
-            def total_weight_callback(from_index: int) -> int:
-                return total_weight_demands[manager.IndexToNode(from_index)]
-
             routing.AddDimensionWithVehicleCapacity(
-                routing.RegisterUnaryTransitCallback(total_weight_callback),
+                routing.RegisterUnaryTransitVector(total_weight_demands),
                 0,
                 vehicle_weight_capacities,
                 True,
                 "TotalWeight"
             )
 
-            def total_volume_callback(from_index: int) -> int:
-                return total_volume_demands[manager.IndexToNode(from_index)]
-
             routing.AddDimensionWithVehicleCapacity(
-                routing.RegisterUnaryTransitCallback(total_volume_callback),
+                routing.RegisterUnaryTransitVector(total_volume_demands),
                 0,
                 vehicle_volume_capacities,
                 True,
@@ -795,11 +785,8 @@ class VrpService:
             if any(escrow_demands) and any(cap is not None for cap in escrow_capacities):
                 unconstrained = sum(escrow_demands)
 
-                def escrow_callback(from_index: int) -> int:
-                    return escrow_demands[manager.IndexToNode(from_index)]
-
                 routing.AddDimensionWithVehicleCapacity(
-                    routing.RegisterUnaryTransitCallback(escrow_callback),
+                    routing.RegisterUnaryTransitVector(escrow_demands),
                     0,
                     [unconstrained if cap is None else cap for cap in escrow_capacities],
                     True,
@@ -924,7 +911,8 @@ class VrpService:
             search_parameters.local_search_metaheuristic = (
                 routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
             )
-            search_parameters.time_limit.seconds = 3
+            stop_count = 2 * num_orders + sum(len(nodes) for nodes in vehicle_required_nodes.values())
+            search_parameters.time_limit.FromMilliseconds(_solve_time_limit_ms(stop_count))
 
             solution = routing.SolveWithParameters(search_parameters)
             if not solution:

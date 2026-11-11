@@ -68,6 +68,12 @@ import {
   UNSPECIFIED_REJECTION,
 } from './dto/reject-manifest.dto';
 
+interface PendingNewOrders {
+  orders: OrderInputDto[];
+  resolve: (result: any) => void;
+  reject: (err: unknown) => void;
+}
+
 /**
  * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
  * order-service FleetEventListener#deriveOrderStatus: một kiện PICKING_UP là
@@ -147,6 +153,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private isShuttingDown = false;
   private fleetStatusReconciliationRunning = false;
   private isRecoveringUnassignedOrders = false;
+  /**
+   * Đơn mới chờ điều phối (kiểm thử tải 11/11/2026): trước đây mỗi
+   * OrderCreatedEvent gọi VRP riêng nên ai-routing (giải một bài mỗi lúc) trả
+   * 503 cho ≈ 94% lời gọi. Giờ mỗi lúc chỉ một lượt điều phối đơn mới; đơn tới
+   * trong lúc lượt đó chạy được gom vào lượt kế tiếp. Tải thấp: đơn đi ngay,
+   * không phải chờ cửa sổ gom. Mất hàng đợi khi khởi động lại không sao: đơn vẫn
+   * CREATED và vòng điều phối lại 20 s sẽ nhặt.
+   */
+  private readonly pendingNewOrders: PendingNewOrders[] = [];
+  private drainingNewOrders = false;
+  private readonly newOrderBatchMaxUnits = this.readPositiveIntegerEnv(
+    'DISPATCH_NEW_ORDER_BATCH_MAX_UNITS',
+    40,
+  );
   private escrowRecoveryRunning = false;
   private readonly dispatchAttentionNotifiedAt = new Map<string, number>();
   private readonly splitEventEmittedAt = new Map<string, number>();
@@ -1837,7 +1857,68 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
     if (dispatchNow.length === 0) return null;
-    return this.planAutoDispatch({ orders: dispatchNow });
+    return this.coalesceNewOrders(dispatchNow);
+  }
+
+  /** Xếp đơn vào lượt điều phối đơn mới; xong khi lượt chứa đơn này chạy xong. */
+  private coalesceNewOrders(orders: OrderInputDto[]): Promise<any> {
+    return new Promise((resolve, reject) => {
+      this.pendingNewOrders.push({ orders, resolve, reject });
+      if (!this.drainingNewOrders) {
+        this.drainingNewOrders = true;
+        void this.drainNewOrders();
+      }
+    });
+  }
+
+  private async drainNewOrders(): Promise<void> {
+    try {
+      while (this.pendingNewOrders.length > 0) {
+        const batch = this.takeNewOrderBatch();
+        try {
+          const result = await this.planAutoDispatch({
+            orders: batch.flatMap((entry) => entry.orders),
+          });
+          batch.forEach((entry) => entry.resolve(result));
+        } catch (err) {
+          batch.forEach((entry) => entry.reject(err));
+        }
+      }
+    } finally {
+      // Đặt lại cùng tick với lần kiểm hàng rỗng: đơn xếp vào sau đó sẽ mở lượt mới.
+      this.drainingNewOrders = false;
+    }
+  }
+
+  /**
+   * Lấy các đơn đầu hàng (giữ nguyên đơn, không tách kiện) tới tối đa
+   * DISPATCH_NEW_ORDER_BATCH_MAX_UNITS kiện. Đơn có toạ độ sai đi riêng: một
+   * lượt có toạ độ sai bị planAutoDispatch từ chối cả lượt.
+   */
+  private takeNewOrderBatch(): PendingNewOrders[] {
+    const hasValidCoordinates = (entry: PendingNewOrders) =>
+      entry.orders.every(
+        (o) =>
+          isValidCoordinate(o.pickup?.lat, o.pickup?.lng) &&
+          isValidCoordinate(o.delivery?.lat, o.delivery?.lng),
+      );
+    if (!hasValidCoordinates(this.pendingNewOrders[0])) {
+      return [this.pendingNewOrders.shift()!];
+    }
+    const batch: PendingNewOrders[] = [];
+    let units = 0;
+    for (let i = 0; i < this.pendingNewOrders.length; ) {
+      const entry = this.pendingNewOrders[i];
+      if (!hasValidCoordinates(entry)) {
+        i += 1;
+        continue;
+      }
+      if (batch.length > 0 && units + entry.orders.length > this.newOrderBatchMaxUnits) break;
+      batch.push(entry);
+      units += entry.orders.length;
+      this.pendingNewOrders.splice(i, 1);
+    }
+    return batch;
   }
 
   /** Every dispatchable order unit right now (same source as the recovery cron). */
