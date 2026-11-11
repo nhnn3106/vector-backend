@@ -381,7 +381,9 @@ services:
       - "5000"
     volumes:
       - ./osrm-data:/data
-    command: "osrm-routed --algorithm mld /data/hcmc.osrm"
+    # Mặc định chỉ nhận bảng ≤ 100 điểm: một lượt VRP gom nhiều đơn (đơn + tối đa 40 xe
+    # rảnh) vượt mức này thì OSRM trả 400 và ai-routing rơi về khoảng cách đường chim bay.
+    command: "osrm-routed --algorithm mld --max-table-size 1000 /data/hcmc.osrm"
     healthcheck:
       interval: 5s
       timeout: 3s

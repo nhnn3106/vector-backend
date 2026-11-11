@@ -169,3 +169,22 @@ def test_single_order_waits_only_when_queue_empty_batches_still_fit(monkeypatch)
         assert vrp_module._waiting_solves == 0
 
     asyncio.run(run())
+
+
+def test_solve_time_scales_with_stops(monkeypatch):
+    monkeypatch.setattr(vrp_module, "SOLVE_MS_PER_STOP", 100)
+    monkeypatch.setattr(vrp_module, "SOLVE_MIN_MS", 300)
+    monkeypatch.setattr(vrp_module, "SOLVE_MAX_MS", 3000)
+    assert vrp_module._solve_time_limit_ms(2) == 300       # 1 đơn: không đốt 3 s
+    assert vrp_module._solve_time_limit_ms(10) == 1000
+    assert vrp_module._solve_time_limit_ms(80) == 3000     # bài lớn giữ trần cũ
+
+
+@pytest.mark.skipif(not vrp_module.ORTOOLS_AVAILABLE, reason="OR-Tools not installed")
+def test_single_order_solves_well_under_old_three_seconds():
+    import time
+    req = _request(1, 30, n_enroute=5)
+    started = time.monotonic()
+    res = asyncio.run(VrpService().optimize_routes(req))
+    assert res.success and res.totalManifests == 1
+    assert time.monotonic() - started < 2.0
