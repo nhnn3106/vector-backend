@@ -7,3 +7,4 @@ ortools>=9.8.3296
 numpy
 websockets
 pika
+redis>=5.0

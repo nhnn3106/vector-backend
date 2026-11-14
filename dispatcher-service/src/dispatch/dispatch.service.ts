@@ -17,6 +17,12 @@ import {
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, LessThanOrEqual, MoreThan, Raw, Repository, EntityManager } from 'typeorm';
+import {
+  DEFAULT_RECOVERY_BATCH_OPTIONS,
+  parentIdOf,
+  RecoveryAttemptMeta,
+  selectRecoveryBatch,
+} from './recovery-batch';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
@@ -61,6 +67,12 @@ import {
   type RejectionReport,
   UNSPECIFIED_REJECTION,
 } from './dto/reject-manifest.dto';
+
+interface PendingNewOrders {
+  orders: OrderInputDto[];
+  resolve: (result: any) => void;
+  reject: (err: unknown) => void;
+}
 
 /**
  * Trạng thái đơn khi một phần kiện đã có xe mà vẫn còn kiện CREATED (xem
@@ -141,6 +153,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private isShuttingDown = false;
   private fleetStatusReconciliationRunning = false;
   private isRecoveringUnassignedOrders = false;
+  /**
+   * Đơn mới chờ điều phối (kiểm thử tải 11/11/2026): trước đây mỗi
+   * OrderCreatedEvent gọi VRP riêng nên ai-routing (giải một bài mỗi lúc) trả
+   * 503 cho ≈ 94% lời gọi. Giờ mỗi lúc chỉ một lượt điều phối đơn mới; đơn tới
+   * trong lúc lượt đó chạy được gom vào lượt kế tiếp. Tải thấp: đơn đi ngay,
+   * không phải chờ cửa sổ gom. Mất hàng đợi khi khởi động lại không sao: đơn vẫn
+   * CREATED và vòng điều phối lại 20 s sẽ nhặt.
+   */
+  private readonly pendingNewOrders: PendingNewOrders[] = [];
+  private drainingNewOrders = false;
+  private readonly newOrderBatchMaxUnits = this.readPositiveIntegerEnv(
+    'DISPATCH_NEW_ORDER_BATCH_MAX_UNITS',
+    40,
+  );
   private escrowRecoveryRunning = false;
   private readonly dispatchAttentionNotifiedAt = new Map<string, number>();
   private readonly splitEventEmittedAt = new Map<string, number>();
@@ -229,6 +255,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private readonly aiRoutingInsertTimeoutMs = this.readPositiveIntegerEnv(
     'AI_ROUTING_INSERT_TIMEOUT_MS',
     8_000,
+  );
+  /** Một lời gọi chèn đơn cho cả nhóm xe đang chạy (ai-routing xử lý lần lượt từng xe). */
+  private readonly aiRoutingInsertBatchTimeoutMs = this.readPositiveIntegerEnv(
+    'AI_ROUTING_INSERT_BATCH_TIMEOUT_MS',
+    15_000,
   );
 
   private readonly aiRoutingVrpTimeoutMs = this.readPositiveIntegerEnv(
@@ -1638,7 +1669,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * take longer than the tick interval under load.
    */
   @Cron('*/20 * * * * *')
-  async recoverUnassignedOrders() {
+  async recoverUnassignedOrders(ignoreBackoff = false) {
     if (this.isRecoveringUnassignedOrders) {
       this.logger.debug(
         'Previous recovery tick is still running; skipping this tick.',
@@ -1647,7 +1678,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
     this.isRecoveringUnassignedOrders = true;
     try {
-      const orders = await this.gatherCandidateOrders({ orders: [] });
+      const waiting = await this.gatherCandidateOrders({ orders: [] });
+      const orders = await this.limitRecoveryBatch(waiting, ignoreBackoff);
       if (orders && orders.length > 0) {
         let dispatchNow = orders;
         let batchDue = false;
@@ -1678,6 +1710,41 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Giới hạn lượt điều phối lại: lùi dần theo số lần thử và tối đa N đơn cha
+   * mỗi lượt (xem recovery-batch.ts). Lỗi đọc dispatcher_orders thì giữ nguyên
+   * danh sách — không được làm đơn bị bỏ quên.
+   */
+  private async limitRecoveryBatch(
+    orders: OrderInputDto[] | undefined,
+    ignoreBackoff: boolean,
+  ): Promise<OrderInputDto[]> {
+    if (!orders || orders.length === 0) return orders ?? [];
+    let meta = new Map<string, RecoveryAttemptMeta>();
+    try {
+      const parents = this.uniqueIds(orders.map(parentIdOf));
+      const rows = await this.orderRepo.find({
+        where: { orderId: In(parents) },
+        select: { orderId: true, dispatchAttemptCount: true, lastDispatchAttemptAt: true, createdAt: true },
+      });
+      meta = new Map(rows.map((row) => [row.orderId, {
+        attempts: row.dispatchAttemptCount ?? 0,
+        lastAttemptAt: row.lastDispatchAttemptAt ?? null,
+        createdAt: row.createdAt ?? null,
+      }]));
+    } catch (err) {
+      this.logger.warn(`Could not read dispatch attempts, recovering without backoff: ${(err as Error).message}`);
+    }
+    const { selected, deferred, capped } = selectRecoveryBatch(
+      orders, meta, new Date(), DEFAULT_RECOVERY_BATCH_OPTIONS, ignoreBackoff);
+    if (deferred > 0 || capped > 0) {
+      this.logger.log(
+        `Recovery batch: ${selected.length} unit(s) this tick; ${deferred} order(s) backing off, ${capped} left for later ticks.`,
+      );
+    }
+    return selected;
+  }
+
+  /**
    * Fire-and-forget accelerant for recoverUnassignedOrders(): called from
    * places where the fleet just became more capable of taking an order
    * (a driver came online, GPS came back, a BUSY driver freed capacity by
@@ -1687,7 +1754,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    */
   triggerFastRecoveryCheck(reason: string): void {
     this.logger.debug(`Fast recovery check triggered: ${reason}`);
-    this.recoverUnassignedOrders().catch((err: any) =>
+    // Đội xe vừa có thêm khả năng nhận: thử lại ngay, bỏ qua khoảng chờ lùi dần.
+    this.recoverUnassignedOrders(true).catch((err: any) =>
       this.logger.error(
         `Fast recovery check (${reason}) failed: ${err.message}`,
       ),
@@ -1794,7 +1862,68 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
     if (dispatchNow.length === 0) return null;
-    return this.planAutoDispatch({ orders: dispatchNow });
+    return this.coalesceNewOrders(dispatchNow);
+  }
+
+  /** Xếp đơn vào lượt điều phối đơn mới; xong khi lượt chứa đơn này chạy xong. */
+  private coalesceNewOrders(orders: OrderInputDto[]): Promise<any> {
+    return new Promise((resolve, reject) => {
+      this.pendingNewOrders.push({ orders, resolve, reject });
+      if (!this.drainingNewOrders) {
+        this.drainingNewOrders = true;
+        void this.drainNewOrders();
+      }
+    });
+  }
+
+  private async drainNewOrders(): Promise<void> {
+    try {
+      while (this.pendingNewOrders.length > 0) {
+        const batch = this.takeNewOrderBatch();
+        try {
+          const result = await this.planAutoDispatch({
+            orders: batch.flatMap((entry) => entry.orders),
+          });
+          batch.forEach((entry) => entry.resolve(result));
+        } catch (err) {
+          batch.forEach((entry) => entry.reject(err));
+        }
+      }
+    } finally {
+      // Đặt lại cùng tick với lần kiểm hàng rỗng: đơn xếp vào sau đó sẽ mở lượt mới.
+      this.drainingNewOrders = false;
+    }
+  }
+
+  /**
+   * Lấy các đơn đầu hàng (giữ nguyên đơn, không tách kiện) tới tối đa
+   * DISPATCH_NEW_ORDER_BATCH_MAX_UNITS kiện. Đơn có toạ độ sai đi riêng: một
+   * lượt có toạ độ sai bị planAutoDispatch từ chối cả lượt.
+   */
+  private takeNewOrderBatch(): PendingNewOrders[] {
+    const hasValidCoordinates = (entry: PendingNewOrders) =>
+      entry.orders.every(
+        (o) =>
+          isValidCoordinate(o.pickup?.lat, o.pickup?.lng) &&
+          isValidCoordinate(o.delivery?.lat, o.delivery?.lng),
+      );
+    if (!hasValidCoordinates(this.pendingNewOrders[0])) {
+      return [this.pendingNewOrders.shift()!];
+    }
+    const batch: PendingNewOrders[] = [];
+    let units = 0;
+    for (let i = 0; i < this.pendingNewOrders.length; ) {
+      const entry = this.pendingNewOrders[i];
+      if (!hasValidCoordinates(entry)) {
+        i += 1;
+        continue;
+      }
+      if (batch.length > 0 && units + entry.orders.length > this.newOrderBatchMaxUnits) break;
+      batch.push(entry);
+      units += entry.orders.length;
+      this.pendingNewOrders.splice(i, 1);
+    }
+    return batch;
   }
 
   /** Every dispatchable order unit right now (same source as the recovery cron). */
@@ -3010,12 +3139,89 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
    * caller then simply makes no add-on offer (the orders fall through to idle
    * vehicles) instead of guessing a route with a lower-quality fallback.
    */
+  /** Tham số chèn đơn chung cho insert-orders và insert-orders-batch. */
+  private insertOrdersParams(
+    orders: OrderInputDto[],
+    options: { maxAdditionalMin?: number | null } = {},
+  ) {
+    const service = readServiceDurationSeconds();
+    return {
+      orders,
+      // Stopping for any pickup costs a full pickup service time. With
+      // only the bare detour tolerance, a new pickup that sits right on
+      // the way could never go before an old delivery and was always
+      // pushed to after it (deliver order 1, drive back, pick order 2).
+      maxDelayMin: this.addonMaxDelayMinutes + service.PICKUP / 60,
+      maxAdditionalMin:
+        options.maxAdditionalMin === undefined
+          ? this.addonMaxExtraMinutes
+          : options.maxAdditionalMin,
+      serviceMinutes: {
+        PICKUP: service.PICKUP / 60,
+        DELIVERY: service.DELIVERY / 60,
+      },
+    };
+  }
+
+  /**
+   * Thử chèn cùng nhóm đơn vào nhiều xe đang chạy bằng MỘT lời gọi (kiểm thử
+   * tải 11/11/2026: gọi insert-orders song song cho từng xe làm ai-routing quá
+   * tải, nhiều lời gọi hết thời gian chờ). Kết quả theo đúng thứ tự `vehicles`;
+   * xe lỗi/không chèn được là null. ai-routing bản cũ chưa có endpoint (404/405)
+   * thì quay về gọi từng xe như trước, để thứ tự deploy hai service không quan trọng.
+   */
+  private async callAiRoutingInsertBatch(
+    orders: OrderInputDto[],
+    vehicles: VehicleInputDto[],
+  ): Promise<Array<any | null>> {
+    if (vehicles.length === 0) return [];
+    try {
+      const res = await fetch(
+        `${this.aiRoutingUrl}/api/v1/routing/insert-orders-batch`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ vehicles, ...this.insertOrdersParams(orders) }),
+          signal: AbortSignal.timeout(this.aiRoutingInsertBatchTimeoutMs),
+        },
+      );
+      if (res.status === 404 || res.status === 405) {
+        return Promise.all(
+          vehicles.map((vehicle) => this.callAiRoutingInsert(orders, vehicle)),
+        );
+      }
+      if (!res.ok) {
+        this.logger.warn(
+          `AI Routing insert-orders-batch returned HTTP ${res.status}; no add-on offers this round.`,
+        );
+        return vehicles.map(() => null);
+      }
+      const body: any = await res.json();
+      const byVehicle = new Map<string, any>(
+        (body?.results ?? []).map((item: any) => [item.vehicleId, item]),
+      );
+      return vehicles.map((vehicle) => {
+        const item = byVehicle.get(vehicle.vehicleId);
+        if (item?.error) {
+          this.logger.warn(
+            `AI Routing insertion failed for vehicle ${vehicle.vehicleId}: ${item.error}`,
+          );
+        }
+        return item?.result ?? null;
+      });
+    } catch (error: any) {
+      this.logger.warn(
+        `AI Routing insert-orders-batch failed for ${vehicles.length} vehicle(s): ${error.message}`,
+      );
+      return vehicles.map(() => null);
+    }
+  }
+
   private async callAiRoutingInsert(
     orders: OrderInputDto[],
     vehicle: VehicleInputDto,
     options: { maxAdditionalMin?: number | null } = {},
   ): Promise<any | null> {
-    const service = readServiceDurationSeconds();
     try {
       const res = await fetch(
         `${this.aiRoutingUrl}/api/v1/routing/insert-orders`,
@@ -3024,20 +3230,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             vehicle,
-            orders,
-            // Stopping for any pickup costs a full pickup service time. With
-            // only the bare detour tolerance, a new pickup that sits right on
-            // the way could never go before an old delivery and was always
-            // pushed to after it (deliver order 1, drive back, pick order 2).
-            maxDelayMin: this.addonMaxDelayMinutes + service.PICKUP / 60,
-            maxAdditionalMin:
-              options.maxAdditionalMin === undefined
-                ? this.addonMaxExtraMinutes
-                : options.maxAdditionalMin,
-            serviceMinutes: {
-              PICKUP: service.PICKUP / 60,
-              DELIVERY: service.DELIVERY / 60,
-            },
+            ...this.insertOrdersParams(orders, options),
           }),
           signal: AbortSignal.timeout(this.aiRoutingInsertTimeoutMs),
         },
@@ -3142,12 +3335,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
       if (pool.length === 0) break;
 
-      const answers = await Promise.all(
-        pool.map(async (vehicle) => ({
-          vehicle,
-          insertion: await this.callAiRoutingInsert(remaining, vehicle),
-        })),
-      );
+      const insertions = await this.callAiRoutingInsertBatch(remaining, pool);
+      const answers = pool.map((vehicle, index) => ({
+        vehicle,
+        insertion: insertions[index],
+      }));
       const viable = answers.filter(
         (answer) =>
           answer.insertion?.plan && answer.insertion.acceptedOrderIds?.length,

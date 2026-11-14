@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from app.models.vrp_schemas import (
+    InsertOrdersBatchRequest,
     InsertOrdersRequest,
     LocationPoint,
     ManifestStopInput,
@@ -383,6 +384,73 @@ class RouteInsertionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertLessEqual(max(gaps), 1.20, f"worst ratio to optimum: {max(gaps):.3f}")
         self.assertLessEqual(sum(gaps) / len(gaps), 1.05)
+
+
+
+class InsertOrdersBatchTests(unittest.IsolatedAsyncioTestCase):
+    """Một lời gọi cho nhiều xe đang chạy (kiểm thử tải 11/11/2026)."""
+
+    def setUp(self) -> None:
+        patcher = patch(
+            "app.services.route_insertion.OsrmService.get_distance_matrix",
+            new=AsyncMock(side_effect=geometric_matrix),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.service = RouteInsertionService()
+
+    def _vehicle(self, vehicle_id, km_x, max_weight=1000.0):
+        v = vehicle([
+            stop(1, f"{vehicle_id}-o", "PICKUP", at(km_x + 1), status="IN_PROGRESS", stop_id=f"{vehicle_id}-p"),
+            stop(2, f"{vehicle_id}-o", "DELIVERY", at(km_x + 8), stop_id=f"{vehicle_id}-d"),
+        ], location=at(km_x), max_weight=max_weight)
+        return v.model_copy(update={"vehicleId": vehicle_id, "driverId": f"drv-{vehicle_id}"})
+
+    async def test_batch_matches_single_calls_in_vehicle_order(self):
+        orders = [order("new", at(2), at(5))]
+        vehicles = [self._vehicle("near", 0), self._vehicle("far", 40), self._vehicle("full", 0, max_weight=5)]
+        batch = await self.service.insert_orders_batch(
+            InsertOrdersBatchRequest(vehicles=vehicles, orders=orders, serviceMinutes=NO_SERVICE))
+
+        self.assertEqual([item.vehicleId for item in batch.results], ["near", "far", "full"])
+        for v, item in zip(vehicles, batch.results):
+            single = await self.service.insert_orders(
+                InsertOrdersRequest(vehicle=v, orders=orders, serviceMinutes=NO_SERVICE))
+            self.assertIsNone(item.error)
+            self.assertEqual(item.result.acceptedOrderIds, single.acceptedOrderIds)
+        self.assertEqual(batch.results[0].result.acceptedOrderIds, ["new"])
+        self.assertEqual(batch.results[2].result.acceptedOrderIds, [])
+
+    async def test_one_vehicle_failing_does_not_break_the_batch(self):
+        original = self.service.insert_orders
+
+        async def flaky(request):
+            if request.vehicle.vehicleId == "bad":
+                raise RuntimeError("boom")
+            return await original(request)
+
+        self.service.insert_orders = flaky
+        batch = await self.service.insert_orders_batch(InsertOrdersBatchRequest(
+            vehicles=[self._vehicle("bad", 0), self._vehicle("good", 0)],
+            orders=[order("new", at(2), at(5))], serviceMinutes=NO_SERVICE))
+
+        self.assertEqual(batch.results[0].error, "boom")
+        self.assertIsNone(batch.results[0].result)
+        self.assertEqual(batch.results[1].result.acceptedOrderIds, ["new"])
+
+
+def test_insert_orders_batch_endpoint():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    v = InsertOrdersBatchTests._vehicle(None, "v1", 0)
+    body = InsertOrdersBatchRequest(vehicles=[v], orders=[order("new", at(2), at(5))]).model_dump(mode="json")
+    with patch("app.services.route_insertion.OsrmService.get_distance_matrix",
+               new=AsyncMock(side_effect=geometric_matrix)):
+        res = TestClient(app).post("/api/v1/routing/insert-orders-batch", json=body)
+    assert res.status_code == 200
+    assert res.json()["results"][0]["vehicleId"] == "v1"
+    assert res.json()["results"][0]["result"]["acceptedOrderIds"] == ["new"]
 
 
 if __name__ == "__main__":

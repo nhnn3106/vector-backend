@@ -1,8 +1,11 @@
+import asyncio
 import math
 import logging
 import json
 import hashlib
+import os
 from collections import Counter
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -23,6 +26,33 @@ logger = logging.getLogger("vrp_service")
 
 # How many times a plan is re-solved after the packing check rejected items.
 MAX_PACKING_REPAIRS = 6
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+# Xe rảnh (không có điểm dừng dở dang) tối đa đưa vào một bài toán, và số xe rảnh gần nhất
+# giữ cho mỗi đơn. Kiểm thử tải 11/11/2026: 200 xe rảnh + 40 đơn làm mô hình OR-Tools phình
+# to, vài lần giải đồng thời vượt 512 MB và container bị OOM-kill.
+MAX_IDLE_VEHICLES = _positive_int_env("VRP_MAX_IDLE_VEHICLES", 40)
+NEAREST_IDLE_PER_ORDER = _positive_int_env("VRP_NEAREST_IDLE_PER_ORDER", 6)
+
+# Thời gian tìm kiếm cục bộ (GUIDED_LOCAL_SEARCH luôn chạy hết giới hạn): trước là 3 s
+# cố định, nên bài 1 đơn cũng đốt 3 s CPU (kiểm thử tải lần 4, 11/11/2026). Giờ tính
+# theo số điểm dừng: SOLVE_MS_PER_STOP mỗi điểm, kẹp trong [SOLVE_MIN_MS, SOLVE_MAX_MS].
+SOLVE_MS_PER_STOP = _positive_int_env("VRP_SOLVE_MS_PER_STOP", 100)
+SOLVE_MIN_MS = _positive_int_env("VRP_SOLVE_MIN_MS", 300)
+SOLVE_MAX_MS = _positive_int_env("VRP_SOLVE_MAX_MS", 3000)
+
+
+def _solve_time_limit_ms(stop_count: int) -> int:
+    """Giới hạn thời gian giải theo số điểm dừng (đón + giao mới + điểm dở dang)."""
+    return max(SOLVE_MIN_MS, min(SOLVE_MAX_MS, SOLVE_MS_PER_STOP * max(0, stop_count)))
 
 # Context binding is task-local; each invocation owns a fresh trace and resets it.
 _execution_trace: ContextVar[Optional[dict]] = ContextVar("vrp_execution_trace", default=None)
@@ -203,6 +233,60 @@ except ImportError:
     logger.warning("Google OR-Tools is not installed. Falling back to heuristic VRP solver.")
 
 
+
+_SOLVER_SLOT: Optional[asyncio.Semaphore] = None
+
+
+_SOLVER_SLOT_LOOP: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _solver_slot() -> asyncio.Semaphore:
+    """Một bài toán OR-Tools mỗi lúc (tạo lười, gắn với event loop đang chạy).
+
+    Semaphore của asyncio gắn với event loop đầu tiên dùng nó; tạo lại khi loop đổi
+    (test chạy mỗi ca một loop) để không lỗi "bound to a different event loop".
+    """
+    global _SOLVER_SLOT, _SOLVER_SLOT_LOOP
+    loop = asyncio.get_running_loop()
+    if _SOLVER_SLOT is None or _SOLVER_SLOT_LOOP is not loop:
+        _SOLVER_SLOT = asyncio.Semaphore(1)
+        _SOLVER_SLOT_LOOP = loop
+    return _SOLVER_SLOT
+
+
+# Hàng chờ giải có giới hạn. Dispatcher gọi VRP cho từng đơn mới và bỏ cuộc sau 30 s;
+# kiểm thử tải 11/11/2026: ≈ 5.900 lời gọi quá hạn vẫn nằm chờ ở đây, chiếm RAM rồi
+# được giải cho không ai nhận. Đầy hàng hoặc chờ quá lâu thì trả 503 ngay — đơn đó
+# được dispatcher gom vào lượt điều phối lại (nhiều đơn một bài toán). Lời gọi 1 đơn
+# (đơn vừa tạo) chỉ được chờ khi hàng trống, để lượt gom nhiều đơn luôn còn chỗ.
+MAX_WAITING_SOLVES = _positive_int_env("VRP_MAX_WAITING", 2)
+MAX_WAIT_SECONDS = _positive_int_env("VRP_MAX_WAIT_SEC", 20)
+_waiting_solves = 0
+
+
+class VrpBusyError(Exception):
+    """Bộ giải đang bận; người gọi nên thử lại sau."""
+
+
+@asynccontextmanager
+async def _admitted_solver_slot(order_count: int = 2):
+    global _waiting_solves
+    slot = _solver_slot()
+    limit = MAX_WAITING_SOLVES if order_count > 1 else 1
+    if slot.locked() and _waiting_solves >= limit:
+        raise VrpBusyError(f"VRP solver busy ({_waiting_solves} request(s) already waiting)")
+    _waiting_solves += 1
+    try:
+        await asyncio.wait_for(slot.acquire(), MAX_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        raise VrpBusyError(f"VRP solver busy (waited {MAX_WAIT_SECONDS}s)") from None
+    finally:
+        _waiting_solves -= 1
+    try:
+        yield
+    finally:
+        slot.release()
+
 class VrpService:
     """
     Capacitated Vehicle Routing Problem with Pickup and Delivery (VRP-PDP)
@@ -295,51 +379,18 @@ class VrpService:
 
         # 1. Prefer Google OR-Tools if available
         if ORTOOLS_AVAILABLE and len(orders) > 0:
-            try:
-                # The solver only sees weight/volume totals and per-item box limits. After
-                # each solve, arrange every manifest's items in its cargo box (3D packing
-                # with rotation); an item that does not fit is forbidden on that vehicle
-                # and the plan is solved again, so it goes to another vehicle or stays
-                # unassigned instead of being loaded into a box it cannot fit.
-                forbidden: Set[Tuple[str, str]] = set()
-                pinned: Dict[str, str] = {}
-                result = None
-                for attempt in range(MAX_PACKING_REPAIRS + 1):
-                    trace = _execution_trace.get()
-                    if trace is not None:
-                        trace["solver"] = {"engine": "ORTOOLS", "outcome": "NO_SOLUTION"}
-                        trace["packing"] = {}
-                    result = await self._solve_with_ortools(orders, vehicles, forbidden, pinned)
-                    if result is None:
-                        break
-                    rejected = self._packing_rejects(result, orders, vehicles)
-                    if trace is not None:
-                        trace["solver"]["outcome"] = "SOLUTION"
-                        trace["rejected"] = bool(rejected)
-                    if rejected and attempt == MAX_PACKING_REPAIRS:
-                        _reason("PACKING_REPAIR_LIMIT")
-                    if not rejected:
-                        break
-                    logger.warning(
-                        f"Packing check rejected {sum(len(v) for v in rejected.values())} item(s) "
-                        f"on attempt {attempt + 1}; re-solving without them on those vehicles."
-                    )
-                    # Keep what already fits where it is and only let the rejected items look
-                    # for another vehicle (otherwise the solver just moves the whole load to
-                    # the next vehicle and is rejected again).
-                    for manifest in result.manifests:
-                        for order_id in manifest.orderIds:
-                            pinned[order_id] = manifest.vehicleId
-                    for vehicle_id, ids in rejected.items():
-                        for order_id in ids:
-                            pinned.pop(order_id, None)
-                            forbidden.add((order_id, vehicle_id))
-                if result is not None:
-                    logger.info(f"OR-Tools solver successfully optimized {result.totalManifests} manifests.")
-                    return result
-            except Exception as e:
-                _reason("SOLVER_ERROR")
-                logger.error(f"OR-Tools solver encountered error: {e}. Falling back to heuristic.", exc_info=True)
+            # Mỗi lúc chỉ một bài toán (dựng mô hình + giải + sửa xếp thùng) nằm trong RAM;
+            # các lời gọi khác chờ ở đây (có giới hạn, VrpBusyError -> HTTP 503).
+            async with _admitted_solver_slot(len(orders)):
+                try:
+                    result = await self._solve_ortools_with_repairs(
+                        orders, self._candidate_vehicles(orders, vehicles))
+                    if result is not None:
+                        logger.info(f"OR-Tools solver successfully optimized {result.totalManifests} manifests.")
+                        return result
+                except Exception as e:
+                    _reason("SOLVER_ERROR")
+                    logger.error(f"OR-Tools solver encountered error: {e}. Falling back to heuristic.", exc_info=True)
 
         # 2. Fallback to Nearest Neighbor Heuristic with Precedence & Capacity
         logger.info("Executing robust Nearest-Neighbor PDP Heuristic solver...")
@@ -358,6 +409,87 @@ class VrpService:
         result = self._solve_with_heuristic(orders, vehicles)
         if trace is not None:
             trace["solver"]["outcome"] = "SOLUTION"
+        return result
+
+    def _candidate_vehicles(
+        self,
+        orders: List[OrderDispatchInput],
+        vehicles: List[VehicleDispatchInput],
+    ) -> List[VehicleDispatchInput]:
+        """Thu gọn danh sách xe cho OR-Tools.
+
+        Xe đang có điểm dừng dở dang luôn được giữ (lời giải phải trả lại đủ các điểm đó).
+        Xe rảnh: lần lượt lấy xe gần thứ 1, 2, ... của từng đơn (theo điểm lấy hàng) cho tới
+        NEAREST_IDLE_PER_ORDER xe mỗi đơn hoặc chạm MAX_IDLE_VEHICLES — đơn nào cũng có xe
+        gần nhất của mình trước khi đơn khác lấy thêm xe. Thứ tự xe giữ như đầu vào.
+        """
+        idle = [i for i, v in enumerate(vehicles) if not v.pendingStops]
+        if len(idle) <= MAX_IDLE_VEHICLES:
+            return vehicles
+
+        def km(vehicle: VehicleDispatchInput, order: OrderDispatchInput) -> float:
+            if vehicle.currentLocation is None:
+                return float("inf")
+            return self.haversine_distance(
+                vehicle.currentLocation.lat, vehicle.currentLocation.lng,
+                order.pickup.lat, order.pickup.lng)
+
+        ranked = [sorted(idle, key=lambda i, o=order: km(vehicles[i], o)) for order in orders]
+        keep: Set[int] = set()
+        for rank in range(min(NEAREST_IDLE_PER_ORDER, len(idle))):
+            for nearest in ranked:
+                if len(keep) >= MAX_IDLE_VEHICLES:
+                    break
+                keep.add(nearest[rank])
+        selected = [v for i, v in enumerate(vehicles) if v.pendingStops or i in keep]
+        logger.info(
+            f"VRP candidate vehicles: {len(selected)}/{len(vehicles)} "
+            f"({len(vehicles) - len(idle)} en-route kept, {len(keep)}/{len(idle)} idle nearest).")
+        return selected
+
+    async def _solve_ortools_with_repairs(
+        self,
+        orders: List[OrderDispatchInput],
+        vehicles: List[VehicleDispatchInput],
+    ) -> Optional[OptimizeVrpResponse]:
+        # The solver only sees weight/volume totals and per-item box limits. After
+        # each solve, arrange every manifest's items in its cargo box (3D packing
+        # with rotation); an item that does not fit is forbidden on that vehicle
+        # and the plan is solved again, so it goes to another vehicle or stays
+        # unassigned instead of being loaded into a box it cannot fit.
+        forbidden: Set[Tuple[str, str]] = set()
+        pinned: Dict[str, str] = {}
+        result = None
+        for attempt in range(MAX_PACKING_REPAIRS + 1):
+            trace = _execution_trace.get()
+            if trace is not None:
+                trace["solver"] = {"engine": "ORTOOLS", "outcome": "NO_SOLUTION"}
+                trace["packing"] = {}
+            result = await self._solve_with_ortools(orders, vehicles, forbidden, pinned)
+            if result is None:
+                break
+            rejected = await asyncio.to_thread(self._packing_rejects, result, orders, vehicles)
+            if trace is not None:
+                trace["solver"]["outcome"] = "SOLUTION"
+                trace["rejected"] = bool(rejected)
+            if rejected and attempt == MAX_PACKING_REPAIRS:
+                _reason("PACKING_REPAIR_LIMIT")
+            if not rejected:
+                break
+            logger.warning(
+                f"Packing check rejected {sum(len(v) for v in rejected.values())} item(s) "
+                f"on attempt {attempt + 1}; re-solving without them on those vehicles."
+            )
+            # Keep what already fits where it is and only let the rejected items look
+            # for another vehicle (otherwise the solver just moves the whole load to
+            # the next vehicle and is rejected again).
+            for manifest in result.manifests:
+                for order_id in manifest.orderIds:
+                    pinned[order_id] = manifest.vehicleId
+            for vehicle_id, ids in rejected.items():
+                for order_id in ids:
+                    pinned.pop(order_id, None)
+                    forbidden.add((order_id, vehicle_id))
         return result
 
     # =========================================================================
@@ -483,6 +615,7 @@ class VrpService:
             volume_demands.append(0)
 
         num_nodes = len(node_locations)
+        end_set = set(ends)
 
         # Distance Matrix & Time Matrix
         distance_matrix: List[List[int]] = []
@@ -502,7 +635,7 @@ class VrpService:
                 dist_row = []
                 time_row = []
                 for j in range(num_nodes):
-                    if i == j or j in ends:
+                    if i == j or j in end_set:
                         dist_row.append(0)
                         time_row.append(0)
                     else:
@@ -531,7 +664,7 @@ class VrpService:
                 dist_row = []
                 time_row = []
                 for j in range(num_nodes):
-                    if i == j or j in ends:
+                    if i == j or j in end_set:
                         dist_row.append(0)
                         time_row.append(0)
                     else:
@@ -545,368 +678,351 @@ class VrpService:
                 distance_matrix.append(dist_row)
                 time_matrix.append(time_row)
 
-        # Demands are rounded up while capacities are rounded down, so the
-        # integer model remains conservative and never creates payload room
-        # that the physical vehicle does not have. A full vehicle must keep a
-        # zero remaining capacity; the old 100 kg / 100 L floor allowed real
-        # overloads on small or already-loaded vehicles.
-        vehicle_weight_capacities = [
-            max(0, math.floor(v.maxWeightKg - (v.currentWeightKg or 0)))
-            for v in vehicles
-        ]
-        vehicle_volume_capacities = [
-            max(
+        # Dựng mô hình (kể cả kiểm xếp thùng từng cặp đơn-xe), giải (tới 3 s, gọi lại
+        # callback Python) và đọc lời giải đều là việc CPU: chạy trong luồng riêng để
+        # event loop vẫn phục vụ request khác. Người gọi (_optimize_routes) đã giữ
+        # _solver_slot nên mỗi lúc chỉ một mô hình nằm trong RAM.
+        def build_and_solve() -> Optional[OptimizeVrpResponse]:
+            # Demands are rounded up while capacities are rounded down, so the
+            # integer model remains conservative and never creates payload room
+            # that the physical vehicle does not have. A full vehicle must keep a
+            # zero remaining capacity; the old 100 kg / 100 L floor allowed real
+            # overloads on small or already-loaded vehicles.
+            vehicle_weight_capacities = [
+                max(0, math.floor(v.maxWeightKg - (v.currentWeightKg or 0)))
+                for v in vehicles
+            ]
+            vehicle_volume_capacities = [
+                max(
+                    0,
+                    math.floor(
+                        (self.get_vehicle_max_volume(v) - (v.currentVolumeCbm or 0))
+                        * 1000
+                    ),
+                )
+                for v in vehicles
+            ]
+
+            manager = pywrapcp.RoutingIndexManager(num_nodes, num_vehicles, starts, ends)
+            routing = pywrapcp.RoutingModel(manager)
+
+            # Ma trận/vector đăng ký thẳng vào OR-Tools (C++) thay vì callback Python:
+            # bộ giải không phải gọi ngược vào Python (và giữ GIL) cho mỗi cung.
+            transit_callback_index = routing.RegisterTransitMatrix(distance_matrix)
+            routing.SetArcCostEvaluatorOfAllVehicles(transit_callback_index)
+
+            routing.AddDimension(
+                transit_callback_index,
                 0,
-                math.floor(
-                    (self.get_vehicle_max_volume(v) - (v.currentVolumeCbm or 0))
-                    * 1000
-                ),
+                10_000_000,
+                True,
+                "Distance"
             )
-            for v in vehicles
-        ]
+            distance_dimension = routing.GetDimensionOrDie("Distance")
 
-        manager = pywrapcp.RoutingIndexManager(num_nodes, num_vehicles, starts, ends)
-        routing = pywrapcp.RoutingModel(manager)
+            # Time Dimension
+            time_callback_index = routing.RegisterTransitMatrix(time_matrix)
+            routing.AddDimension(
+                time_callback_index,
+                1440, # allow waiting time up to 24 hours
+                1440, # maximum time per vehicle
+                False, # Don't force start cumul to zero
+                "Time"
+            )
+            time_dimension = routing.GetDimensionOrDie("Time")
 
-        def distance_callback(from_index: int, to_index: int) -> int:
-            from_node = manager.IndexToNode(from_index)
-            to_node = manager.IndexToNode(to_index)
-            return distance_matrix[from_node][to_node]
+            weight_callback_index = routing.RegisterUnaryTransitVector(weight_demands)
+            routing.AddDimensionWithVehicleCapacity(
+                weight_callback_index,
+                0,
+                vehicle_weight_capacities,
+                True,
+                "Weight"
+            )
 
-        transit_callback_index = routing.RegisterTransitCallback(distance_callback)
-        routing.SetArcCostEvaluatorOfAllVehicles(transit_callback_index)
+            volume_callback_index = routing.RegisterUnaryTransitVector(volume_demands)
+            routing.AddDimensionWithVehicleCapacity(
+                volume_callback_index,
+                0,
+                vehicle_volume_capacities,
+                True,
+                "Volume"
+            )
 
-        routing.AddDimension(
-            transit_callback_index,
-            0,
-            10_000_000,
-            True,
-            "Distance"
-        )
-        distance_dimension = routing.GetDimensionOrDie("Distance")
-
-        # Time Dimension
-        def time_callback(from_index: int, to_index: int) -> int:
-            from_node = manager.IndexToNode(from_index)
-            to_node = manager.IndexToNode(to_index)
-            return time_matrix[from_node][to_node]
-
-        time_callback_index = routing.RegisterTransitCallback(time_callback)
-        routing.AddDimension(
-            time_callback_index,
-            1440, # allow waiting time up to 24 hours
-            1440, # maximum time per vehicle
-            False, # Don't force start cumul to zero
-            "Time"
-        )
-        time_dimension = routing.GetDimensionOrDie("Time")
-
-        def weight_callback(from_index: int) -> int:
-            from_node = manager.IndexToNode(from_index)
-            return weight_demands[from_node]
-
-        weight_callback_index = routing.RegisterUnaryTransitCallback(weight_callback)
-        routing.AddDimensionWithVehicleCapacity(
-            weight_callback_index,
-            0,
-            vehicle_weight_capacities,
-            True,
-            "Weight"
-        )
-
-        def volume_callback(from_index: int) -> int:
-            from_node = manager.IndexToNode(from_index)
-            return volume_demands[from_node]
-
-        volume_callback_index = routing.RegisterUnaryTransitCallback(volume_callback)
-        routing.AddDimensionWithVehicleCapacity(
-            volume_callback_index,
-            0,
-            vehicle_volume_capacities,
-            True,
-            "Volume"
-        )
-
-        # The Weight/Volume dimensions above only bound the load on board at any
-        # moment, so one vehicle could still be handed a manifest whose total is far
-        # above its capacity by serving units back to back (pick up, deliver, pick
-        # up, ...). A manifest is a single trip, so also cap the cumulative amount
-        # picked up along the route: only pickups count, deliveries add nothing.
-        total_weight_demands = [max(0, d) for d in weight_demands]
-        total_volume_demands = [max(0, d) for d in volume_demands]
-
-        def total_weight_callback(from_index: int) -> int:
-            return total_weight_demands[manager.IndexToNode(from_index)]
-
-        routing.AddDimensionWithVehicleCapacity(
-            routing.RegisterUnaryTransitCallback(total_weight_callback),
-            0,
-            vehicle_weight_capacities,
-            True,
-            "TotalWeight"
-        )
-
-        def total_volume_callback(from_index: int) -> int:
-            return total_volume_demands[manager.IndexToNode(from_index)]
-
-        routing.AddDimensionWithVehicleCapacity(
-            routing.RegisterUnaryTransitCallback(total_volume_callback),
-            0,
-            vehicle_volume_capacities,
-            True,
-            "TotalVolume"
-        )
-
-        # Escrow: the driver holds the declared value of every new order from
-        # the moment they accept, until each order settles, so the total over
-        # the whole route (pickups only, like TotalWeight) must fit the
-        # driver's available balance. Pending stops of an en-route vehicle are
-        # already held and have been taken out of that balance.
-        escrow_demands = [0] * num_nodes
-        for idx, o in enumerate(orders):
-            escrow_demands[idx] = self.get_escrow_demand(o)
-        escrow_capacities = [self.get_escrow_capacity(v) for v in vehicles]
-        if any(escrow_demands) and any(cap is not None for cap in escrow_capacities):
-            unconstrained = sum(escrow_demands)
-
-            def escrow_callback(from_index: int) -> int:
-                return escrow_demands[manager.IndexToNode(from_index)]
+            # The Weight/Volume dimensions above only bound the load on board at any
+            # moment, so one vehicle could still be handed a manifest whose total is far
+            # above its capacity by serving units back to back (pick up, deliver, pick
+            # up, ...). A manifest is a single trip, so also cap the cumulative amount
+            # picked up along the route: only pickups count, deliveries add nothing.
+            total_weight_demands = [max(0, d) for d in weight_demands]
+            total_volume_demands = [max(0, d) for d in volume_demands]
 
             routing.AddDimensionWithVehicleCapacity(
-                routing.RegisterUnaryTransitCallback(escrow_callback),
+                routing.RegisterUnaryTransitVector(total_weight_demands),
                 0,
-                [unconstrained if cap is None else cap for cap in escrow_capacities],
+                vehicle_weight_capacities,
                 True,
-                "Escrow"
+                "TotalWeight"
             )
 
-        penalty = 1_000_000
+            routing.AddDimensionWithVehicleCapacity(
+                routing.RegisterUnaryTransitVector(total_volume_demands),
+                0,
+                vehicle_volume_capacities,
+                True,
+                "TotalVolume"
+            )
+
+            # Escrow: the driver holds the declared value of every new order from
+            # the moment they accept, until each order settles, so the total over
+            # the whole route (pickups only, like TotalWeight) must fit the
+            # driver's available balance. Pending stops of an en-route vehicle are
+            # already held and have been taken out of that balance.
+            escrow_demands = [0] * num_nodes
+            for idx, o in enumerate(orders):
+                escrow_demands[idx] = self.get_escrow_demand(o)
+            escrow_capacities = [self.get_escrow_capacity(v) for v in vehicles]
+            if any(escrow_demands) and any(cap is not None for cap in escrow_capacities):
+                unconstrained = sum(escrow_demands)
+
+                routing.AddDimensionWithVehicleCapacity(
+                    routing.RegisterUnaryTransitVector(escrow_demands),
+                    0,
+                    [unconstrained if cap is None else cap for cap in escrow_capacities],
+                    True,
+                    "Escrow"
+                )
+
+            penalty = 1_000_000
         
-        # New Orders Constraints (Pickup & Delivery pair)
-        for idx in range(num_orders):
-            p_node = idx
-            d_node = num_orders + idx
+            # New Orders Constraints (Pickup & Delivery pair)
+            for idx in range(num_orders):
+                p_node = idx
+                d_node = num_orders + idx
 
-            pickup_index = manager.NodeToIndex(p_node)
-            delivery_index = manager.NodeToIndex(d_node)
+                pickup_index = manager.NodeToIndex(p_node)
+                delivery_index = manager.NodeToIndex(d_node)
 
-            routing.AddPickupAndDelivery(pickup_index, delivery_index)
-            routing.solver().Add(
-                routing.VehicleVar(pickup_index) == routing.VehicleVar(delivery_index)
-            )
-            routing.solver().Add(
-                routing.ActiveVar(pickup_index) == routing.ActiveVar(delivery_index)
-            )
-            routing.solver().Add(
-                distance_dimension.CumulVar(pickup_index) <= distance_dimension.CumulVar(delivery_index)
-            )
-            routing.solver().Add(
-                time_dimension.CumulVar(pickup_index) <= time_dimension.CumulVar(delivery_index)
-            )
-            # Time Windows for Orders
-            order = node_order_map[p_node]
-            if getattr(order, 'pickupTimeWindow', None):
-                time_dimension.CumulVar(pickup_index).SetRange(
-                    int(order.pickupTimeWindow.startMin),
-                    int(order.pickupTimeWindow.endMin)
+                routing.AddPickupAndDelivery(pickup_index, delivery_index)
+                routing.solver().Add(
+                    routing.VehicleVar(pickup_index) == routing.VehicleVar(delivery_index)
                 )
-            if getattr(order, 'deliveryTimeWindow', None):
-                time_dimension.CumulVar(delivery_index).SetRange(
-                    int(order.deliveryTimeWindow.startMin),
-                    int(order.deliveryTimeWindow.endMin)
+                routing.solver().Add(
+                    routing.ActiveVar(pickup_index) == routing.ActiveVar(delivery_index)
                 )
-
-            # Restrict the pair to vehicles that can carry the order and whose
-            # box dimensions pass the current screening logic. Aggregate
-            # weight and volume remain enforced by the OR-Tools dimensions at
-            # every route point.
-            allowed_vehicle_indices = []
-            escrow_demand = self.get_escrow_demand(order)
-            for vehicle_index, vehicle in enumerate(vehicles):
-                escrow_capacity = escrow_capacities[vehicle_index]
-                if escrow_capacity is not None and escrow_demand > escrow_capacity:
-                    continue
-                remaining_weight = (
-                    vehicle.maxWeightKg - (vehicle.currentWeightKg or 0)
+                routing.solver().Add(
+                    distance_dimension.CumulVar(pickup_index) <= distance_dimension.CumulVar(delivery_index)
                 )
-                remaining_volume = (
-                    self.get_vehicle_max_volume(vehicle)
-                    - (vehicle.currentVolumeCbm or 0)
+                routing.solver().Add(
+                    time_dimension.CumulVar(pickup_index) <= time_dimension.CumulVar(delivery_index)
                 )
-                packing_eval = BinPackingService().evaluate_packing([order], vehicle)
-                if (
-                    (order.weightKg or 0.0) <= remaining_weight
-                    and self.get_order_volume(order) <= remaining_volume
-                    and packing_eval.get("is_feasible", False)
-                    and (order.orderId, vehicle.vehicleId) not in forbidden
-                ):
-                    allowed_vehicle_indices.append(vehicle_index)
-
-            pinned_vehicle = pinned.get(order.orderId)
-            if pinned_vehicle is not None:
-                pinned_indices = [i for i, v in enumerate(vehicles) if v.vehicleId == pinned_vehicle]
-                if pinned_indices and pinned_indices[0] in allowed_vehicle_indices:
-                    allowed_vehicle_indices = pinned_indices
-
-            if allowed_vehicle_indices:
-                disallowed_vehicle_indices = (
-                    set(range(num_vehicles)) - set(allowed_vehicle_indices)
-                )
-                for vehicle_index in disallowed_vehicle_indices:
-                    routing.solver().Add(
-                        routing.VehicleVar(pickup_index) != vehicle_index
+                # Time Windows for Orders
+                order = node_order_map[p_node]
+                if getattr(order, 'pickupTimeWindow', None):
+                    time_dimension.CumulVar(pickup_index).SetRange(
+                        int(order.pickupTimeWindow.startMin),
+                        int(order.pickupTimeWindow.endMin)
                     )
-                    routing.solver().Add(
-                        routing.VehicleVar(delivery_index) != vehicle_index
-                    )
-            else:
-                routing.solver().Add(routing.ActiveVar(pickup_index) == 0)
-                routing.solver().Add(routing.ActiveVar(delivery_index) == 0)
-
-            # Both pickup and delivery share the same disjunction pair.
-            routing.AddDisjunction([pickup_index, delivery_index], penalty, 2)
-
-        # Pending Stops Constraints (En-route Insertion Logic)
-        for v_idx, nodes in vehicle_required_nodes.items():
-            for node_id in nodes:
-                node_idx = manager.NodeToIndex(node_id)
-                routing.solver().Add(routing.VehicleVar(node_idx) == v_idx)
-                
-            if len(nodes) > 0:
-                for i in range(len(nodes) - 1):
-                    node1_idx = manager.NodeToIndex(nodes[i])
-                    node2_idx = manager.NodeToIndex(nodes[i+1])
-                    routing.solver().Add(
-                        distance_dimension.CumulVar(node1_idx) <= distance_dimension.CumulVar(node2_idx)
-                    )
-                    routing.solver().Add(
-                        time_dimension.CumulVar(node1_idx) <= time_dimension.CumulVar(node2_idx)
+                if getattr(order, 'deliveryTimeWindow', None):
+                    time_dimension.CumulVar(delivery_index).SetRange(
+                        int(order.deliveryTimeWindow.startMin),
+                        int(order.deliveryTimeWindow.endMin)
                     )
 
-        # Vehicle Shift Time Windows Constraints
-        for v_idx, vehicle in enumerate(vehicles):
-            end_idx = routing.End(v_idx)
-            if getattr(vehicle, 'shiftTimeWindow', None):
-                time_dimension.CumulVar(end_idx).SetMax(
-                    int(vehicle.shiftTimeWindow.endMin)
-                )
+                # Restrict the pair to vehicles that can carry the order and whose
+                # box dimensions pass the current screening logic. Aggregate
+                # weight and volume remain enforced by the OR-Tools dimensions at
+                # every route point.
+                allowed_vehicle_indices = []
+                escrow_demand = self.get_escrow_demand(order)
+                for vehicle_index, vehicle in enumerate(vehicles):
+                    escrow_capacity = escrow_capacities[vehicle_index]
+                    if escrow_capacity is not None and escrow_demand > escrow_capacity:
+                        continue
+                    remaining_weight = (
+                        vehicle.maxWeightKg - (vehicle.currentWeightKg or 0)
+                    )
+                    remaining_volume = (
+                        self.get_vehicle_max_volume(vehicle)
+                        - (vehicle.currentVolumeCbm or 0)
+                    )
+                    packing_eval = BinPackingService().evaluate_packing([order], vehicle)
+                    if (
+                        (order.weightKg or 0.0) <= remaining_weight
+                        and self.get_order_volume(order) <= remaining_volume
+                        and packing_eval.get("is_feasible", False)
+                        and (order.orderId, vehicle.vehicleId) not in forbidden
+                    ):
+                        allowed_vehicle_indices.append(vehicle_index)
 
-        search_parameters = pywrapcp.DefaultRoutingSearchParameters()
-        search_parameters.first_solution_strategy = (
-            routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION
-        )
-        search_parameters.local_search_metaheuristic = (
-            routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
-        )
-        search_parameters.time_limit.seconds = 3
+                pinned_vehicle = pinned.get(order.orderId)
+                if pinned_vehicle is not None:
+                    pinned_indices = [i for i, v in enumerate(vehicles) if v.vehicleId == pinned_vehicle]
+                    if pinned_indices and pinned_indices[0] in allowed_vehicle_indices:
+                        allowed_vehicle_indices = pinned_indices
 
-        solution = routing.SolveWithParameters(search_parameters)
-        if not solution:
-            logger.warning("OR-Tools solver found no feasible solution within time limit.")
-            return None
-
-        manifests: List[ManifestPlanResponse] = []
-        served_order_ids = set()
-
-        for vehicle_id in range(num_vehicles):
-            vehicle_info = vehicles[vehicle_id]
-            index = routing.Start(vehicle_id)
-
-            vehicle_stops: List[ManifestStopResponse] = []
-            route_distance_meters = 0
-            order_ids_in_route = set()
-            seq = 1
-            total_weight = vehicle_info.currentWeightKg or 0.0
-            total_volume = vehicle_info.currentVolumeCbm or 0.0
-
-            while not routing.IsEnd(index):
-                node_id = manager.IndexToNode(index)
-                stype = node_type_map.get(node_id)
-                
-                if stype in ["PICKUP", "DELIVERY", "PENDING_PICKUP", "PENDING_DELIVERY"]:
-                    if stype in ["PICKUP", "DELIVERY"]:
-                        order = node_order_map[node_id]
-                        order_ids_in_route.add(order.orderId)
-                        served_order_ids.add(order.orderId)
-                        
-                        if stype == "PICKUP":
-                            total_weight += order.weightKg or 0.0
-                            total_volume += self.get_order_volume(order)
-                        
-                        stop_res = ManifestStopResponse(
-                            sequence=seq,
-                            orderId=order.orderId,
-                            orderCode=order.orderCode,
-                            type=stype,
-                            address=node_address_map[node_id],
-                            lat=node_locations[node_id][0],
-                            lng=node_locations[node_id][1]
+                if allowed_vehicle_indices:
+                    disallowed_vehicle_indices = (
+                        set(range(num_vehicles)) - set(allowed_vehicle_indices)
+                    )
+                    for vehicle_index in disallowed_vehicle_indices:
+                        routing.solver().Add(
+                            routing.VehicleVar(pickup_index) != vehicle_index
                         )
-                    else:
-                        stop = node_pending_map[node_id]
-                        order_ids_in_route.add(stop.orderId)
-                        clean_type = "PICKUP" if "PICKUP" in stype else "DELIVERY"
-                        
-                        stop_res = ManifestStopResponse(
-                            sequence=seq,
-                            orderId=stop.orderId,
-                            orderCode=stop.orderCode,
-                            type=clean_type,
-                            address=node_address_map[node_id],
-                            lat=node_locations[node_id][0],
-                            lng=node_locations[node_id][1]
+                        routing.solver().Add(
+                            routing.VehicleVar(delivery_index) != vehicle_index
                         )
+                else:
+                    routing.solver().Add(routing.ActiveVar(pickup_index) == 0)
+                    routing.solver().Add(routing.ActiveVar(delivery_index) == 0)
+
+                # Both pickup and delivery share the same disjunction pair.
+                routing.AddDisjunction([pickup_index, delivery_index], penalty, 2)
+
+            # Pending Stops Constraints (En-route Insertion Logic)
+            for v_idx, nodes in vehicle_required_nodes.items():
+                for node_id in nodes:
+                    node_idx = manager.NodeToIndex(node_id)
+                    routing.solver().Add(routing.VehicleVar(node_idx) == v_idx)
+                
+                if len(nodes) > 0:
+                    for i in range(len(nodes) - 1):
+                        node1_idx = manager.NodeToIndex(nodes[i])
+                        node2_idx = manager.NodeToIndex(nodes[i+1])
+                        routing.solver().Add(
+                            distance_dimension.CumulVar(node1_idx) <= distance_dimension.CumulVar(node2_idx)
+                        )
+                        routing.solver().Add(
+                            time_dimension.CumulVar(node1_idx) <= time_dimension.CumulVar(node2_idx)
+                        )
+
+            # Vehicle Shift Time Windows Constraints
+            for v_idx, vehicle in enumerate(vehicles):
+                end_idx = routing.End(v_idx)
+                if getattr(vehicle, 'shiftTimeWindow', None):
+                    time_dimension.CumulVar(end_idx).SetMax(
+                        int(vehicle.shiftTimeWindow.endMin)
+                    )
+
+            search_parameters = pywrapcp.DefaultRoutingSearchParameters()
+            search_parameters.first_solution_strategy = (
+                routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION
+            )
+            search_parameters.local_search_metaheuristic = (
+                routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
+            )
+            stop_count = 2 * num_orders + sum(len(nodes) for nodes in vehicle_required_nodes.values())
+            search_parameters.time_limit.FromMilliseconds(_solve_time_limit_ms(stop_count))
+
+            solution = routing.SolveWithParameters(search_parameters)
+            if not solution:
+                logger.warning("OR-Tools solver found no feasible solution within time limit.")
+                return None
+
+            manifests: List[ManifestPlanResponse] = []
+            served_order_ids = set()
+
+            for vehicle_id in range(num_vehicles):
+                vehicle_info = vehicles[vehicle_id]
+                index = routing.Start(vehicle_id)
+
+                vehicle_stops: List[ManifestStopResponse] = []
+                route_distance_meters = 0
+                order_ids_in_route = set()
+                seq = 1
+                total_weight = vehicle_info.currentWeightKg or 0.0
+                total_volume = vehicle_info.currentVolumeCbm or 0.0
+
+                while not routing.IsEnd(index):
+                    node_id = manager.IndexToNode(index)
+                    stype = node_type_map.get(node_id)
+                
+                    if stype in ["PICKUP", "DELIVERY", "PENDING_PICKUP", "PENDING_DELIVERY"]:
+                        if stype in ["PICKUP", "DELIVERY"]:
+                            order = node_order_map[node_id]
+                            order_ids_in_route.add(order.orderId)
+                            served_order_ids.add(order.orderId)
+                        
+                            if stype == "PICKUP":
+                                total_weight += order.weightKg or 0.0
+                                total_volume += self.get_order_volume(order)
+                        
+                            stop_res = ManifestStopResponse(
+                                sequence=seq,
+                                orderId=order.orderId,
+                                orderCode=order.orderCode,
+                                type=stype,
+                                address=node_address_map[node_id],
+                                lat=node_locations[node_id][0],
+                                lng=node_locations[node_id][1]
+                            )
+                        else:
+                            stop = node_pending_map[node_id]
+                            order_ids_in_route.add(stop.orderId)
+                            clean_type = "PICKUP" if "PICKUP" in stype else "DELIVERY"
+                        
+                            stop_res = ManifestStopResponse(
+                                sequence=seq,
+                                orderId=stop.orderId,
+                                orderCode=stop.orderCode,
+                                type=clean_type,
+                                address=node_address_map[node_id],
+                                lat=node_locations[node_id][0],
+                                lng=node_locations[node_id][1]
+                            )
                     
-                    # Solver schedule in minutes, including waiting. This is an estimate,
-                    # not a live traffic promise or an execution instruction.
-                    stop_res.etaMin = float(solution.Min(time_dimension.CumulVar(index)))
-                    vehicle_stops.append(stop_res)
-                    seq += 1
+                        # Solver schedule in minutes, including waiting. This is an estimate,
+                        # not a live traffic promise or an execution instruction.
+                        stop_res.etaMin = float(solution.Min(time_dimension.CumulVar(index)))
+                        vehicle_stops.append(stop_res)
+                        seq += 1
 
-                previous_index = index
-                index = solution.Value(routing.NextVar(index))
-                route_distance_meters += routing.GetArcCostForVehicle(previous_index, index, vehicle_id)
+                    previous_index = index
+                    index = solution.Value(routing.NextVar(index))
+                    route_distance_meters += routing.GetArcCostForVehicle(previous_index, index, vehicle_id)
 
-            if vehicle_stops:
-                dist_km = round(route_distance_meters / 1000.0, 2)
-                est_min = self.estimate_travel_minutes(dist_km, len(vehicle_stops))
+                if vehicle_stops:
+                    dist_km = round(route_distance_meters / 1000.0, 2)
+                    est_min = self.estimate_travel_minutes(dist_km, len(vehicle_stops))
                 
-                max_w = vehicle_info.maxWeightKg or 1500.0
-                max_v = self.get_vehicle_max_volume(vehicle_info)
+                    max_w = vehicle_info.maxWeightKg or 1500.0
+                    max_v = self.get_vehicle_max_volume(vehicle_info)
                 
-                # Check 3D Bin Packing
-                assigned_orders = [node_order_map[node_id] for node_id in node_order_map if node_order_map[node_id].orderId in order_ids_in_route]
-                # Filter unique since order_ids_in_route is a set, but node_order_map has pickups and deliveries
-                unique_assigned_orders = {o.orderId: o for o in assigned_orders}.values()
+                    # Check 3D Bin Packing
+                    assigned_orders = [node_order_map[node_id] for node_id in node_order_map if node_order_map[node_id].orderId in order_ids_in_route]
+                    # Filter unique since order_ids_in_route is a set, but node_order_map has pickups and deliveries
+                    unique_assigned_orders = {o.orderId: o for o in assigned_orders}.values()
                 
-                packing_eval = BinPackingService().evaluate_packing(list(unique_assigned_orders), vehicle_info)
-                _observe_packing(vehicle_info.vehicleId, packing_eval)
-                warnings = packing_eval.get("warnings", [])
+                    packing_eval = BinPackingService().evaluate_packing(list(unique_assigned_orders), vehicle_info)
+                    _observe_packing(vehicle_info.vehicleId, packing_eval)
+                    warnings = packing_eval.get("warnings", [])
 
-                manifest = ManifestPlanResponse(
-                    vehicleId=vehicle_info.vehicleId,
-                    driverId=vehicle_info.driverId,
-                    plateNumber=vehicle_info.plateNumber,
-                    totalWeightKg=round(total_weight, 2),
-                    totalVolumeCbm=round(total_volume, 3),
-                    weightUtilizationPercent=round(min(100.0, (total_weight / max_w) * 100.0), 1),
-                    volumeUtilizationPercent=round(min(100.0, (total_volume / max_v) * 100.0), 1),
-                    totalDistanceKm=dist_km,
-                    estimatedMinutes=est_min,
-                    orderIds=list(order_ids_in_route),
-                    stops=vehicle_stops,
-                    packingWarnings=warnings
-                )
-                manifests.append(manifest)
+                    manifest = ManifestPlanResponse(
+                        vehicleId=vehicle_info.vehicleId,
+                        driverId=vehicle_info.driverId,
+                        plateNumber=vehicle_info.plateNumber,
+                        totalWeightKg=round(total_weight, 2),
+                        totalVolumeCbm=round(total_volume, 3),
+                        weightUtilizationPercent=round(min(100.0, (total_weight / max_w) * 100.0), 1),
+                        volumeUtilizationPercent=round(min(100.0, (total_volume / max_v) * 100.0), 1),
+                        totalDistanceKm=dist_km,
+                        estimatedMinutes=est_min,
+                        orderIds=list(order_ids_in_route),
+                        stops=vehicle_stops,
+                        packingWarnings=warnings
+                    )
+                    manifests.append(manifest)
 
-        unassigned_ids = [o.orderId for o in orders if o.orderId not in served_order_ids]
+            unassigned_ids = [o.orderId for o in orders if o.orderId not in served_order_ids]
 
-        return OptimizeVrpResponse(
-            success=True,
-            totalManifests=len(manifests),
-            unassignedOrders=unassigned_ids,
-            manifests=manifests
-        )
+            return OptimizeVrpResponse(
+                success=True,
+                totalManifests=len(manifests),
+                unassignedOrders=unassigned_ids,
+                manifests=manifests
+            )
+
+        return await asyncio.to_thread(build_and_solve)
 
     # =========================================================================
     # ROBUST GREEDY HEURISTIC SOLVER (Guaranteed never crashes)
@@ -940,7 +1056,15 @@ class VrpService:
                 o_w = o.weightKg or 1.0
                 o_escrow = self.get_escrow_demand(o)
                 escrow_ok = escrow_left is None or o_escrow <= escrow_left
-                if (cur_w + o_w <= max_w) and (cur_v + o_vol <= max_v) and escrow_ok:
+                if (
+                    (cur_w + o_w <= max_w)
+                    and (cur_v + o_vol <= max_v)
+                    and escrow_ok
+                    # Cùng phép kiểm kích thước từng kiện như nhánh OR-Tools: tổng
+                    # trọng lượng/thể tích còn chỗ chưa đủ, kiện dài hơn thùng thì
+                    # vẫn không xếp được.
+                    and BinPackingService().evaluate_packing([o], v).get("is_feasible", False)
+                ):
                     cur_w += o_w
                     cur_v += o_vol
                     if escrow_left is not None:

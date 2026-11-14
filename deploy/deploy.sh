@@ -7,9 +7,14 @@
 #   bash deploy/deploy.sh rollback               # quay về bộ tag của lần deploy trước
 #
 # File chỉ có trên máy chủ (không commit):
-#   deploy/ec2.env   cấu hình máy chủ, ví dụ:
-#                      COMPOSE_FILES="docker-compose.yml docker-compose.images.yml docker-compose.prod.yml"
+#   deploy/ec2.env   cấu hình máy chủ (mẫu: deploy/ec2.env.example), ví dụ:
+#                      COMPOSE_FILES="docker-compose.yml docker-compose.images.yml docker-compose.db.yml docker-compose.prod.yml docker-compose.remote-data.yml"
 #                      IMAGE_REPO=<tài khoản docker hub>/vector
+#                      DATA_HOST=<IP riêng máy dữ liệu>   (khi dùng docker-compose.remote-data.yml)
+#
+# Postgres / Mongo / RabbitMQ / Redis chạy trên MÁY DỮ LIỆU riêng (docker-compose.data.yml, cập nhật
+# bằng deploy/data.sh ngay trên máy đó). Máy này chỉ chạy bộ chuyển tiếp mang cùng tên container;
+# script kiểm tra máy dữ liệu trả lời được TRƯỚC khi đụng vào service nào.
 #   deploy/tags.env  tag đang chạy của từng service (script tự ghi; tags.env.prev = lần trước)
 # Biến môi trường tuỳ chọn: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN (đăng nhập Docker Hub để pull
 # repo private; GitHub Actions truyền vào, chạy tay thì `docker login` một lần là đủ).
@@ -18,7 +23,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 DEPLOY_DIR=deploy
 TAGS="$DEPLOY_DIR/tags.env"
-APP_SERVICES="iam-service fleet-service order-service payment-service storage-service dispatcher-service location-service notification-service chat-service api-gateway ai-routing-service"
+APP_SERVICES="iam-service fleet-service order-service payment-service storage-service dispatcher-service location-service notification-service chat-service api-gateway ai-routing-service ai-routing-pricing"
 # t3.medium khởi động 5 service Java cùng lúc mất vài phút.
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-600}
 
@@ -30,6 +35,22 @@ dc() {
   local args=()
   for f in $COMPOSE_FILES; do args+=(-f "$f"); done
   docker compose "${args[@]}" "$@"
+}
+
+# Có docker-compose.remote-data.yml thì phải tới được máy dữ liệu, nếu không service sẽ khởi động
+# lỗi rồi bị rollback vô ích — dừng sớm với thông báo rõ ràng.
+check_data_host() {
+  case " $COMPOSE_FILES " in *" docker-compose.remote-data.yml "*) ;; *) return 0;; esac
+  : "${DATA_HOST:?COMPOSE_FILES có docker-compose.remote-data.yml nhưng chưa đặt DATA_HOST trong deploy/ec2.env}"
+  local port down=""
+  for port in 5432 27017 5672 6379; do
+    timeout 5 bash -c "</dev/tcp/$DATA_HOST/$port" 2>/dev/null || down="$down $port"
+  done
+  if [ -n "$down" ]; then
+    echo "Máy dữ liệu $DATA_HOST không trả lời ở cổng:$down — kiểm tra instance đang chạy," >&2
+    echo "security group, và 'bash data.sh status' trên máy dữ liệu. Chưa thay đổi gì." >&2
+    exit 1
+  fi
 }
 
 # iam-service -> IAM_SERVICE_TAG
@@ -72,6 +93,8 @@ apply() {
   # cấu hình (compose, .env) thay đổi; --no-build để không bao giờ build trên máy chủ.
   dc up -d --no-build
 }
+
+check_data_host
 
 if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
   echo "$DOCKERHUB_TOKEN" | docker login -u "${DOCKERHUB_USERNAME:?}" --password-stdin >/dev/null

@@ -185,13 +185,13 @@ services:
       - PAYMENT_SERVICE_URL=http://payment-service:8084
       - FLEET_SERVICE_URL=http://fleet-service:8082
       - IAM_SERVICE_URL=http://iam-service:8081
-      - AI_ROUTING_SERVICE_URL=http://ai-routing-service:8087
+      - AI_ROUTING_SERVICE_URL=http://ai-routing-pricing:8087
       - DISPATCHER_SERVICE_URL=http://dispatcher-service:8086
       - JWT_SECRET=${JWT_SECRET}
     depends_on:
       rabbitmq:
         condition: service_healthy
-      ai-routing-service:
+      ai-routing-pricing:
         condition: service_healthy
       payment-service:
         condition: service_healthy
@@ -381,7 +381,9 @@ services:
       - "5000"
     volumes:
       - ./osrm-data:/data
-    command: "osrm-routed --algorithm mld /data/hcmc.osrm"
+    # Mặc định chỉ nhận bảng ≤ 100 điểm: một lượt VRP gom nhiều đơn (đơn + tối đa 40 xe
+    # rảnh) vượt mức này thì OSRM trả 400 và ai-routing rơi về khoảng cách đường chim bay.
+    command: "osrm-routed --algorithm mld --max-table-size 1000 /data/hcmc.osrm"
     healthcheck:
       interval: 5s
       timeout: 3s
@@ -402,6 +404,16 @@ services:
     environment:
       - OSRM_URL=http://osrm:5000
       - MAPBOX_ACCESS_TOKEN=${MAPBOX_ACCESS_TOKEN:-}
+      # glibc tạo mỗi luồng một arena; solver chạy trong luồng nên RAM phân mảnh và
+      # tăng dần (kiểm thử tải 11/11/2026). 2 arena giảm đỉnh RAM khoảng 20%.
+      - MALLOC_ARENA_MAX=2
+      - VRP_MAX_IDLE_VEHICLES=${VRP_MAX_IDLE_VEHICLES:-40}
+      - VRP_NEAREST_IDLE_PER_ORDER=${VRP_NEAREST_IDLE_PER_ORDER:-6}
+      # Báo giá nhớ quãng đường/thời gian theo cặp toạ độ trong Redis (không nhớ giá).
+      - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - QUOTE_ROUTE_CACHE_TTL_SEC=${QUOTE_ROUTE_CACHE_TTL_SEC:-600}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       # Bang gia cuoc. Xem app/config/pricing_config.py; mac dinh o day trung
       # voi mac dinh trong ma, de doi gia khong phai build lai image.
@@ -444,6 +456,24 @@ services:
       <<: *service-healthcheck
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8087/health', timeout=5)"]
     restart: unless-stopped
+
+  # Bản sao ai-routing chỉ phục vụ báo giá cho order-service. Giải VRP (OR-Tools,
+  # tới vài giây CPU mỗi lần) chạy ở ai-routing-service cho dispatcher; tách ra để
+  # báo giá/tạo đơn không phải chờ sau bài toán tuyến (kiểm thử tải 10/11/2026).
+  # Dùng chung image và volume bảng giá (tệp override đọc lại khi đổi); tắt job
+  # đổi giá/gửi thông báo để không chạy hai lần.
+  ai-routing-pricing:
+    extends:
+      service: ai-routing-service
+    container_name: vector_ai_routing_pricing
+    mem_limit: 384m
+    environment:
+      - PRICING_JOB_ENABLED=false
+    depends_on:
+      osrm:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
 
   storage-service:
     build:

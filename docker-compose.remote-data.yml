@@ -1,0 +1,66 @@
+# MÁY DỊCH VỤ khi dữ liệu nằm ở máy riêng (docker-compose.data.yml trên vector-data).
+# Đặt SAU docker-compose.db.yml và docker-compose.prod.yml trong COMPOSE_FILES (deploy/ec2.env):
+#   COMPOSE_FILES="docker-compose.yml docker-compose.images.yml docker-compose.db.yml docker-compose.prod.yml docker-compose.remote-data.yml"
+#   DATA_HOST=<IP riêng của máy dữ liệu>   (đặt trong deploy/ec2.env hoặc .env)
+#
+# Cách làm: thay 4 container hạ tầng tại chỗ bằng bộ chuyển tiếp TCP (socat, vài MB RAM) mang
+# CÙNG tên (vector_pg, vector_mongo, rabbitmq, redis). Nhờ vậy mọi URL kết nối, depends_on và
+# healthcheck trong các file compose khác giữ nguyên — không phải sửa biến của từng service.
+# Dữ liệu cũ trong volume vector_pg_data / vector_mongo_data trên máy này KHÔNG bị xoá (giữ làm
+# đường quay lại: bỏ file này khỏi COMPOSE_FILES rồi `deploy.sh apply`).
+
+x-forwarder: &forwarder
+  image: alpine/socat:1.8.0.1
+  entrypoint: ["/bin/sh", "-c"]
+  environment: !override
+    - DATA_HOST=${DATA_HOST:?Đặt DATA_HOST (IP riêng máy dữ liệu)}
+  mem_limit: 32m
+  restart: unless-stopped
+
+services:
+  postgres:
+    <<: *forwarder
+    volumes: !reset []
+    ports: !reset []
+    command: !override ["exec socat TCP-LISTEN:5432,fork,reuseaddr TCP:$$DATA_HOST:5432"]
+    healthcheck: !override
+      test: ["CMD-SHELL", "nc -z -w 3 $$DATA_HOST 5432"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  mongo:
+    <<: *forwarder
+    volumes: !reset []
+    ports: !reset []
+    command: !override ["exec socat TCP-LISTEN:27017,fork,reuseaddr TCP:$$DATA_HOST:27017"]
+    healthcheck: !override
+      test: ["CMD-SHELL", "nc -z -w 3 $$DATA_HOST 27017"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  rabbitmq:
+    <<: *forwarder
+    volumes: !reset []
+    ports: !reset []
+    command: !override
+      - >-
+        socat TCP-LISTEN:61613,fork,reuseaddr TCP:$$DATA_HOST:61613 &
+        exec socat TCP-LISTEN:5672,fork,reuseaddr TCP:$$DATA_HOST:5672
+    healthcheck: !override
+      test: ["CMD-SHELL", "nc -z -w 3 $$DATA_HOST 5672"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    <<: *forwarder
+    volumes: !reset []
+    ports: !reset []
+    command: !override ["exec socat TCP-LISTEN:6379,fork,reuseaddr TCP:$$DATA_HOST:6379"]
+    healthcheck: !override
+      test: ["CMD-SHELL", "nc -z -w 3 $$DATA_HOST 6379"]
+      interval: 10s
+      timeout: 5s
+      retries: 30

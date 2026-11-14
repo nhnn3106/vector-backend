@@ -1,0 +1,94 @@
+# MÁY DỮ LIỆU (vector-data): Postgres + Mongo + RabbitMQ + Redis, chạy RIÊNG file này:
+#   docker compose -f docker-compose.data.yml up -d
+# Cổng chỉ mở trên IP riêng trong VPC (DATA_BIND_IP) — security group vector-data chỉ cho
+# SG của máy dịch vụ (launch-wizard-3) vào. Trang quản lý RabbitMQ chỉ ở 127.0.0.1 (SSH tunnel).
+# .env cạnh file này (không commit) cần: DATA_BIND_IP, VECTOR_PG_USER, VECTOR_PG_PASSWORD,
+# VECTOR_MONGO_USER, VECTOR_MONGO_PASSWORD, RABBITMQ_USERNAME, RABBITMQ_PASSWORD, REDIS_PASSWORD
+# — giá trị CHÉP Y NGUYÊN từ vector-backend/.env của máy dịch vụ.
+# Máy dịch vụ dùng docker-compose.remote-data.yml để trỏ sang đây.
+# Trần RAM tính cho máy 2 GB (t4g.small / t3.small): tổng ≈ 1.6 GB.
+
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 10s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: vector_pg
+    mem_limit: 512m
+    command: postgres -c shared_buffers=128MB -c max_connections=200
+    environment:
+      - POSTGRES_USER=${VECTOR_PG_USER:?Đặt VECTOR_PG_USER trong .env}
+      - POSTGRES_PASSWORD=${VECTOR_PG_PASSWORD:?Đặt VECTOR_PG_PASSWORD trong .env}
+    ports:
+      - "${DATA_BIND_IP:?Đặt DATA_BIND_IP (IP riêng của máy này)}:5432:5432"
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - vector_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:7
+    container_name: vector_mongo
+    mem_limit: 512m
+    command: mongod --wiredTigerCacheSizeGB 0.25
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${VECTOR_MONGO_USER:?Đặt VECTOR_MONGO_USER trong .env}
+      - MONGO_INITDB_ROOT_PASSWORD=${VECTOR_MONGO_PASSWORD:?Đặt VECTOR_MONGO_PASSWORD trong .env}
+    ports:
+      - "${DATA_BIND_IP}:27017:27017"
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - vector_mongo_data:/data/db
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: vector_rabbitmq
+    mem_limit: 448m
+    # Bật sẵn STOMP (61613) cho giai đoạn nhân bản order-service (STOMP broker relay).
+    command: sh -c "rabbitmq-plugins enable --offline rabbitmq_stomp && exec docker-entrypoint.sh rabbitmq-server"
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USERNAME:?Đặt RABBITMQ_USERNAME trong .env}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:?Đặt RABBITMQ_PASSWORD trong .env}
+    ports:
+      - "${DATA_BIND_IP}:5672:5672"
+      - "${DATA_BIND_IP}:61613:61613"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - vector_rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
+    restart: unless-stopped
+
+  redis:
+    image: redis:alpine
+    container_name: vector_redis
+    mem_limit: 160m
+    command: redis-server --requirepass ${REDIS_PASSWORD:?Đặt REDIS_PASSWORD trong .env} --maxmemory 128mb --maxmemory-policy noeviction
+    ports:
+      - "${DATA_BIND_IP}:6379:6379"
+    volumes:
+      - vector_redis_data:/data
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+    restart: unless-stopped
+
+volumes:
+  vector_pg_data:
+  vector_mongo_data:
+  vector_rabbitmq_data:
+  vector_redis_data:

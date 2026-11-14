@@ -20,6 +20,8 @@ APP_SERVICES="iam-service fleet-service order-service payment-service storage-se
 [ -f deploy/ec2.env ] && { set -a; . deploy/ec2.env; set +a; }
 COMPOSE_FILES=${COMPOSE_FILES:-"docker-compose.yml docker-compose.images.yml docker-compose.db.yml docker-compose.prod.yml"}
 case " $COMPOSE_FILES " in *" docker-compose.db.yml "*) ;; *) echo "COMPOSE_FILES chưa có docker-compose.db.yml" >&2; exit 1;; esac
+case " $COMPOSE_FILES " in *" docker-compose.remote-data.yml "*)
+  echo "DB đang ở máy dữ liệu riêng: chạy 'bash data.sh restore <thư mục>' trên máy đó." >&2; exit 1;; esac
 envval() { { grep -E "^$1=" .env || true; } | tail -1 | cut -d= -f2- | tr -d '\042\047\015'; }
 VECTOR_PG_USER=${VECTOR_PG_USER:-$(envval VECTOR_PG_USER)}
 VECTOR_MONGO_USER=${VECTOR_MONGO_USER:-$(envval VECTOR_MONGO_USER)}

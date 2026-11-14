@@ -5,6 +5,7 @@ import type { AuthenticatedDispatcherRequest } from './dispatcher-auth.guard';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth, ApiBody, ApiHeader } from '@nestjs/swagger';
 import { DELIVERY_FAILURE_REASONS, StopStatusUpdateDto } from './dto/stop-status.dto';
 import { DispatchService } from './dispatch.service';
+import { DriverManifestListCache } from './driver-manifest-list.cache';
 import {
   AddonOfferDecisionDto,
   HttpAutoDispatchPlanRequest,
@@ -55,6 +56,7 @@ export class DispatchController {
     @Optional() private readonly peakHourBatch?: PeakHourBatchService,
     @Optional()
     private readonly agentMultiVehicleApproval?: AgentMultiVehicleApprovalService,
+    @Optional() private readonly manifestListCache?: DriverManifestListCache,
   ) {}
 
   @Post('dispatch/batch/trigger')
@@ -267,7 +269,11 @@ export class DispatchController {
     const manifests =
       viewer.kind === 'ADMIN'
         ? await this.dispatchService.getAllManifests()
-        : await this.dispatchService.getManifestsVisibleToDriver(viewer.driverId);
+        : this.manifestListCache
+          ? await this.manifestListCache.get(viewer.driverId, () =>
+              this.dispatchService.getManifestsVisibleToDriver(viewer.driverId),
+            )
+          : await this.dispatchService.getManifestsVisibleToDriver(viewer.driverId);
     return {
       success: true,
       count: manifests.length,

@@ -44,17 +44,21 @@ class OsrmService:
         self.base_url = base_url or os.getenv("OSRM_URL", "http://localhost:5000")
         self.max_snap_meters = max_snap_meters or _max_snap_meters()
 
-    async def get_route(self, coordinates: List[Tuple[float, float]]) -> Dict[str, Any]:
+    async def get_route(
+        self, coordinates: List[Tuple[float, float]], include_geometry: bool = True
+    ) -> Dict[str, Any]:
         """
         Fetch routing details between sequential coordinates.
         coordinates format: list of (lon, lat) tuples.
+        include_geometry=False: chỉ cần quãng đường/thời gian (báo giá) nên không bắt
+        OSRM dựng và gửi cả đường vẽ.
         """
         # Format: lon1,lat1;lon2,lat2;...
         coord_str = ";".join([f"{lon:.6f},{lat:.6f}" for lon, lat in coordinates])
         url = f"{self.base_url}/route/v1/driving/{coord_str}"
 
         params = {
-            "overview": "full",
+            "overview": "full" if include_geometry else "false",
             "geometries": "geojson",
             "steps": "false"
         }
@@ -82,7 +86,7 @@ class OsrmService:
                 return {
                     "distance_km": round(distance_km, 2),
                     "duration_minutes": round(duration_minutes, 2),
-                    "geometry": route["geometry"],
+                    "geometry": route.get("geometry") if include_geometry else None,
                     "leg_durations_seconds": leg_durations_seconds,
                 }
             except Exception as e:
