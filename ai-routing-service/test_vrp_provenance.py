@@ -99,7 +99,11 @@ class ProvenanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("METRICS_INVALID", output.provenance.reasonCodes)
 
     async def test_heuristic_packing_rejection_is_observed_not_repaired(self):
-        with patch.object(vrp, "ORTOOLS_AVAILABLE", False), patch.object(vrp.BinPackingService, "evaluate_packing", return_value={"warnings": ["legacy warning"], "is_feasible": False}):
+        # Lần gọi đầu là phép lọc từng kiện của nhánh tham lam (kiện vừa thùng);
+        # lần sau là kiểm xếp cả chuyến — đó mới là chỗ bị từ chối cần ghi nhận.
+        evaluations = [{"warnings": [], "is_feasible": True},
+                       {"warnings": ["legacy warning"], "is_feasible": False}]
+        with patch.object(vrp, "ORTOOLS_AVAILABLE", False), patch.object(vrp.BinPackingService, "evaluate_packing", side_effect=evaluations):
             output = await vrp.VrpService().optimize_routes(request())
         self.assertEqual(output.provenance.finalPacking, "FAIL")
         self.assertEqual(output.provenance.quality, "FAILED")
