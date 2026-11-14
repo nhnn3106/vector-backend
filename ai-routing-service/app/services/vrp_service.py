@@ -1056,7 +1056,15 @@ class VrpService:
                 o_w = o.weightKg or 1.0
                 o_escrow = self.get_escrow_demand(o)
                 escrow_ok = escrow_left is None or o_escrow <= escrow_left
-                if (cur_w + o_w <= max_w) and (cur_v + o_vol <= max_v) and escrow_ok:
+                if (
+                    (cur_w + o_w <= max_w)
+                    and (cur_v + o_vol <= max_v)
+                    and escrow_ok
+                    # Cùng phép kiểm kích thước từng kiện như nhánh OR-Tools: tổng
+                    # trọng lượng/thể tích còn chỗ chưa đủ, kiện dài hơn thùng thì
+                    # vẫn không xếp được.
+                    and BinPackingService().evaluate_packing([o], v).get("is_feasible", False)
+                ):
                     cur_w += o_w
                     cur_v += o_vol
                     if escrow_left is not None:
