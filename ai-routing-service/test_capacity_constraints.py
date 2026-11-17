@@ -184,6 +184,15 @@ class FallbackRoutingCapacityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.manifests, [])
         self.assertEqual(result.unassignedOrders, [])
 
+    async def test_package_longer_than_box_stays_unassigned(self) -> None:
+        # Tổng trọng lượng/thể tích còn dư, nhưng cạnh 2,5 m dài hơn thùng 2 m.
+        too_long = make_order("too-long", dimensions_cm=(250.0, 20.0, 20.0))
+        fits = make_order("fits")
+        result = await self.optimize([too_long, fits], [make_vehicle()])
+
+        self.assertEqual(result.unassignedOrders, ["too-long"])
+        self.assertEqual(result.manifests[0].orderIds, ["fits"])
+
     async def test_no_vehicles_leaves_every_order_unassigned(self) -> None:
         orders = [make_order("first"), make_order("second")]
         result = await self.optimize(orders, [])
