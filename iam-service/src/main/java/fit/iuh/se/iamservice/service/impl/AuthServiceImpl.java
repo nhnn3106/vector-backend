@@ -104,6 +104,62 @@ public class AuthServiceImpl implements AuthService {
         this.refreshExpirationMs = refreshExpirationMs;
     }
 
+    /*
+     * SĐT/email đang nằm ở một tài khoản bị TỪ CHỐI KYC (chưa từng được duyệt, không
+     * phải admin) thì không còn "giữ" nữa: tài khoản đó không dùng được ứng dụng, còn
+     * người đang xin số/email đã chứng minh sở hữu bằng OTP. Họ được lấy lại; tài khoản
+     * bị từ chối chỉ bị gỡ SĐT/email đó (không xoá dữ liệu để không mồ côi bản ghi ở
+     * payment/order/fleet). Tài khoản đang chờ duyệt hoặc đã duyệt vẫn giữ như cũ.
+     */
+
+    /** SĐT đã thuộc tài khoản khác và không nhường được. */
+    private boolean isPhoneTaken(String phone) {
+        if (phone == null || phone.isBlank()) return false;
+        return userRepository.findByPhoneNumber(phone).filter(holder -> !isReleasableHolder(holder)).isPresent();
+    }
+
+    /** Email đã thuộc tài khoản khác và không nhường được. */
+    private boolean isEmailTaken(String email) {
+        if (email == null || email.isBlank()) return false;
+        return userRepository.findByEmail(email).filter(holder -> !isReleasableHolder(holder)).isPresent();
+    }
+
+    private boolean isReleasableHolder(User holder) {
+        boolean isAdmin = holder.getRoles().stream().anyMatch(role -> role.getName() == RoleType.SUPER_ADMIN);
+        if (isAdmin) return false;
+        VerifyStatus enterpriseStatus = enterpriseRepository.findByUserId(holder.getId())
+                .map(Enterprise::getVerifyStatus).orElse(null);
+        VerifyStatus driverStatus = driverRepository.findByUserId(holder.getId())
+                .map(Driver::getVerifyStatus).orElse(null);
+        boolean rejected = enterpriseStatus == VerifyStatus.REJECTED || driverStatus == VerifyStatus.REJECTED;
+        boolean everApproved = enterpriseStatus == VerifyStatus.APPROVED || driverStatus == VerifyStatus.APPROVED;
+        return rejected && !everApproved;
+    }
+
+    /** Gỡ SĐT khỏi tài khoản bị từ chối đang giữ nó, trước khi gán cho người đã xác minh. */
+    private void releasePhoneFromRejectedHolder(String phone) {
+        if (phone == null || phone.isBlank()) return;
+        userRepository.findByPhoneNumber(phone).filter(this::isReleasableHolder).ifPresent(holder -> {
+            holder.setPhoneNumber(null);
+            holder.setPhoneVerified(false);
+            userRepository.saveAndFlush(holder);
+            revokeAllSessions(holder.getId());
+            log.info("Released phone from rejected account {} to a newly verified owner", holder.getId());
+        });
+    }
+
+    /** Gỡ email khỏi tài khoản bị từ chối đang giữ nó, trước khi gán cho người đã xác minh. */
+    private void releaseEmailFromRejectedHolder(String email) {
+        if (email == null || email.isBlank()) return;
+        userRepository.findByEmail(email).filter(this::isReleasableHolder).ifPresent(holder -> {
+            holder.setEmail(null);
+            holder.setEmailVerified(false);
+            userRepository.saveAndFlush(holder);
+            revokeAllSessions(holder.getId());
+            log.info("Released email from rejected account {} to a newly verified owner", holder.getId());
+        });
+    }
+
     /**
      * Thu hoi tat ca session hien co cua user: xoa khoi DB (refresh token chet
      * ngay) + danh dau "revoked" trong Redis kem TTL bang doi song access token
@@ -267,6 +323,7 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public AuthResponse register(RegisterRequest request) {
         log.info("Processing registration for phone: {}", request.getPhoneNumber());
+        // Luồng cũ không xác minh SĐT/email nên không được lấy lại từ tài khoản bị từ chối.
         if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
             log.warn("Registration failed: Phone {} already exists", request.getPhoneNumber());
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
@@ -303,7 +360,7 @@ public class AuthServiceImpl implements AuthService {
             return AuthResponse.builder().status(400)
                     .message("Số điện thoại chưa được xác minh hoặc phiên xác minh đã hết hạn, vui lòng xác minh lại").build();
         }
-        if (userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+        if (isPhoneTaken(request.getPhoneNumber())) {
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
         }
         if (driverRepository.findByNationalId(request.getNationalId()).isPresent()) {
@@ -312,6 +369,7 @@ public class AuthServiceImpl implements AuthService {
         if (driverRepository.findByLicenseNumber(request.getLicenseNumber()).isPresent()) {
             return AuthResponse.builder().status(400).message("License number already exists").build();
         }
+        releasePhoneFromRejectedHolder(request.getPhoneNumber());
 
         Role driverRole = roleRepository.findByName(RoleType.DRIVER)
                 .orElseGet(() -> roleRepository.save(Role.builder().name(RoleType.DRIVER).build()));
@@ -371,7 +429,7 @@ public class AuthServiceImpl implements AuthService {
                     .message("Số điện thoại chưa được xác minh hoặc phiên xác minh đã hết hạn, vui lòng xác minh lại").build();
         }
         
-        if (userRepository.findByPhoneNumber(verifiedPhone).isPresent()) {
+        if (isPhoneTaken(verifiedPhone)) {
             log.warn("Enterprise registration failed: Phone {} already exists", request.getPhoneNumber());
             return AuthResponse.builder().status(400).message("Phone number already exists").build();
         }
@@ -380,6 +438,8 @@ public class AuthServiceImpl implements AuthService {
             log.warn("Enterprise registration failed: Tax code {} already exists", request.getTaxCode());
             return AuthResponse.builder().status(400).message("Tax code already exists").build();
         }
+
+        releasePhoneFromRejectedHolder(verifiedPhone);
 
         // 1. Create User
         User user = User.builder()
@@ -513,11 +573,11 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public AuthResponse checkExists(CheckExistsRequest request) {
-        if (request.getPhoneNumber() != null && userRepository.findByPhoneNumber(request.getPhoneNumber()).isPresent()) {
+        if (request.getPhoneNumber() != null && isPhoneTaken(request.getPhoneNumber())) {
             return AuthResponse.builder().status(400).message("Số điện thoại đã tồn tại").build();
         }
         if (request.getEmail() != null && !request.getEmail().isEmpty()
-                && userRepository.findByEmail(request.getEmail()).isPresent()) {
+                && isEmailTaken(request.getEmail())) {
             return AuthResponse.builder().status(400).message("Email đã tồn tại").build();
         }
         if (request.getNationalId() != null && !request.getNationalId().isEmpty()
@@ -694,7 +754,7 @@ public class AuthServiceImpl implements AuthService {
         if (newEmail.equalsIgnoreCase(user.getEmail())) {
             return AuthResponse.builder().status(400).message("Email mới trùng với email hiện tại").build();
         }
-        if (userRepository.findByEmail(newEmail).isPresent()) {
+        if (isEmailTaken(newEmail)) {
             return AuthResponse.builder().status(400).message("Email đã được sử dụng").build();
         }
 
@@ -720,10 +780,11 @@ public class AuthServiceImpl implements AuthService {
         if (!otpService.validateOtp(emailChangeOtpTarget(userId, newEmail), request.getOtp())) {
             return AuthResponse.builder().status(400).message("Mã xác thực không đúng hoặc đã hết hạn").build();
         }
-        if (userRepository.findByEmail(newEmail).isPresent()) {
+        if (isEmailTaken(newEmail)) {
             return AuthResponse.builder().status(400).message("Email đã được sử dụng").build();
         }
 
+        releaseEmailFromRejectedHolder(newEmail);
         user.setEmail(newEmail);
         user.setEmailVerified(true);
         userRepository.save(user);
@@ -748,7 +809,7 @@ public class AuthServiceImpl implements AuthService {
         if (newPhone.equals(FirebasePhoneTokenVerifier.toNationalFormat(user.getPhoneNumber()))) {
             return AuthResponse.builder().status(400).message("Số điện thoại mới trùng với số hiện tại").build();
         }
-        if (userRepository.findByPhoneNumber(newPhone).isPresent()) {
+        if (isPhoneTaken(newPhone)) {
             return AuthResponse.builder().status(400).message("Số điện thoại đã được sử dụng").build();
         }
         return AuthResponse.builder().status(200).message("Có thể đổi sang số điện thoại này").build();
@@ -771,10 +832,11 @@ public class AuthServiceImpl implements AuthService {
         if (newPhone.equals(FirebasePhoneTokenVerifier.toNationalFormat(user.getPhoneNumber()))) {
             return AuthResponse.builder().status(400).message("Số điện thoại mới trùng với số hiện tại").build();
         }
-        if (userRepository.findByPhoneNumber(newPhone).isPresent()) {
+        if (isPhoneTaken(newPhone)) {
             return AuthResponse.builder().status(400).message("Số điện thoại đã được sử dụng").build();
         }
 
+        releasePhoneFromRejectedHolder(newPhone);
         user.setPhoneNumber(newPhone);
         user.setPhoneVerified(true);
         userRepository.save(user);
@@ -787,7 +849,7 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public AuthResponse checkRegistrationPhone(RegisterPhoneCheckRequest request) {
         String phone = FirebasePhoneTokenVerifier.toNationalFormat(request.getPhoneNumber());
-        if (userRepository.findByPhoneNumber(phone).isPresent()) {
+        if (isPhoneTaken(phone)) {
             return AuthResponse.builder().status(400)
                     .message("Số điện thoại này đã được đăng ký, vui lòng dùng số khác").build();
         }
@@ -800,7 +862,7 @@ public class AuthServiceImpl implements AuthService {
         if (phone == null) {
             return AuthResponse.builder().status(400).message("Xác minh số điện thoại không hợp lệ hoặc đã hết hạn").build();
         }
-        if (userRepository.findByPhoneNumber(phone).isPresent()) {
+        if (isPhoneTaken(phone)) {
             return AuthResponse.builder().status(400)
                     .message("Số điện thoại này đã được đăng ký, vui lòng dùng số khác").build();
         }

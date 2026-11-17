@@ -28,6 +28,8 @@ public class S3Service {
             "business-licenses/", "registration/business-licenses/");
 
     private final S3Presigner s3Presigner;
+    /** Đọc file về server để trả thẳng cho admin, không đưa link S3 ra trình duyệt. Null trong test. */
+    private final software.amazon.awssdk.services.s3.S3Client s3Client;
 
     @Value("${S3_BUCKET_NAME:your_bucket_name_here}")
     private String bucketName;
@@ -36,7 +38,13 @@ public class S3Service {
     private String region;
 
     public S3Service(S3Presigner s3Presigner) {
+        this(s3Presigner, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public S3Service(S3Presigner s3Presigner, software.amazon.awssdk.services.s3.S3Client s3Client) {
         this.s3Presigner = s3Presigner;
+        this.s3Client = s3Client;
     }
 
     /**
@@ -139,6 +147,26 @@ public class S3Service {
         }
         return presignGet(key);
     }
+
+    /**
+     * Nội dung giấy tờ KYC (chỉ admin gọi). Server tự đọc từ S3 rồi trả về, nên trình
+     * duyệt chỉ thấy link nội bộ thay vì URL S3 đã ký (lộ bucket, khoá truy cập, chữ ký).
+     */
+    public StoredFile readKycDocument(String fileUrl) {
+        String key = bucketKeyOf(fileUrl);
+        if (KYC_KEY_PREFIXES.stream().noneMatch(key::startsWith)) {
+            throw new IllegalArgumentException("Chỉ hỗ trợ giấy tờ KYC");
+        }
+        software.amazon.awssdk.core.ResponseBytes<software.amazon.awssdk.services.s3.model.GetObjectResponse> object =
+                s3Client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucketName).key(key).build());
+        String contentType = object.response().contentType();
+        if (contentType == null || contentType.isBlank()) {
+            contentType = key.toLowerCase().endsWith(".pdf") ? "application/pdf" : "application/octet-stream";
+        }
+        return new StoredFile(object.asByteArray(), contentType);
+    }
+
+    public record StoredFile(byte[] bytes, String contentType) {}
 
     /** URL đọc có hạn cho một ảnh trong đúng thư mục {@code requiredPrefix}. */
     public String generateViewUrl(String fileUrl, String requiredPrefix) {
