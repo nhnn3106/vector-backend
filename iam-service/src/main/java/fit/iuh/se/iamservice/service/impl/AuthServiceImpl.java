@@ -210,7 +210,12 @@ public class AuthServiceImpl implements AuthService {
         if (user.getStatus() == UserStatus.LOCKED) {
             if (user.getLockedUntil() != null && Instant.now().isBefore(user.getLockedUntil())) {
                 log.warn("Login failed: User {} account is currently locked until {}", user.getId(), user.getLockedUntil());
-                return AuthResponse.builder().status(403).message("Account is locked").build();
+                long minutes = Math.max(1, ChronoUnit.MINUTES.between(Instant.now(), user.getLockedUntil()) + 1);
+                return AuthResponse.builder().status(403)
+                        .message("Tài khoản tạm khoá do nhập sai mật khẩu 5 lần. Vui lòng thử lại sau "
+                                + minutes + " phút hoặc dùng \"Quên mật khẩu\".")
+                        .data(java.util.Map.of("code", "ACCOUNT_TEMP_LOCKED"))
+                        .build();
             } else {
                 log.info("User {} account lock duration expired, unlocking", user.getId());
                 user.setStatus(UserStatus.ACTIVE);
@@ -235,6 +240,12 @@ public class AuthServiceImpl implements AuthService {
 
         user.setFailedLoginAttempts(0);
         userRepository.save(user);
+
+        AuthResponse wrongApp = wrongAppResponse(user, request.getRequiredRole());
+        if (wrongApp != null) {
+            log.warn("Login refused: user {} lacks role {} required by the client app", user.getId(), request.getRequiredRole());
+            return wrongApp;
+        }
 
         log.info("User {} successfully logged in", user.getId());
         return createTokensForUser(user);
@@ -591,6 +602,40 @@ public class AuthServiceImpl implements AuthService {
      * 403 cho tài khoản bị admin khoá - message tiếng Việt kèm lý do để app/web
      * hiện thẳng cho người dùng; data.code để client phân biệt với lỗi khác.
      */
+    /**
+     * Đăng nhập nhầm ứng dụng (vd. tài khoản doanh nghiệp vào app tài xế): báo rõ phải
+     * dùng ứng dụng nào, và không tạo phiên. Null nếu không yêu cầu vai trò hoặc có đủ.
+     */
+    private AuthResponse wrongAppResponse(User user, String requiredRole) {
+        if (requiredRole == null || requiredRole.isBlank()) return null;
+        RoleType required;
+        try {
+            required = RoleType.valueOf(requiredRole.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            return AuthResponse.builder().status(400).message("Vai trò yêu cầu không hợp lệ").build();
+        }
+        java.util.Set<RoleType> roles = user.getRoles().stream()
+                .map(fit.iuh.se.iamservice.model.Role::getName)
+                .collect(java.util.stream.Collectors.toSet());
+        if (roles.contains(required)) return null;
+
+        String accountKind = roles.contains(RoleType.BUSINESS) ? "doanh nghiệp"
+                : roles.contains(RoleType.SUPER_ADMIN) ? "quản trị"
+                : roles.contains(RoleType.DRIVER) ? "tài xế" : "chưa có vai trò";
+        String hint = switch (required) {
+            case DRIVER -> "Ứng dụng này chỉ dành cho tài xế. Vui lòng đăng nhập trên web Vector, hoặc đăng ký tài khoản tài xế bằng số điện thoại khác.";
+            case BUSINESS -> roles.contains(RoleType.DRIVER)
+                    ? "Trang này chỉ dành cho doanh nghiệp. Tài xế vui lòng đăng nhập trên ứng dụng Vector Driver."
+                    : "Trang này chỉ dành cho doanh nghiệp.";
+            case SUPER_ADMIN -> "Trang này chỉ dành cho quản trị viên.";
+        };
+        return AuthResponse.builder()
+                .status(403)
+                .message("Đây là tài khoản " + accountKind + ". " + hint)
+                .data(java.util.Map.of("code", "WRONG_APP"))
+                .build();
+    }
+
     private AuthResponse adminLockedResponse(User user) {
         String reason = user.getAdminLockReason() != null
                 ? user.getAdminLockReason().trim().replaceAll("[.\\s]+$", "") : "";
