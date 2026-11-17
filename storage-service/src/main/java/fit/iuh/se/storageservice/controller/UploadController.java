@@ -91,6 +91,34 @@ public class UploadController {
         }
     }
 
+    /**
+     * Nội dung giấy tờ KYC trả thẳng qua API (chỉ SUPER_ADMIN). Web hiển thị bằng
+     * blob URL nên link S3 gốc không xuất hiện trên giao diện hay thanh địa chỉ.
+     */
+    @GetMapping("/kyc/file")
+    public ResponseEntity<byte[]> getKycDocumentFile(@RequestParam String fileUrl) {
+        boolean isAdmin = org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .getAuthentication() != null
+                && org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()
+                .getAuthorities().stream().anyMatch(a -> "ROLE_SUPER_ADMIN".equals(a.getAuthority()));
+        if (!isAdmin) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ quản trị viên được xem giấy tờ KYC");
+        }
+        S3Service.StoredFile file;
+        try {
+            file = s3Service.readKycDocument(fileUrl);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        } catch (software.amazon.awssdk.services.s3.model.NoSuchKeyException e) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy giấy tờ");
+        }
+        return ResponseEntity.ok()
+                .contentType(org.springframework.http.MediaType.parseMediaType(file.contentType()))
+                .header(org.springframework.http.HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .body(file.bytes());
+    }
+
     @GetMapping("/enterprise/business-license/presigned-url")
     public ResponseEntity<Map<String, String>> getBusinessLicensePresignedUrl(
             @RequestParam String fileName,

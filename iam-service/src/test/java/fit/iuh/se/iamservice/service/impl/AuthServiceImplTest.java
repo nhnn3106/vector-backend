@@ -667,4 +667,59 @@ class AuthServiceImplTest {
         verify(otpService, never()).generatePasswordResetOtp(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
         verify(resendEmailService, never()).sendOtpEmail(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
     }
+
+    private User holderWithEnterprise(VerifyStatus status) {
+        UUID holderId = UUID.randomUUID();
+        User holder = unverifiedPhoneUser(holderId);
+        holder.setPhoneNumber("0898000000");
+        holder.setPhoneVerified(true);
+        when(enterpriseRepository.findByUserId(holderId))
+                .thenReturn(Optional.of(Enterprise.builder().user(holder).verifyStatus(status).build()));
+        return holder;
+    }
+
+    @Test
+    void checkRegistrationPhoneAllowsAPhoneHeldByARejectedEnterprise() {
+        RegisterPhoneCheckRequest request = new RegisterPhoneCheckRequest();
+        request.setPhoneNumber("+84898000000");
+        User holder = holderWithEnterprise(VerifyStatus.REJECTED);
+        when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.of(holder));
+
+        AuthResponse response = authService.checkRegistrationPhone(request);
+
+        assertEquals(200, response.getStatus());
+    }
+
+    @Test
+    void checkRegistrationPhoneStillRejectsAPhoneHeldByAPendingEnterprise() {
+        RegisterPhoneCheckRequest request = new RegisterPhoneCheckRequest();
+        request.setPhoneNumber("+84898000000");
+        User holder = holderWithEnterprise(VerifyStatus.PENDING);
+        when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.of(holder));
+
+        AuthResponse response = authService.checkRegistrationPhone(request);
+
+        assertEquals(400, response.getStatus());
+    }
+
+    @Test
+    void confirmPhoneChangeTakesThePhoneFromARejectedEnterprise() {
+        UUID userId = UUID.randomUUID();
+        User user = unverifiedPhoneUser(userId);
+        User holder = holderWithEnterprise(VerifyStatus.REJECTED);
+        user.setPhoneNumber("0911111111");
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(firebasePhoneTokenVerifier.verifyPhoneNumber("fb-token")).thenReturn("0898000000");
+        when(userRepository.findByPhoneNumber("0898000000")).thenReturn(Optional.of(holder));
+        when(sessionRepository.findByUser_Id(holder.getId())).thenReturn(List.of());
+
+        AuthResponse response = authService.confirmPhoneChange(userId, firebaseToken("fb-token"));
+
+        assertEquals(200, response.getStatus());
+        assertNull(holder.getPhoneNumber());
+        assertFalse(holder.isPhoneVerified());
+        verify(userRepository).saveAndFlush(holder);
+        assertEquals("0898000000", user.getPhoneNumber());
+        assertTrue(user.isPhoneVerified());
+    }
 }
