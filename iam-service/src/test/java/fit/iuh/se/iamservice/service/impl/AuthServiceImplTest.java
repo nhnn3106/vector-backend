@@ -722,4 +722,51 @@ class AuthServiceImplTest {
         assertEquals("0898000000", user.getPhoneNumber());
         assertTrue(user.isPhoneVerified());
     }
+
+    private User businessLoginUser() {
+        User user = User.builder()
+                .id(UUID.randomUUID())
+                .phoneNumber("0898333444")
+                .passwordHash("hash")
+                .loginType(LoginType.LOCAL)
+                .roles(new HashSet<>(Set.of(Role.builder().name(RoleType.BUSINESS).build())))
+                .build();
+        when(userRepository.findByUsername("0898333444")).thenReturn(Optional.of(user));
+        return user;
+    }
+
+    private fit.iuh.se.iamservice.dto.request.LoginRequest loginAs(String requiredRole) {
+        fit.iuh.se.iamservice.dto.request.LoginRequest request = new fit.iuh.se.iamservice.dto.request.LoginRequest();
+        request.setUsername("0898333444");
+        request.setPassword("Password@123");
+        request.setRequiredRole(requiredRole);
+        return request;
+    }
+
+    @Test
+    void businessAccountOnTheDriverAppIsRefusedWithoutTouchingItsSessions() {
+        businessLoginUser();
+        when(passwordEncoder.matches("Password@123", "hash")).thenReturn(true);
+
+        AuthResponse response = authService.login(loginAs("DRIVER"));
+
+        assertEquals(403, response.getStatus());
+        assertEquals(java.util.Map.of("code", "WRONG_APP"), response.getData());
+        assertTrue(response.getMessage().contains("doanh nghiệp"));
+        verify(sessionRepository, never()).findByUser_Id(org.mockito.ArgumentMatchers.any());
+        verify(sessionRepository, never()).save(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void temporarilyLockedAccountGetsAVietnameseMessageWithTheWaitTime() {
+        User user = businessLoginUser();
+        user.setStatus(UserStatus.LOCKED);
+        user.setLockedUntil(Instant.now().plusSeconds(600));
+
+        AuthResponse response = authService.login(loginAs(null));
+
+        assertEquals(403, response.getStatus());
+        assertEquals(java.util.Map.of("code", "ACCOUNT_TEMP_LOCKED"), response.getData());
+        assertTrue(response.getMessage().contains("10 phút") || response.getMessage().contains("11 phút"));
+    }
 }
