@@ -1,5 +1,7 @@
 package fit.iuh.se.orderservice.service;
 
+import fit.iuh.se.orderservice.client.FleetGateway;
+import fit.iuh.se.orderservice.client.IamGateway;
 import fit.iuh.se.orderservice.config.RabbitMQConfig;
 import fit.iuh.se.orderservice.dto.event.PricingChangeNoticeEvent;
 import fit.iuh.se.orderservice.entities.DriverTier;
@@ -14,15 +16,12 @@ import fit.iuh.se.orderservice.service.feepolicy.FeePolicyNoticeComposer;
 import fit.iuh.se.orderservice.service.feepolicy.FeePolicyService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
 
 import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Gửi thông báo đổi bảng giá cước (ai-routing) và đổi ưu đãi & phí theo hạng
@@ -44,32 +43,29 @@ public class PricingChangeNotificationService {
     public static final String NOTIFICATION_BROADCAST_ROUTING_KEY = "notification.broadcast";
     static final int BATCH_SIZE = 200;
 
-    private final RestTemplate restTemplate;
+    private final IamGateway iamGateway;
+    private final FleetGateway fleetGateway;
     private final RabbitTemplate rabbitTemplate;
     private final EnterpriseTierRepository enterpriseTierRepository;
     private final DriverTierRepository driverTierRepository;
     private final TierPolicy tierPolicy;
     private final FeePolicyService feePolicyService;
-    private final String iamServiceUrl;
-    private final String fleetServiceUrl;
 
     public PricingChangeNotificationService(
-            RestTemplate restTemplate,
+            IamGateway iamGateway,
+            FleetGateway fleetGateway,
             RabbitTemplate rabbitTemplate,
             EnterpriseTierRepository enterpriseTierRepository,
             DriverTierRepository driverTierRepository,
             TierPolicy tierPolicy,
-            FeePolicyService feePolicyService,
-            @Value("${iam-service.url:http://localhost:8081}") String iamServiceUrl,
-            @Value("${fleet-service.url:http://localhost:8082}") String fleetServiceUrl) {
-        this.restTemplate = restTemplate;
+            FeePolicyService feePolicyService) {
+        this.iamGateway = iamGateway;
+        this.fleetGateway = fleetGateway;
         this.rabbitTemplate = rabbitTemplate;
         this.enterpriseTierRepository = enterpriseTierRepository;
         this.driverTierRepository = driverTierRepository;
         this.tierPolicy = tierPolicy;
         this.feePolicyService = feePolicyService;
-        this.iamServiceUrl = iamServiceUrl;
-        this.fleetServiceUrl = fleetServiceUrl;
     }
 
     /** Một nhóm người nhận cùng nội dung (loại người dùng × hạng). */
@@ -105,8 +101,8 @@ public class PricingChangeNotificationService {
      * sách trước khi gửi: lỗi giữa chừng thì không ai nhận nửa vời.
      */
     private int broadcast(String broadcastId, Function<Group, Content> compose, Map<String, Object> data) {
-        List<Map<String, Object>> businesses = fetch(iamServiceUrl + "/v1/auth/internal/notification-recipients/businesses");
-        List<Map<String, Object>> drivers = fetch(fleetServiceUrl + "/api/v1/drivers/notification-recipients");
+        List<Map<String, Object>> businesses = fetch(iamGateway::businessNotificationRecipients);
+        List<Map<String, Object>> drivers = fetch(fleetGateway::notificationRecipients);
         List<Group> groups = new ArrayList<>();
         groups.addAll(businessGroups(businesses));
         groups.addAll(driverGroups(drivers));
@@ -225,9 +221,8 @@ public class PricingChangeNotificationService {
         }
     }
 
-    private List<Map<String, Object>> fetch(String url) {
-        List<Map<String, Object>> body = restTemplate.exchange(
-                url, HttpMethod.GET, null, new ParameterizedTypeReference<List<Map<String, Object>>>() {}).getBody();
+    private List<Map<String, Object>> fetch(Supplier<List<Map<String, Object>>> source) {
+        List<Map<String, Object>> body = source.get();
         return body == null ? List.of() : body;
     }
 

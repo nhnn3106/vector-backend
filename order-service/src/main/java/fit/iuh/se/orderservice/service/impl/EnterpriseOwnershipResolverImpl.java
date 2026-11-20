@@ -1,5 +1,6 @@
 package fit.iuh.se.orderservice.service.impl;
 
+import fit.iuh.se.orderservice.client.IamGateway;
 import fit.iuh.se.orderservice.dto.response.ApiResponse;
 import fit.iuh.se.orderservice.dto.response.EnterpriseOwnerResponse;
 import fit.iuh.se.orderservice.exception.BadRequestException;
@@ -7,28 +8,19 @@ import fit.iuh.se.orderservice.exception.ForbiddenException;
 import fit.iuh.se.orderservice.exception.PricingUnavailableException;
 import fit.iuh.se.orderservice.service.EnterpriseOwnershipResolver;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
 
 import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 public class EnterpriseOwnershipResolverImpl implements EnterpriseOwnershipResolver {
-    private final RestTemplate restTemplate;
-
-    @Value("${iam-service.url:http://localhost:8081}")
-    private String iamServiceBaseUrl;
+    private final IamGateway iamGateway;
 
     @Override
     public UUID resolveOwnerUserId(UUID enterpriseId, String authorizationHeader) {
@@ -39,15 +31,8 @@ public class EnterpriseOwnershipResolverImpl implements EnterpriseOwnershipResol
             throw new ForbiddenException("A verified enterprise session is required to create an order.");
         }
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.set(HttpHeaders.AUTHORIZATION, authorizationHeader);
-        String url = iamServiceBaseUrl + "/v1/enterprises/" + enterpriseId + "/owner";
         try {
-            ResponseEntity<ApiResponse<EnterpriseOwnerResponse>> response = restTemplate.exchange(
-                    url,
-                    HttpMethod.GET,
-                    new HttpEntity<>(headers),
-                    new ParameterizedTypeReference<>() {});
+            ResponseEntity<ApiResponse<EnterpriseOwnerResponse>> response = iamGateway.enterpriseOwner(enterpriseId, authorizationHeader);
             EnterpriseOwnerResponse owner = response.getBody() != null ? response.getBody().getData() : null;
             if (owner == null || owner.getEnterpriseId() == null || owner.getUserId() == null
                     || !enterpriseId.equals(owner.getEnterpriseId())) {

@@ -1,5 +1,6 @@
 package fit.iuh.se.orderservice.service;
 
+import fit.iuh.se.orderservice.client.FleetGateway;
 import fit.iuh.se.orderservice.dto.response.CodCollectionContractResponse;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
@@ -10,11 +11,10 @@ import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitHandoffRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.*;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.client.RestTemplate;
+
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -33,13 +33,7 @@ public class CodCollectionContractService {
     private final OrderRepository orderRepository;
     private final ShipmentUnitRepository shipmentUnitRepository;
     private final ShipmentUnitHandoffRepository shipmentUnitHandoffRepository;
-    private final RestTemplate restTemplate;
-
-    @Value("${fleet-service.url:http://localhost:8082}")
-    private String fleetServiceUrl;
-
-    @Value("${app.internal-api-key:}")
-    private String internalApiKey;
+    private final FleetGateway fleetGateway;
 
     @Transactional(readOnly = true)
     public CodCollectionContractResponse resolve(UUID orderId, UUID fleetDriverId) {
@@ -146,13 +140,7 @@ public class CodCollectionContractService {
     }
 
     private UUID resolveDriverUserId(UUID fleetDriverId) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.set("X-Internal-Api-Key", internalApiKey);
-        ResponseEntity<Map> response = restTemplate.exchange(
-                fleetServiceUrl + "/api/v1/drivers/" + fleetDriverId,
-                HttpMethod.GET,
-                new HttpEntity<>(headers),
-                Map.class);
+        ResponseEntity<Map> response = fleetGateway.driverById(fleetDriverId);
         Object userId = response.getBody() != null ? response.getBody().get("userId") : null;
         if (userId == null) {
             throw new IllegalStateException("Fleet driver has no IAM user mapping: " + fleetDriverId);
