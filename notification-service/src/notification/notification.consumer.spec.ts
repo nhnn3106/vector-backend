@@ -1,6 +1,17 @@
 import { Logger } from '@nestjs/common';
 import { NotificationConsumer } from './notification.consumer';
 import { DriverDirectory } from './driver-directory.service';
+import { DriverNotifier } from './handlers/driver-notifier.service';
+import { OfferCreatedHandler } from './handlers/offer-created.handler';
+import { IgnoredEventsHandler } from './handlers/ignored-events.handler';
+import { ManifestCompletedHandler } from './handlers/manifest-completed.handler';
+import { OrderStatusChangedHandler } from './handlers/order-status-changed.handler';
+import { ChatMessageHandler } from './handlers/chat-message.handler';
+import { MissedCallHandler } from './handlers/missed-call.handler';
+import { WalletTransactionHandler } from './handlers/wallet-transaction.handler';
+import { KycReviewedHandler } from './handlers/kyc-reviewed.handler';
+import { LoyaltyVoucherHandler } from './handlers/loyalty-voucher.handler';
+import { BroadcastHandler } from './handlers/broadcast.handler';
 
 /**
  * Test bắt hành vi dispatch() — dùng chung trước và sau khi tách handler.
@@ -10,7 +21,21 @@ function buildConsumer() {
   const notification = { id: 'n1' };
   const service = { createAndNotify: jest.fn().mockResolvedValue(notification) };
   const gateway = { notifyUser: jest.fn() };
-  const consumer = new NotificationConsumer(service as any, gateway as any, new DriverDirectory());
+  const s = service as any;
+  const g = gateway as any;
+  const driverNotifier = new DriverNotifier(s, g, new DriverDirectory());
+  const consumer = new NotificationConsumer([
+    new OfferCreatedHandler(driverNotifier),
+    new IgnoredEventsHandler(),
+    new ManifestCompletedHandler(driverNotifier),
+    new OrderStatusChangedHandler(s, g),
+    new ChatMessageHandler(s, g),
+    new MissedCallHandler(s, g),
+    new WalletTransactionHandler(s, g),
+    new KycReviewedHandler(s, g),
+    new LoyaltyVoucherHandler(s, g),
+    new BroadcastHandler(s, g),
+  ]);
   return { consumer, service, gateway, notification };
 }
 
@@ -353,5 +378,16 @@ describe('NotificationConsumer.dispatch', () => {
     expect(warn).toHaveBeenCalledWith('No handler for routing key "something.unknown".');
     expect(service.createAndNotify).not.toHaveBeenCalled();
     expect(gateway.notifyUser).not.toHaveBeenCalled();
+  });
+
+  it('registry suy ra đúng 11 routing key và ném lỗi khi trùng key', () => {
+    const { consumer } = buildConsumer();
+    expect([...(consumer as any).routingKeys].sort()).toEqual([
+      'chat.call.missed', 'chat.message.created', 'dispatch.offer.created', 'driver.assigned',
+      'enterprise.loyalty.voucher.issued', 'manifest.completed', 'manifest.created',
+      'notification.broadcast', 'order.status.changed', 'user.kyc.reviewed', 'wallet.transaction.recorded',
+    ]);
+    expect(() => new NotificationConsumer([new IgnoredEventsHandler(), new IgnoredEventsHandler()]))
+      .toThrow('Routing key "driver.assigned"');
   });
 });
