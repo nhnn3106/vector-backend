@@ -1,19 +1,15 @@
-import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { DispatcherOrder } from './entities/dispatcher-order.entity';
 import { Manifest } from './entities/manifest.entity';
 import { Merchant } from './entities/merchant.entity';
-import { connect, ChannelModel, Channel } from 'amqplib';
 import { DispatchService } from './dispatch/dispatch.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
 import { shippingFeeShare } from './dispatch/shipping-fee-share';
 
 @Injectable()
-export class AppService implements OnModuleInit, OnModuleDestroy {
-  private connection: ChannelModel | null = null;
-  private channel: Channel | null = null;
-
+export class AppService {
   constructor(
     @InjectRepository(DispatcherOrder)
     private orderRepo: Repository<DispatcherOrder>,
@@ -24,27 +20,6 @@ export class AppService implements OnModuleInit, OnModuleDestroy {
     private readonly dispatchService: DispatchService,
     private readonly dispatchGateway: DispatchGateway,
   ) {}
-
-  async onModuleInit() {
-    try {
-      const host = process.env.RABBITMQ_HOST || 'rabbitmq';
-      const port = process.env.RABBITMQ_PORT || '5672';
-      const user = process.env.RABBITMQ_USERNAME || 'admin';
-      const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
-      const rmqUrl =
-        process.env.RABBITMQ_URL || `amqp://${user}:${pass}@${host}:${port}`;
-      this.connection = await connect(rmqUrl);
-      this.channel = await this.connection.createChannel();
-      console.log('[Dispatcher] Connected to RabbitMQ for publishing');
-    } catch (e: any) {
-      console.warn('[Dispatcher] Could not connect to RabbitMQ:', e.message);
-    }
-  }
-
-  async onModuleDestroy() {
-    if (this.channel) await this.channel.close();
-    if (this.connection) await (this.connection as any).close();
-  }
 
   async processNewOrder(data: any) {
     try {
