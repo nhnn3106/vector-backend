@@ -270,13 +270,25 @@ public class WalletService {
      * chỉ id lạ mới đi qua WalletKeyResolver. Chưa có ví = 0; không tạo ví mới.
      */
     public Map<String, BigDecimal> getAvailableBalances(List<String> rawIds) {
-        Map<String, BigDecimal> balances = new LinkedHashMap<>();
+        // Một query cho mọi id thô; chỉ id trượt mới đi đường canonical() như cũ.
+        java.util.Set<String> wanted = new java.util.LinkedHashSet<>();
         for (String rawId : rawIds) {
-            if (rawId == null || rawId.isBlank() || balances.containsKey(rawId)) {
-                continue;
+            if (rawId != null && !rawId.isBlank()) {
+                wanted.add(rawId);
             }
-            BigDecimal balance = walletRepository.findByUserId(rawId)
-                    .or(() -> walletRepository.findByUserId(walletKeyResolver.canonical(rawId)))
+        }
+        Map<String, Wallet> direct = new java.util.HashMap<>();
+        if (!wanted.isEmpty()) {
+            for (Wallet wallet : walletRepository.findByUserIdIn(wanted)) {
+                direct.put(wallet.getUserId(), wallet);
+            }
+        }
+        Map<String, BigDecimal> balances = new LinkedHashMap<>();
+        for (String rawId : wanted) {
+            Wallet found = direct.get(rawId);
+            BigDecimal balance = (found != null
+                    ? Optional.of(found)
+                    : walletRepository.findByUserId(walletKeyResolver.canonical(rawId)))
                     .map(Wallet::getBalance)
                     .orElse(BigDecimal.ZERO);
             balances.put(rawId, balance);
