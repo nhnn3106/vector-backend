@@ -22,7 +22,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Cổng gọi fleet-service. Toàn lời gọi đọc (GET) nên đều retry được.
+ * Cổng gọi fleet-service. Toàn lời gọi đọc (GET), retry được; riêng 2 lời gọi
+ * tracking* không retry để giữ độ trễ trang theo dõi công khai.
  *
  * <p>Lỗi 4xx (404...) được ném nguyên cho chỗ gọi ánh xạ sang lỗi nghiệp vụ;
  * breaker đang mở thì ném {@code ResourceAccessException} (xem {@link Resilient}).
@@ -85,18 +86,21 @@ public class FleetGateway {
                 new ParameterizedTypeReference<List<Map<String, Object>>>() {}).getBody());
     }
 
-    /** Hồ sơ tài xế cho trang theo dõi công khai (timeout ngắn riêng). */
+    /**
+     * Hồ sơ tài xế cho trang theo dõi công khai (timeout ngắn riêng). Không retry để
+     * giữ độ trễ như trước: trang này đã có cache trúng/trượt ở TrackingDriverDirectory.
+     */
     public <T> T trackingDriver(UUID fleetDriverId, Class<T> type) {
-        return Resilient.call(breaker, retry, () -> trackingClient.get()
+        return Resilient.call(breaker, null, () -> trackingClient.get()
                 .uri("/api/v1/drivers/{id}", fleetDriverId)
                 .headers(this::applyKey)
                 .retrieve()
                 .body(type));
     }
 
-    /** Xe của tài xế cho trang theo dõi công khai (timeout ngắn riêng). */
+    /** Xe của tài xế cho trang theo dõi công khai (timeout ngắn riêng, không retry như trên). */
     public <T> T trackingVehicle(UUID vehicleId, Class<T> type) {
-        return Resilient.call(breaker, retry, () -> trackingClient.get()
+        return Resilient.call(breaker, null, () -> trackingClient.get()
                 .uri("/api/v1/vehicles/{id}", vehicleId)
                 .headers(this::applyKey)
                 .retrieve()
