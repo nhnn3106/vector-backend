@@ -27,6 +27,15 @@ import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
 import {
+  ManifestStatus,
+  StopStatus,
+  OrderDispatchStatus,
+  LIVE_MANIFEST_STATUSES,
+  RUNNING_MANIFEST_STATUSES,
+  CLOSED_MANIFEST_STATUSES,
+  isTerminalStop,
+} from '../entities/statuses';
+import {
   AddonOfferMetrics,
   AddonOfferStopSnapshot,
   ManifestAddonOffer,
@@ -473,7 +482,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   ): Promise<OrderOwnerMap> {
     try {
       const manifest = await this.manifestRepo.findOne({
-        where: { driverId, status: In(['ASSIGNED', 'IN_PROGRESS']) },
+        where: { driverId, status: In([...RUNNING_MANIFEST_STATUSES]) },
         relations: { stops: true },
       });
       return this.orderOwnerMap(
@@ -577,7 +586,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .createQueryBuilder()
       .update(DispatcherOrder)
       .set({
-        dispatchStatus: 'WAITING_FOR_DRIVER',
+        dispatchStatus: OrderDispatchStatus.WAITING_FOR_DRIVER,
         waitingReason: reason,
         lastDispatchAttemptAt: new Date(),
         dispatchAttemptCount: () => '"dispatch_attempt_count" + 1',
@@ -597,7 +606,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .createQueryBuilder()
       .update(DispatcherOrder)
       .set({
-        dispatchStatus: 'DISPATCHED',
+        dispatchStatus: OrderDispatchStatus.DISPATCHED,
         waitingReason: null,
       })
       .where('order_id IN (:...ids)', { ids: parentOrderIds })
@@ -842,7 +851,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       await this.withManifestPersistLock(() =>
         this.orderRepo.update(
           { orderId: instruction.orderId },
-          { dispatchStatus: 'CANCELED', waitingReason: null },
+          { dispatchStatus: OrderDispatchStatus.CANCELED, waitingReason: null },
         ),
       );
     }
@@ -868,7 +877,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const manifests = await this.manifestRepo.find({
       where: {
         id: In(affectedManifestIds),
-        status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']),
+        status: In([...LIVE_MANIFEST_STATUSES]),
       },
       relations: { stops: true },
     });
@@ -913,7 +922,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
         if (!this.isStopTerminal(stop.status)) {
-          stop.status = 'CANCELED';
+          stop.status = StopStatus.CANCELED;
           stop.completionNotes = instruction.reason
             ? `Order cancelled before pickup: ${instruction.reason}`
             : 'Order cancelled before pickup.';
@@ -972,7 +981,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           // customer already has. A FAILED delivery attempt is NOT excluded —
           // the driver still physically holds those goods.
           const returnableDeliveryStops = deliveryStops.filter(
-            (stop) => stop.status !== 'SUCCESS' && stop.status !== 'COMPLETED',
+            (stop) => stop.status !== StopStatus.SUCCESS && stop.status !== StopStatus.COMPLETED,
           );
 
           if (!pickupStop || deliveryStops.length === 0) {
@@ -986,7 +995,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           } else {
             for (const deliveryStop of returnableDeliveryStops) {
               if (!this.isStopTerminal(deliveryStop.status)) {
-                deliveryStop.status = 'CANCELED';
+                deliveryStop.status = StopStatus.CANCELED;
                 deliveryStop.completionNotes =
                   'Delivery cancelled; goods are returning to pickup.';
               }
@@ -997,7 +1006,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             );
             for (const stop of manifest.stops) {
               if (
-                stop.status === 'PENDING' &&
+                stop.status === StopStatus.PENDING &&
                 stop.sequenceOrder >= returnSequence
               ) {
                 stop.sequenceOrder += 1;
@@ -1036,7 +1045,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
                 (total, stop) => total + (stop.volumeCbm || 0),
                 0,
               ),
-              status: 'PENDING',
+              status: StopStatus.PENDING,
               completionNotes: instruction.reason
                 ? `Return requested: ${instruction.reason}`
                 : 'Return requested by enterprise.',
@@ -1057,17 +1066,17 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // tuyến, gây hiểu nhầm là chưa huỷ thành công.
       manifest.totalOrders = new Set(
         manifest.stops
-          .filter((stop) => stop.status !== 'CANCELED')
+          .filter((stop) => stop.status !== StopStatus.CANCELED)
           .map((stop) => stop.orderId),
       ).size;
       const allStopsCanceled = manifest.stops.every(
-        (stop) => stop.status === 'CANCELED',
+        (stop) => stop.status === StopStatus.CANCELED,
       );
       const allStopsTerminal = manifest.stops.every((stop) =>
         this.isStopTerminal(stop.status),
       );
       if (allStopsCanceled) {
-        manifest.status = 'CANCELED';
+        manifest.status = ManifestStatus.CANCELED;
         await this.synchronizeFleetDriverStatus(
           manifest.driverId,
           'AVAILABLE',
@@ -1078,20 +1087,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           ),
         );
       } else if (allStopsTerminal) {
-        manifest.status = 'COMPLETED';
+        manifest.status = ManifestStatus.COMPLETED;
       } else {
         // An unaccepted offer must stay an offer. Starting its remaining stops
         // here would assign work to a driver who has not accepted the route.
         manifest.status =
-          manifestStatusBeforeUpdate === 'OFFERED' ? 'OFFERED' : 'IN_PROGRESS';
+          manifestStatusBeforeUpdate === ManifestStatus.OFFERED ? ManifestStatus.OFFERED : ManifestStatus.IN_PROGRESS;
       }
       await this.manifestRepo.save(manifest);
 
       const nextStop = this.findNextReadyStop(manifest.stops);
-      if (nextStop && manifest.status !== 'OFFERED') {
+      if (nextStop && manifest.status !== ManifestStatus.OFFERED) {
         await this.updateStopStatus(
           nextStop.id,
-          'IN_PROGRESS',
+          StopStatus.IN_PROGRESS,
           'Route updated after enterprise cancellation.',
         );
       }
@@ -1161,7 +1170,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   private isStopTerminal(status: string): boolean {
-    return ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(status);
+    return isTerminalStop(status);
   }
 
   private fleetEligibilityError(driver: any, vehicle: any, isAddon: boolean): string | null {
@@ -1186,7 +1195,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   private async assertAcceptancePrerequisites(manifest: Manifest, isAddon = false): Promise<void> {
     if (!manifest.driverId || !manifest.vehicleId) throw new ConflictException('Manifest is missing its Fleet driver or vehicle.');
-    if (isAddon && (!['ASSIGNED', 'IN_PROGRESS'].includes(manifest.status) || manifest.serviceType === 'EXPRESS'))
+    if (isAddon && (!(RUNNING_MANIFEST_STATUSES as readonly string[]).includes(manifest.status) || manifest.serviceType === 'EXPRESS'))
       throw new ConflictException('Manifest is not eligible for an addon');
     let driver: any; let vehicle: any;
     try {
@@ -1204,8 +1213,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const error = this.fleetEligibilityError(driver, vehicle, isAddon);
     if (error) throw new ConflictException({ code: error, message: 'Driver/vehicle is no longer eligible for this assignment.' });
     const live = (await this.manifestRepo.find({ where: [
-      { driverId: manifest.driverId, status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
-      { vehicleId: manifest.vehicleId, status: In(['OFFERED', 'ASSIGNED', 'IN_PROGRESS']) },
+      { driverId: manifest.driverId, status: In([...LIVE_MANIFEST_STATUSES]) },
+      { vehicleId: manifest.vehicleId, status: In([...LIVE_MANIFEST_STATUSES]) },
     ] })) || [];
     if (live.some(m => m.id !== manifest.id && (m.driverId === manifest.driverId || m.vehicleId === manifest.vehicleId)))
       throw new ConflictException({ code: 'ACTIVE_MANIFEST_CONFLICT', message: 'Driver/vehicle belongs to another live manifest.' });
@@ -1254,9 +1263,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       let abortedPickup = false;
       if (!hasHandoff && ['ASSIGNED', 'PICKING_UP', ...PARTIALLY_DISPATCHED_ORDER_STATUSES].includes(order.status)
         && selected.every(unit => ['CREATED', 'ASSIGNED', 'PICKING_UP'].includes(unit.status))) {
-        const aborted = (await this.manifestRepo.find({ where: { status: 'ABORTED_INCIDENT' }, relations: { stops: true } })) || [];
-        abortedPickup = parentStops.every(stop => aborted.some(manifest => manifest.status === 'ABORTED_INCIDENT' && (manifest.stops || []).some(old =>
-          old.orderId === id && old.stopType === 'PICKUP' && old.status === 'CANCELED'
+        const aborted = (await this.manifestRepo.find({ where: { status: ManifestStatus.ABORTED_INCIDENT }, relations: { stops: true } })) || [];
+        abortedPickup = parentStops.every(stop => aborted.some(manifest => manifest.status === ManifestStatus.ABORTED_INCIDENT && (manifest.stops || []).some(old =>
+          old.orderId === id && old.stopType === 'PICKUP' && old.status === StopStatus.CANCELED
           && stop.lat != null && stop.lng != null && old.lat != null && old.lng != null
           && Math.abs(Number(stop.lat) - Number(old.lat)) < 0.000001
           && Math.abs(Number(stop.lng) - Number(old.lng)) < 0.000001
@@ -1570,7 +1579,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     this.fleetStatusReconciliationRunning = true;
     try {
       const terminalManifests = await this.manifestRepo.find({
-        where: { status: In(['COMPLETED', 'CANCELED']) },
+        where: { status: In([...CLOSED_MANIFEST_STATUSES]) },
         select: {
           id: true,
           manifestCode: true,
@@ -1589,9 +1598,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       for (const [driverId, terminalManifest] of candidates) {
         const activeManifestCount = await this.manifestRepo.count({
           where: [
-            { driverId, status: 'OFFERED' },
-            { driverId, status: 'ASSIGNED' },
-            { driverId, status: 'IN_PROGRESS' },
+            { driverId, status: ManifestStatus.OFFERED },
+            { driverId, status: ManifestStatus.ASSIGNED },
+            { driverId, status: ManifestStatus.IN_PROGRESS },
           ],
         });
         if (activeManifestCount > 0) {
@@ -1770,7 +1779,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   async expireOfferedManifests() {
     const expiredOffers = await this.manifestRepo.find({
       where: {
-        status: 'OFFERED',
+        status: ManifestStatus.OFFERED,
         offerExpiresAt: LessThanOrEqual(new Date()),
       },
       select: { id: true },
