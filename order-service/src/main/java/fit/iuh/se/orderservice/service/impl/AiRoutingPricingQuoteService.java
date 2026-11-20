@@ -2,7 +2,7 @@ package fit.iuh.se.orderservice.service.impl;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import fit.iuh.se.orderservice.config.HttpClients;
+import fit.iuh.se.orderservice.client.AiRoutingGateway;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
 import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
@@ -10,31 +10,21 @@ import fit.iuh.se.orderservice.dto.response.PricingQuoteResponse;
 import fit.iuh.se.orderservice.exception.PricingUnavailableException;
 import fit.iuh.se.orderservice.service.DemandPressureClient;
 import fit.iuh.se.orderservice.service.PricingQuoteService;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.util.List;
 
 @Service
 public class AiRoutingPricingQuoteService implements PricingQuoteService {
 
-    private final RestClient restClient;
+    private final AiRoutingGateway aiRouting;
     private final DemandPressureClient demandPressureClient;
 
-    public AiRoutingPricingQuoteService(
-            @Value("${ai-routing-service.url:http://localhost:8087}") String aiRoutingServiceUrl,
-            @Value("${ai-routing-service.quote-timeout-ms:5000}") long quoteTimeoutMs,
-            DemandPressureClient demandPressureClient) {
+    public AiRoutingPricingQuoteService(AiRoutingGateway aiRouting, DemandPressureClient demandPressureClient) {
+        this.aiRouting = aiRouting;
         this.demandPressureClient = demandPressureClient;
-        this.restClient = RestClient.builder()
-                .requestFactory(HttpClients.requestFactory(Duration.ofSeconds(2), Duration.ofMillis(quoteTimeoutMs)))
-                .baseUrl(aiRoutingServiceUrl)
-                .build();
     }
 
     @Override
@@ -49,12 +39,7 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
                     request.getServiceType().name(),
                     demandRatio);
 
-            AiPricingQuoteResponse response = restClient.post()
-                    .uri("/api/v1/pricing/quote")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(payload)
-                    .retrieve()
-                    .body(AiPricingQuoteResponse.class);
+            AiPricingQuoteResponse response = aiRouting.quote(payload, AiPricingQuoteResponse.class);
 
             if (response == null || !response.success() || response.data() == null) {
                 throw new PricingUnavailableException("Pricing service returned an invalid quote");

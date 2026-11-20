@@ -1,15 +1,10 @@
 package fit.iuh.se.orderservice.service;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import fit.iuh.se.orderservice.config.HttpClients;
-import org.springframework.http.client.ClientHttpRequestFactory;
+import fit.iuh.se.orderservice.client.DispatcherGateway;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
-import org.springframework.web.client.RestClient;
-
-import java.time.Duration;
 
 import java.util.Optional;
 
@@ -21,36 +16,16 @@ import java.util.Optional;
  */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class DemandPressureClient {
-    private final RestClient restClient;
-    private final String internalApiKey;
-
-    public DemandPressureClient(
-            @Value("${dispatcher-service.url:http://localhost:8086}") String dispatcherServiceUrl,
-            @Value("${app.internal-api-key:}") String internalApiKey,
-            @Value("${pricing.demand-timeout-ms:1500}") int timeoutMs) {
-        ClientHttpRequestFactory factory = HttpClients.requestFactory(
-                Duration.ofMillis(timeoutMs), Duration.ofMillis(timeoutMs));
-        this.restClient = RestClient.builder()
-                .requestFactory(factory)
-                .baseUrl(dispatcherServiceUrl)
-                .build();
-        this.internalApiKey = internalApiKey;
-    }
+    private final DispatcherGateway dispatcher;
 
     public Optional<Double> demandRatio(double pickupLat, double pickupLng) {
-        if (!StringUtils.hasText(internalApiKey)) {
+        if (!dispatcher.configured()) {
             return Optional.empty();
         }
         try {
-            DemandPressure pressure = restClient.get()
-                    .uri(uri -> uri.path("/api/v1/dispatch/internal/demand-pressure")
-                            .queryParam("lat", pickupLat)
-                            .queryParam("lng", pickupLng)
-                            .build())
-                    .header("X-Internal-Api-Key", internalApiKey)
-                    .retrieve()
-                    .body(DemandPressure.class);
+            DemandPressure pressure = dispatcher.demandPressure(pickupLat, pickupLng, DemandPressure.class);
             if (pressure == null || pressure.demandRatio() == null
                     || !Double.isFinite(pressure.demandRatio()) || pressure.demandRatio() < 0) {
                 return Optional.empty();
