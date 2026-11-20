@@ -115,7 +115,7 @@ public class FleetEventListener {
         } catch (Exception e) {
             log.error("Could not record delivery outcome for task {}: {}", event.getTaskId(), e.getMessage());
         }
-        OrderStatus taskStatus = mapTaskStatusToOrderStatus(event.getTaskType(), event.getNewStatus());
+        OrderStatus taskStatus = TaskStatusMapping.toOrderStatus(event.getTaskType(), event.getNewStatus());
         if (taskStatus == null) {
             return;
         }
@@ -1274,31 +1274,6 @@ public class FleetEventListener {
             shipmentUnitHandoffRepository.saveAll(held);
             log.info("Nhả ký quỹ {} của tài xế {} cho đơn {} ({}).", amount, fromDriver, order.getId(), reason);
         }
-    }
-
-    private OrderStatus mapTaskStatusToOrderStatus(String taskType, String taskStatus) {
-        if (taskStatus == null) return null;
-
-        if ("RETURN".equalsIgnoreCase(taskType)) {
-            return switch (taskStatus.toUpperCase()) {
-                case "EN_ROUTE", "IN_PROGRESS", "ARRIVED" -> OrderStatus.RETURNING;
-                case "SUCCESS", "COMPLETED" -> OrderStatus.RETURNED;
-                case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
-                case "FAILED" -> OrderStatus.DELAYED;
-                default -> null;
-            };
-        }
-        
-        return switch (taskStatus.toUpperCase()) {
-            case "EN_ROUTE", "IN_PROGRESS" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
-            case "ARRIVED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
-            case "SUCCESS", "COMPLETED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKED_UP : OrderStatus.DELIVERED;
-            // Lấy hàng thất bại chưa có luồng riêng — điều phối viên xử lý tay.
-            // Giao thất bại: dispatcher đã chèn điểm RETURN, hàng đang quay về.
-            case "FAILED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.DELAYED : OrderStatus.RETURNING;
-            case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
-            default -> null;
-        };
     }
 
     private ShipmentUnitStatus targetShipmentUnitStatus(TaskStatusChangedEvent event, OrderStatus taskStatus) {
