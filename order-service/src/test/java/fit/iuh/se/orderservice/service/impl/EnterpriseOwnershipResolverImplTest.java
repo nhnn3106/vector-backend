@@ -32,8 +32,7 @@ class EnterpriseOwnershipResolverImplTest {
 
     @BeforeEach
     void setUp() {
-        resolver = new EnterpriseOwnershipResolverImpl(restTemplate);
-        ReflectionTestUtils.setField(resolver, "iamServiceBaseUrl", "http://iam-service:8081");
+        resolver = new EnterpriseOwnershipResolverImpl(fit.iuh.se.orderservice.client.TestGateways.iam(restTemplate, "http://iam-service:8081"));
     }
 
     @Test

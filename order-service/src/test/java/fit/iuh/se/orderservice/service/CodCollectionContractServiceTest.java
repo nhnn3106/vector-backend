@@ -45,9 +45,8 @@ class CodCollectionContractServiceTest {
     @BeforeEach
     void setUp() {
         service = new CodCollectionContractService(orderRepository, shipmentUnitRepository,
-                shipmentUnitHandoffRepository, restTemplate);
-        ReflectionTestUtils.setField(service, "fleetServiceUrl", "http://fleet");
-        ReflectionTestUtils.setField(service, "internalApiKey", "internal-secret");
+                shipmentUnitHandoffRepository,
+                fit.iuh.se.orderservice.client.TestGateways.fleet(restTemplate, "http://fleet", "internal-secret"));
     }
 
     @Test

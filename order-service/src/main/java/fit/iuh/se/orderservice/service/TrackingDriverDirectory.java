@@ -2,13 +2,10 @@ package fit.iuh.se.orderservice.service;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import fit.iuh.se.orderservice.dto.response.PublicOrderTrackingResponse.DeliveryDriver;
-import fit.iuh.se.orderservice.config.HttpClients;
-import org.springframework.http.client.ClientHttpRequestFactory;
+import fit.iuh.se.orderservice.client.FleetGateway;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
-import org.springframework.web.client.RestClient;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -34,22 +31,12 @@ public class TrackingDriverDirectory {
     private static final Duration MISS_TTL = Duration.ofSeconds(30);
     private static final int MAX_ENTRIES = 2_000;
 
-    private final RestClient restClient;
-    private final String internalApiKey;
+    private final FleetGateway fleetGateway;
     private final Clock clock;
     private final Map<UUID, CachedCard> cache = new ConcurrentHashMap<>();
 
-    public TrackingDriverDirectory(
-            @Value("${fleet-service.url:http://localhost:8082}") String fleetServiceUrl,
-            @Value("${app.internal-api-key:}") String internalApiKey,
-            @Value("${tracking.fleet-timeout-ms:1500}") int timeoutMs) {
-        ClientHttpRequestFactory factory = HttpClients.requestFactory(
-                Duration.ofMillis(timeoutMs), Duration.ofMillis(timeoutMs));
-        this.restClient = RestClient.builder()
-                .requestFactory(factory)
-                .baseUrl(fleetServiceUrl)
-                .build();
-        this.internalApiKey = internalApiKey;
+    public TrackingDriverDirectory(FleetGateway fleetGateway) {
+        this.fleetGateway = fleetGateway;
         this.clock = Clock.systemUTC();
     }
 
@@ -72,29 +59,13 @@ public class TrackingDriverDirectory {
 
     private DeliveryDriver fetch(UUID fleetDriverId) {
         try {
-            FleetDriver driver = restClient.get()
-                    .uri("/api/v1/drivers/{id}", fleetDriverId)
-                    .headers(headers -> {
-                        if (StringUtils.hasText(internalApiKey)) {
-                            headers.set("X-Internal-Api-Key", internalApiKey);
-                        }
-                    })
-                    .retrieve()
-                    .body(FleetDriver.class);
+            FleetDriver driver = fleetGateway.trackingDriver(fleetDriverId, FleetDriver.class);
             if (driver == null) {
                 return null;
             }
             String plate = null;
             if (driver.currentVehicleId() != null) {
-                FleetVehicle vehicle = restClient.get()
-                        .uri("/api/v1/vehicles/{id}", driver.currentVehicleId())
-                        .headers(headers -> {
-                            if (StringUtils.hasText(internalApiKey)) {
-                                headers.set("X-Internal-Api-Key", internalApiKey);
-                            }
-                        })
-                        .retrieve()
-                        .body(FleetVehicle.class);
+                FleetVehicle vehicle = fleetGateway.trackingVehicle(driver.currentVehicleId(), FleetVehicle.class);
                 plate = vehicle != null && StringUtils.hasText(vehicle.plateNumber())
                         ? vehicle.plateNumber().trim()
                         : null;

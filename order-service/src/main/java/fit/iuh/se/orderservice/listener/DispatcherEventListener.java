@@ -177,9 +177,12 @@ public class DispatcherEventListener {
                 ? "Chưa tìm thấy tài xế phù hợp. Hệ thống sẽ tiếp tục thử điều phối."
                 : event.getReason();
 
+        // Nạp cả lô một lần (trước đây findById từng đơn); id trùng vẫn xử lý lặp như cũ qua map.
+        var ordersById = new java.util.HashMap<java.util.UUID, fit.iuh.se.orderservice.entities.Order>();
+        orderRepository.findAllById(event.getOrderIds()).forEach(found -> ordersById.put(found.getId(), found));
         for (var orderId : event.getOrderIds()) {
             try {
-                var order = orderRepository.findById(orderId).orElse(null);
+                var order = ordersById.get(orderId);
                 if (order == null || order.getStatus() == OrderStatus.PAYMENT_PENDING || order.getStatus().isTerminal()) {
                     continue;
                 }

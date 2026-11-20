@@ -39,6 +39,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     /** Các service nội bộ (dispatcher, location, order) gọi nhau bằng khoá này. */
     public static final String INTERNAL_API_KEY_HEADER = "X-Internal-Api-Key";
+    /** Tên hiển thị trong token (claim display_name), để ghi "ai sửa" vào nhật ký. */
+    public static final String DISPLAY_NAME_ATTRIBUTE = "vector.displayName";
 
     private final SecretKey jwtSecretKey;
     private final byte[] internalApiKey;
@@ -77,6 +79,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     .parseSignedClaims(token)
                     .getPayload();
             setAuthentication(request, claims.getSubject(), extractRoles(claims));
+            if (claims.get("display_name") instanceof String displayName) {
+                request.setAttribute(DISPLAY_NAME_ATTRIBUTE, displayName);
+            }
         } catch (JwtException | IllegalArgumentException ex) {
             // Để SecurityContext rỗng; entry point sẽ trả 401.
             log.debug("Token không hợp lệ trên {} {}: {}", request.getMethod(), request.getRequestURI(), ex.getMessage());

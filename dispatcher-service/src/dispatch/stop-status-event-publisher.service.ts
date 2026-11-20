@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
-import { connect, ConfirmChannel } from 'amqplib';
 import { DataSource } from 'typeorm';
 import { randomUUID } from 'crypto';
+import { RabbitPublisher } from '../messaging/rabbit-publisher.service';
 
 type ClaimedEvent = {
   id: string;
@@ -26,7 +26,10 @@ export class StopStatusEventPublisher {
   ];
   private running = false;
 
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly rabbitPublisher: RabbitPublisher,
+  ) {}
 
   @Interval(2000)
   async drain(): Promise<void> {
@@ -100,52 +103,10 @@ export class StopStatusEventPublisher {
     if (!routingKey || !this.supportedRoutingKeys.includes(routingKey)) {
       throw new Error('Unsupported outbox event type');
     }
-    const host = process.env.RABBITMQ_HOST || 'localhost';
-    const port = process.env.RABBITMQ_PORT || '5672';
-    const user = process.env.RABBITMQ_USERNAME || 'admin';
-    const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
-    const connection = await connect(`amqp://${user}:${pass}@${host}:${port}`, {
-      timeout: 5000,
-    });
-    let channel: ConfirmChannel | undefined;
-    let confirmTimeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      channel = await connection.createConfirmChannel();
-      await channel.assertExchange('vector.events', 'topic', { durable: true });
-      let returned = false;
-      channel.on('return', (message) => {
-        if (message.properties.messageId === event.id) returned = true;
-      });
-      await Promise.race([
-        new Promise<void>((resolve, reject) => {
-          channel!.publish(
-            'vector.events',
-            routingKey,
-            Buffer.from(JSON.stringify(event.payload)),
-            {
-              persistent: true,
-              mandatory: true,
-              contentType: 'application/json',
-              messageId: event.id,
-            },
-            (error) => (error ? reject(error) : resolve()),
-          );
-        }),
-        new Promise<never>((_, reject) =>
-          confirmTimeout = setTimeout(
-            () => reject(new Error('RabbitMQ confirm timeout')),
-            10000,
-          ),
-        ),
-      ]);
-      if (returned)
-        throw new Error(
-          `RabbitMQ returned unroutable ${routingKey} event`,
-        );
-    } finally {
-      clearTimeout(confirmTimeout);
-      await channel?.close().catch(() => undefined);
-      await connection.close().catch(() => undefined);
-    }
+    await this.rabbitPublisher.publishConfirmed(
+      routingKey,
+      event.payload,
+      event.id,
+    );
   }
 }

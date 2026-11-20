@@ -1,15 +1,11 @@
 package fit.iuh.se.paymentservice.service;
 
+import fit.iuh.se.paymentservice.client.FleetGateway;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
-import org.springframework.web.client.RestTemplate;
 
 import java.util.Map;
 import java.util.Optional;
@@ -37,13 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Slf4j
 public class WalletKeyResolver {
 
-    private final RestTemplate restTemplate;
-
-    @Value("${fleet-service.url:http://localhost:8082}")
-    private String fleetServiceUrl;
-
-    @Value("${app.internal-api-key:}")
-    private String internalApiKey;
+    private final FleetGateway fleetGateway;
 
     /** Ánh xạ id hồ sơ Fleet sang id người dùng IAM; không đổi nên nhớ luôn. */
     private final Map<String, String> driverOwnerCache = new ConcurrentHashMap<>();
@@ -69,14 +59,7 @@ public class WalletKeyResolver {
             return Optional.of(cached);
         }
         try {
-            @SuppressWarnings("unchecked")
-            HttpHeaders headers = new HttpHeaders();
-            headers.set("X-Internal-Api-Key", internalApiKey);
-            ResponseEntity<Map> response = restTemplate.exchange(
-                    fleetServiceUrl + "/api/v1/drivers/" + driverId,
-                    HttpMethod.GET,
-                    new HttpEntity<>(headers),
-                    Map.class);
+            ResponseEntity<Map> response = fleetGateway.driverById(driverId);
             Map<String, Object> driver = response.getBody();
             Object ownerId = driver != null ? driver.get("userId") : null;
             if (ownerId != null) {

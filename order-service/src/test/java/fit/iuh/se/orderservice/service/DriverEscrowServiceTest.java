@@ -40,6 +40,12 @@ class DriverEscrowServiceTest {
 
     @InjectMocks private DriverEscrowService driverEscrowService;
 
+    @org.junit.jupiter.api.BeforeEach
+    void wirePaymentGateway() {
+        org.springframework.test.util.ReflectionTestUtils.setField(driverEscrowService, "paymentGateway",
+                fit.iuh.se.orderservice.client.TestGateways.payment(restTemplate, "http://payment"));
+    }
+
     private final UUID driverA = UUID.randomUUID();
     private final UUID driverB = UUID.randomUUID();
     private final UUID manifestA = UUID.randomUUID();
@@ -51,7 +57,6 @@ class DriverEscrowServiceTest {
 
     @BeforeEach
     void setUp() {
-        ReflectionTestUtils.setField(driverEscrowService, "paymentServiceBaseUrl", "http://payment");
 
         OrderItem cheap = OrderItem.builder().id(UUID.randomUUID()).declaredValue(new BigDecimal("300000")).quantity(1).build();
         OrderItem pricey = OrderItem.builder().id(UUID.randomUUID()).declaredValue(new BigDecimal("700000")).quantity(1).build();

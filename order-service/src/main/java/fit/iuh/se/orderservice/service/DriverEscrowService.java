@@ -1,5 +1,6 @@
 package fit.iuh.se.orderservice.service;
 
+import fit.iuh.se.orderservice.client.PaymentGateway;
 import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
@@ -12,7 +13,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.util.HashSet;
@@ -44,12 +44,9 @@ import static fit.iuh.se.orderservice.service.impl.OrderServiceImpl.computeTotal
 @Slf4j
 public class DriverEscrowService {
 
-    private final RestTemplate restTemplate;
+    private final PaymentGateway paymentGateway;
     private final OrderHistoryRepository orderHistoryRepository;
     private final ShipmentUnitRepository shipmentUnitRepository;
-
-    @Value("${payment-service.url:http://localhost:8084}")
-    private String paymentServiceBaseUrl;
 
     /**
      * Giữ ký quỹ tiền hàng khi một tài xế nhận chuyến ({@code driver.assigned}).
@@ -93,13 +90,8 @@ public class DriverEscrowService {
             return;
         }
         String holdKey = "ESCROW-HOLD:" + (manifestId != null ? manifestId : "legacy") + ":" + order.getId();
-        String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/hold"
-                + "?driverId=" + driverId
-                + "&orderId=" + order.getId()
-                + "&orderCode=" + order.getOrderCode()
-                + "&amount=" + amount
-                + "&holdKey=" + holdKey;
-        if (!postWithRetry(url, "giữ escrow khi nhận đơn", order.getId())) {
+        if (!postWithRetry(() -> paymentGateway.holdEscrow(driverId, order.getId(), order.getOrderCode(), amount, holdKey),
+                "giữ escrow khi nhận đơn", order.getId())) {
             recordFailure(order, driverId,
                     "CẢNH BÁO: Không giữ được escrow " + amount
                             + " của tài xế khi nhận đơn — cần kiểm tra thủ công.");
@@ -114,11 +106,10 @@ public class DriverEscrowService {
                 .map(DriverEscrowService::unitDeclaredValue).reduce(BigDecimal.ZERO, BigDecimal::add);
         if (amount.signum() <= 0) return;
         String holdKey = "ESCROW-HOLD:" + manifestId + ":" + order.getId();
-        String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/hold?driverId=" + driverId
-                + "&orderId=" + order.getId() + "&orderCode=" + order.getOrderCode() + "&amount=" + amount + "&holdKey=" + holdKey;
+        // Không retry ở gateway: lời gọi ghi tiền.
         // Listener owns bounded retry/DLQ policy. No history or unit writes before the local commit.
         try {
-            restTemplate.postForEntity(url, null, String.class);
+            paymentGateway.holdEscrow(driverId, order.getId(), order.getOrderCode(), amount, holdKey);
         } catch (org.springframework.web.client.HttpClientErrorException failure) {
             if (failure.getStatusCode().value() == 400 || failure.getStatusCode().value() == 422) {
                 throw new org.springframework.amqp.AmqpRejectAndDontRequeueException("Invalid assignment escrow request", failure);
@@ -160,13 +151,9 @@ public class DriverEscrowService {
         }
         Runnable refund = () -> {
             for (UUID driverId : driverIds) {
-                String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/refund"
-                        + "?driverId=" + driverId
-                        + "&orderId=" + order.getId()
-                        + "&orderCode=" + order.getOrderCode()
-                        + "&paymentMethod=" + order.getPaymentMethod()
-                        + "&amount=" + totalDeclaredValue;
-                if (!postWithRetry(url, "hoàn escrow huỷ đơn", order.getId())) {
+                if (!postWithRetry(() -> paymentGateway.refundEscrow(driverId, order.getId(), order.getOrderCode(),
+                        order.getPaymentMethod(), totalDeclaredValue, null),
+                        "hoàn escrow huỷ đơn", order.getId())) {
                     recordFailure(order, driverId,
                             "CẢNH BÁO: Không hoàn được escrow cho tài xế " + driverId
                                     + " khi huỷ đơn — cần kiểm tra thủ công.");
@@ -218,16 +205,9 @@ public class DriverEscrowService {
         if (driverId == null || amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             return true;
         }
-        String url = paymentServiceBaseUrl + "/api/v1/payments/driver-escrow/refund"
-                + "?driverId=" + driverId
-                + "&orderId=" + order.getId()
-                + "&orderCode=" + order.getOrderCode()
-                + "&paymentMethod=" + order.getPaymentMethod()
-                + "&amount=" + amount
-                + (shipmentUnitIds == null || shipmentUnitIds.isEmpty() ? ""
-                        : "&shipmentUnitIds=" + shipmentUnitIds.stream().map(UUID::toString)
-                                .collect(Collectors.joining(",")));
-        if (!postWithRetry(url, "hoàn escrow do tài xế gặp tai nạn", order.getId())) {
+        if (!postWithRetry(() -> paymentGateway.refundEscrow(driverId, order.getId(), order.getOrderCode(),
+                order.getPaymentMethod(), amount, shipmentUnitIds),
+                "hoàn escrow do tài xế gặp tai nạn", order.getId())) {
             recordFailure(order, driverId,
                     "CẢNH BÁO: Không hoàn được escrow " + amount
                             + " cho tài xế " + driverId + " sau tai nạn — cần kiểm tra thủ công.");
@@ -241,11 +221,11 @@ public class DriverEscrowService {
      * chờn nhất thời giữa order-service và payment-service mà không cần hàng
      * đợi/retry queue riêng cho một cuộc gọi vốn đã đồng bộ.
      */
-    private boolean postWithRetry(String url, String action, UUID orderId) {
+    private boolean postWithRetry(Runnable call, String action, UUID orderId) {
         final int maxAttempts = 3;
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
-                restTemplate.postForEntity(url, null, String.class);
+                call.run();
                 return true;
             } catch (Exception e) {
                 log.error("Attempt {}/{} failed to {} for order {}: {}", attempt, maxAttempts, action, orderId, e.getMessage());

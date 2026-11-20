@@ -20,6 +20,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * KHÔNG đồng bộ với bản của order/payment/fleet/storage (scripts/check-shared-copies.sh
+ * không đọc file này). Bốn service kia chỉ xác minh chữ ký token bằng khoá HMAC chung
+ * và nhận khoá nội bộ cho lời gọi service-to-service. Còn iam-service là nơi PHÁT token:
+ * nó kiểm token bằng JwtTokenProvider (cùng nơi ký và gắn claim phiên "sid"), nạp cả quyền
+ * chi tiết ("permissions") và đặt principal là UUID người dùng, nên không dùng chung bản chép.
+ */
 @Slf4j
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {

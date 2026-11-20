@@ -1,15 +1,10 @@
 package fit.iuh.se.orderservice.service;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import fit.iuh.se.orderservice.config.HttpClients;
-import org.springframework.http.client.ClientHttpRequestFactory;
+import fit.iuh.se.orderservice.client.DispatcherGateway;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
-import org.springframework.web.client.RestClient;
-
-import java.time.Duration;
 
 import java.util.List;
 import java.util.Optional;
@@ -24,34 +19,17 @@ import java.util.UUID;
  */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class DispatcherPickupStatusClient {
 
-    private final RestClient restClient;
-    private final String internalApiKey;
-
-    public DispatcherPickupStatusClient(
-            @Value("${dispatcher-service.url:http://localhost:8086}") String dispatcherServiceUrl,
-            @Value("${app.internal-api-key:}") String internalApiKey,
-            @Value("${cancellation.pickup-status-timeout-ms:3000}") int timeoutMs) {
-        ClientHttpRequestFactory factory = HttpClients.requestFactory(
-                Duration.ofMillis(timeoutMs), Duration.ofMillis(timeoutMs));
-        this.restClient = RestClient.builder()
-                .requestFactory(factory)
-                .baseUrl(dispatcherServiceUrl)
-                .build();
-        this.internalApiKey = internalApiKey;
-    }
+    private final DispatcherGateway dispatcher;
 
     public Optional<CompletedPickups> completedPickups(UUID orderId) {
-        if (!StringUtils.hasText(internalApiKey)) {
+        if (!dispatcher.configured()) {
             return Optional.empty();
         }
         try {
-            return Optional.ofNullable(restClient.get()
-                    .uri("/api/v1/dispatch/internal/orders/{orderId}/completed-pickups", orderId)
-                    .header("X-Internal-Api-Key", internalApiKey)
-                    .retrieve()
-                    .body(CompletedPickups.class));
+            return Optional.ofNullable(dispatcher.completedPickups(orderId, CompletedPickups.class));
         } catch (Exception e) {
             log.warn("Không hỏi được dispatcher-service trạng thái lấy hàng của đơn {}: {}", orderId, e.getMessage());
             return Optional.empty();

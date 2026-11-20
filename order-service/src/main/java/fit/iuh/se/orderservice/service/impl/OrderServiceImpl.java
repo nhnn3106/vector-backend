@@ -1,5 +1,6 @@
 package fit.iuh.se.orderservice.service.impl;
 
+import fit.iuh.se.orderservice.client.PaymentGateway;
 import fit.iuh.se.orderservice.dto.request.CreateOrderItemRequest;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
 import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
@@ -61,7 +62,6 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import org.springframework.web.client.RestTemplate;
 import org.springframework.http.ResponseEntity;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -86,7 +86,7 @@ public class OrderServiceImpl implements OrderService {
     private final fit.iuh.se.orderservice.publisher.OrderEventPublisher orderEventPublisher;
     private final PricingQuoteService pricingQuoteService;
     private final OrderRealtimeNotifier orderRealtimeNotifier;
-    private final RestTemplate restTemplate;
+    private final PaymentGateway paymentGateway;
     private final DriverEscrowService driverEscrowService;
     private final EnterpriseOwnershipResolver enterpriseOwnershipResolver;
     private final TierService tierService;
@@ -100,9 +100,6 @@ public class OrderServiceImpl implements OrderService {
     private final CancellationRequestClaimService cancellationRequestClaimService;
     private final fit.iuh.se.orderservice.service.EnterpriseLoyaltyService loyalty;
     private final fit.iuh.se.orderservice.service.DispatcherPickupStatusClient pickupStatusClient;
-    // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
-    @Value("${payment-service.url:http://localhost:8084}")
-    private String paymentServiceBaseUrl;
 
     @Override
     public PricingQuoteResponse getPricingQuote(PricingQuoteRequest request) {
@@ -578,14 +575,7 @@ private void refundPrepaidHoldIfApplicable(Order order) {
         return;
     }
     try {
-        String refundUrl = paymentServiceBaseUrl
-                + "/api/v1/payments/release"
-                + "?userId=" + walletUserId
-                + "&amount=" + order.getFinalAmount()
-                + "&action=REFUND"
-                + "&orderId=" + order.getId()
-                + "&orderCode=" + order.getOrderCode();
-        restTemplate.postForEntity(refundUrl, null, String.class);
+        paymentGateway.release(walletUserId, order.getFinalAmount(), "REFUND", order.getId(), order.getOrderCode());
         order.setPaymentStatus("REFUNDED");
     } catch (Exception e) {
         log.error("Failed to refund funds for cancellation of order {}: {}", order.getId(), e.getMessage(), e);
@@ -701,8 +691,7 @@ private void cancelLegacyOrder(
         }
         BigDecimal balance;
         try {
-            ResponseEntity<Map> response = restTemplate.getForEntity(
-                    paymentServiceBaseUrl + "/api/v1/payments/business-balance?userId=" + customerId, Map.class);
+            ResponseEntity<Map> response = paymentGateway.businessBalance(customerId);
             Object raw = response.getBody() != null ? response.getBody().get("balance") : null;
             if (raw == null) {
                 return;

@@ -1,13 +1,11 @@
 package fit.iuh.se.orderservice.service;
 
-import fit.iuh.se.orderservice.config.HttpClients;
+import fit.iuh.se.orderservice.client.PaymentGateway;
 import fit.iuh.se.orderservice.config.PrepaidHoldProperties;
 import fit.iuh.se.orderservice.entities.PrepaidHoldIntent;
 import fit.iuh.se.orderservice.repositories.PrepaidHoldIntentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.*;
@@ -24,9 +22,7 @@ public class PrepaidHoldReconciler {
     private final OrderCreationState state;
     private final PrepaidHoldIntentRepository intents;
     private final PrepaidHoldProperties properties;
-    private final RestTemplate restTemplate;
-    @Value("${payment-service.url:http://localhost:8084}")
-    private String paymentUrl;
+    private final PaymentGateway paymentGateway;
 
     public record PaymentResult(UUID operationId, UUID orderId, String status, BigDecimal amount,
                                 Long transactionId, String failureCode, String failureMessage) { }
@@ -37,31 +33,17 @@ public class PrepaidHoldReconciler {
         for (UUID id : intents.findDueIds(properties.getBatchSize())) attempt(id);
     }
 
-    // Dựng một lần: mỗi HttpClient của JDK giữ pool kết nối riêng, không nên tạo mới mỗi lần thử.
-    private volatile ClientHttpRequestFactory requestFactory;
-
-    private ClientHttpRequestFactory requestFactory() {
-        ClientHttpRequestFactory factory = requestFactory;
-        if (factory == null) {
-            Duration timeout = Duration.ofMillis(properties.getRequestTimeoutMs());
-            factory = HttpClients.requestFactory(timeout, timeout);
-            requestFactory = factory;
-        }
-        return factory;
-    }
-
     public void attempt(UUID id) {
         try {
             PrepaidHoldIntent claim = state.claim(id);
             if (claim == null) return;
             PaymentResult response;
             try {
-                RestTemplate client = new RestTemplate(requestFactory());
-                client.setInterceptors(restTemplate.getInterceptors());
-                response = client.postForObject(paymentUrl + "/api/v1/payments/internal/prepaid-holds", Map.of(
+                response = paymentGateway.prepaidHold(Map.of(
                         "operationId", claim.getOperationId(), "orderId", claim.getOrderId(),
                         "orderCode", claim.getOrderCode(), "ownerUserId", claim.getOwnerUserId(),
-                        "amount", claim.getAmount()), PaymentResult.class);
+                        "amount", claim.getAmount()),
+                        Duration.ofMillis(properties.getRequestTimeoutMs()), PaymentResult.class);
             } catch (HttpStatusCodeException exception) {
                 boolean retryable = exception.getStatusCode().is5xxServerError();
                 state.failed(claim, "PAYMENT_HTTP_" + exception.getStatusCode().value(),
