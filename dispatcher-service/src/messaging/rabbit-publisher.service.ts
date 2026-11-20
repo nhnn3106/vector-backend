@@ -1,8 +1,15 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { connect, ChannelModel, Channel, Options } from 'amqplib';
+import {
+  connect,
+  ChannelModel,
+  Channel,
+  ConfirmChannel,
+  Options,
+} from 'amqplib';
 
 const EXCHANGE = 'vector.events';
 const RECONNECT_DELAY_MS = 5_000;
+const DEFAULT_CONFIRM_TIMEOUT_MS = 10_000;
 
 /**
  * Cổng phát event RabbitMQ duy nhất của dispatcher-service (Adapter).
@@ -17,6 +24,11 @@ export class RabbitPublisher implements OnModuleInit, OnModuleDestroy {
   private connectionInFlight: Promise<Channel | null> | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private isShuttingDown = false;
+  /** Confirm channel dùng chung cho outbox, mở lười trên cùng kết nối với kênh thường. */
+  private confirmChannel: ConfirmChannel | null = null;
+  private confirmChannelInFlight: Promise<ConfirmChannel> | null = null;
+  /** messageId đang chờ confirm → cờ "bị trả về" (unroutable), tách theo từng lời gọi. */
+  private readonly pendingConfirms = new Map<string, { returned: boolean }>();
 
   async onModuleInit(): Promise<void> {
     await this.ensureChannel();
@@ -31,10 +43,13 @@ export class RabbitPublisher implements OnModuleInit, OnModuleDestroy {
 
     const channel = this.channel;
     const connection = this.connection;
+    const confirmChannel = this.confirmChannel;
     this.channel = null;
     this.connection = null;
+    this.confirmChannel = null;
 
     try {
+      if (confirmChannel) await confirmChannel.close();
       if (channel) await channel.close();
       if (connection) await (connection as any).close();
     } catch {
@@ -67,6 +82,124 @@ export class RabbitPublisher implements OnModuleInit, OnModuleDestroy {
       );
       return false;
     }
+  }
+
+  /**
+   * Phát có xác nhận (outbox): mandatory + chờ broker confirm + phát hiện unroutable
+   * theo messageId. Nhiều lời gọi song song dùng chung một confirm channel.
+   * Ném lỗi khi thất bại để outbox xếp lịch thử lại.
+   */
+  async publishConfirmed(
+    routingKey: string,
+    payload: unknown,
+    messageId: string,
+    timeoutMs: number = DEFAULT_CONFIRM_TIMEOUT_MS,
+  ): Promise<void> {
+    const channel = await this.ensureConfirmChannel();
+    const pending = { returned: false };
+    this.pendingConfirms.set(messageId, pending);
+    let confirmTimeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        new Promise<void>((resolve, reject) => {
+          channel.publish(
+            EXCHANGE,
+            routingKey,
+            Buffer.from(JSON.stringify(payload)),
+            {
+              persistent: true,
+              mandatory: true,
+              contentType: 'application/json',
+              messageId,
+            },
+            (error) => (error ? reject(error) : resolve()),
+          );
+        }),
+        new Promise<never>(
+          (_, reject) =>
+            (confirmTimeout = setTimeout(
+              () => reject(new Error('RabbitMQ confirm timeout')),
+              timeoutMs,
+            )),
+        ),
+      ]);
+      if (pending.returned) {
+        throw new Error(`RabbitMQ returned unroutable ${routingKey} event`);
+      }
+    } catch (error) {
+      // Timeout hoặc publish ném lỗi: trạng thái kênh không chắc chắn, bỏ để lần sau mở lại.
+      if (
+        error instanceof Error &&
+        error.message === 'RabbitMQ confirm timeout'
+      ) {
+        this.discardConfirmChannel(channel);
+      }
+      throw error;
+    } finally {
+      clearTimeout(confirmTimeout);
+      if (this.pendingConfirms.get(messageId) === pending) {
+        this.pendingConfirms.delete(messageId);
+      }
+    }
+  }
+
+  private discardConfirmChannel(channel: ConfirmChannel): void {
+    if (this.confirmChannel === channel) this.confirmChannel = null;
+    channel.close().catch(() => undefined);
+  }
+
+  private async ensureConfirmChannel(): Promise<ConfirmChannel> {
+    if (this.confirmChannel) return this.confirmChannel;
+    const base = await this.ensureChannel();
+    const connection = this.connection;
+    if (!base || !connection) {
+      throw new Error('RabbitMQ publisher is not connected');
+    }
+    // Đợi lần mở đang chạy (nếu có) để các lời gọi song song không mở nhiều kênh.
+    const attempt =
+      this.confirmChannelInFlight ??
+      (this.confirmChannelInFlight = this.openConfirmChannel(connection));
+    try {
+      return await attempt;
+    } finally {
+      if (this.confirmChannelInFlight === attempt) {
+        this.confirmChannelInFlight = null;
+      }
+    }
+  }
+
+  private async openConfirmChannel(
+    connection: ChannelModel,
+  ): Promise<ConfirmChannel> {
+    const channel = await connection.createConfirmChannel();
+    try {
+      await channel.assertExchange(EXCHANGE, 'topic', { durable: true });
+    } catch (error) {
+      await channel.close().catch(() => undefined);
+      throw error;
+    }
+    if (this.isShuttingDown || this.connection !== connection) {
+      await channel.close().catch(() => undefined);
+      throw new Error('RabbitMQ publisher is not connected');
+    }
+
+    // Listener đăng ký đúng một lần cho mỗi kênh.
+    channel.on('return', (message) => {
+      const id = message.properties.messageId;
+      const pending = typeof id === 'string' ? this.pendingConfirms.get(id) : undefined;
+      if (pending) pending.returned = true;
+    });
+    channel.on('error', (error) => {
+      this.logger.warn(
+        `[DispatchService] RabbitMQ confirm channel error: ${error.message}`,
+      );
+    });
+    channel.on('close', () => {
+      if (this.confirmChannel === channel) this.confirmChannel = null;
+    });
+
+    this.confirmChannel = channel;
+    return channel;
   }
 
   private async ensureChannel(): Promise<Channel | null> {
@@ -141,8 +274,11 @@ export class RabbitPublisher implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    const staleConfirmChannel = this.confirmChannel;
     this.connection = null;
     this.channel = null;
+    this.confirmChannel = null;
+    staleConfirmChannel?.close().catch(() => undefined);
     this.scheduleReconnect();
   }
 

@@ -8,6 +8,7 @@ type Handlers = Record<string, (...args: any[]) => void>;
 function fakeBroker() {
   const connHandlers: Handlers = {};
   const chanHandlers: Handlers = {};
+  const confirmHandlers: Handlers = {};
   const channel = {
     publish: jest.fn(),
     close: jest.fn().mockResolvedValue(undefined),
@@ -15,14 +16,30 @@ function fakeBroker() {
       chanHandlers[event] = fn;
     }),
   };
+  const confirmChannel = {
+    publish: jest.fn(),
+    assertExchange: jest.fn().mockResolvedValue(undefined),
+    close: jest.fn().mockResolvedValue(undefined),
+    on: jest.fn((event: string, fn: any) => {
+      confirmHandlers[event] = fn;
+    }),
+  };
   const connection = {
     createChannel: jest.fn().mockResolvedValue(channel),
+    createConfirmChannel: jest.fn().mockResolvedValue(confirmChannel),
     close: jest.fn().mockResolvedValue(undefined),
     on: jest.fn((event: string, fn: any) => {
       connHandlers[event] = fn;
     }),
   };
-  return { channel, connection, connHandlers, chanHandlers };
+  return {
+    channel,
+    connection,
+    connHandlers,
+    chanHandlers,
+    confirmChannel,
+    confirmHandlers,
+  };
 }
 
 describe('RabbitPublisher.publish', () => {
@@ -117,6 +134,175 @@ describe('RabbitPublisher.publish', () => {
     const publisher = new RabbitPublisher();
 
     expect(await publisher.publish('k', {})).toBe(false);
+    await publisher.onModuleDestroy();
+  });
+});
+
+describe('RabbitPublisher.publishConfirmed', () => {
+  const connectMock = connect as unknown as jest.Mock;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    connectMock.mockReset();
+  });
+  afterEach(() => jest.useRealTimers());
+
+  /** Cho phép test điều khiển từng callback confirm. */
+  function captureCallbacks(broker: ReturnType<typeof fakeBroker>) {
+    const calls: Array<{ options: any; cb: (err?: Error) => void }> = [];
+    broker.confirmChannel.publish.mockImplementation(
+      (_ex: string, _key: string, _buf: Buffer, options: any, cb: any) => {
+        calls.push({ options, cb });
+      },
+    );
+    return calls;
+  }
+
+  it('resolves on confirm and keeps persistent/mandatory/contentType/messageId', async () => {
+    const broker = fakeBroker();
+    connectMock.mockResolvedValue(broker.connection);
+    const calls = captureCallbacks(broker);
+    const publisher = new RabbitPublisher();
+
+    const done = publisher.publishConfirmed('task.status.changed', { a: 1 }, 'evt-1');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].options).toEqual({
+      persistent: true,
+      mandatory: true,
+      contentType: 'application/json',
+      messageId: 'evt-1',
+    });
+    expect(broker.confirmChannel.publish.mock.calls[0].slice(0, 3)).toEqual([
+      'vector.events',
+      'task.status.changed',
+      Buffer.from(JSON.stringify({ a: 1 })),
+    ]);
+    calls[0].cb();
+    await expect(done).resolves.toBeUndefined();
+    await publisher.onModuleDestroy();
+  });
+
+  it('rejects when the broker nacks and keeps the channel', async () => {
+    const broker = fakeBroker();
+    connectMock.mockResolvedValue(broker.connection);
+    const calls = captureCallbacks(broker);
+    const publisher = new RabbitPublisher();
+
+    const done = publisher.publishConfirmed('k', {}, 'evt-1');
+    const assertion = expect(done).rejects.toThrow('nack');
+    await jest.advanceTimersByTimeAsync(0);
+    calls[0].cb(new Error('nack'));
+    await assertion;
+
+    const next = publisher.publishConfirmed('k', {}, 'evt-2');
+    await jest.advanceTimersByTimeAsync(0);
+    calls[1].cb();
+    await next;
+    expect(broker.connection.createConfirmChannel).toHaveBeenCalledTimes(1);
+    await publisher.onModuleDestroy();
+  });
+
+  it('rejects as unroutable when the broker returns the same messageId', async () => {
+    const broker = fakeBroker();
+    connectMock.mockResolvedValue(broker.connection);
+    const calls = captureCallbacks(broker);
+    const publisher = new RabbitPublisher();
+
+    const done = publisher.publishConfirmed('driver.assigned', {}, 'evt-1');
+    const assertion = expect(done).rejects.toThrow(
+      'RabbitMQ returned unroutable driver.assigned event',
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    broker.confirmHandlers.return({ properties: { messageId: 'evt-1' } });
+    calls[0].cb();
+    await assertion;
+    await publisher.onModuleDestroy();
+  });
+
+  it('rejects after the confirm timeout and reopens the channel next time', async () => {
+    const broker = fakeBroker();
+    connectMock.mockResolvedValue(broker.connection);
+    const calls = captureCallbacks(broker);
+    const publisher = new RabbitPublisher();
+
+    const done = publisher.publishConfirmed('k', {}, 'evt-1');
+    const assertion = expect(done).rejects.toThrow('RabbitMQ confirm timeout');
+    await jest.advanceTimersByTimeAsync(9_999);
+    await jest.advanceTimersByTimeAsync(1);
+    await assertion;
+    expect(broker.confirmChannel.close).toHaveBeenCalled();
+
+    const next = publisher.publishConfirmed('k', {}, 'evt-2');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(broker.connection.createConfirmChannel).toHaveBeenCalledTimes(2);
+    calls[1].cb();
+    await next;
+    await publisher.onModuleDestroy();
+  });
+
+  it('keeps return flags separate for concurrent publishes on one channel', async () => {
+    const broker = fakeBroker();
+    connectMock.mockResolvedValue(broker.connection);
+    const calls = captureCallbacks(broker);
+    const publisher = new RabbitPublisher();
+
+    const a = publisher.publishConfirmed('task.status.changed', {}, 'evt-A');
+    const b = publisher.publishConfirmed('driver.assigned', {}, 'evt-B');
+    const aResult = a.then(
+      () => 'ok',
+      (e: Error) => e.message,
+    );
+    const bResult = b.then(
+      () => 'ok',
+      (e: Error) => e.message,
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(2);
+    expect(broker.connection.createConfirmChannel).toHaveBeenCalledTimes(1);
+    expect(
+      broker.confirmChannel.on.mock.calls.filter(([e]) => e === 'return'),
+    ).toHaveLength(1);
+
+    broker.confirmHandlers.return({ properties: { messageId: 'evt-B' } });
+    calls[0].cb();
+    calls[1].cb();
+
+    expect(await aResult).toBe('ok');
+    expect(await bResult).toBe(
+      'RabbitMQ returned unroutable driver.assigned event',
+    );
+    await publisher.onModuleDestroy();
+  });
+
+  it('drops a closed confirm channel and opens a new one next time', async () => {
+    const broker = fakeBroker();
+    connectMock.mockResolvedValue(broker.connection);
+    const calls = captureCallbacks(broker);
+    const publisher = new RabbitPublisher();
+
+    const first = publisher.publishConfirmed('k', {}, 'evt-1');
+    await jest.advanceTimersByTimeAsync(0);
+    calls[0].cb();
+    await first;
+
+    broker.confirmHandlers.close();
+    const second = publisher.publishConfirmed('k', {}, 'evt-2');
+    await jest.advanceTimersByTimeAsync(0);
+    calls[1].cb();
+    await second;
+    expect(broker.connection.createConfirmChannel).toHaveBeenCalledTimes(2);
+    expect(broker.confirmChannel.assertExchange).toHaveBeenCalledTimes(2);
+    await publisher.onModuleDestroy();
+  });
+
+  it('rejects when the broker is unreachable', async () => {
+    connectMock.mockRejectedValue(new Error('ECONNREFUSED'));
+    const publisher = new RabbitPublisher();
+
+    await expect(publisher.publishConfirmed('k', {}, 'evt-1')).rejects.toThrow(
+      'RabbitMQ publisher is not connected',
+    );
     await publisher.onModuleDestroy();
   });
 });
