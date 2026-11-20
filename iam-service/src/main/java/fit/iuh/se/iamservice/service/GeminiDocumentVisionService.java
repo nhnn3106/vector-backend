@@ -1,6 +1,5 @@
 package fit.iuh.se.iamservice.service;
 
-import fit.iuh.se.iamservice.config.HttpClients;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import fit.iuh.se.iamservice.dto.response.AuthResponse;
@@ -11,13 +10,14 @@ import fit.iuh.se.iamservice.enums.DocumentType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.ClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.Base64;
@@ -96,8 +96,11 @@ public class GeminiDocumentVisionService {
         // bị treo (rớt gói tin, half-open connection) thì request-thread đợi vô
         // thời hạn, không bao giờ vào catch (RestClientException) bên dưới để trả
         // lỗi cho client, và cũng không bao giờ được giải phóng lại vào pool.
-        ClientHttpRequestFactory requestFactory = HttpClients.requestFactory(
-                Duration.ofSeconds(15), Duration.ofSeconds(45));
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .build();
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(Duration.ofSeconds(45));
         this.restClient = RestClient.builder().requestFactory(requestFactory).build();
         this.objectMapper = new ObjectMapper();
     }
