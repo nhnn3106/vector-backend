@@ -38,4 +38,12 @@ check_group JwtAuthenticationFilter \
   fleet-service/src/main/java/iuh/fit/se/fleetservice/security/JwtAuthenticationFilter.java \
   storage-service/src/main/java/fit/iuh/se/storageservice/security/JwtAuthenticationFilter.java
 
+check_group Resilient \
+  order-service/src/main/java/fit/iuh/se/orderservice/client/Resilient.java \
+  payment-service/src/main/java/fit/iuh/se/paymentservice/client/Resilient.java
+
+check_group ResilienceConfig \
+  order-service/src/main/java/fit/iuh/se/orderservice/client/ResilienceConfig.java \
+  payment-service/src/main/java/fit/iuh/se/paymentservice/client/ResilienceConfig.java
+
 exit $status
