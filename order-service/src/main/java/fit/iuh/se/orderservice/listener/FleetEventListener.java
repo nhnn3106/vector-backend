@@ -1345,16 +1345,7 @@ public class FleetEventListener {
             case "SUCCESS", "COMPLETED" -> PickupProgress.COMPLETED;
             default -> safeCurrent;
         };
-        return pickupProgressRank(candidate) > pickupProgressRank(safeCurrent) ? candidate : safeCurrent;
+        return candidate.isAfter(safeCurrent) ? candidate : safeCurrent;
     }
 
-    private static int pickupProgressRank(PickupProgress progress) {
-        return switch (progress) {
-            case UNKNOWN -> 0;
-            case NOT_STARTED -> 1;
-            case EN_ROUTE -> 2;
-            case ARRIVED -> 3;
-            case COMPLETED -> 4;
-        };
-    }
 }
