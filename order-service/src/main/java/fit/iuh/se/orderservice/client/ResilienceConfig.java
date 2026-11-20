@@ -36,6 +36,7 @@ public class ResilienceConfig {
     public static final String IAM = "iam";
     public static final String DISPATCHER = "dispatcher";
     public static final String AI_ROUTING = "ai-routing";
+    public static final String ORDER = "order";
 
     @Bean
     public CircuitBreakerRegistry circuitBreakerRegistry(
