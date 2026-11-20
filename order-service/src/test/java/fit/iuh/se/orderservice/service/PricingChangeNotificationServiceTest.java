@@ -51,8 +51,10 @@ class PricingChangeNotificationServiceTest {
         FeePolicyService feePolicy = mock(FeePolicyService.class);
         FeePolicy defaults = new FeePolicyService(null, properties, new BigDecimal("0.5"), 30, 7).defaults();
         when(feePolicy.policyAt(any())).thenReturn(defaults);
-        service = new PricingChangeNotificationService(restTemplate, rabbitTemplate, enterpriseTiers, driverTiers,
-                new TierPolicy(properties), feePolicy, "http://iam", "http://fleet");
+        service = new PricingChangeNotificationService(
+                fit.iuh.se.orderservice.client.TestGateways.iam(restTemplate, "http://iam"),
+                fit.iuh.se.orderservice.client.TestGateways.fleet(restTemplate, "http://fleet", ""),
+                rabbitTemplate, enterpriseTiers, driverTiers, new TierPolicy(properties), feePolicy);
         when(enterpriseTiers.findAllById(any())).thenReturn(List.of(EnterpriseTier.builder()
                 .enterpriseId(goldEnterprise).ownerUserId(goldOwner).tier(MembershipTier.VANG)
                 .discountRate(new BigDecimal("0.05")).build()));

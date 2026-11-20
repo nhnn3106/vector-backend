@@ -80,7 +80,7 @@ class FleetEventListenerPostgresIntegrationTest {
                 orderRepository,
                 orderHistoryRepository,
                 shipmentUnitRepository,
-                restTemplate,
+                fit.iuh.se.orderservice.client.TestGateways.payment(restTemplate, "http://payment"),
                 orderEventPublisher,
                 driverEscrowService,
                 realJdbcTemplate,

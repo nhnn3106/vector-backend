@@ -1,5 +1,6 @@
 package fit.iuh.se.orderservice.listener;
 
+import fit.iuh.se.orderservice.client.PaymentGateway;
 import fit.iuh.se.orderservice.config.RabbitMQConfig;
 import fit.iuh.se.orderservice.dto.event.AccidentConfirmedEvent;
 import fit.iuh.se.orderservice.dto.event.IncidentReportedEvent;
@@ -37,7 +38,6 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -59,7 +59,7 @@ public class FleetEventListener {
     private final OrderRepository orderRepository;
     private final OrderHistoryRepository orderHistoryRepository;
     private final ShipmentUnitRepository shipmentUnitRepository;
-    private final RestTemplate restTemplate;
+    private final PaymentGateway paymentGateway;
     private final OrderEventPublisher orderEventPublisher;
     private final DriverEscrowService driverEscrowService;
     private final JdbcTemplate jdbcTemplate;
@@ -75,9 +75,6 @@ public class FleetEventListener {
     /** Phí hoàn = tỉ lệ × cước phần kiện hoàn — thu thêm của doanh nghiệp, trả cho tài xế. */
     @Value("${app.return-fee-rate:0.5}")
     private BigDecimal returnFeeRate;
-    // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
-    @Value("${payment-service.url:http://localhost:8084}")
-    private String paymentServiceBaseUrl;
     private final OrderRealtimeNotifier orderRealtimeNotifier;
     // Không qua constructor: test dựng listener bằng mock/constructor không cần biết tới nó.
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -529,24 +526,20 @@ public class FleetEventListener {
                 || (targetStatus == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
         String walletUserId = order.getCustomerId().toString();
         try {
-            String orderRefParams = "&orderId=" + order.getId() + "&orderCode=" + order.getOrderCode();
             if (deliveredOrSettled && "HELD".equals(order.getPaymentStatus())) {
                 // Kiện doanh nghiệp huỷ trước khi lên xe thì không tính cước:
                 // giải ngân phần còn lại, hoàn phần của các kiện đó.
                 BigDecimal refund = cancelledBeforePickupShare(order, units, order.getFinalAmount());
                 BigDecimal settle = order.getFinalAmount().subtract(refund);
                 if (settle.compareTo(BigDecimal.ZERO) > 0) {
-                    String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + settle + "&action=SETTLE" + orderRefParams;
-                    restTemplate.postForEntity(url, null, String.class);
+                    paymentGateway.release(walletUserId, settle, "SETTLE", order.getId(), order.getOrderCode());
                 }
                 if (refund.compareTo(BigDecimal.ZERO) > 0) {
-                    String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + refund + "&action=REFUND" + orderRefParams;
-                    restTemplate.postForEntity(url, null, String.class);
+                    paymentGateway.release(walletUserId, refund, "REFUND", order.getId(), order.getOrderCode());
                 }
                 order.setPaymentStatus("PAID");
             } else if (targetStatus == OrderStatus.CANCELED && "HELD".equals(order.getPaymentStatus())) {
-                String url = paymentServiceBaseUrl + "/api/v1/payments/release?userId=" + walletUserId + "&amount=" + order.getFinalAmount() + "&action=REFUND" + orderRefParams;
-                restTemplate.postForEntity(url, null, String.class);
+                paymentGateway.release(walletUserId, order.getFinalAmount(), "REFUND", order.getId(), order.getOrderCode());
                 order.setPaymentStatus("REFUNDED");
             }
         } catch (Exception e) {

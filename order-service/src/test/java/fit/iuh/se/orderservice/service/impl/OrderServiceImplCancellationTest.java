@@ -75,6 +75,12 @@ class OrderServiceImplCancellationTest {
     @InjectMocks private OrderServiceImpl orderService;
 
     @org.junit.jupiter.api.BeforeEach
+    void wirePaymentGateway() {
+        org.springframework.test.util.ReflectionTestUtils.setField(orderService, "paymentGateway",
+                fit.iuh.se.orderservice.client.TestGateways.payment(restTemplate, "http://payment"));
+    }
+
+    @org.junit.jupiter.api.BeforeEach
     void dispatcherReportsNoCompletedPickup() {
         org.mockito.Mockito.lenient().when(pickupStatusClient.completedPickups(org.mockito.ArgumentMatchers.any()))
                 .thenReturn(java.util.Optional.of(

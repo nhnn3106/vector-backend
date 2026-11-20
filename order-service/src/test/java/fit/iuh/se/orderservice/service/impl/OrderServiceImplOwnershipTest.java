@@ -43,6 +43,12 @@ class OrderServiceImplOwnershipTest {
     @Mock private EnterpriseOwnershipResolver enterpriseOwnershipResolver;
     @InjectMocks private OrderServiceImpl service;
 
+    @org.junit.jupiter.api.BeforeEach
+    void wirePaymentGateway() {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "paymentGateway",
+                fit.iuh.se.orderservice.client.TestGateways.payment(restTemplate, "http://payment"));
+    }
+
     @Test
     void rejectsClientSuppliedCustomerThatIsNotTheEnterpriseWalletOwner() {
         CreateOrderRequest request = new CreateOrderRequest();
