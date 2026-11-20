@@ -1,4 +1,5 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
+import { OrderDispatchStatus } from './statuses';
 
 @Entity('dispatcher_orders')
 @Index('idx_dispatcher_orders_created_at', ['createdAt'])
@@ -35,7 +36,7 @@ export class DispatcherOrder {
    * bàn giao (DispatchService.setHandoffLocation).
    */
   @Column({ name: 'dispatch_status', type: 'varchar', default: 'PENDING' })
-  dispatchStatus: 'PENDING' | 'WAITING_FOR_DRIVER' | 'DISPATCHED' | 'CANCELED' | 'AWAITING_HANDOFF';
+  dispatchStatus: OrderDispatchStatus;
 
   @Column({ name: 'waiting_reason', type: 'varchar', nullable: true })
   waitingReason:

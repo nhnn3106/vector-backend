@@ -9,6 +9,7 @@ import {
   Index,
 } from 'typeorm';
 import { ManifestStop } from './manifest-stop.entity';
+import { ManifestStatus } from './statuses';
 
 @Index('uq_active_manifest_driver', ['driverId'], {
   unique: true,
@@ -39,7 +40,7 @@ export class Manifest {
   zoneId: string | null;
 
   @Column({ type: 'varchar', default: 'ASSIGNED' }) // OFFERED, ASSIGNED, IN_PROGRESS, COMPLETED, REJECTED, CANCELED
-  status: string;
+  status: ManifestStatus;
 
   /**
    * EXPRESS là chuyến riêng: chỉ chở một đơn hỏa tốc, không bao giờ nhận thêm

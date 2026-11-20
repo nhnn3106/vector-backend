@@ -1,5 +1,6 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, ManyToOne, JoinColumn } from 'typeorm';
 import { Manifest } from './manifest.entity';
+import { StopStatus } from './statuses';
 
 @Entity('manifest_stops')
 export class ManifestStop {
@@ -93,7 +94,7 @@ export class ManifestStop {
   // PENDING -> IN_PROGRESS -> ARRIVED -> SUCCESS is the operational lifecycle.
   // COMPLETED remains readable for records created by older mobile clients.
   @Column({ type: 'varchar', default: 'PENDING' }) // PENDING, IN_PROGRESS, ARRIVED, SUCCESS, FAILED, CANCELED
-  status: string;
+  status: StopStatus;
 
   @Column({ name: 'evidence_image_url', type: 'text', nullable: true })
   evidenceImageUrl: string | null;
