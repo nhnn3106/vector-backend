@@ -49,6 +49,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -96,6 +97,45 @@ class FleetEventListenerHandoffFareSplitTest {
     }
 
     @Test
+    void accidentSkipsUnitsThatAlreadyHaveAHandoffFromThisDriver() {
+        Order order = order("COD", OrderStatus.IN_TRANSIT);
+        ShipmentUnit already = order.getShipmentUnits().getFirst();
+        already.setDriverId(driverA);
+        already.setStatus(ShipmentUnitStatus.IN_TRANSIT);
+        already.setPickupProgress(PickupProgress.COMPLETED);
+        ShipmentUnit fresh = addUnit(order, "UNIT-002", ShipmentUnitStatus.IN_TRANSIT, driverA);
+        fresh.setPickupProgress(PickupProgress.COMPLETED);
+        stubOrder(order, List.of());
+        when(shipmentUnitHandoffRepository.findByShipmentUnitIdInAndFromDriverId(any(), eq(driverA)))
+                .thenReturn(List.of(handoff(already, driverA, ShipmentUnitHandoff.Direction.OUTBOUND, 10.0)));
+
+        listener.handleAccidentConfirmed(AccidentConfirmedEvent.builder()
+                .incidentId(UUID.randomUUID()).driverId(driverA).orderIds(List.of(orderId))
+                .lat(10.07).lng(106.0).build());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<ShipmentUnitHandoff>> saved = ArgumentCaptor.forClass(List.class);
+        verify(shipmentUnitHandoffRepository, times(1)).saveAll(saved.capture());
+        assertEquals(List.of(fresh.getId()), saved.getValue().stream().map(ShipmentUnitHandoff::getShipmentUnitId).toList());
+    }
+
+    @Test
+    void accidentWithNothingOnBoardDoesNotQueryOrSaveHandoffs() {
+        Order order = order("COD", OrderStatus.IN_TRANSIT);
+        order.getShipmentUnits().getFirst().setDriverId(driverA);
+        order.getShipmentUnits().getFirst().setStatus(ShipmentUnitStatus.ASSIGNED);
+        order.getShipmentUnits().getFirst().setPickupProgress(PickupProgress.NOT_STARTED);
+        stubOrder(order, List.of());
+
+        listener.handleAccidentConfirmed(AccidentConfirmedEvent.builder()
+                .incidentId(UUID.randomUUID()).driverId(driverA).orderIds(List.of(orderId))
+                .lat(10.07).lng(106.0).build());
+
+        verify(shipmentUnitHandoffRepository, never()).findByShipmentUnitIdInAndFromDriverId(any(), any());
+        verify(shipmentUnitHandoffRepository, never()).saveAll(any());
+    }
+
+    @Test
     void accidentRecordsAHandoffOnlyForUnitsTheDriverHasOnBoard() {
         Order order = order("COD", OrderStatus.IN_TRANSIT);
         ShipmentUnit onBoard = order.getShipmentUnits().getFirst();
@@ -112,9 +152,14 @@ class FleetEventListenerHandoffFareSplitTest {
                 .incidentId(UUID.randomUUID()).driverId(driverA).orderIds(List.of(orderId))
                 .lat(10.07).lng(106.0).build());
 
-        ArgumentCaptor<ShipmentUnitHandoff> saved = ArgumentCaptor.forClass(ShipmentUnitHandoff.class);
-        verify(shipmentUnitHandoffRepository, times(2)).save(saved.capture());
-        Map<UUID, ShipmentUnitHandoff> byUnit = saved.getAllValues().stream()
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<ShipmentUnitHandoff>> saved = ArgumentCaptor.forClass(List.class);
+        verify(shipmentUnitHandoffRepository, times(1)).saveAll(saved.capture());
+        verify(shipmentUnitHandoffRepository, never()).save(any());
+        // MT 8.4: một query tìm kiện đã bàn giao thay cho existsBy từng kiện.
+        verify(shipmentUnitHandoffRepository, times(1)).findByShipmentUnitIdInAndFromDriverId(any(), eq(driverA));
+        assertEquals(2, saved.getValue().size());
+        Map<UUID, ShipmentUnitHandoff> byUnit = saved.getValue().stream()
                 .collect(Collectors.toMap(ShipmentUnitHandoff::getShipmentUnitId, Function.identity()));
         assertEquals(ShipmentUnitHandoff.Direction.OUTBOUND, byUnit.get(onBoard.getId()).getDirection());
         assertEquals(ShipmentUnitHandoff.Direction.RETURN, byUnit.get(returning.getId()).getDirection());

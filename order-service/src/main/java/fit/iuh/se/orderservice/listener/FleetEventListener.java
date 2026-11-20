@@ -42,6 +42,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -759,14 +761,27 @@ public class FleetEventListener {
         if (driverId == null) {
             return;
         }
-        for (ShipmentUnit unit : shipmentUnitRepository.findByOrderId(order.getId())) {
+        List<ShipmentUnit> orderUnits = shipmentUnitRepository.findByOrderId(order.getId());
+        // Một query lấy các kiện đã có dòng bàn giao của tài xế này (nạp lười: không kiện nào đủ điều kiện thì không query).
+        Set<UUID> alreadyHandedOff = null;
+        List<ShipmentUnitHandoff> newHandoffs = new ArrayList<>();
+        for (ShipmentUnit unit : orderUnits) {
             UUID carrier = unit.getDriverId() != null ? unit.getDriverId() : order.getDriverId();
-            if (!driverId.equals(carrier) || unit.getStatus().isTerminal() || !onBoard(unit)
-                    || shipmentUnitHandoffRepository.existsByShipmentUnitIdAndFromDriverId(unit.getId(), driverId)) {
+            if (!driverId.equals(carrier) || unit.getStatus().isTerminal() || !onBoard(unit)) {
+                continue;
+            }
+            if (alreadyHandedOff == null) {
+                alreadyHandedOff = new HashSet<>();
+                for (ShipmentUnitHandoff existing : shipmentUnitHandoffRepository.findByShipmentUnitIdInAndFromDriverId(
+                        orderUnits.stream().map(ShipmentUnit::getId).toList(), driverId)) {
+                    alreadyHandedOff.add(existing.getShipmentUnitId());
+                }
+            }
+            if (alreadyHandedOff.contains(unit.getId())) {
                 continue;
             }
             boolean returning = unit.getReturnCause() != null || unit.getStatus() == ShipmentUnitStatus.RETURNING;
-            shipmentUnitHandoffRepository.save(ShipmentUnitHandoff.builder()
+            newHandoffs.add(ShipmentUnitHandoff.builder()
                     .shipmentUnitId(unit.getId())
                     .orderId(order.getId())
                     .fromDriverId(driverId)
@@ -779,6 +794,9 @@ public class FleetEventListener {
                 log.warn("Kiện {} đơn {} bàn giao sau tai nạn không có GPS — chiều này sẽ trả hết cho tài xế chở tới cuối.",
                         unit.getUnitCode(), order.getId());
             }
+        }
+        if (!newHandoffs.isEmpty()) {
+            shipmentUnitHandoffRepository.saveAll(newHandoffs);
         }
     }
 
