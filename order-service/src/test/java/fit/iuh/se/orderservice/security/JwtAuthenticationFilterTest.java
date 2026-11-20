@@ -210,4 +210,28 @@ class JwtAuthenticationFilterTest {
 
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isSameAs(existing);
     }
+
+    @Test
+    void displayNameClaim_isExposedAsRequestAttribute() throws Exception {
+        String jwt = Jwts.builder().subject("user-1").expiration(inOneHour())
+                .claim("display_name", "Nguyen Van A").claim("roles", List.of("ADMIN"))
+                .signWith(signingKey).compact();
+        MockHttpServletRequest request = bearer(jwt);
+
+        run(filter(""), request);
+
+        assertThat(request.getAttribute(JwtAuthenticationFilter.DISPLAY_NAME_ATTRIBUTE)).isEqualTo("Nguyen Van A");
+    }
+
+    @Test
+    void invalidToken_doesNotExposeDisplayName() throws Exception {
+        SecretKey other = Keys.hmacShaKeyFor("another-secret-another-secret-0123456789".getBytes(StandardCharsets.UTF_8));
+        String jwt = Jwts.builder().subject("user-1").expiration(inOneHour())
+                .claim("display_name", "Hacker").signWith(other).compact();
+        MockHttpServletRequest request = bearer(jwt);
+
+        run(filter(""), request);
+
+        assertThat(request.getAttribute(JwtAuthenticationFilter.DISPLAY_NAME_ATTRIBUTE)).isNull();
+    }
 }
