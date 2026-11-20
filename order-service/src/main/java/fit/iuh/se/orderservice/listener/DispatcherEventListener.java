@@ -8,6 +8,8 @@ import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderContact;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.enums.OrderStatus;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeEvent;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeNotifier;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.service.DriverEscrowService;
@@ -15,7 +17,6 @@ import fit.iuh.se.orderservice.service.OrderService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,7 +40,7 @@ public class DispatcherEventListener {
     private final DriverEscrowService driverEscrowService;
     private final OrderRepository orderRepository;
     private final OrderHistoryRepository orderHistoryRepository;
-    private final SimpMessagingTemplate messagingTemplate;
+    private final OrderRealtimeNotifier orderRealtimeNotifier;
 
     private final JdbcTemplate jdbcTemplate;
     private final PlatformTransactionManager transactionManager;
@@ -190,11 +191,7 @@ public class DispatcherEventListener {
                         .eventType(OrderHistory.DISPATCH_ATTENTION)
                         .build());
 
-                messagingTemplate.convertAndSend("/topic/orders/" + orderId, (Object) Map.of(
-                        "orderId", orderId.toString(),
-                        "status", order.getStatus().name(),
-                        "eventType", "DISPATCH_ATTENTION",
-                        "message", reason));
+                orderRealtimeNotifier.publish(OrderRealtimeEvent.dispatchAttention(orderId, order.getStatus(), reason));
             } catch (Exception exception) {
                 log.error("Failed to record dispatch attention for order {}: {}", orderId, exception.getMessage());
             }

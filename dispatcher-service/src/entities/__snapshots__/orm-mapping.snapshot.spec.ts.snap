@@ -1,0 +1,5733 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`ORM mapping snapshot khớp ánh xạ entity đã chốt 1`] = `
+{
+  "checks": [
+    {
+      "expression": "("actual_model_id" IS NULL AND "actual_provider_id" IS NULL)
+  OR ("actual_model_id" IS NOT NULL AND "actual_provider_id" IS NOT NULL
+    AND "actual_model_id" = "model_id" AND "actual_provider_id" = "provider_id")",
+      "name": "ck_agent_model_attempts_actual_provider",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "expression": "("admitted_at" AT TIME ZONE 'UTC')::date = "budget_day"
+  AND ("finished_at" IS NULL OR "finished_at" >= "admitted_at")
+  AND "projection_expires_at" = "admitted_at" + interval '2592000 seconds'
+  AND "history_expires_at" = "admitted_at" + interval '7776000 seconds'",
+      "name": "ck_agent_model_attempts_clock",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "expression": "("case_kind" = 'REDISPATCH_EXHAUSTED'
+      AND "source_manifest_id" IS NOT NULL
+      AND "source_shipment_unit_ids" IS NULL
+      AND "source_warning_id" IS NULL
+      AND "episode_key" = 'redispatch-exhausted:' || "source_manifest_id"::text)
+    OR ("case_kind" = 'MULTI_VEHICLE_SPLIT'
+      AND "source_order_id" IS NOT NULL
+      AND "source_warning_id" IS NULL
+      AND "source_shipment_unit_ids" IS NOT NULL
+      AND cardinality("source_shipment_unit_ids") BETWEEN 2 AND 100
+      AND "episode_key" = 'multi-vehicle-split:' || "source_order_id"::text)
+    OR ("case_kind" = 'SYNTHETIC'
+      AND "source_manifest_id" IS NULL
+      AND "source_warning_id" IS NULL
+      AND "source_shipment_unit_ids" IS NULL
+      AND "episode_key" = 'synthetic:' || "id"::text)
+    OR ("case_kind" = 'CASCADING_REJECTION'
+      AND "source_manifest_id" IS NOT NULL
+      AND "source_warning_id" IS NOT NULL
+      AND "source_shipment_unit_ids" IS NULL
+      AND "episode_key" = 'cascading-rejection:' || "source_warning_id"::text)",
+      "name": "ck_agent_cases_source_identity",
+      "target": "AgentCase",
+    },
+    {
+      "expression": "("consumed_calls" + "released_calls" < "granted_calls" AND "closed_at" IS NULL)
+  OR ("consumed_calls" + "released_calls" = "granted_calls" AND "closed_at" IS NOT NULL AND "closed_at" >= "created_at")",
+      "name": "ck_agent_budget_reservations_closed",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "expression": "("created_at" AT TIME ZONE 'UTC')::date = "budget_day"
+  AND "history_expires_at" = "created_at" + interval '7776000 seconds'",
+      "name": "ck_agent_budget_reservations_clock",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "expression": "("created_at" AT TIME ZONE 'UTC')::date = "day"
+  AND "history_expires_at" = (("day" + 1)::timestamp AT TIME ZONE 'UTC') + interval '7776000 seconds'",
+      "name": "ck_agent_budget_days_clock",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "expression": "("event_code" IN ('CASE_REGISTERED','ADMISSION_REPLAY','RETENTION_ACTION') AND "run_id" IS NULL)
+ OR ("event_code" NOT IN ('CASE_REGISTERED','ADMISSION_REPLAY','RETENTION_ACTION') AND "run_id" IS NOT NULL)",
+      "name": "ck_agent_audit_log_run_scope",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "("execution_started_at" IS NULL AND "run_deadline_at" IS NULL)
+  OR ("execution_started_at" IS NOT NULL AND "run_deadline_at" IS NOT NULL
+    AND "execution_started_at" >= "created_at" AND "run_deadline_at" > "execution_started_at"
+    AND "run_deadline_at" <= "execution_started_at" + interval '90 seconds')",
+      "name": "ck_agent_runs_execution_clock",
+      "target": "AgentRun",
+    },
+    {
+      "expression": "("input_projection_text" IS NOT NULL AND "projection_purged_at" IS NULL AND octet_length("input_projection_text") <= 49152
+    AND (jsonb_typeof("input_projection_text"::jsonb) = 'object' AND "input_projection_text"::jsonb -> 'schemaVersion' = '1'::jsonb) IS TRUE)
+  OR ("input_projection_text" IS NULL AND "projection_purged_at" IS NOT NULL AND "projection_purged_at" >= "projection_expires_at")",
+      "name": "ck_agent_model_attempts_projection",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "expression": "("input_tokens" IS NULL AND "output_tokens" IS NULL AND "total_tokens" IS NULL)
+  OR ("input_tokens" IS NOT NULL AND "output_tokens" IS NOT NULL AND "total_tokens" IS NOT NULL
+    AND "input_tokens" BETWEEN 0 AND 1000000 AND "output_tokens" BETWEEN 0 AND 1000000
+    AND "total_tokens" = "input_tokens" + "output_tokens")",
+      "name": "ck_agent_model_attempts_usage",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "expression": "("last_model_admitted_at" IS NULL AND "next_model_admission_at" IS NULL)
+ OR ("last_model_admitted_at" IS NOT NULL AND "next_model_admission_at" IS NOT NULL
+ AND (("last_model_admitted_at" >= "created_at" AND "last_model_admitted_at" <= "updated_at"
+ AND "next_model_admission_at" >= "last_model_admitted_at" + interval '1 millisecond' * ceil(60000.0 / "attempts_per_minute")) IS TRUE))",
+      "name": "ck_agent_worker_control_admission_clock",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "expression": "("lease_owner" IS NULL AND "active_run_id" IS NULL AND "lease_expires_at" IS NULL AND "heartbeat_at" IS NULL)
+ OR ("lease_owner" IS NOT NULL AND "active_run_id" IS NOT NULL AND "lease_expires_at" IS NOT NULL AND "heartbeat_at" IS NOT NULL AND "fence_version" > 0)",
+      "name": "ck_agent_worker_control_ownership",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "expression": "("lease_owner" IS NULL AND "lease_token" IS NULL AND "lease_expires_at" IS NULL AND "heartbeat_at" IS NULL)
+  OR ("lease_owner" IS NOT NULL AND "lease_token" IS NOT NULL AND "lease_expires_at" IS NOT NULL AND "heartbeat_at" IS NOT NULL)",
+      "name": "ck_agent_runs_lease_shape",
+      "target": "AgentRun",
+    },
+    {
+      "expression": "("model_id" = 'nvidia/nemotron-3-super-120b-a12b:free' AND "provider_id" = 'nvidia')
+  OR ("model_id" = 'apodex/apodex-1.1-mini:free' AND "provider_id" = 'novita/bf16')",
+      "name": "ck_agent_model_attempts_provider",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "expression": "("projection_text" IS NOT NULL AND "purged_at" IS NULL)
+  OR ("projection_text" IS NULL AND "purged_at" IS NOT NULL AND "purged_at" >= "content_expires_at")",
+      "name": "ck_agent_evidence_purge",
+      "target": "AgentEvidence",
+    },
+    {
+      "expression": "("state" = 'ACTIVE' AND "released_at" IS NULL AND "history_expires_at" IS NULL)
+ OR ("state" = 'RELEASED' AND "released_at" IS NOT NULL AND "history_expires_at" IS NOT NULL
+ AND (("released_at" >= "created_at" AND "history_expires_at" = "released_at" + interval '2160 hours') IS TRUE))",
+      "name": "ck_agent_retention_holds_lifecycle",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "expression": "("state" = 'OPEN' AND "tombstoned_at" IS NULL)
+    OR ("state" = 'TOMBSTONED'
+      AND "tombstoned_at" IS NOT NULL
+      AND "tombstoned_at" >= "created_at"
+      AND "updated_at" >= "tombstoned_at"
+      AND "last_completed_at" IS NULL
+      AND "cooldown_until" IS NULL)",
+      "name": "ck_agent_cases_tombstone",
+      "target": "AgentCase",
+    },
+    {
+      "expression": "("status" = 'ADMITTED' AND "finished_at" IS NULL AND "error_code" IS NULL AND "http_status" IS NULL
+    AND "latency_ms" IS NULL AND "input_tokens" IS NULL AND "output_tokens" IS NULL AND "total_tokens" IS NULL AND "cost_usd" IS NULL
+    AND "actual_model_id" IS NULL AND "actual_provider_id" IS NULL)
+  OR ("status" = 'COMPLETED' AND "finished_at" IS NOT NULL AND "error_code" IS NULL AND "http_status" IS NOT NULL AND "http_status" BETWEEN 200 AND 299)
+  OR ("status" = 'PROVIDER_ERROR' AND "finished_at" IS NOT NULL AND "error_code" IS NOT NULL)
+  OR ("status" IN ('TIMED_OUT','OUTCOME_UNKNOWN') AND "finished_at" IS NOT NULL AND "error_code" IS NOT NULL
+    AND "http_status" IS NULL AND "input_tokens" IS NULL AND "output_tokens" IS NULL AND "total_tokens" IS NULL AND "cost_usd" IS NULL
+    AND "actual_model_id" IS NULL AND "actual_provider_id" IS NULL
+    AND (("status" = 'TIMED_OUT' AND "error_code" = 'MODEL_TIMEOUT') OR ("status" = 'OUTCOME_UNKNOWN' AND "error_code" = 'OUTCOME_UNKNOWN')))",
+      "name": "ck_agent_model_attempts_state",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "expression": "("status" IN ('SUCCEEDED','SKIPPED','FAILED','TIMED_OUT') AND "finished_at" IS NOT NULL
+    AND "lease_owner" IS NULL AND "phase" IS NULL AND "next_attempt_at" IS NULL)
+  OR ("status" IN ('QUEUED','RUNNING','RETRY_WAIT') AND "finished_at" IS NULL)",
+      "name": "ck_agent_runs_terminal",
+      "target": "AgentRun",
+    },
+    {
+      "expression": "(action = 'APPROVE' AND status = 'OFFERED' AND manifest_id IS NOT NULL) OR (action = 'REJECT' AND status = 'REJECTED' AND manifest_id IS NULL)",
+      "name": "ck_agent_approval_result",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "expression": "(CASE WHEN "event_code" <> 'ADMISSION_REPLAY' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['receiptId','outcome']::text[] AND "details" - ARRAY['receiptId','outcome']::text[] = '{}'::jsonb
+    AND ((jsonb_typeof(("details" -> 'receiptId')) = 'string' AND ("details" ->> 'receiptId') ~ '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$') AND (jsonb_typeof(("details" -> 'outcome')) = 'string' AND ("details" ->> 'outcome') IN ('REPLAY','CONFLICT','EXPIRED')))) IS TRUE ELSE FALSE END END) IS TRUE",
+      "name": "ck_agent_audit_log_replay_details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "(CASE WHEN "event_code" <> 'BUDGET_RESERVED' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['reservationId','pool','utcDay','grantedCalls']::text[] AND "details" - ARRAY['reservationId','pool','utcDay','grantedCalls']::text[] = '{}'::jsonb
+    AND ((jsonb_typeof(("details" -> 'reservationId')) = 'string' AND ("details" ->> 'reservationId') ~ '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$') AND (jsonb_typeof(("details" -> 'pool')) = 'string' AND ("details" ->> 'pool') IN ('PROACTIVE','REACTIVE')) AND (jsonb_typeof(("details" -> 'utcDay')) = 'string' AND ("details" ->> 'utcDay') ~ '^([0-9][0-9][2468][048]-02-29|[0-9][0-9][13579][26]-02-29|[0-9][0-9]0[48]-02-29|[02468][048]00-02-29|[13579][26]00-02-29|[0-9]{4}-(0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|[0-9]{4}-(0[469]|11)-(0[1-9]|[12][0-9]|30)|[0-9]{4}-02-(0[1-9]|1[0-9]|2[0-8]))$') AND ((CASE WHEN jsonb_typeof(("details" -> 'grantedCalls')) = 'number' THEN ("details" ->> 'grantedCalls')::numeric ELSE NULL END) BETWEEN 1 AND 2 AND trunc((CASE WHEN jsonb_typeof(("details" -> 'grantedCalls')) = 'number' THEN ("details" ->> 'grantedCalls')::numeric ELSE NULL END)) = (CASE WHEN jsonb_typeof(("details" -> 'grantedCalls')) = 'number' THEN ("details" ->> 'grantedCalls')::numeric ELSE NULL END)))) IS TRUE ELSE FALSE END END) IS TRUE",
+      "name": "ck_agent_audit_log_budget_details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "(CASE WHEN "event_code" <> 'CASE_REGISTERED' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['caseKind']::text[] AND "details" - ARRAY['caseKind']::text[] = '{}'::jsonb
+    AND ((jsonb_typeof(("details" -> 'caseKind')) = 'string' AND ("details" ->> 'caseKind') IN ('REDISPATCH_EXHAUSTED','SYNTHETIC','CASCADING_REJECTION','MULTI_VEHICLE_SPLIT')))) IS TRUE ELSE FALSE END END) IS TRUE",
+      "name": "ck_agent_audit_log_case_details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "(CASE WHEN "event_code" <> 'MODEL_ATTEMPT_RECORDED' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['attemptNo','outcome','model','provider','actualModel','actualProvider','reason','inputTokens','outputTokens','totalTokens','costUsd']::text[] AND "details" - ARRAY['attemptNo','outcome','model','provider','actualModel','actualProvider','reason','inputTokens','outputTokens','totalTokens','costUsd']::text[] = '{}'::jsonb
+    AND (
+  ((CASE WHEN jsonb_typeof(("details" -> 'attemptNo')) = 'number' THEN ("details" ->> 'attemptNo')::numeric ELSE NULL END) BETWEEN 1 AND 4 AND trunc((CASE WHEN jsonb_typeof(("details" -> 'attemptNo')) = 'number' THEN ("details" ->> 'attemptNo')::numeric ELSE NULL END)) = (CASE WHEN jsonb_typeof(("details" -> 'attemptNo')) = 'number' THEN ("details" ->> 'attemptNo')::numeric ELSE NULL END))
+  AND (jsonb_typeof(("details" -> 'outcome')) = 'string' AND ("details" ->> 'outcome') IN ('ADMITTED','COMPLETED','TIMED_OUT','PROVIDER_ERROR','OUTCOME_UNKNOWN'))
+  AND jsonb_typeof(("details" -> 'model')) = 'string' AND jsonb_typeof(("details" -> 'provider')) = 'string'
+  AND ((("details" ->> 'model') = 'nvidia/nemotron-3-super-120b-a12b:free' AND ("details" ->> 'provider') = 'nvidia')
+    OR (("details" ->> 'model') = 'apodex/apodex-1.1-mini:free' AND ("details" ->> 'provider') = 'novita/bf16'))
+  AND ((("details" -> 'actualModel') = 'null'::jsonb AND ("details" -> 'actualProvider') = 'null'::jsonb) OR (jsonb_typeof(("details" -> 'actualModel')) = 'string'
+    AND jsonb_typeof(("details" -> 'actualProvider')) = 'string'
+    AND ("details" ->> 'actualModel') = ("details" ->> 'model') AND ("details" ->> 'actualProvider') = ("details" ->> 'provider')))
+  AND ((("details" -> 'inputTokens') = 'null'::jsonb AND ("details" -> 'outputTokens') = 'null'::jsonb AND ("details" -> 'totalTokens') = 'null'::jsonb) OR (((CASE WHEN jsonb_typeof(("details" -> 'inputTokens')) = 'number' THEN ("details" ->> 'inputTokens')::numeric ELSE NULL END) BETWEEN 0 AND 1000000 AND trunc((CASE WHEN jsonb_typeof(("details" -> 'inputTokens')) = 'number' THEN ("details" ->> 'inputTokens')::numeric ELSE NULL END)) = (CASE WHEN jsonb_typeof(("details" -> 'inputTokens')) = 'number' THEN ("details" ->> 'inputTokens')::numeric ELSE NULL END))
+    AND ((CASE WHEN jsonb_typeof(("details" -> 'outputTokens')) = 'number' THEN ("details" ->> 'outputTokens')::numeric ELSE NULL END) BETWEEN 0 AND 1000000 AND trunc((CASE WHEN jsonb_typeof(("details" -> 'outputTokens')) = 'number' THEN ("details" ->> 'outputTokens')::numeric ELSE NULL END)) = (CASE WHEN jsonb_typeof(("details" -> 'outputTokens')) = 'number' THEN ("details" ->> 'outputTokens')::numeric ELSE NULL END)) AND ((CASE WHEN jsonb_typeof(("details" -> 'totalTokens')) = 'number' THEN ("details" ->> 'totalTokens')::numeric ELSE NULL END) BETWEEN 0 AND 2000000 AND trunc((CASE WHEN jsonb_typeof(("details" -> 'totalTokens')) = 'number' THEN ("details" ->> 'totalTokens')::numeric ELSE NULL END)) = (CASE WHEN jsonb_typeof(("details" -> 'totalTokens')) = 'number' THEN ("details" ->> 'totalTokens')::numeric ELSE NULL END))
+    AND (CASE WHEN jsonb_typeof(("details" -> 'totalTokens')) = 'number' THEN ("details" ->> 'totalTokens')::numeric ELSE NULL END) = (CASE WHEN jsonb_typeof(("details" -> 'inputTokens')) = 'number' THEN ("details" ->> 'inputTokens')::numeric ELSE NULL END) + (CASE WHEN jsonb_typeof(("details" -> 'outputTokens')) = 'number' THEN ("details" ->> 'outputTokens')::numeric ELSE NULL END)))
+  AND (("details" -> 'costUsd') = 'null'::jsonb OR ((jsonb_typeof(("details" -> 'costUsd')) = 'string' AND ("details" ->> 'costUsd') ~ '^(0|[1-9][0-9]{0,7})([.][0-9]{1,12})?$')
+    AND (("details" ->> 'costUsd') ~ '^0([.]0+)?$'
+      OR (("details" ->> 'outcome') = 'PROVIDER_ERROR' AND ("details" ->> 'reason') = 'COST_POLICY_VIOLATION'))))
+  AND ((("details" ->> 'outcome') IN ('ADMITTED','COMPLETED') AND ("details" -> 'reason') = 'null'::jsonb)
+    OR (("details" ->> 'outcome') = 'TIMED_OUT' AND (jsonb_typeof(("details" -> 'reason')) = 'string' AND ("details" ->> 'reason') IN ('MODEL_TIMEOUT')))
+    OR (("details" ->> 'outcome') = 'OUTCOME_UNKNOWN' AND (jsonb_typeof(("details" -> 'reason')) = 'string' AND ("details" ->> 'reason') IN ('OUTCOME_UNKNOWN')))
+    OR (("details" ->> 'outcome') = 'PROVIDER_ERROR' AND (jsonb_typeof(("details" -> 'reason')) = 'string' AND ("details" ->> 'reason') IN ('PROVIDER_ERROR','RATE_LIMITED','COST_POLICY_VIOLATION'))))
+  AND (("details" ->> 'outcome') NOT IN ('ADMITTED','TIMED_OUT','OUTCOME_UNKNOWN')
+    OR ((("details" -> 'actualModel') = 'null'::jsonb AND ("details" -> 'actualProvider') = 'null'::jsonb) AND (("details" -> 'inputTokens') = 'null'::jsonb AND ("details" -> 'outputTokens') = 'null'::jsonb AND ("details" -> 'totalTokens') = 'null'::jsonb) AND ("details" -> 'costUsd') = 'null'::jsonb)))) IS TRUE ELSE FALSE END END) IS TRUE",
+      "name": "ck_agent_audit_log_model_details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "(CASE WHEN "event_code" <> 'RETENTION_ACTION' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['operationId','action','target','evidenceCount','attemptCount','deletedRowCount']::text[] AND "details" - ARRAY['operationId','action','target','evidenceCount','attemptCount','deletedRowCount']::text[] = '{}'::jsonb
+    AND ((jsonb_typeof(("details" -> 'operationId')) = 'string' AND ("details" ->> 'operationId') ~ '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$')
+    AND lower(("details" ->> 'operationId')) = "id"::text
+    AND "case_id" IS NOT NULL AND "run_id" IS NULL
+    AND (jsonb_typeof(("details" -> 'action')) = 'string' AND ("details" ->> 'action') IN ('CONTENT_PURGE','HISTORY_DELETE'))
+    AND (jsonb_typeof(("details" -> 'target')) = 'string' AND ("details" ->> 'target') IN ('EVIDENCE','MODEL_INPUT','RUN_HISTORY'))
+    AND ((CASE WHEN jsonb_typeof(("details" -> 'evidenceCount')) = 'number' THEN ("details" ->> 'evidenceCount')::numeric ELSE NULL END) BETWEEN 0 AND 1000 AND trunc((CASE WHEN jsonb_typeof(("details" -> 'evidenceCount')) = 'number' THEN ("details" ->> 'evidenceCount')::numeric ELSE NULL END)) = (CASE WHEN jsonb_typeof(("details" -> 'evidenceCount')) = 'number' THEN ("details" ->> 'evidenceCount')::numeric ELSE NULL END))
+    AND ((CASE WHEN jsonb_typeof(("details" -> 'attemptCount')) = 'number' THEN ("details" ->> 'attemptCount')::numeric ELSE NULL END) BETWEEN 0 AND 1000 AND trunc((CASE WHEN jsonb_typeof(("details" -> 'attemptCount')) = 'number' THEN ("details" ->> 'attemptCount')::numeric ELSE NULL END)) = (CASE WHEN jsonb_typeof(("details" -> 'attemptCount')) = 'number' THEN ("details" ->> 'attemptCount')::numeric ELSE NULL END))
+    AND ((CASE WHEN jsonb_typeof(("details" -> 'deletedRowCount')) = 'number' THEN ("details" ->> 'deletedRowCount')::numeric ELSE NULL END) BETWEEN 0 AND 1000 AND trunc((CASE WHEN jsonb_typeof(("details" -> 'deletedRowCount')) = 'number' THEN ("details" ->> 'deletedRowCount')::numeric ELSE NULL END)) = (CASE WHEN jsonb_typeof(("details" -> 'deletedRowCount')) = 'number' THEN ("details" ->> 'deletedRowCount')::numeric ELSE NULL END))
+    AND ((("details" ->> 'action') = 'CONTENT_PURGE' AND (CASE WHEN jsonb_typeof(("details" -> 'deletedRowCount')) = 'number' THEN ("details" ->> 'deletedRowCount')::numeric ELSE NULL END) = 0
+      AND ((("details" ->> 'target') = 'EVIDENCE' AND (CASE WHEN jsonb_typeof(("details" -> 'evidenceCount')) = 'number' THEN ("details" ->> 'evidenceCount')::numeric ELSE NULL END) > 0 AND (CASE WHEN jsonb_typeof(("details" -> 'attemptCount')) = 'number' THEN ("details" ->> 'attemptCount')::numeric ELSE NULL END) = 0)
+        OR (("details" ->> 'target') = 'MODEL_INPUT' AND (CASE WHEN jsonb_typeof(("details" -> 'attemptCount')) = 'number' THEN ("details" ->> 'attemptCount')::numeric ELSE NULL END) > 0 AND (CASE WHEN jsonb_typeof(("details" -> 'evidenceCount')) = 'number' THEN ("details" ->> 'evidenceCount')::numeric ELSE NULL END) = 0)))
+      OR (("details" ->> 'action') = 'HISTORY_DELETE' AND ("details" ->> 'target') = 'RUN_HISTORY'
+        AND (CASE WHEN jsonb_typeof(("details" -> 'deletedRowCount')) = 'number' THEN ("details" ->> 'deletedRowCount')::numeric ELSE NULL END) > 0 AND (CASE WHEN jsonb_typeof(("details" -> 'evidenceCount')) = 'number' THEN ("details" ->> 'evidenceCount')::numeric ELSE NULL END) = 0 AND (CASE WHEN jsonb_typeof(("details" -> 'attemptCount')) = 'number' THEN ("details" ->> 'attemptCount')::numeric ELSE NULL END) = 0)))) IS TRUE ELSE FALSE END END) IS TRUE",
+      "name": "ck_agent_audit_log_retention_details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "(CASE WHEN "event_code" <> 'RETENTION_HOLD_CHANGED' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['holderType','holderId','state']::text[] AND "details" - ARRAY['holderType','holderId','state']::text[] = '{}'::jsonb
+    AND ((jsonb_typeof(("details" -> 'holderType')) = 'string' AND ("details" ->> 'holderType') IN ('WORKFLOW','ADMISSION_RECEIPT','RECOVERY')) AND (jsonb_typeof(("details" -> 'holderId')) = 'string' AND ("details" ->> 'holderId') ~ '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$') AND (jsonb_typeof(("details" -> 'state')) = 'string' AND ("details" ->> 'state') IN ('ACTIVE','RELEASED')))) IS TRUE ELSE FALSE END END) IS TRUE",
+      "name": "ck_agent_audit_log_hold_details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "(CASE WHEN "event_code" <> 'RUN_ADMITTED' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['generation','trigger']::text[] AND "details" - ARRAY['generation','trigger']::text[] = '{}'::jsonb
+    AND ((CASE WHEN (jsonb_typeof(("details" -> 'generation')) = 'string' AND ("details" ->> 'generation') ~ '^(0|[1-9][0-9]{0,15})$')
+  THEN ("details" ->> 'generation')::numeric <= 9007199254740991 ELSE FALSE END) AND (jsonb_typeof(("details" -> 'trigger')) = 'string' AND ("details" ->> 'trigger') IN ('PROACTIVE','REACTIVE','SMOKE')))) IS TRUE ELSE FALSE END END) IS TRUE",
+      "name": "ck_agent_audit_log_admission_details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "(CASE WHEN "event_code" <> 'RUN_STATE_CHANGED' THEN TRUE ELSE
+    CASE WHEN jsonb_typeof("details") = 'object' THEN
+    ("details" ?& ARRAY['fromStatus','toStatus']::text[] AND "details" - ARRAY['fromStatus','toStatus']::text[] = '{}'::jsonb
+    AND ((jsonb_typeof(("details" -> 'fromStatus')) = 'string' AND ("details" ->> 'fromStatus') IN ('QUEUED','RUNNING','RETRY_WAIT','SUCCEEDED','SKIPPED','FAILED','TIMED_OUT')) AND (jsonb_typeof(("details" -> 'toStatus')) = 'string' AND ("details" ->> 'toStatus') IN ('QUEUED','RUNNING','RETRY_WAIT','SUCCEEDED','SKIPPED','FAILED','TIMED_OUT')) AND ("details" ->> 'fromStatus') <> ("details" ->> 'toStatus'))) IS TRUE ELSE FALSE END END) IS TRUE",
+      "name": "ck_agent_audit_log_state_details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "(CASE WHEN jsonb_typeof("details") = 'object' THEN (("event_code" = 'CASE_REGISTERED' AND "details" ?& ARRAY['caseKind']::text[] AND "details" - ARRAY['caseKind']::text[] = '{}'::jsonb) OR ("event_code" = 'RUN_ADMITTED' AND "details" ?& ARRAY['generation','trigger']::text[] AND "details" - ARRAY['generation','trigger']::text[] = '{}'::jsonb) OR ("event_code" = 'RUN_STATE_CHANGED' AND "details" ?& ARRAY['fromStatus','toStatus']::text[] AND "details" - ARRAY['fromStatus','toStatus']::text[] = '{}'::jsonb) OR ("event_code" = 'BUDGET_RESERVED' AND "details" ?& ARRAY['reservationId','pool','utcDay','grantedCalls']::text[] AND "details" - ARRAY['reservationId','pool','utcDay','grantedCalls']::text[] = '{}'::jsonb) OR ("event_code" = 'MODEL_ATTEMPT_RECORDED' AND "details" ?& ARRAY['attemptNo','outcome','model','provider','actualModel','actualProvider','reason','inputTokens','outputTokens','totalTokens','costUsd']::text[] AND "details" - ARRAY['attemptNo','outcome','model','provider','actualModel','actualProvider','reason','inputTokens','outputTokens','totalTokens','costUsd']::text[] = '{}'::jsonb) OR ("event_code" = 'RETENTION_HOLD_CHANGED' AND "details" ?& ARRAY['holderType','holderId','state']::text[] AND "details" - ARRAY['holderType','holderId','state']::text[] = '{}'::jsonb) OR ("event_code" = 'ADMISSION_REPLAY' AND "details" ?& ARRAY['receiptId','outcome']::text[] AND "details" - ARRAY['receiptId','outcome']::text[] = '{}'::jsonb) OR ("event_code" = 'RETENTION_ACTION' AND "details" ?& ARRAY['operationId','action','target','evidenceCount','attemptCount','deletedRowCount']::text[] AND "details" - ARRAY['operationId','action','target','evidenceCount','attemptCount','deletedRowCount']::text[] = '{}'::jsonb)) IS TRUE ELSE FALSE END) IS TRUE",
+      "name": "ck_agent_audit_log_details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "(jsonb_typeof(snapshot_text::jsonb) = 'object'
+    AND snapshot_text::jsonb -> 'schemaVersion' = '1'::jsonb
+    AND snapshot_text::jsonb ->> 'kind' = kind
+    AND snapshot_text::jsonb ->> 'caseRef' = case_ref
+    AND snapshot_text::jsonb -> 'persistent' = 'false'::jsonb
+    AND snapshot_text::jsonb -> 'executionAuthority' = 'false'::jsonb
+    AND snapshot_text::jsonb -> 'requiresHumanApproval' = 'true'::jsonb) IS TRUE",
+      "name": "ck_agent_decisions_payload",
+      "target": "AgentDecision",
+    },
+    {
+      "expression": "(outcome = 'DRIVER_REJECTED' AND reason_code IS NOT NULL) OR (outcome <> 'DRIVER_REJECTED' AND reason_code IS NULL AND reason_note IS NULL)",
+      "name": "ck_offer_outcome_reason",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "expression": "(scope_status = 'KNOWN' AND scope_fingerprint ~ '^[a-f0-9]{64}$' AND cardinality(shipment_unit_ids) BETWEEN 1 AND 100) OR (scope_status = 'UNIT_SCOPE_UNKNOWN' AND scope_fingerprint IS NULL)",
+      "name": "ck_offer_outcome_scope",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "expression": ""actor_ref" ~ '^actor_[a-f0-9]{64}$'",
+      "name": "ck_agent_audit_log_actor",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": ""admitted_generation" BETWEEN 0 AND 9007199254740991",
+      "name": "ck_agent_admission_receipts_generation",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "expression": ""attempt_no" BETWEEN 1 AND 4 AND "pool" IN ('PROACTIVE','REACTIVE')
+  AND "lease_version" > 0 AND "worker_fence_version" > 0",
+      "name": "ck_agent_model_attempts_identity",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "expression": ""attempts_per_minute" BETWEEN 1 AND 10",
+      "name": "ck_agent_worker_control_rate",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "expression": ""case_kind" IN ('REDISPATCH_EXHAUSTED', 'SYNTHETIC', 'CASCADING_REJECTION', 'MULTI_VEHICLE_SPLIT')",
+      "name": "ck_agent_cases_kind",
+      "target": "AgentCase",
+    },
+    {
+      "expression": ""content_expires_at" = "created_at" + interval '2592000 seconds'
+  AND "history_expires_at" = "created_at" + interval '7776000 seconds'",
+      "name": "ck_agent_evidence_retention",
+      "target": "AgentEvidence",
+    },
+    {
+      "expression": ""created_at" >= "admitted_at" AND "guarantee_until" >= "created_at" + interval '2160 hours'",
+      "name": "ck_agent_admission_receipts_clock",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "expression": ""created_at" >= "occurred_at" AND "history_expires_at" = "occurred_at" + interval '2160 hours'",
+      "name": "ck_agent_audit_log_clock",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": ""duration_ms" BETWEEN 0 AND 9007199254740991",
+      "name": "ck_agent_evidence_duration",
+      "target": "AgentEvidence",
+    },
+    {
+      "expression": ""event_code" IN ('CASE_REGISTERED','RUN_ADMITTED','RUN_STATE_CHANGED','BUDGET_RESERVED','MODEL_ATTEMPT_RECORDED','RETENTION_HOLD_CHANGED','ADMISSION_REPLAY','RETENTION_ACTION')",
+      "name": "ck_agent_audit_log_event",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": ""fence_version" >= 0",
+      "name": "ck_agent_worker_control_fence",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "expression": ""finished_at" IS NULL OR
+  ("finished_at" >= "created_at" AND ("execution_started_at" IS NULL OR "finished_at" >= "execution_started_at"))",
+      "name": "ck_agent_runs_finished_clock",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""generation" BETWEEN 0 AND 9007199254740991",
+      "name": "ck_agent_runs_generation",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""global_limit" BETWEEN 0 AND 30 AND "proactive_limit" BETWEEN 0 AND 20
+  AND "reactive_limit" BETWEEN 0 AND 10 AND "proactive_limit" + "reactive_limit" <= "global_limit"",
+      "name": "ck_agent_budget_days_limits",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "expression": ""granted_calls" BETWEEN 1 AND 2 AND "consumed_calls" >= 0 AND "released_calls" >= 0
+  AND "consumed_calls" + "released_calls" <= "granted_calls"",
+      "name": "ck_agent_budget_reservations_accounting",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "expression": ""holder_type" IN ('WORKFLOW','ADMISSION_RECEIPT','RECOVERY')",
+      "name": "ck_agent_retention_holds_holder",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "expression": ""infrastructure_attempts" BETWEEN 0 AND 3 AND "model_http_attempts" BETWEEN 0 AND 4 AND "tool_executions" BETWEEN 0 AND 8",
+      "name": "ck_agent_runs_counters",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""input_fingerprint" ~ '^[a-f0-9]{64}$' AND "output_fingerprint" ~ '^[a-f0-9]{64}$'",
+      "name": "ck_agent_evidence_fingerprints",
+      "target": "AgentEvidence",
+    },
+    {
+      "expression": ""lease_owner" IS NULL OR (("heartbeat_at" >= "created_at" AND "heartbeat_at" <= "updated_at"
+ AND "lease_expires_at" > "heartbeat_at" AND "lease_expires_at" <= "heartbeat_at" + interval '120 seconds') IS TRUE)",
+      "name": "ck_agent_worker_control_lease_clock",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "expression": ""lease_owner" IS NULL OR
+  ("execution_started_at" IS NOT NULL AND "run_deadline_at" IS NOT NULL
+    AND "heartbeat_at" IS NOT NULL AND "lease_expires_at" IS NOT NULL
+    AND "heartbeat_at" >= "execution_started_at" AND "heartbeat_at" < "run_deadline_at"
+    AND "lease_expires_at" > "heartbeat_at" AND "lease_expires_at" <= "heartbeat_at" + interval '120 seconds')",
+      "name": "ck_agent_runs_lease_clock",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""lease_token" > 0",
+      "name": "ck_agent_evidence_lease",
+      "target": "AgentEvidence",
+    },
+    {
+      "expression": ""lease_version" > 0",
+      "name": "ck_agent_budget_reservations_lease",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "expression": ""lease_version" >= 0
+  AND ("lease_token" IS NULL OR ("lease_token" > 0 AND "lease_token" = "lease_version"))
+  AND ("worker_fence_version" IS NULL OR "worker_fence_version" > 0)
+  AND ("status" <> 'RUNNING' OR "worker_fence_version" IS NOT NULL)",
+      "name": "ck_agent_runs_fences",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""next_generation" BETWEEN 0 AND 9007199254740992",
+      "name": "ck_agent_cases_generation_cursor",
+      "target": "AgentCase",
+    },
+    {
+      "expression": ""operation" IN ('ADMIT_RUN')",
+      "name": "ck_agent_admission_receipts_operation",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "expression": ""pool" IN ('PROACTIVE','REACTIVE')",
+      "name": "ck_agent_budget_reservations_pool",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "expression": ""proactive_reserved" >= 0 AND "proactive_consumed" >= 0 AND "reactive_reserved" >= 0 AND "reactive_consumed" >= 0
+  AND "proactive_reserved" + "proactive_consumed" <= "proactive_limit"
+  AND "reactive_reserved" + "reactive_consumed" <= "reactive_limit"
+  AND "proactive_reserved" + "proactive_consumed" + "reactive_reserved" + "reactive_consumed" <= "global_limit"",
+      "name": "ck_agent_budget_days_counters",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "expression": ""projection_text" IS NULL OR (
+  jsonb_typeof("projection_text"::jsonb) = 'object'
+  AND "projection_text"::jsonb -> 'schemaVersion' = '1'::jsonb
+  AND "projection_text"::jsonb ->> 'toolCallId' = "tool_call_id"::text
+  AND "projection_text"::jsonb ->> 'status' IN ('OK','PARTIAL','ERROR')
+  AND CASE WHEN "projection_text"::jsonb ->> 'status' = 'ERROR'
+    THEN "projection_text"::jsonb ->> 'toolName'
+    ELSE "projection_text"::jsonb #>> '{data,toolName}' END = "tool_name"
+  ) IS TRUE",
+      "name": "ck_agent_evidence_projection_identity",
+      "target": "AgentEvidence",
+    },
+    {
+      "expression": ""projection_text" IS NULL OR octet_length("projection_text") <= 8192",
+      "name": "ck_agent_evidence_projection_bytes",
+      "target": "AgentEvidence",
+    },
+    {
+      "expression": ""request_fingerprint" ~ '^[a-f0-9]{64}$'
+  AND ("error_code" IS NULL OR "error_code" ~ '^[A-Z][A-Z0-9_]{0,79}$')
+  AND ("http_status" IS NULL OR "http_status" BETWEEN 100 AND 599)
+  AND ("latency_ms" IS NULL OR "latency_ms" BETWEEN 0 AND 90000)
+  AND ("cost_usd" IS NULL OR "cost_usd" BETWEEN 0 AND 99999999.999999999999)
+  AND ("cost_usd" IS NULL OR "cost_usd" = 0 OR
+    ("status" = 'PROVIDER_ERROR' AND "error_code" IS NOT NULL AND "error_code" = 'COST_POLICY_VIOLATION'))",
+      "name": "ck_agent_model_attempts_metadata",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "expression": ""review_deadline" IS NULL OR "review_deadline" >= "created_at"",
+      "name": "ck_agent_retention_holds_review",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "expression": ""schema_version" = 1 AND "hash_version" = 1",
+      "name": "ck_agent_admission_receipts_version",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "expression": ""schema_version" = 1 AND "policy_version" ~ '^[a-zA-Z0-9.-]{1,64}$'",
+      "name": "ck_agent_runs_versions",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""schema_version" = 1 AND "redaction_version" = 1",
+      "name": "ck_agent_evidence_versions",
+      "target": "AgentEvidence",
+    },
+    {
+      "expression": ""schema_version" = 1",
+      "name": "ck_agent_audit_log_version",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": ""schema_version" = 1",
+      "name": "ck_agent_retention_holds_version",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "expression": ""scope_hash" ~ '^[a-f0-9]{64}$' AND "key_hash" ~ '^[a-f0-9]{64}$' AND "request_fingerprint" ~ '^[a-f0-9]{64}$'",
+      "name": "ck_agent_admission_receipts_hashes",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "expression": ""slot_id" = 'model-worker-v1'",
+      "name": "ck_agent_worker_control_singleton",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "expression": ""state" IN ('ACTIVE','RELEASED')",
+      "name": "ck_agent_retention_holds_state",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "expression": ""state" IN ('OPEN', 'TOMBSTONED')",
+      "name": "ck_agent_cases_state",
+      "target": "AgentCase",
+    },
+    {
+      "expression": ""status" <> 'QUEUED' OR
+  ("lease_owner" IS NULL AND "execution_started_at" IS NULL AND "run_deadline_at" IS NULL
+    AND "phase" IS NULL AND "lease_version" = 0 AND "worker_fence_version" IS NULL
+    AND "infrastructure_attempts" = 0 AND "model_http_attempts" = 0
+    AND "tool_executions" = 0 AND "next_attempt_at" IS NULL)",
+      "name": "ck_agent_runs_queued",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""status" <> 'RETRY_WAIT' OR
+  ("execution_started_at" IS NOT NULL AND "run_deadline_at" IS NOT NULL
+    AND "lease_owner" IS NULL AND "phase" IS NULL AND "error_code" IS NOT NULL
+    AND "next_attempt_at" IS NOT NULL AND "infrastructure_attempts" BETWEEN 1 AND 2
+    AND "lease_version" > 0 AND "next_attempt_at" >= "execution_started_at"
+    AND "next_attempt_at" < "run_deadline_at")",
+      "name": "ck_agent_runs_retry_wait",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""status" <> 'RUNNING' OR
+  ("execution_started_at" IS NOT NULL AND "run_deadline_at" IS NOT NULL
+    AND "lease_owner" IS NOT NULL AND "lease_token" IS NOT NULL
+    AND "lease_expires_at" IS NOT NULL AND "heartbeat_at" IS NOT NULL
+    AND "phase" IS NOT NULL AND "infrastructure_attempts" >= 1
+    AND "lease_version" > 0 AND "next_attempt_at" IS NULL)",
+      "name": "ck_agent_runs_running",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""status" <> 'SUCCEEDED' OR
+  ("execution_started_at" IS NOT NULL AND "run_deadline_at" IS NOT NULL
+    AND "finished_at" IS NOT NULL AND "finished_at" < "run_deadline_at")",
+      "name": "ck_agent_runs_success",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""status" <> 'TIMED_OUT' OR
+  ("execution_started_at" IS NOT NULL AND "run_deadline_at" IS NOT NULL
+    AND "finished_at" IS NOT NULL AND "finished_at" >= "run_deadline_at")",
+      "name": "ck_agent_runs_timeout",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""status" = 'SUCCEEDED' OR "outcome" = 'NONE'",
+      "name": "ck_agent_runs_outcome",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""status" IN ('QUEUED','RUNNING','RETRY_WAIT','SUCCEEDED','SKIPPED','FAILED','TIMED_OUT')
+  AND ("phase" IS NULL OR "phase" IN ('VALIDATING','INVESTIGATING','SIMULATING','RECOMMENDING','PERSISTING'))
+  AND "trigger" IN ('PROACTIVE','REACTIVE','SMOKE')
+  AND "outcome" IN ('PROPOSAL','ADVISORY','NONE')
+  AND "reasoning_mode" IN ('LLM','DETERMINISTIC')
+  AND ("error_code" IS NULL OR "error_code" ~ '^[A-Z][A-Z0-9_]{0,79}$')",
+      "name": "ck_agent_runs_enums",
+      "target": "AgentRun",
+    },
+    {
+      "expression": ""tool_name" IN ('get_redispatch_case','get_order_context','find_dispatch_candidates','get_dispatch_constraints','simulate_dispatch_options')",
+      "name": "ck_agent_evidence_tool",
+      "target": "AgentEvidence",
+    },
+    {
+      "expression": ""updated_at" >= "created_at"",
+      "name": "ck_agent_worker_control_clock",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "expression": ""updated_at" >= "created_at"
+    AND ("last_completed_at" IS NULL OR "last_completed_at" >= "created_at")
+    AND ("cooldown_until" IS NULL OR
+      ("last_completed_at" IS NOT NULL AND "cooldown_until" >= "last_completed_at"))",
+      "name": "ck_agent_cases_timestamps",
+      "target": "AgentCase",
+    },
+    {
+      "expression": ""updated_at" >= "created_at"
+  AND (("finished_at" IS NULL AND "history_expires_at" IS NULL)
+    OR ("finished_at" IS NOT NULL AND "history_expires_at" IS NOT NULL
+      AND "history_expires_at" = "finished_at" + interval '7776000 seconds'))",
+      "name": "ck_agent_runs_history",
+      "target": "AgentRun",
+    },
+    {
+      "expression": "cardinality(shipment_unit_ids) BETWEEN 1 AND 100",
+      "name": "ck_rejection_warning_units",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "expression": "cardinality(threshold_outcome_ids) BETWEEN 2 AND 100 AND streak_start_outcome_id = threshold_outcome_ids[1]",
+      "name": "ck_rejection_warning_threshold",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "expression": "char_length(actor_id) BETWEEN 1 AND 200",
+      "name": "ck_agent_approval_actor",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "expression": "decision_fingerprint ~ '^[a-f0-9]{64}$'",
+      "name": "ck_agent_approval_decision_hash",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "expression": "history_expires_at = created_at + interval '2160 hours'",
+      "name": "ck_agent_decisions_clock",
+      "target": "AgentDecision",
+    },
+    {
+      "expression": "jsonb_typeof("config_snapshot") = 'object' AND "config_fingerprint" ~ '^[a-f0-9]{64}$'",
+      "name": "ck_agent_runs_config",
+      "target": "AgentRun",
+    },
+    {
+      "expression": "kind IN ('ADVISORY','PROPOSAL_DRAFT','SKIPPED')",
+      "name": "ck_agent_decisions_kind",
+      "target": "AgentDecision",
+    },
+    {
+      "expression": "octet_length(convert_to("details"::text, 'UTF8')) <= 8192",
+      "name": "ck_agent_audit_log_details_bytes",
+      "target": "AgentAuditLog",
+    },
+    {
+      "expression": "octet_length(snapshot_text) BETWEEN 2 AND 49152",
+      "name": "ck_agent_decisions_bytes",
+      "target": "AgentDecision",
+    },
+    {
+      "expression": "offer_attempt > 0",
+      "name": "ck_offer_outcome_attempt",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "expression": "outcome IN ('DRIVER_REJECTED', 'OFFER_TIMEOUT', 'ACCEPTED')",
+      "name": "ck_offer_outcome_kind",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "expression": "payload_fingerprint ~ '^[a-f0-9]{64}$'",
+      "name": "ck_agent_decisions_hash",
+      "target": "AgentDecision",
+    },
+    {
+      "expression": "proposal_id ~ '^[a-f0-9]{64}$'",
+      "name": "ck_agent_approval_proposal_hash",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "expression": "reason IS NULL OR (char_length(reason) BETWEEN 1 AND 500 AND reason = btrim(reason))",
+      "name": "ck_agent_approval_reason",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "expression": "reason_code IS DISTINCT FROM 'OTHER' OR reason_note IS NOT NULL",
+      "name": "ck_offer_outcome_other_note",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "expression": "reason_code IS NULL OR reason_code IN ('UNSPECIFIED', 'PICKUP_ACCESS_DIFFICULT', 'PICKUP_TOO_FAR', 'DELIVERY_TOO_FAR', 'INSUFFICIENT_ESCROW', 'SCHEDULE_CONFLICT', 'VEHICLE_CARGO_MISMATCH', 'OTHER')",
+      "name": "ck_offer_outcome_reason_code",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "expression": "reason_note IS NULL OR (char_length(reason_note) BETWEEN 1 AND 500 AND reason_note = btrim(reason_note))",
+      "name": "ck_offer_outcome_note",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "expression": "request_fingerprint ~ '^[a-f0-9]{64}$'",
+      "name": "ck_agent_approval_request_hash",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "expression": "schema_version = 1",
+      "name": "ck_agent_approval_version",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "expression": "schema_version = 1",
+      "name": "ck_agent_decisions_version",
+      "target": "AgentDecision",
+    },
+    {
+      "expression": "scope_fingerprint ~ '^[a-f0-9]{64}$'",
+      "name": "ck_rejection_warning_fingerprint",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "expression": "updated_at = created_at",
+      "name": "ck_agent_approval_clock",
+      "target": "AgentApprovalReceipt",
+    },
+  ],
+  "columns": [
+    {
+      "mode": "createDate",
+      "options": {
+        "name": "created_at",
+        "type": "timestamp with time zone",
+      },
+      "propertyName": "createdAt",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "createDate",
+      "options": {
+        "name": "created_at",
+        "type": "timestamptz",
+      },
+      "propertyName": "createdAt",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "createDate",
+      "options": {
+        "name": "created_at",
+        "type": "timestamptz",
+      },
+      "propertyName": "createdAt",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "mode": "createDate",
+      "options": {
+        "name": "created_at",
+        "type": "timestamptz",
+      },
+      "propertyName": "createdAt",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "createDate",
+      "options": {
+        "name": "created_at",
+      },
+      "propertyName": "createdAt",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "createDate",
+      "options": {
+        "name": "created_at",
+      },
+      "propertyName": "createdAt",
+      "target": "Manifest",
+    },
+    {
+      "mode": "createDate",
+      "options": {
+        "name": "created_at",
+      },
+      "propertyName": "createdAt",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "createDate",
+      "options": {
+        "name": "created_at",
+      },
+      "propertyName": "createdAt",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "array": true,
+        "name": "shipment_unit_ids",
+        "type": "uuid",
+      },
+      "propertyName": "shipmentUnitIds",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "array": true,
+        "name": "shipment_unit_ids",
+        "type": "uuid",
+      },
+      "propertyName": "shipmentUnitIds",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "array": true,
+        "name": "source_shipment_unit_ids",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "sourceShipmentUnitIds",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "array": true,
+        "name": "threshold_outcome_ids",
+        "type": "uuid",
+      },
+      "propertyName": "thresholdOutcomeIds",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "[function default]",
+        "name": "created_at",
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "createdAt",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "[function default]",
+        "name": "excluded_driver_ids",
+        "type": "jsonb",
+      },
+      "propertyName": "excludedDriverIds",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "[function default]",
+        "name": "excluded_vehicle_ids",
+        "type": "jsonb",
+      },
+      "propertyName": "excludedVehicleIds",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "[function default]",
+        "name": "updated_at",
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "updatedAt",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "ACTIVE",
+        "type": "varchar",
+      },
+      "propertyName": "status",
+      "target": "ExternalHub",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "ACTIVE",
+        "type": "varchar",
+      },
+      "propertyName": "status",
+      "target": "Merchant",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "ACTIVE",
+        "type": "varchar",
+      },
+      "propertyName": "status",
+      "target": "Zone",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "ASSIGNED",
+        "type": "varchar",
+      },
+      "propertyName": "status",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "PENDING",
+        "name": "dispatch_status",
+        "type": "varchar",
+      },
+      "propertyName": "dispatchStatus",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "PENDING",
+        "name": "status",
+        "type": "varchar",
+      },
+      "propertyName": "status",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "PENDING",
+        "type": "varchar",
+      },
+      "propertyName": "status",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "PENDING",
+        "type": "varchar",
+      },
+      "propertyName": "status",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "PICKUP",
+        "name": "stop_type",
+        "type": "varchar",
+      },
+      "propertyName": "stopType",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": "STANDARD",
+        "name": "service_type",
+        "type": "varchar",
+      },
+      "propertyName": "serviceType",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "dispatch_attempt_count",
+        "type": "int",
+      },
+      "propertyName": "dispatchAttemptCount",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "estimated_duration_minutes",
+        "type": "float",
+      },
+      "propertyName": "estimatedDurationMinutes",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "total_distance_km",
+        "type": "float",
+      },
+      "propertyName": "totalDistanceKm",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "total_orders",
+        "type": "int",
+      },
+      "propertyName": "totalOrders",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "total_volume",
+        "type": "float",
+      },
+      "propertyName": "totalVolume",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "total_weight",
+        "type": "float",
+      },
+      "propertyName": "totalWeight",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "volume_cbm",
+        "type": "float",
+      },
+      "propertyName": "volumeCbm",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "volume_utilization_percent",
+        "type": "float",
+      },
+      "propertyName": "volumeUtilizationPercent",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "weight_kg",
+        "type": "float",
+      },
+      "propertyName": "weightKg",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 0,
+        "name": "weight_utilization_percent",
+        "type": "float",
+      },
+      "propertyName": "weightUtilizationPercent",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": 1,
+        "name": "offer_attempt",
+        "type": "int",
+      },
+      "propertyName": "offerAttempt",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "default": false,
+        "name": "is_3pl",
+        "type": "boolean",
+      },
+      "propertyName": "is3pl",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "insert": false,
+        "type": "bigint",
+        "update": false,
+      },
+      "propertyName": "seq",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "name": "reasoning_mode",
+        "type": "varchar",
+      },
+      "propertyName": "reasoningMode",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "phase",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "kind",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "pool",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "pool",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "type": "varchar",
+      },
+      "propertyName": "outcome",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "type": "varchar",
+      },
+      "propertyName": "state",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "type": "varchar",
+      },
+      "propertyName": "state",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "type": "varchar",
+      },
+      "propertyName": "status",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 16,
+        "type": "varchar",
+      },
+      "propertyName": "trigger",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 20,
+        "type": "varchar",
+      },
+      "propertyName": "outcome",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 20,
+        "type": "varchar",
+      },
+      "propertyName": "status",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 200,
+        "name": "actor_id",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "actorId",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 24,
+        "name": "scope_status",
+        "type": "varchar",
+      },
+      "propertyName": "scopeStatus",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 32,
+        "name": "actual_provider_id",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "actualProviderId",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 32,
+        "name": "case_kind",
+        "type": "varchar",
+      },
+      "propertyName": "caseKind",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 32,
+        "name": "event_code",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "eventCode",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 32,
+        "name": "holder_type",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "holderType",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 32,
+        "name": "provider_id",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "providerId",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 32,
+        "name": "reason_code",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "reasonCode",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 32,
+        "name": "slot_id",
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_worker_control",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "slotId",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 32,
+        "name": "tool_name",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "toolName",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 32,
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "operation",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 40,
+        "name": "failure_reason",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "failureReason",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 500,
+        "name": "reason_note",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "reasonNote",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 500,
+        "nullable": true,
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "reason",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "config_fingerprint",
+        "type": "varchar",
+      },
+      "propertyName": "configFingerprint",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "decision_fingerprint",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "decisionFingerprint",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "input_fingerprint",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "inputFingerprint",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "key_hash",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "keyHash",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "output_fingerprint",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "outputFingerprint",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "payload_fingerprint",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "payloadFingerprint",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "policy_version",
+        "type": "varchar",
+      },
+      "propertyName": "policyVersion",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "proposal_id",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "proposalId",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "request_fingerprint",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "requestFingerprint",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "request_fingerprint",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "requestFingerprint",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "request_fingerprint",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "requestFingerprint",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "scope_fingerprint",
+        "nullable": true,
+        "type": "char",
+      },
+      "propertyName": "scopeFingerprint",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "scope_fingerprint",
+        "type": "char",
+      },
+      "propertyName": "scopeFingerprint",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 64,
+        "name": "scope_hash",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "scopeHash",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 7,
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "action",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 70,
+        "name": "actor_ref",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "actorRef",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 8,
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "status",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 80,
+        "name": "actual_model_id",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "actualModelId",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 80,
+        "name": "case_ref",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "caseRef",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 80,
+        "name": "episode_key",
+        "type": "varchar",
+      },
+      "propertyName": "episodeKey",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 80,
+        "name": "error_code",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "errorCode",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 80,
+        "name": "error_code",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "errorCode",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "length": 80,
+        "name": "model_id",
+        "type": "varchar",
+        "update": false,
+      },
+      "propertyName": "modelId",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "active_run_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "activeRunId",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "actual_arrival_at",
+        "nullable": true,
+        "type": "timestamptz",
+      },
+      "propertyName": "actualArrivalAt",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "admitted_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "admittedAt",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "admitted_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "admittedAt",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "admitted_generation",
+        "type": "bigint",
+        "update": false,
+      },
+      "propertyName": "admittedGeneration",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "attempt_no",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "attemptNo",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "attempts_per_minute",
+        "type": "smallint",
+      },
+      "propertyName": "attemptsPerMinute",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "base_manifest_version",
+        "type": "int",
+      },
+      "propertyName": "baseManifestVersion",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "budget_day",
+        "type": "date",
+        "update": false,
+      },
+      "propertyName": "budgetDay",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "budget_day",
+        "type": "date",
+        "update": false,
+      },
+      "propertyName": "budgetDay",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "business_user_id",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "businessUserId",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "carrier_name",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "carrierName",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "case_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "caseId",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "case_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "caseId",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "case_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "caseId",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "case_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "caseId",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "case_id",
+        "type": "uuid",
+      },
+      "propertyName": "caseId",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "closed_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "closedAt",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "completion_notes",
+        "nullable": true,
+        "type": "text",
+      },
+      "propertyName": "completionNotes",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "config_snapshot",
+        "select": false,
+        "type": "jsonb",
+      },
+      "propertyName": "configSnapshot",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "consumed_calls",
+        "type": "smallint",
+      },
+      "propertyName": "consumedCalls",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "contact_phone",
+        "type": "varchar",
+      },
+      "propertyName": "contactPhone",
+      "target": "ExternalHub",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "content_expires_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "contentExpiresAt",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "cooldown_until",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "cooldownUntil",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "cost_usd",
+        "nullable": true,
+        "precision": 20,
+        "scale": 12,
+        "type": "numeric",
+      },
+      "propertyName": "costUsd",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "createdAt",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "createdAt",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "createdAt",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "createdAt",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "createdAt",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "createdAt",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "createdAt",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "createdAt",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "createdAt",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "created_at",
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "createdAt",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "customer_name",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "customerName",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "customer_phone",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "customerPhone",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "decision_at",
+        "nullable": true,
+        "type": "timestamp with time zone",
+      },
+      "propertyName": "decisionAt",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "decision_by",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "decisionBy",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "decision_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "decisionId",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "decision_note",
+        "nullable": true,
+        "type": "text",
+      },
+      "propertyName": "decisionNote",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "declared_value",
+        "nullable": true,
+        "precision": 15,
+        "scale": 2,
+        "type": "numeric",
+      },
+      "propertyName": "declaredValue",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "driver_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "driverId",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "driver_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "driverId",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "driver_id",
+        "type": "uuid",
+      },
+      "propertyName": "driverId",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "driver_id",
+        "type": "uuid",
+      },
+      "propertyName": "driverId",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "driver_id",
+        "type": "uuid",
+      },
+      "propertyName": "driverId",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "duration_ms",
+        "type": "bigint",
+        "update": false,
+      },
+      "propertyName": "durationMs",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "evidence_image_url",
+        "nullable": true,
+        "type": "text",
+      },
+      "propertyName": "evidenceImageUrl",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "execution_started_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "executionStartedAt",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "expires_at",
+        "type": "timestamp with time zone",
+      },
+      "propertyName": "expiresAt",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "external_delivery_hub_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "externalDeliveryHubId",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "external_pickup_hub_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "externalPickupHubId",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "fence_version",
+        "type": "bigint",
+      },
+      "propertyName": "fenceVersion",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "finished_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "finishedAt",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "finished_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "finishedAt",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "global_limit",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "globalLimit",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "granted_calls",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "grantedCalls",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "guarantee_until",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "guaranteeUntil",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "handoff_contact_name",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "handoffContactName",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "handoff_contact_phone",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "handoffContactPhone",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "handoff_lat",
+        "nullable": true,
+        "type": "double precision",
+      },
+      "propertyName": "handoffLat",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "handoff_lng",
+        "nullable": true,
+        "type": "double precision",
+      },
+      "propertyName": "handoffLng",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "hash_version",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "hashVersion",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "heartbeat_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "heartbeatAt",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "heartbeat_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "heartbeatAt",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "history_expires_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "historyExpiresAt",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "history_expires_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "historyExpiresAt",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "history_expires_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "historyExpiresAt",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "history_expires_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "historyExpiresAt",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "history_expires_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "historyExpiresAt",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "history_expires_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "historyExpiresAt",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "history_expires_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "historyExpiresAt",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "history_expires_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "historyExpiresAt",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "holder_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "holderId",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "http_status",
+        "nullable": true,
+        "type": "smallint",
+      },
+      "propertyName": "httpStatus",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "hub_name",
+        "type": "varchar",
+      },
+      "propertyName": "hubName",
+      "target": "ExternalHub",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "idempotency_key",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "idempotencyKey",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "infrastructure_attempts",
+        "type": "smallint",
+      },
+      "propertyName": "infrastructureAttempts",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "input_projection_text",
+        "nullable": true,
+        "select": false,
+        "type": "text",
+      },
+      "propertyName": "inputProjectionText",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "input_tokens",
+        "nullable": true,
+        "type": "integer",
+      },
+      "propertyName": "inputTokens",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "last_completed_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "lastCompletedAt",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "last_dispatch_attempt_at",
+        "nullable": true,
+        "type": "timestamp with time zone",
+      },
+      "propertyName": "lastDispatchAttemptAt",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "last_error",
+        "nullable": true,
+        "type": "text",
+      },
+      "propertyName": "lastError",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "last_model_admitted_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "lastModelAdmittedAt",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "latency_ms",
+        "nullable": true,
+        "type": "integer",
+      },
+      "propertyName": "latencyMs",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_expires_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "leaseExpiresAt",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_expires_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "leaseExpiresAt",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_owner",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "leaseOwner",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_owner",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "leaseOwner",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_owner",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "leaseOwner",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_token",
+        "nullable": true,
+        "type": "bigint",
+      },
+      "propertyName": "leaseToken",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_token",
+        "type": "bigint",
+        "update": false,
+      },
+      "propertyName": "leaseToken",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_until",
+        "type": "timestamptz",
+      },
+      "propertyName": "leaseUntil",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_version",
+        "type": "bigint",
+        "update": false,
+      },
+      "propertyName": "leaseVersion",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_version",
+        "type": "bigint",
+        "update": false,
+      },
+      "propertyName": "leaseVersion",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "lease_version",
+        "type": "bigint",
+      },
+      "propertyName": "leaseVersion",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "manifest_code",
+        "type": "varchar",
+        "unique": true,
+      },
+      "propertyName": "manifestCode",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "manifest_id",
+        "nullable": true,
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "manifestId",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "manifest_id",
+        "type": "uuid",
+      },
+      "propertyName": "manifestId",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "manifest_id",
+        "type": "uuid",
+      },
+      "propertyName": "manifestId",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "manifest_id",
+        "type": "uuid",
+      },
+      "propertyName": "manifestId",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "manifest_id",
+        "type": "uuid",
+      },
+      "propertyName": "manifestId",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "manifest_id",
+        "type": "uuid",
+      },
+      "propertyName": "manifestId",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "merchant_id",
+        "type": "uuid",
+      },
+      "propertyName": "merchantId",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "merchant_name",
+        "type": "varchar",
+      },
+      "propertyName": "merchantName",
+      "target": "Merchant",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "model_http_attempts",
+        "type": "smallint",
+      },
+      "propertyName": "modelHttpAttempts",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "new_order_ids",
+        "type": "jsonb",
+      },
+      "propertyName": "newOrderIds",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "new_order_snapshots",
+        "type": "jsonb",
+      },
+      "propertyName": "newOrderSnapshots",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "next_attempt_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "nextAttemptAt",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "next_generation",
+        "type": "bigint",
+      },
+      "propertyName": "nextGeneration",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "next_model_admission_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "nextModelAdmissionAt",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "observed_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "observedAt",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "occurred_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "occurredAt",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "offer_attempt",
+        "type": "int",
+      },
+      "propertyName": "offerAttempt",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "offer_expires_at",
+        "nullable": true,
+        "type": "timestamp with time zone",
+      },
+      "propertyName": "offerExpiresAt",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "offer_id",
+        "type": "uuid",
+      },
+      "propertyName": "offerId",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "offer_resolution",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "offerResolution",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "order_code",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "orderCode",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "order_id",
+        "type": "uuid",
+        "unique": true,
+      },
+      "propertyName": "orderId",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "order_id",
+        "type": "uuid",
+      },
+      "propertyName": "orderId",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "output_tokens",
+        "nullable": true,
+        "type": "integer",
+      },
+      "propertyName": "outputTokens",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "package_names",
+        "nullable": true,
+        "type": "jsonb",
+      },
+      "propertyName": "packageNames",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "parent_order_id",
+        "type": "uuid",
+      },
+      "propertyName": "parentOrderId",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "parent_order_id",
+        "type": "uuid",
+      },
+      "propertyName": "parentOrderId",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "partner_name",
+        "type": "varchar",
+      },
+      "propertyName": "partnerName",
+      "target": "ExternalHub",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "payment_method",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "paymentMethod",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "phone_number",
+        "type": "varchar",
+      },
+      "propertyName": "phoneNumber",
+      "target": "Merchant",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "pickup_lat",
+        "nullable": true,
+        "type": "double precision",
+      },
+      "propertyName": "pickupLat",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "pickup_lng",
+        "nullable": true,
+        "type": "double precision",
+      },
+      "propertyName": "pickupLng",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "planned_eta_at",
+        "nullable": true,
+        "type": "timestamptz",
+      },
+      "propertyName": "plannedEtaAt",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "polygon_geometry",
+        "nullable": true,
+        "type": "text",
+      },
+      "propertyName": "polygonGeometry",
+      "target": "Zone",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "proactive_consumed",
+        "type": "smallint",
+      },
+      "propertyName": "proactiveConsumed",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "proactive_limit",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "proactiveLimit",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "proactive_reserved",
+        "type": "smallint",
+      },
+      "propertyName": "proactiveReserved",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "projection_expires_at",
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "projectionExpiresAt",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "projection_purged_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "projectionPurgedAt",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "projection_text",
+        "nullable": true,
+        "select": false,
+        "type": "text",
+      },
+      "propertyName": "projectionText",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "proposed_metrics",
+        "type": "jsonb",
+      },
+      "propertyName": "proposedMetrics",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "proposed_stops",
+        "type": "jsonb",
+      },
+      "propertyName": "proposedStops",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "purged_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "purgedAt",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "reactive_consumed",
+        "type": "smallint",
+      },
+      "propertyName": "reactiveConsumed",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "reactive_limit",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "reactiveLimit",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "reactive_reserved",
+        "type": "smallint",
+      },
+      "propertyName": "reactiveReserved",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "reason_code",
+        "type": "varchar",
+      },
+      "propertyName": "reasonCode",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "reason_note",
+        "nullable": true,
+        "type": "text",
+      },
+      "propertyName": "reasonNote",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "receipt_id",
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_approval_receipts",
+        "type": "uuid",
+      },
+      "propertyName": "receiptId",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "redaction_version",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "redactionVersion",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "released_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "releasedAt",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "released_calls",
+        "type": "smallint",
+      },
+      "propertyName": "releasedCalls",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "request_distance_meters",
+        "type": "double precision",
+      },
+      "propertyName": "requestDistanceMeters",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "request_latitude",
+        "type": "double precision",
+      },
+      "propertyName": "requestLatitude",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "request_longitude",
+        "type": "double precision",
+      },
+      "propertyName": "requestLongitude",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "requested_at",
+        "type": "timestamp with time zone",
+      },
+      "propertyName": "requestedAt",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "reservation_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "reservationId",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "reservation_request_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "reservationRequestId",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "review_deadline",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "reviewDeadline",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "run_deadline_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "runDeadlineAt",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "run_id",
+        "nullable": true,
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "runId",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "run_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "runId",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "run_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "runId",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "run_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "runId",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "run_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "runId",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "run_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "runId",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "run_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "runId",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "schema_version",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "schemaVersion",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "schema_version",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "schemaVersion",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "schema_version",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "schemaVersion",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "schema_version",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "schemaVersion",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "schema_version",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "schemaVersion",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "schema_version",
+        "type": "smallint",
+        "update": false,
+      },
+      "propertyName": "schemaVersion",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "schema_version",
+        "type": "smallint",
+      },
+      "propertyName": "schemaVersion",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "sequence_order",
+        "type": "int",
+      },
+      "propertyName": "sequenceOrder",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "shipment_unit_ids",
+        "nullable": true,
+        "type": "jsonb",
+      },
+      "propertyName": "shipmentUnitIds",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "shipping_fee",
+        "nullable": true,
+        "precision": 15,
+        "scale": 2,
+        "type": "numeric",
+      },
+      "propertyName": "shippingFee",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "snapshot_text",
+        "select": false,
+        "type": "text",
+        "update": false,
+      },
+      "propertyName": "snapshotText",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "source_manifest_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "sourceManifestId",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "source_manifest_id",
+        "type": "uuid",
+      },
+      "propertyName": "sourceManifestId",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "source_order_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "sourceOrderId",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "source_updated_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+        "update": false,
+      },
+      "propertyName": "sourceUpdatedAt",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "source_warning_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "sourceWarningId",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "stop_id",
+        "type": "uuid",
+      },
+      "propertyName": "stopId",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "streak_start_outcome_id",
+        "type": "uuid",
+      },
+      "propertyName": "streakStartOutcomeId",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "threshold_snapshot",
+        "type": "jsonb",
+      },
+      "propertyName": "thresholdSnapshot",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "tombstoned_at",
+        "nullable": true,
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "tombstonedAt",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "tool_call_id",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "toolCallId",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "tool_executions",
+        "type": "smallint",
+      },
+      "propertyName": "toolExecutions",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "total_tokens",
+        "nullable": true,
+        "type": "integer",
+      },
+      "propertyName": "totalTokens",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "tracking_code_3pl",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "trackingCode3pl",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "unit_item_names",
+        "nullable": true,
+        "type": "jsonb",
+      },
+      "propertyName": "unitItemNames",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "updated_at",
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "updatedAt",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "updated_at",
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "updatedAt",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "updated_at",
+        "precision": 3,
+        "type": "timestamptz",
+      },
+      "propertyName": "updatedAt",
+      "target": "AgentWorkerControl",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "vehicle_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "vehicleId",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "vehicle_id",
+        "nullable": true,
+        "type": "uuid",
+      },
+      "propertyName": "vehicleId",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "vehicle_id",
+        "type": "uuid",
+      },
+      "propertyName": "vehicleId",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "waiting_reason",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "waitingReason",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "worker_fence_version",
+        "nullable": true,
+        "type": "bigint",
+      },
+      "propertyName": "workerFenceVersion",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "worker_fence_version",
+        "type": "bigint",
+        "update": false,
+      },
+      "propertyName": "workerFenceVersion",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "zone_id",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "zoneId",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "zone_name",
+        "type": "varchar",
+      },
+      "propertyName": "zoneName",
+      "target": "Zone",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "nullable": true,
+        "type": "float",
+      },
+      "propertyName": "lat",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "nullable": true,
+        "type": "float",
+      },
+      "propertyName": "lat",
+      "target": "Merchant",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "nullable": true,
+        "type": "float",
+      },
+      "propertyName": "lng",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "nullable": true,
+        "type": "float",
+      },
+      "propertyName": "lng",
+      "target": "Merchant",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "nullable": true,
+        "type": "jsonb",
+      },
+      "propertyName": "receipt",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "nullable": true,
+        "type": "text",
+      },
+      "propertyName": "address",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "nullable": true,
+        "type": "text",
+      },
+      "propertyName": "address",
+      "target": "Merchant",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_admission_receipts",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "id",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_audit_log",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "id",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_budget_days",
+        "type": "date",
+        "update": false,
+      },
+      "propertyName": "day",
+      "target": "AgentBudgetDay",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_budget_reservations",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "id",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_cases",
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "AgentCase",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_decisions",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "id",
+      "target": "AgentDecision",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_evidence",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "id",
+      "target": "AgentEvidence",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_model_attempts",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "id",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_retention_holds",
+        "type": "uuid",
+        "update": false,
+      },
+      "propertyName": "id",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "primaryKeyConstraintName": "pk_agent_runs",
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "ExternalHub",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "Manifest",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "uuid",
+      },
+      "propertyName": "id",
+      "target": "Merchant",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "primary": true,
+        "type": "varchar",
+      },
+      "propertyName": "id",
+      "target": "Zone",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "select": false,
+        "type": "jsonb",
+        "update": false,
+      },
+      "propertyName": "details",
+      "target": "AgentAuditLog",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "type": "bigint",
+      },
+      "propertyName": "generation",
+      "target": "AgentRun",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "type": "float",
+      },
+      "propertyName": "lat",
+      "target": "ExternalHub",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "type": "float",
+      },
+      "propertyName": "lng",
+      "target": "ExternalHub",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "type": "jsonb",
+      },
+      "propertyName": "holds",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "type": "text",
+      },
+      "propertyName": "address",
+      "target": "ExternalHub",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "type": "varchar",
+      },
+      "propertyName": "kind",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "type": "varchar",
+      },
+      "propertyName": "state",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "updateDate",
+      "options": {
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+      },
+      "propertyName": "updatedAt",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "mode": "updateDate",
+      "options": {
+        "name": "updated_at",
+        "type": "timestamptz",
+      },
+      "propertyName": "updatedAt",
+      "target": "EscrowAcceptanceOperation",
+    },
+    {
+      "mode": "updateDate",
+      "options": {
+        "name": "updated_at",
+      },
+      "propertyName": "updatedAt",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "updateDate",
+      "options": {
+        "name": "updated_at",
+      },
+      "propertyName": "updatedAt",
+      "target": "Manifest",
+    },
+    {
+      "mode": "updateDate",
+      "options": {
+        "name": "updated_at",
+      },
+      "propertyName": "updatedAt",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "mode": "updateDate",
+      "options": {
+        "name": "updated_at",
+      },
+      "propertyName": "updatedAt",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "version",
+      "options": {
+        "default": 1,
+        "name": "version",
+      },
+      "propertyName": "version",
+      "target": "Manifest",
+    },
+  ],
+  "generations": [
+    {
+      "propertyName": "id",
+      "strategy": "uuid",
+      "target": "ArrivalExceptionRequest",
+    },
+    {
+      "propertyName": "id",
+      "strategy": "uuid",
+      "target": "DispatcherOrder",
+    },
+    {
+      "propertyName": "id",
+      "strategy": "uuid",
+      "target": "ExternalHub",
+    },
+    {
+      "propertyName": "id",
+      "strategy": "uuid",
+      "target": "Manifest",
+    },
+    {
+      "propertyName": "id",
+      "strategy": "uuid",
+      "target": "ManifestAddonOffer",
+    },
+    {
+      "propertyName": "id",
+      "strategy": "uuid",
+      "target": "ManifestStop",
+    },
+    {
+      "propertyName": "seq",
+      "strategy": "increment",
+      "target": "DispatchOfferOutcome",
+    },
+  ],
+  "indices": [
+    {
+      "background": false,
+      "columns": [
+        "activeRunId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "uq_agent_worker_control_active_run",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentWorkerControl",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""active_run_id" IS NOT NULL",
+    },
+    {
+      "background": false,
+      "columns": [
+        "admittedAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_model_attempts_pending",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentModelAttempt",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""status" = 'ADMITTED'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "budgetDay",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_budget_reservations_outstanding",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentBudgetReservation",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""consumed_calls" + "released_calls" < "granted_calls"",
+    },
+    {
+      "background": false,
+      "columns": [
+        "caseId",
+        "eventCode",
+        "occurredAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_audit_log_case_event",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentAuditLog",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "caseId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "uq_agent_runs_active_case",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentRun",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""status" IN ('QUEUED', 'RUNNING', 'RETRY_WAIT')",
+    },
+    {
+      "background": false,
+      "columns": [
+        "contentExpiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_evidence_content_expiry",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentEvidence",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""purged_at" IS NULL",
+    },
+    {
+      "background": false,
+      "columns": [
+        "cooldownUntil",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_cases_cooldown",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentCase",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""cooldown_until" IS NOT NULL",
+    },
+    {
+      "background": false,
+      "columns": [
+        "createdAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_runs_queue",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentRun",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""status" = 'QUEUED'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "createdAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_dispatcher_orders_created_at",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "DispatcherOrder",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "createdAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_rejection_warning_created",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "DispatchRejectionWarning",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "driverId",
+        "status",
+        "expiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "[undefined]",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "ManifestAddonOffer",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "driverId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "uq_active_manifest_driver",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "Manifest",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""driver_id" IS NOT NULL AND "status" IN ('OFFERED', 'ASSIGNED', 'IN_PROGRESS')",
+    },
+    {
+      "background": false,
+      "columns": [
+        "guaranteeUntil",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_admission_receipts_guarantee",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentAdmissionReceipt",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "historyExpiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_audit_log_history",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentAuditLog",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "historyExpiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_budget_days_history_expiry",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentBudgetDay",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "historyExpiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_budget_reservations_history_expiry",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentBudgetReservation",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "historyExpiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_evidence_history_expiry",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentEvidence",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "historyExpiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_model_attempts_history_expiry",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentModelAttempt",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "historyExpiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_retention_holds_history",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentRetentionHold",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""state" = 'RELEASED'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "historyExpiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_runs_history_expiry",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentRun",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "kind",
+        "offerId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "uq_escrow_completed_offer",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "EscrowAcceptanceOperation",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""state" = 'COMPLETED'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "manifestId",
+        "status",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "[undefined]",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "ManifestAddonOffer",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "manifestId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "uq_escrow_active_manifest",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "EscrowAcceptanceOperation",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""state" IN ('HOLDING', 'COMPENSATING')",
+    },
+    {
+      "background": false,
+      "columns": [
+        "manifestId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "UQ_manifest_addon_offer_pending_manifest",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "ManifestAddonOffer",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""status" = 'PENDING'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "nextAttemptAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_runs_retry",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentRun",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""status" = 'RETRY_WAIT'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "parentOrderId",
+        "createdAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_rejection_warning_parent_created",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "DispatchRejectionWarning",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "parentOrderId",
+        "seq",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_offer_outcome_parent_seq",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "DispatchOfferOutcome",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "projectionExpiresAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_model_attempts_projection_expiry",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentModelAttempt",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""projection_purged_at" IS NULL",
+    },
+    {
+      "background": false,
+      "columns": [
+        "reservationId",
+        "runId",
+        "pool",
+        "budgetDay",
+        "leaseVersion",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_model_attempts_reservation",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentModelAttempt",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "reviewDeadline",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_retention_holds_review",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentRetentionHold",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""state" = 'ACTIVE' AND "review_deadline" IS NOT NULL",
+    },
+    {
+      "background": false,
+      "columns": [
+        "runDeadlineAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_runs_deadline",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentRun",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""status" IN ('RUNNING', 'RETRY_WAIT')",
+    },
+    {
+      "background": false,
+      "columns": [
+        "runId",
+        "budgetDay",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_budget_reservations_run_day",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentBudgetReservation",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "runId",
+        "observedAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_evidence_run_observed",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentEvidence",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "runId",
+        "occurredAt",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_audit_log_run",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentAuditLog",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""run_id" IS NOT NULL",
+    },
+    {
+      "background": false,
+      "columns": [
+        "runId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_admission_receipts_run",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentAdmissionReceipt",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "runId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_agent_retention_holds_active_run",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentRetentionHold",
+      "type": "[undefined]",
+      "unique": false,
+      "where": ""state" = 'ACTIVE'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "scopeFingerprint",
+        "seq",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_offer_outcome_scope_seq",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "DispatchOfferOutcome",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "sourceManifestId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "uq_agent_cases_exhausted_manifest",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentCase",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""case_kind" = 'REDISPATCH_EXHAUSTED'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "sourceOrderId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "uq_agent_cases_split_order",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentCase",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""case_kind" = 'MULTI_VEHICLE_SPLIT'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "sourceWarningId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "uq_agent_cases_cascading_warning",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "AgentCase",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""case_kind" = 'CASCADING_REJECTION'",
+    },
+    {
+      "background": false,
+      "columns": [
+        "state",
+        "leaseUntil",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_escrow_recovery",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "EscrowAcceptanceOperation",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "status",
+        "driverId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "idx_manifest_terminal_status_driver",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "Manifest",
+      "type": "[undefined]",
+      "unique": false,
+      "where": "[undefined]",
+    },
+    {
+      "background": false,
+      "columns": [
+        "vehicleId",
+      ],
+      "concurrent": false,
+      "expireAfterSeconds": "[undefined]",
+      "fulltext": false,
+      "name": "uq_active_manifest_vehicle",
+      "nullFiltered": false,
+      "parser": "[undefined]",
+      "sparse": false,
+      "spatial": false,
+      "synchronize": true,
+      "target": "Manifest",
+      "type": "[undefined]",
+      "unique": true,
+      "where": ""vehicle_id" IS NOT NULL AND "status" IN ('OFFERED', 'ASSIGNED', 'IN_PROGRESS')",
+    },
+  ],
+  "joinColumns": [
+    {
+      "foreignKeyConstraintName": "[undefined]",
+      "name": "manifest_id",
+      "propertyName": "manifest",
+      "referencedColumnName": "[undefined]",
+      "target": "ManifestStop",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_admission_receipts_case_run",
+      "name": "admitted_generation",
+      "propertyName": "run",
+      "referencedColumnName": "generation",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_admission_receipts_case_run",
+      "name": "case_id",
+      "propertyName": "run",
+      "referencedColumnName": "caseId",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_admission_receipts_case_run",
+      "name": "run_id",
+      "propertyName": "run",
+      "referencedColumnName": "id",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_admission_receipts_case",
+      "name": "case_id",
+      "propertyName": "agentCase",
+      "referencedColumnName": "id",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_approval_manifest",
+      "name": "manifest_id",
+      "propertyName": "manifest",
+      "referencedColumnName": "[undefined]",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_audit_log_case_run",
+      "name": "case_id",
+      "propertyName": "run",
+      "referencedColumnName": "caseId",
+      "target": "AgentAuditLog",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_audit_log_case_run",
+      "name": "run_id",
+      "propertyName": "run",
+      "referencedColumnName": "id",
+      "target": "AgentAuditLog",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_audit_log_case",
+      "name": "case_id",
+      "propertyName": "agentCase",
+      "referencedColumnName": "id",
+      "target": "AgentAuditLog",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_budget_reservations_day",
+      "name": "budget_day",
+      "propertyName": "day",
+      "referencedColumnName": "day",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_budget_reservations_run",
+      "name": "run_id",
+      "propertyName": "run",
+      "referencedColumnName": "id",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_decisions_case_run",
+      "name": "case_id",
+      "propertyName": "run",
+      "referencedColumnName": "caseId",
+      "target": "AgentDecision",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_decisions_case_run",
+      "name": "run_id",
+      "propertyName": "run",
+      "referencedColumnName": "id",
+      "target": "AgentDecision",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_decisions_case",
+      "name": "case_id",
+      "propertyName": "agentCase",
+      "referencedColumnName": "[undefined]",
+      "target": "AgentDecision",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_evidence_run",
+      "name": "run_id",
+      "propertyName": "run",
+      "referencedColumnName": "id",
+      "target": "AgentEvidence",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_model_attempts_reservation_binding",
+      "name": "budget_day",
+      "propertyName": "reservation",
+      "referencedColumnName": "budgetDay",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_model_attempts_reservation_binding",
+      "name": "lease_version",
+      "propertyName": "reservation",
+      "referencedColumnName": "leaseVersion",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_model_attempts_reservation_binding",
+      "name": "pool",
+      "propertyName": "reservation",
+      "referencedColumnName": "pool",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_model_attempts_reservation_binding",
+      "name": "reservation_id",
+      "propertyName": "reservation",
+      "referencedColumnName": "id",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_model_attempts_reservation_binding",
+      "name": "run_id",
+      "propertyName": "reservation",
+      "referencedColumnName": "runId",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_model_attempts_run",
+      "name": "run_id",
+      "propertyName": "run",
+      "referencedColumnName": "id",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_retention_holds_run",
+      "name": "run_id",
+      "propertyName": "run",
+      "referencedColumnName": "id",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_runs_case",
+      "name": "case_id",
+      "propertyName": "agentCase",
+      "referencedColumnName": "id",
+      "target": "AgentRun",
+    },
+    {
+      "foreignKeyConstraintName": "fk_agent_worker_control_active_run",
+      "name": "active_run_id",
+      "propertyName": "activeRun",
+      "referencedColumnName": "id",
+      "target": "AgentWorkerControl",
+    },
+  ],
+  "joinTables": [],
+  "relations": [
+    {
+      "inverseSideProperty": "[function anonymous]",
+      "isLazy": false,
+      "options": {
+        "cascade": true,
+      },
+      "propertyName": "stops",
+      "relationType": "one-to-many",
+      "target": "Manifest",
+      "type": "() => ManifestStop",
+    },
+    {
+      "inverseSideProperty": "[function anonymous]",
+      "isLazy": false,
+      "options": {
+        "onDelete": "CASCADE",
+      },
+      "propertyName": "manifest",
+      "relationType": "many-to-one",
+      "target": "ManifestStop",
+      "type": "() => Manifest",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "agentCase",
+      "relationType": "many-to-one",
+      "target": "AgentAdmissionReceipt",
+      "type": "() => AgentCase",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "agentCase",
+      "relationType": "many-to-one",
+      "target": "AgentAuditLog",
+      "type": "() => AgentCase",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "agentCase",
+      "relationType": "many-to-one",
+      "target": "AgentRun",
+      "type": "() => AgentCase",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "day",
+      "relationType": "many-to-one",
+      "target": "AgentBudgetReservation",
+      "type": "() => AgentBudgetDay",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "reservation",
+      "relationType": "many-to-one",
+      "target": "AgentModelAttempt",
+      "type": "() => AgentBudgetReservation",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "run",
+      "relationType": "many-to-one",
+      "target": "AgentAdmissionReceipt",
+      "type": "() => AgentRun",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "run",
+      "relationType": "many-to-one",
+      "target": "AgentBudgetReservation",
+      "type": "() => AgentRun",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "run",
+      "relationType": "many-to-one",
+      "target": "AgentEvidence",
+      "type": "() => AgentRun",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "run",
+      "relationType": "many-to-one",
+      "target": "AgentModelAttempt",
+      "type": "() => AgentRun",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "run",
+      "relationType": "many-to-one",
+      "target": "AgentRetentionHold",
+      "type": "() => AgentRun",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": true,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "activeRun",
+      "relationType": "many-to-one",
+      "target": "AgentWorkerControl",
+      "type": "() => AgentRun",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "cascade": false,
+        "eager": false,
+        "nullable": true,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "run",
+      "relationType": "many-to-one",
+      "target": "AgentAuditLog",
+      "type": "() => AgentRun",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "agentCase",
+      "relationType": "many-to-one",
+      "target": "AgentDecision",
+      "type": "() => AgentCase",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "nullable": false,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "run",
+      "relationType": "many-to-one",
+      "target": "AgentDecision",
+      "type": "() => AgentRun",
+    },
+    {
+      "inverseSideProperty": "[undefined]",
+      "isLazy": false,
+      "options": {
+        "nullable": true,
+        "onDelete": "RESTRICT",
+      },
+      "propertyName": "manifest",
+      "relationType": "many-to-one",
+      "target": "AgentApprovalReceipt",
+      "type": "() => Manifest",
+    },
+  ],
+  "tables": [
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_admission_receipts",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentAdmissionReceipt",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_approval_receipts",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentApprovalReceipt",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_audit_log",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentAuditLog",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_budget_days",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentBudgetDay",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_budget_reservations",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentBudgetReservation",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_cases",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentCase",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_decisions",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentDecision",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_evidence",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentEvidence",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_model_attempts",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentModelAttempt",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_retention_holds",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentRetentionHold",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_runs",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentRun",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "agent_worker_control",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "AgentWorkerControl",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "arrival_exception_requests",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "ArrivalExceptionRequest",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "dispatch_offer_outcomes",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "DispatchOfferOutcome",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "dispatch_rejection_warnings",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "DispatchRejectionWarning",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "dispatcher_orders",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "DispatcherOrder",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "escrow_acceptance_operations",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "EscrowAcceptanceOperation",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "external_hubs",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "ExternalHub",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "manifest_addon_offers",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "ManifestAddonOffer",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "manifest_stops",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "ManifestStop",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "manifests",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "Manifest",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "merchants",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "Merchant",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+    {
+      "comment": "[undefined]",
+      "database": "[undefined]",
+      "engine": "[undefined]",
+      "name": "zones",
+      "orderBy": "[undefined]",
+      "schema": "[undefined]",
+      "synchronize": "[undefined]",
+      "target": "Zone",
+      "type": "regular",
+      "withoutRowid": "[undefined]",
+    },
+  ],
+  "uniques": [
+    {
+      "columns": [
+        "caseId",
+        "generation",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_runs_case_generation",
+      "target": "AgentRun",
+    },
+    {
+      "columns": [
+        "caseId",
+        "id",
+        "generation",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_runs_case_id_generation",
+      "target": "AgentRun",
+    },
+    {
+      "columns": [
+        "caseId",
+        "id",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_runs_case_id",
+      "target": "AgentRun",
+    },
+    {
+      "columns": [
+        "episodeKey",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_cases_episode_key",
+      "target": "AgentCase",
+    },
+    {
+      "columns": [
+        "id",
+        "runId",
+        "pool",
+        "budgetDay",
+        "leaseVersion",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_budget_reservations_binding",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "columns": [
+        "idempotencyKey",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_approval_idempotency",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "columns": [
+        "manifestCode",
+      ],
+      "target": "Manifest",
+    },
+    {
+      "columns": [
+        "manifestId",
+        "parentOrderId",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_offer_outcome_manifest_parent",
+      "target": "DispatchOfferOutcome",
+    },
+    {
+      "columns": [
+        "manifestId",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_approval_manifest",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "columns": [
+        "operation",
+        "scopeHash",
+        "keyHash",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_admission_receipts_request",
+      "target": "AgentAdmissionReceipt",
+    },
+    {
+      "columns": [
+        "orderId",
+      ],
+      "target": "DispatcherOrder",
+    },
+    {
+      "columns": [
+        "proposalId",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_approval_proposal",
+      "target": "AgentApprovalReceipt",
+    },
+    {
+      "columns": [
+        "reservationRequestId",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_budget_reservations_request",
+      "target": "AgentBudgetReservation",
+    },
+    {
+      "columns": [
+        "runId",
+        "attemptNo",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_model_attempts_run_number",
+      "target": "AgentModelAttempt",
+    },
+    {
+      "columns": [
+        "runId",
+        "holderType",
+        "holderId",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_retention_holds_owner",
+      "target": "AgentRetentionHold",
+    },
+    {
+      "columns": [
+        "runId",
+        "toolCallId",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_evidence_run_tool_call",
+      "target": "AgentEvidence",
+    },
+    {
+      "columns": [
+        "runId",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_agent_decisions_run",
+      "target": "AgentDecision",
+    },
+    {
+      "columns": [
+        "scopeFingerprint",
+        "streakStartOutcomeId",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_rejection_warning_episode",
+      "target": "DispatchRejectionWarning",
+    },
+    {
+      "columns": [
+        "seq",
+      ],
+      "deferrable": "[undefined]",
+      "name": "uq_offer_outcome_seq",
+      "target": "DispatchOfferOutcome",
+    },
+  ],
+}
+`;

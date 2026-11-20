@@ -1,17 +1,19 @@
 package fit.iuh.se.orderservice.service;
 
+import fit.iuh.se.orderservice.config.HttpClients;
 import fit.iuh.se.orderservice.config.PrepaidHoldProperties;
 import fit.iuh.se.orderservice.entities.PrepaidHoldIntent;
 import fit.iuh.se.orderservice.repositories.PrepaidHoldIntentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.*;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 
@@ -35,16 +37,26 @@ public class PrepaidHoldReconciler {
         for (UUID id : intents.findDueIds(properties.getBatchSize())) attempt(id);
     }
 
+    // Dựng một lần: mỗi HttpClient của JDK giữ pool kết nối riêng, không nên tạo mới mỗi lần thử.
+    private volatile ClientHttpRequestFactory requestFactory;
+
+    private ClientHttpRequestFactory requestFactory() {
+        ClientHttpRequestFactory factory = requestFactory;
+        if (factory == null) {
+            Duration timeout = Duration.ofMillis(properties.getRequestTimeoutMs());
+            factory = HttpClients.requestFactory(timeout, timeout);
+            requestFactory = factory;
+        }
+        return factory;
+    }
+
     public void attempt(UUID id) {
         try {
             PrepaidHoldIntent claim = state.claim(id);
             if (claim == null) return;
             PaymentResult response;
             try {
-                SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-                factory.setConnectTimeout(properties.getRequestTimeoutMs());
-                factory.setReadTimeout(properties.getRequestTimeoutMs());
-                RestTemplate client = new RestTemplate(factory);
+                RestTemplate client = new RestTemplate(requestFactory());
                 client.setInterceptors(restTemplate.getInterceptors());
                 response = client.postForObject(paymentUrl + "/api/v1/payments/internal/prepaid-holds", Map.of(
                         "operationId", claim.getOperationId(), "orderId", claim.getOrderId(),

@@ -25,6 +25,7 @@ import {
   ManifestViewerAuthGuard,
   type ManifestViewerRequest,
 } from './manifest-viewer-auth.guard';
+import { StopStatus } from '../entities/statuses';
 
 class ArrivalExceptionRequestDto {
   reasonCode: string;
@@ -515,7 +516,7 @@ export class DispatchController {
       pod: {
         summary: 'POD completion after evidence upload',
         value: {
-          status: 'COMPLETED',
+          status: 'COMPLETED', // status-literal-ok: ví dụ Swagger / lọc yêu cầu ngoại lệ vị trí
           notes: 'Recipient confirmed handover.',
           evidenceImageUrl:
             'https://example-bucket.s3.ap-southeast-1.amazonaws.com/evidences/delivery/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002.jpg',
@@ -523,7 +524,7 @@ export class DispatchController {
       },
       arrival: {
         summary: 'Online arrival; server obtains fresh GPS',
-        value: { status: 'ARRIVED' },
+        value: { status: 'ARRIVED' }, // status-literal-ok: ví dụ Swagger / lọc yêu cầu ngoại lệ vị trí
       },
     },
   })
@@ -535,7 +536,7 @@ export class DispatchController {
         success: true,
         data: {
           id: '00000000-0000-4000-8000-000000000003',
-          status: 'COMPLETED',
+          status: 'COMPLETED', // status-literal-ok: ví dụ Swagger / lọc yêu cầu ngoại lệ vị trí
           evidenceImageUrl:
             'https://example-bucket.s3.ap-southeast-1.amazonaws.com/evidences/delivery/photo.jpg',
         },
@@ -591,7 +592,14 @@ export class DispatchController {
     }
     if (
       !body ||
-      !['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'].includes(body.status)
+      !(
+        [
+          StopStatus.IN_PROGRESS,
+          StopStatus.ARRIVED,
+          StopStatus.COMPLETED,
+          StopStatus.FAILED,
+        ] as readonly string[]
+      ).includes(body.status)
     ) {
       throw new BadRequestException('Invalid stop status.');
     }
@@ -605,7 +613,7 @@ export class DispatchController {
     ) {
       throw new BadRequestException('Evidence URL must be HTTPS.');
     }
-    if (body.status === 'FAILED') {
+    if (body.status === StopStatus.FAILED) {
       // Giao không thành công phải có lý do + ảnh hiện trường; OTHER thì phải
       // ghi rõ. Loại stop và điều kiện ARRIVED kiểm trong transaction.
       if (!body.failureReason || !(DELIVERY_FAILURE_REASONS as readonly string[]).includes(body.failureReason)) {
@@ -686,7 +694,7 @@ export class DispatchController {
     summary: 'List arrival exceptions (Admin)',
     description: 'Fetch a list of arrival exception requests for review.',
   })
-  async listArrivalExceptions(@Query('status') status?: 'PENDING' | 'APPROVED' | 'REJECTED') {
+  async listArrivalExceptions(@Query('status') status?: 'PENDING' | 'APPROVED' | 'REJECTED') { // status-literal-ok: ví dụ Swagger / lọc yêu cầu ngoại lệ vị trí
     const exceptions = await this.dispatchService.listArrivalExceptions(status);
     return { success: true, data: exceptions };
   }

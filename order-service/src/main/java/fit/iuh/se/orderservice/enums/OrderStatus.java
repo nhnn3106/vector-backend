@@ -31,4 +31,19 @@ public enum OrderStatus {
             default -> -1;
         };
     }
+
+    /** Câu thông báo cho doanh nghiệp khi đơn đổi sang trạng thái này. */
+    public String customerMessage() {
+        return switch (this) {
+            case PICKED_UP -> "Đơn hàng đã được lấy thành công.";
+            case IN_TRANSIT -> "Đơn hàng đang trên đường giao.";
+            case DELIVERED -> "Đơn hàng đã giao thành công.";
+            case PARTIALLY_DELIVERED -> "Một phần đơn hàng đã được giao thành công.";
+            case DELAYED -> "Đơn hàng đang bị trễ.";
+            case RETURNING -> "Đơn hàng đang được hoàn trả.";
+            case RETURNED -> "Hàng đã được hoàn về điểm lấy.";
+            case CANCELED -> "Đơn hàng đã bị huỷ.";
+            default -> "Đơn hàng có cập nhật mới.";
+        };
+    }
 }

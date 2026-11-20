@@ -7,9 +7,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import type { OrderInputDto } from '../dispatch/dto/dispatch.dto';
-
-export type ManifestAddonOfferStatus =
-  'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'SUPERSEDED';
+import { AddonOfferStatus } from './statuses';
 
 export interface AddonOfferStopSnapshot {
   /** Existing ManifestStop id; absent for stops of the newly added orders. */
@@ -96,7 +94,7 @@ export class ManifestAddonOffer {
   proposedMetrics: AddonOfferMetrics;
 
   @Column({ type: 'varchar', default: 'PENDING' })
-  status: ManifestAddonOfferStatus;
+  status: AddonOfferStatus;
 
   @Column({ name: 'expires_at', type: 'timestamp with time zone' })
   expiresAt: Date;

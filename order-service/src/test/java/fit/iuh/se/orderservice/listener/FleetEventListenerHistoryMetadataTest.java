@@ -22,7 +22,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeNotifier;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
@@ -44,7 +44,7 @@ class FleetEventListenerHistoryMetadataTest {
     @Mock private OrderHistoryRepository orderHistoryRepository;
     @Mock private ShipmentUnitRepository shipmentUnitRepository;
     @Mock private RestTemplate restTemplate;
-    @Mock private SimpMessagingTemplate messagingTemplate;
+    @Mock private OrderRealtimeNotifier orderRealtimeNotifier;
     @Mock private OrderEventPublisher orderEventPublisher;
     @Mock private DriverEscrowService driverEscrowService;
     @Mock private JdbcTemplate jdbcTemplate;
