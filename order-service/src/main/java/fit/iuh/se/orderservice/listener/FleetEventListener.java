@@ -471,19 +471,7 @@ public class FleetEventListener {
     }
 
     private boolean allAtLeast(List<ShipmentUnit> units, ShipmentUnitStatus minimum) {
-        return units.stream().allMatch(unit -> unitRank(unit.getStatus()) >= unitRank(minimum));
-    }
-
-    private int unitRank(ShipmentUnitStatus status) {
-        return switch (status) {
-            case CREATED -> 0;
-            case ASSIGNED -> 1;
-            case PICKING_UP -> 2;
-            case PICKED_UP -> 3;
-            case IN_TRANSIT -> 4;
-            case DELIVERED -> 5;
-            default -> -1;
-        };
+        return units.stream().allMatch(unit -> unit.getStatus().rank() >= minimum.rank());
     }
 
     /**
