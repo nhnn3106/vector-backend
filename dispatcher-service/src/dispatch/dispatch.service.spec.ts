@@ -1437,14 +1437,16 @@ describe('DispatchService — add-on insertion (route re-sequencing)', () => {
         .spyOn(service as any, 'publishOfferCreated')
         .mockResolvedValue(undefined);
       manifestRepo.count.mockResolvedValue(1);
-      manifestRepo.findOne.mockResolvedValue({
+      // MT 8.7: manifest đang chạy của các xe ứng viên được nạp bằng một find thay cho findOne mỗi vòng.
+      manifestRepo.find.mockResolvedValue([{
         id: 'mnf-1',
         manifestCode: 'MNF-1',
         driverId: 'drv-1',
         vehicleId: 'veh-1',
+        status: 'IN_PROGRESS',
         version: 3,
         stops: [],
-      });
+      }]);
       addonOfferRepo.findOne.mockResolvedValue(null);
       addonOfferRepo.save.mockImplementation(async (offer: any) => ({
         ...offer,
