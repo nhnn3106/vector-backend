@@ -30,7 +30,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeNotifier;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
@@ -60,7 +60,7 @@ class OrderServiceImplCancellationTest {
     @Mock private OrderHistoryMapper orderHistoryMapper;
     @Mock private OrderEventPublisher orderEventPublisher;
     @Mock private PricingQuoteService pricingQuoteService;
-    @Mock private SimpMessagingTemplate messagingTemplate;
+    @Mock private OrderRealtimeNotifier orderRealtimeNotifier;
     @Mock private RestTemplate restTemplate;
     @Mock private DriverEscrowService driverEscrowService;
     @Mock private fit.iuh.se.orderservice.service.EnterpriseLoyaltyService loyalty;
