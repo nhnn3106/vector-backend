@@ -25,6 +25,7 @@ import {
   ManifestViewerAuthGuard,
   type ManifestViewerRequest,
 } from './manifest-viewer-auth.guard';
+import { StopStatus } from '../entities/statuses';
 
 class ArrivalExceptionRequestDto {
   reasonCode: string;
@@ -591,7 +592,14 @@ export class DispatchController {
     }
     if (
       !body ||
-      !['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'].includes(body.status)
+      !(
+        [
+          StopStatus.IN_PROGRESS,
+          StopStatus.ARRIVED,
+          StopStatus.COMPLETED,
+          StopStatus.FAILED,
+        ] as readonly string[]
+      ).includes(body.status)
     ) {
       throw new BadRequestException('Invalid stop status.');
     }
@@ -605,7 +613,7 @@ export class DispatchController {
     ) {
       throw new BadRequestException('Evidence URL must be HTTPS.');
     }
-    if (body.status === 'FAILED') {
+    if (body.status === StopStatus.FAILED) {
       // Giao không thành công phải có lý do + ảnh hiện trường; OTHER thì phải
       // ghi rõ. Loại stop và điều kiện ARRIVED kiểm trong transaction.
       if (!body.failureReason || !(DELIVERY_FAILURE_REASONS as readonly string[]).includes(body.failureReason)) {

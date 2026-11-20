@@ -10,6 +10,7 @@ import { Inject, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import Redis from 'ioredis';
 import { DriverManifestListCache } from './driver-manifest-list.cache';
+import { ManifestStatus } from '../entities/statuses';
 
 type JwtClaims = {
   sub?: string;
@@ -230,7 +231,7 @@ export class DispatchGateway
     this.emitToDriver(driverId, 'manifest.accepted', payload);
     this.server.emit('manifest.status_changed', {
       ...payload,
-      status: 'ASSIGNED',
+      status: ManifestStatus.ASSIGNED,
     });
   }
 
@@ -238,7 +239,7 @@ export class DispatchGateway
     this.emitToDriver(driverId, 'manifest.rejected', payload);
     this.server.emit('manifest.status_changed', {
       ...payload,
-      status: 'REJECTED',
+      status: ManifestStatus.REJECTED,
     });
   }
 

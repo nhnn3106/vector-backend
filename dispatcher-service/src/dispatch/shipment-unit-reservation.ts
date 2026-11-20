@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
+import { OrderDispatchStatus } from '../entities/statuses';
 
 export type ShipmentUnitScope = {
   orderId: string;
@@ -55,7 +56,7 @@ async function validateReservations(
     );
   if (rows.length !== parents.length)
     throw new ConflictException('UNIT_RESERVATION_PARENT_MISSING');
-  if (rows.some((row) => row.dispatch_status === 'CANCELED'))
+  if (rows.some((row) => row.dispatch_status === OrderDispatchStatus.CANCELED))
     throw new ConflictException('ORDER_NOT_ELIGIBLE');
 
   const active: ShipmentUnitScope[] = await manager.query(

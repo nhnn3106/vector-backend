@@ -6899,7 +6899,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const transition = await this.stopStatusEventOutbox.transition({
-      stopId, status: nextStatus, notes, evidenceImageUrl, failureReason, operationKey,
+      stopId, status: nextStatus as StopStatus, notes, evidenceImageUrl, failureReason, operationKey,
     });
     if (!transition.changed) return transition.stop;
     const stop = transition.stop;
