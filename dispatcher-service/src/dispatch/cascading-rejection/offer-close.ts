@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { Manifest } from '../../entities/manifest.entity';
 import { ManifestStop } from '../../entities/manifest-stop.entity';
+import { ManifestStatus, StopStatus } from '../../entities/statuses';
 
 export type CloseResolution = Exclude<
   Manifest['offerResolution'],
@@ -43,24 +44,24 @@ export async function closeOfferInTransaction(
   const result = await manager
     .createQueryBuilder()
     .update(Manifest)
-    .set({ status: 'REJECTED', offerResolution: resolution })
-    .where('id = :id AND status = :offered', { id, offered: 'OFFERED' })
+    .set({ status: ManifestStatus.REJECTED, offerResolution: resolution })
+    .where('id = :id AND status = :offered', { id, offered: ManifestStatus.OFFERED })
     .execute();
   if (!result.affected) return null;
 
   await manager
     .createQueryBuilder()
     .update(ManifestStop)
-    .set({ status: 'CANCELED' })
+    .set({ status: StopStatus.CANCELED })
     .where('manifest_id = :manifestId AND status = :pending', {
       manifestId: id,
-      pending: 'PENDING',
+      pending: StopStatus.PENDING,
     })
     .execute();
-  manifest.status = 'REJECTED';
+  manifest.status = ManifestStatus.REJECTED;
   manifest.offerResolution = resolution;
   manifest.stops.forEach((stop) => {
-    if (stop.status === 'PENDING') stop.status = 'CANCELED';
+    if (stop.status === StopStatus.PENDING) stop.status = StopStatus.CANCELED;
   });
   if (onClosed) await onClosed(manager, manifest);
   return manifest;

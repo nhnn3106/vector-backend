@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { StopStatus } from '../../entities/statuses';
 
 /**
  * Lý do giao không thành công tài xế được chọn. OTHER bắt buộc kèm ghi chú.
@@ -17,10 +18,13 @@ export type DeliveryFailureReason = (typeof DELIVERY_FAILURE_REASONS)[number];
 
 export class StopStatusUpdateDto {
   @ApiProperty({
-    enum: ['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'],
-    example: 'COMPLETED',
+    enum: ['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'], // status-literal-ok: metadata Swagger
+    example: 'COMPLETED', // status-literal-ok: metadata Swagger
   })
-  status: 'IN_PROGRESS' | 'ARRIVED' | 'COMPLETED' | 'FAILED';
+  status: Extract<
+    StopStatus,
+    'IN_PROGRESS' | 'ARRIVED' | 'COMPLETED' | 'FAILED' // status-literal-ok: metadata Swagger
+  >;
 
   @ApiPropertyOptional({ example: 'Recipient confirmed handover.' })
   notes?: string;

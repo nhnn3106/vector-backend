@@ -8,10 +8,11 @@ import { createHash, randomUUID } from 'crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
+import { StopStatus, isTerminalStop } from '../entities/statuses';
 
 export type StopTransitionInput = {
   stopId: string;
-  status: string;
+  status: StopStatus;
   notes?: string;
   evidenceImageUrl?: string;
   failureReason?: string;
@@ -110,9 +111,9 @@ export class StopStatusEventOutboxService {
           return { stop, changed: false, previousStatus };
         // Hoàn tất (POD) chỉ từ ARRIVED: bỏ qua ARRIVED là bỏ qua luôn geofence.
         const allowed: Record<string, string[]> = {
-          PENDING: ['IN_PROGRESS', 'FAILED', 'CANCELED'],
-          IN_PROGRESS: ['ARRIVED', 'FAILED', 'CANCELED'],
-          ARRIVED: ['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'],
+          PENDING: [StopStatus.IN_PROGRESS, StopStatus.FAILED, StopStatus.CANCELED],
+          IN_PROGRESS: [StopStatus.ARRIVED, StopStatus.FAILED, StopStatus.CANCELED],
+          ARRIVED: [StopStatus.SUCCESS, StopStatus.COMPLETED, StopStatus.FAILED, StopStatus.CANCELED],
         };
         if (!allowed[previousStatus]?.includes(input.status)) {
           throw new ConflictException(
@@ -120,8 +121,8 @@ export class StopStatusEventOutboxService {
           );
         }
         const deliveryFailure =
-          input.status === 'FAILED' && stop.stopType === 'DELIVERY';
-        if (deliveryFailure && previousStatus !== 'ARRIVED') {
+          input.status === StopStatus.FAILED && stop.stopType === 'DELIVERY';
+        if (deliveryFailure && previousStatus !== StopStatus.ARRIVED) {
           throw new ConflictException(
             'Chỉ báo giao không thành công sau khi đã xác nhận tới điểm giao.',
           );
@@ -134,7 +135,7 @@ export class StopStatusEventOutboxService {
         stop.status = input.status;
         if (input.failureReason !== undefined)
           stop.failureReason = input.failureReason || null;
-        if (input.status === 'ARRIVED') stop.actualArrivalAt = new Date();
+        if (input.status === StopStatus.ARRIVED) stop.actualArrivalAt = new Date();
         if (input.notes !== undefined)
           stop.completionNotes = input.notes.trim() || null;
         if (input.evidenceImageUrl !== undefined)
@@ -244,7 +245,7 @@ export class StopStatusEventOutboxService {
       (stop) =>
         stop.stopType === 'RETURN' &&
         stop.orderId === failedStop.orderId &&
-        !['SUCCESS', 'COMPLETED', 'FAILED', 'CANCELED'].includes(stop.status) &&
+        !isTerminalStop(stop.status) &&
         coversUnits(stop),
     );
     if (existingReturn) return undefined;
@@ -287,7 +288,7 @@ export class StopStatusEventOutboxService {
       weightKg: failedStop.weightKg,
       volumeCbm: failedStop.volumeCbm,
       businessUserId: failedStop.businessUserId,
-      status: 'PENDING',
+      status: StopStatus.PENDING,
       completionNotes: 'Hoàn hàng: giao không thành công.',
     });
     return manager.save(ManifestStop, returnStop);
