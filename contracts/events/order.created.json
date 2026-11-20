@@ -1,0 +1,38 @@
+{
+  "orderId": "11111111-1111-4111-8111-111111111111",
+  "orderCode": "VEC-20261120-0001",
+  "customerId": "33333333-3333-4333-8333-333333333333",
+  "enterpriseId": "55555555-5555-4555-8555-555555555555",
+  "senderName": "Cua hang A",
+  "senderPhone": "0901234567",
+  "senderAddress": "12 Nguyen Van Bao, Go Vap, TP.HCM",
+  "senderLat": 10.8231,
+  "senderLng": 106.6297,
+  "receiverName": "Nguyen Van B",
+  "receiverPhone": "0907654321",
+  "receiverAddress": "45 Le Loi, Quan 1, TP.HCM",
+  "receiverLat": 10.7769,
+  "receiverLng": 106.7009,
+  "serviceType": "STANDARD",
+  "priorityType": "NORMAL",
+  "totalWeight": 12.5,
+  "paymentMethod": "COD",
+  "shippingFee": 45000.00,
+  "totalDeclaredValue": 1500000.00,
+  "shipmentUnits": [
+    {
+      "shipmentUnitId": "66666666-6666-4666-8666-666666666666",
+      "orderItemId": "77777777-7777-4777-8777-777777777777",
+      "unitCode": "VEC-20261120-0001-U1",
+      "itemName": "Thung sach",
+      "weightKg": 12.5,
+      "lengthCm": 50.0,
+      "widthCm": 40.0,
+      "heightCm": 30.0,
+      "volumeCbm": 0.06,
+      "fragile": false,
+      "declaredValue": 1500000.00
+    }
+  ],
+  "timestamp": [2026, 11, 20, 8, 0, 0]
+}
