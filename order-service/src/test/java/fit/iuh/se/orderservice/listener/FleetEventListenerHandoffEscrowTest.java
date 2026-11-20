@@ -29,7 +29,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeNotifier;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestTemplate;
 
@@ -61,7 +61,7 @@ class FleetEventListenerHandoffEscrowTest {
     @Mock private OrderHistoryRepository orderHistoryRepository;
     @Mock private ShipmentUnitRepository shipmentUnitRepository;
     @Mock private RestTemplate restTemplate;
-    @Mock private SimpMessagingTemplate messagingTemplate;
+    @Mock private OrderRealtimeNotifier orderRealtimeNotifier;
     @Mock private OrderEventPublisher orderEventPublisher;
     @Mock private DriverEscrowService driverEscrowService;
     @Mock private JdbcTemplate jdbcTemplate;

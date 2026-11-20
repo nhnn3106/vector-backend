@@ -14,7 +14,7 @@ import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeNotifier;
 import org.springframework.transaction.*;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
@@ -44,7 +44,7 @@ class DispatcherAssignmentDeliveryTest {
         repository = mock(OrderRepository.class); jdbc = mock(JdbcTemplate.class);
         transaction = new OfflineTransaction();
         listener = new DispatcherEventListener(orders, escrow, repository, mock(OrderHistoryRepository.class),
-                mock(SimpMessagingTemplate.class), jdbc, transaction);
+                mock(OrderRealtimeNotifier.class), jdbc, transaction);
         event = DriverAssignedEvent.builder().orderId(UUID.randomUUID()).driverId(UUID.randomUUID())
                 .manifestId(UUID.randomUUID()).shipmentUnitIds(List.of(UUID.randomUUID())).build();
         var properties = new MessageProperties(); properties.setMessageId(UUID.randomUUID().toString());

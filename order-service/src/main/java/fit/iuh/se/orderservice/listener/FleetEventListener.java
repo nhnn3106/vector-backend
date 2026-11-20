@@ -11,11 +11,14 @@ import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.entities.ShipmentUnitHandoff;
+import fit.iuh.se.orderservice.enums.DeliveryFailureReason;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ReturnCause;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.enums.PickupProgress;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeNotifier;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeEvent;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitHandoffRepository;
@@ -34,7 +37,6 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
@@ -76,7 +78,7 @@ public class FleetEventListener {
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
-    private final SimpMessagingTemplate messagingTemplate;
+    private final OrderRealtimeNotifier orderRealtimeNotifier;
     // Không qua constructor: test dựng listener bằng mock/constructor không cần biết tới nó.
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
@@ -114,7 +116,7 @@ public class FleetEventListener {
         } catch (Exception e) {
             log.error("Could not record delivery outcome for task {}: {}", event.getTaskId(), e.getMessage());
         }
-        OrderStatus taskStatus = mapTaskStatusToOrderStatus(event.getTaskType(), event.getNewStatus());
+        OrderStatus taskStatus = TaskStatusMapping.toOrderStatus(event.getTaskType(), event.getNewStatus());
         if (taskStatus == null) {
             return;
         }
@@ -395,14 +397,7 @@ public class FleetEventListener {
     }
 
     static String failureReasonLabel(String reason) {
-        if (reason == null) return "không rõ lý do";
-        return switch (reason) {
-            case "RECIPIENT_UNREACHABLE" -> "không liên lạc được người nhận";
-            case "RECIPIENT_RESCHEDULED" -> "người nhận hẹn giao lại";
-            case "WRONG_ADDRESS" -> "sai hoặc không tìm thấy địa chỉ";
-            case "RECIPIENT_REFUSED" -> "người nhận từ chối nhận hàng";
-            default -> "lý do khác";
-        };
+        return DeliveryFailureReason.labelOf(reason);
     }
 
     /** Thông báo cho doanh nghiệp: lúc giao thất bại nêu rõ lý do thay cho câu "đang hoàn trả" chung chung. */
@@ -411,7 +406,7 @@ public class FleetEventListener {
             return "Giao không thành công (" + failureReasonLabel(event.getFailureReason())
                     + "). Hàng đang được hoàn về điểm lấy.";
         }
-        return describeStatusForCustomer(status);
+        return status.customerMessage();
     }
 
     private UUID historyId(TaskStatusChangedEvent event, UUID unitId) {
@@ -471,19 +466,7 @@ public class FleetEventListener {
     }
 
     private boolean allAtLeast(List<ShipmentUnit> units, ShipmentUnitStatus minimum) {
-        return units.stream().allMatch(unit -> unitRank(unit.getStatus()) >= unitRank(minimum));
-    }
-
-    private int unitRank(ShipmentUnitStatus status) {
-        return switch (status) {
-            case CREATED -> 0;
-            case ASSIGNED -> 1;
-            case PICKING_UP -> 2;
-            case PICKED_UP -> 3;
-            case IN_TRANSIT -> 4;
-            case DELIVERED -> 5;
-            default -> -1;
-        };
+        return units.stream().allMatch(unit -> unit.getStatus().rank() >= minimum.rank());
     }
 
     /**
@@ -1018,37 +1001,17 @@ public class FleetEventListener {
     }
 
     private void pushTimelineRefresh(Order order, UUID driverId) {
-        try {
-            Map<String, String> payload = Map.of(
-                    "orderId", order.getId().toString(),
-                    "status", order.getStatus().name(),
-                    "driverId", driverId != null ? driverId.toString() : "");
-            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), payload);
-            if (order.getCustomerId() != null) {
-                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", payload);
-            }
-        } catch (Exception e) {
-            log.error("Failed to push timeline refresh for order {}: {}", order.getId(), e.getMessage());
-        }
+        orderRealtimeNotifier.publish(OrderRealtimeEvent.statusChanged(
+                order.getId(), order.getCustomerId(), order.getStatus(), driverId));
     }
 
     private void pushOrderStatus(Order order, OrderStatus status, UUID driverId) {
-        pushOrderStatus(order, status, driverId, describeStatusForCustomer(status));
+        pushOrderStatus(order, status, driverId, status.customerMessage());
     }
 
     private void pushOrderStatus(Order order, OrderStatus status, UUID driverId, String description) {
-        try {
-            Map<String, String> payload = Map.of(
-                    "orderId", order.getId().toString(),
-                    "status", status.name(),
-                    "driverId", driverId != null ? driverId.toString() : "");
-            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), payload);
-            if (order.getCustomerId() != null) {
-                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", payload);
-            }
-        } catch (Exception e) {
-            log.error("Failed to push WebSocket event for order {}: {}", order.getId(), e.getMessage());
-        }
+        orderRealtimeNotifier.publish(OrderRealtimeEvent.statusChanged(
+                order.getId(), order.getCustomerId(), status, driverId));
         notifyCustomerOfStatus(order, status, description);
     }
 
@@ -1058,7 +1021,7 @@ public class FleetEventListener {
      * bước chuyển trạng thái nội bộ.
      */
     private void notifyCustomerOfStatus(Order order, OrderStatus status) {
-        notifyCustomerOfStatus(order, status, describeStatusForCustomer(status));
+        notifyCustomerOfStatus(order, status, status.customerMessage());
     }
 
     /** Same push, with an explicit description instead of the generic per-status one — see handleAccidentConfirmed. */
@@ -1078,20 +1041,6 @@ public class FleetEventListener {
         } catch (Exception e) {
             log.error("Failed to publish OrderStatusChangedEvent for order {}: {}", order.getId(), e.getMessage());
         }
-    }
-
-    private String describeStatusForCustomer(OrderStatus status) {
-        return switch (status) {
-            case PICKED_UP -> "Đơn hàng đã được lấy thành công.";
-            case IN_TRANSIT -> "Đơn hàng đang trên đường giao.";
-            case DELIVERED -> "Đơn hàng đã giao thành công.";
-            case PARTIALLY_DELIVERED -> "Một phần đơn hàng đã được giao thành công.";
-            case DELAYED -> "Đơn hàng đang bị trễ.";
-            case RETURNING -> "Đơn hàng đang được hoàn trả.";
-            case RETURNED -> "Hàng đã được hoàn về điểm lấy.";
-            case CANCELED -> "Đơn hàng đã bị huỷ.";
-            default -> "Đơn hàng có cập nhật mới.";
-        };
     }
 
     @RabbitListener(queues = RabbitMQConfig.INCIDENT_QUEUE)
@@ -1127,21 +1076,9 @@ public class FleetEventListener {
         orderHistoryRepository.save(history);
         orderRepository.save(order);
 
-        // Push WS event
-        try {
-            Map<String, String> payload = Map.of(
-                "orderId", order.getId().toString(),
-                "status", OrderStatus.DELAYED.name(),
-                "driverId", event.getDriverId() != null ? event.getDriverId().toString() : ""
-            );
-            
-            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), (Object) payload);
-            if (order.getCustomerId() != null) {
-                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", (Object) payload);
-            }
-        } catch (Exception e) {
-            log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
-        }
+        // Push WS event (sau commit)
+        orderRealtimeNotifier.publish(OrderRealtimeEvent.statusChanged(
+                order.getId(), order.getCustomerId(), OrderStatus.DELAYED, event.getDriverId()));
         notifyCustomerOfStatus(order, OrderStatus.DELAYED);
     }
 
@@ -1199,19 +1136,8 @@ public class FleetEventListener {
         recordHandoffs(order, event);
         refundEscrowForAccidentDriver(order, event.getDriverId());
 
-        try {
-            Map<String, String> payload = Map.of(
-                    "orderId", order.getId().toString(),
-                    "status", OrderStatus.DELAYED.name(),
-                    "driverId", event.getDriverId() != null ? event.getDriverId().toString() : ""
-            );
-            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), (Object) payload);
-            if (order.getCustomerId() != null) {
-                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", (Object) payload);
-            }
-        } catch (Exception e) {
-            log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
-        }
+        orderRealtimeNotifier.publish(OrderRealtimeEvent.statusChanged(
+                order.getId(), order.getCustomerId(), OrderStatus.DELAYED, event.getDriverId()));
 
         notifyCustomerOfStatus(order, OrderStatus.DELAYED,
                 (breakdown
@@ -1308,31 +1234,6 @@ public class FleetEventListener {
         }
     }
 
-    private OrderStatus mapTaskStatusToOrderStatus(String taskType, String taskStatus) {
-        if (taskStatus == null) return null;
-
-        if ("RETURN".equalsIgnoreCase(taskType)) {
-            return switch (taskStatus.toUpperCase()) {
-                case "EN_ROUTE", "IN_PROGRESS", "ARRIVED" -> OrderStatus.RETURNING;
-                case "SUCCESS", "COMPLETED" -> OrderStatus.RETURNED;
-                case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
-                case "FAILED" -> OrderStatus.DELAYED;
-                default -> null;
-            };
-        }
-        
-        return switch (taskStatus.toUpperCase()) {
-            case "EN_ROUTE", "IN_PROGRESS" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
-            case "ARRIVED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKING_UP : OrderStatus.IN_TRANSIT;
-            case "SUCCESS", "COMPLETED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.PICKED_UP : OrderStatus.DELIVERED;
-            // Lấy hàng thất bại chưa có luồng riêng — điều phối viên xử lý tay.
-            // Giao thất bại: dispatcher đã chèn điểm RETURN, hàng đang quay về.
-            case "FAILED" -> "PICKUP".equalsIgnoreCase(taskType) ? OrderStatus.DELAYED : OrderStatus.RETURNING;
-            case "CANCELLED", "CANCELED" -> OrderStatus.CANCELED;
-            default -> null;
-        };
-    }
-
     private ShipmentUnitStatus targetShipmentUnitStatus(TaskStatusChangedEvent event, OrderStatus taskStatus) {
         return ShipmentUnitStatus.valueOf(taskStatus.name());
     }
@@ -1357,16 +1258,7 @@ public class FleetEventListener {
             case "SUCCESS", "COMPLETED" -> PickupProgress.COMPLETED;
             default -> safeCurrent;
         };
-        return pickupProgressRank(candidate) > pickupProgressRank(safeCurrent) ? candidate : safeCurrent;
+        return candidate.isAfter(safeCurrent) ? candidate : safeCurrent;
     }
 
-    private static int pickupProgressRank(PickupProgress progress) {
-        return switch (progress) {
-            case UNKNOWN -> 0;
-            case NOT_STARTED -> 1;
-            case EN_ROUTE -> 2;
-            case ARRIVED -> 3;
-            case COMPLETED -> 4;
-        };
-    }
 }
