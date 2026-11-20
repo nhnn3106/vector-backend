@@ -17,6 +17,8 @@ import fit.iuh.se.orderservice.enums.ReturnCause;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
 import fit.iuh.se.orderservice.enums.PickupProgress;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeNotifier;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeEvent;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitHandoffRepository;
@@ -35,7 +37,6 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
@@ -77,7 +78,7 @@ public class FleetEventListener {
     // Cứng "localhost" thì trong docker order-service tự gọi chính mình, không tới payment.
     @Value("${payment-service.url:http://localhost:8084}")
     private String paymentServiceBaseUrl;
-    private final SimpMessagingTemplate messagingTemplate;
+    private final OrderRealtimeNotifier orderRealtimeNotifier;
     // Không qua constructor: test dựng listener bằng mock/constructor không cần biết tới nó.
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
@@ -1000,18 +1001,8 @@ public class FleetEventListener {
     }
 
     private void pushTimelineRefresh(Order order, UUID driverId) {
-        try {
-            Map<String, String> payload = Map.of(
-                    "orderId", order.getId().toString(),
-                    "status", order.getStatus().name(),
-                    "driverId", driverId != null ? driverId.toString() : "");
-            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), payload);
-            if (order.getCustomerId() != null) {
-                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", payload);
-            }
-        } catch (Exception e) {
-            log.error("Failed to push timeline refresh for order {}: {}", order.getId(), e.getMessage());
-        }
+        orderRealtimeNotifier.publish(OrderRealtimeEvent.statusChanged(
+                order.getId(), order.getCustomerId(), order.getStatus(), driverId));
     }
 
     private void pushOrderStatus(Order order, OrderStatus status, UUID driverId) {
@@ -1019,18 +1010,8 @@ public class FleetEventListener {
     }
 
     private void pushOrderStatus(Order order, OrderStatus status, UUID driverId, String description) {
-        try {
-            Map<String, String> payload = Map.of(
-                    "orderId", order.getId().toString(),
-                    "status", status.name(),
-                    "driverId", driverId != null ? driverId.toString() : "");
-            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), payload);
-            if (order.getCustomerId() != null) {
-                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", payload);
-            }
-        } catch (Exception e) {
-            log.error("Failed to push WebSocket event for order {}: {}", order.getId(), e.getMessage());
-        }
+        orderRealtimeNotifier.publish(OrderRealtimeEvent.statusChanged(
+                order.getId(), order.getCustomerId(), status, driverId));
         notifyCustomerOfStatus(order, status, description);
     }
 
@@ -1095,21 +1076,9 @@ public class FleetEventListener {
         orderHistoryRepository.save(history);
         orderRepository.save(order);
 
-        // Push WS event
-        try {
-            Map<String, String> payload = Map.of(
-                "orderId", order.getId().toString(),
-                "status", OrderStatus.DELAYED.name(),
-                "driverId", event.getDriverId() != null ? event.getDriverId().toString() : ""
-            );
-            
-            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), (Object) payload);
-            if (order.getCustomerId() != null) {
-                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", (Object) payload);
-            }
-        } catch (Exception e) {
-            log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
-        }
+        // Push WS event (sau commit)
+        orderRealtimeNotifier.publish(OrderRealtimeEvent.statusChanged(
+                order.getId(), order.getCustomerId(), OrderStatus.DELAYED, event.getDriverId()));
         notifyCustomerOfStatus(order, OrderStatus.DELAYED);
     }
 
@@ -1167,19 +1136,8 @@ public class FleetEventListener {
         recordHandoffs(order, event);
         refundEscrowForAccidentDriver(order, event.getDriverId());
 
-        try {
-            Map<String, String> payload = Map.of(
-                    "orderId", order.getId().toString(),
-                    "status", OrderStatus.DELAYED.name(),
-                    "driverId", event.getDriverId() != null ? event.getDriverId().toString() : ""
-            );
-            messagingTemplate.convertAndSend("/topic/orders/" + order.getId(), (Object) payload);
-            if (order.getCustomerId() != null) {
-                messagingTemplate.convertAndSend("/topic/customers/" + order.getCustomerId() + "/orders", (Object) payload);
-            }
-        } catch (Exception e) {
-            log.error("Failed to push WS event for order {}: {}", order.getId(), e.getMessage());
-        }
+        orderRealtimeNotifier.publish(OrderRealtimeEvent.statusChanged(
+                order.getId(), order.getCustomerId(), OrderStatus.DELAYED, event.getDriverId()));
 
         notifyCustomerOfStatus(order, OrderStatus.DELAYED,
                 (breakdown

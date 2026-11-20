@@ -22,7 +22,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeNotifier;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
@@ -51,7 +51,7 @@ class FleetEventListenerPostgresIntegrationTest {
     @Mock private DeliveryOutcomeService deliveryOutcomeService;
     @Mock private TierService tierService;
     @Mock private ShipmentUnitHandoffRepository shipmentUnitHandoffRepository;
-    @Mock private SimpMessagingTemplate messagingTemplate;
+    @Mock private OrderRealtimeNotifier orderRealtimeNotifier;
 
     private JdbcTemplate realJdbcTemplate;
     private FleetEventListener listener;
@@ -87,7 +87,7 @@ class FleetEventListenerPostgresIntegrationTest {
                 deliveryOutcomeService,
                 tierService,
                 shipmentUnitHandoffRepository,
-                messagingTemplate
+                orderRealtimeNotifier
         );
     }
 
