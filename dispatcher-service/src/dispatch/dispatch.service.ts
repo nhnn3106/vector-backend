@@ -1110,6 +1110,8 @@ export class DispatchService {
 
   private async assertOrderStopsEligible(stops: { orderId: string; shipmentUnitIds?: string[] | null; lat?: number | null; lng?: number | null }[]): Promise<void> {
     const parents = this.uniqueIds(stops.map(stop => stop.orderId.split('_PART_')[0]));
+    // Manifest ABORTED_INCIDENT kèm stops nạp lười MỘT lần cho cả hàm (trước đây nạp lại ở mỗi đơn).
+    let abortedManifests: Manifest[] | undefined;
     for (const id of parents) {
       let order: any;
       try {
@@ -1137,7 +1139,8 @@ export class DispatchService {
       let abortedPickup = false;
       if (!hasHandoff && ['ASSIGNED', 'PICKING_UP', ...PARTIALLY_DISPATCHED_ORDER_STATUSES].includes(order.status) // status-literal-ok: trạng thái đơn/kiện của order-service
         && selected.every(unit => ['CREATED', 'ASSIGNED', 'PICKING_UP'].includes(unit.status))) { // status-literal-ok: trạng thái đơn/kiện của order-service
-        const aborted = (await this.manifestRepo.find({ where: { status: ManifestStatus.ABORTED_INCIDENT }, relations: { stops: true } })) || [];
+        abortedManifests ??= (await this.manifestRepo.find({ where: { status: ManifestStatus.ABORTED_INCIDENT }, relations: { stops: true } })) || [];
+        const aborted = abortedManifests;
         abortedPickup = parentStops.every(stop => aborted.some(manifest => manifest.status === ManifestStatus.ABORTED_INCIDENT && (manifest.stops || []).some(old =>
           old.orderId === id && old.stopType === 'PICKUP' && old.status === StopStatus.CANCELED
           && stop.lat != null && stop.lng != null && old.lat != null && old.lng != null
@@ -1469,15 +1472,23 @@ export class DispatchService {
         }
       }
 
-      for (const [driverId, terminalManifest] of candidates) {
-        const activeManifestCount = await this.manifestRepo.count({
-          where: [
-            { driverId, status: ManifestStatus.OFFERED },
-            { driverId, status: ManifestStatus.ASSIGNED },
-            { driverId, status: ManifestStatus.IN_PROGRESS },
-          ],
+      // Một query cho mọi tài xế (trước đây count từng tài xế): chỉ cần biết ai còn manifest đang chạy.
+      const driversWithActiveManifest = new Set<string>();
+      if (candidates.size > 0) {
+        const activeManifests = await this.manifestRepo.find({
+          where: {
+            driverId: In([...candidates.keys()]),
+            status: In([ManifestStatus.OFFERED, ManifestStatus.ASSIGNED, ManifestStatus.IN_PROGRESS]),
+          },
+          select: { id: true, driverId: true },
         });
-        if (activeManifestCount > 0) {
+        for (const active of activeManifests) {
+          if (active.driverId) driversWithActiveManifest.add(active.driverId);
+        }
+      }
+
+      for (const [driverId, terminalManifest] of candidates) {
+        if (driversWithActiveManifest.has(driverId)) {
           continue;
         }
         await this.restoreFleetAvailabilityIfSafe(terminalManifest);
@@ -2229,13 +2240,55 @@ export class DispatchService {
     const savedManifests: Manifest[] = [];
     const addonOffers: ManifestAddonOffer[] = [...addon.offers];
 
+    // Nạp trước manifest đang chạy của các xe trong kết quả VRP (thay cho findOne từng plan).
+    // Xe xuất hiện >= 2 lần (hoặc không có vehicleId) quay về cách tra cũ trong vòng lặp,
+    // vì lượt trước của chính xe đó có thể vừa tạo manifest/offer mới.
+    const planVehicleCount = new Map<string, number>();
     for (const plan of vrpResult.manifests) {
-      const activeManifest = await this.manifestRepo.findOne({
-        where: [
-          { vehicleId: plan.vehicleId, status: ManifestStatus.IN_PROGRESS },
-          { vehicleId: plan.vehicleId, status: ManifestStatus.ASSIGNED },
-        ],
+      planVehicleCount.set(plan.vehicleId, (planVehicleCount.get(plan.vehicleId) ?? 0) + 1);
+    }
+    const lookupIndividually = (vehicleId: string | undefined | null) =>
+      !vehicleId || (planVehicleCount.get(vehicleId) ?? 0) > 1;
+    const preloadVehicleIds = [...planVehicleCount.keys()].filter(id => !lookupIndividually(id));
+    const preloadedActive = new Map<string, Manifest>();
+    const preloadedPendingOffer = new Map<string, ManifestAddonOffer>();
+    if (preloadVehicleIds.length > 0) {
+      const rows = await this.manifestRepo.find({
+        where: {
+          vehicleId: In(preloadVehicleIds),
+          status: In([ManifestStatus.IN_PROGRESS, ManifestStatus.ASSIGNED]),
+        },
       });
+      for (const row of rows || []) {
+        const current = preloadedActive.get(row.vehicleId as string);
+        // Một xe có đồng thời hai manifest đang chạy thì ưu tiên IN_PROGRESS (như thứ tự điều kiện cũ).
+        if (!current || (current.status !== ManifestStatus.IN_PROGRESS && row.status === ManifestStatus.IN_PROGRESS)) {
+          preloadedActive.set(row.vehicleId as string, row);
+        }
+      }
+      if (preloadedActive.size > 0) {
+        const offers = await this.addonOfferRepo.find({
+          where: {
+            manifestId: In([...preloadedActive.values()].map(manifest => manifest.id)),
+            status: AddonOfferStatus.PENDING,
+          },
+        });
+        for (const offer of offers || []) {
+          if (!preloadedPendingOffer.has(offer.manifestId)) preloadedPendingOffer.set(offer.manifestId, offer);
+        }
+      }
+    }
+
+    for (const plan of vrpResult.manifests) {
+      const individually = lookupIndividually(plan.vehicleId);
+      const activeManifest = individually
+        ? await this.manifestRepo.findOne({
+            where: [
+              { vehicleId: plan.vehicleId, status: ManifestStatus.IN_PROGRESS },
+              { vehicleId: plan.vehicleId, status: ManifestStatus.ASSIGNED },
+            ],
+          })
+        : (preloadedActive.get(plan.vehicleId) ?? null);
       const newPlanOrderIds = this.getNewPlanOrderIds(plan.orderIds, orders);
       const hasNewOrders = newPlanOrderIds.length > 0;
 
@@ -2264,9 +2317,11 @@ export class DispatchService {
           continue;
         }
 
-        const existingOffer = await this.addonOfferRepo.findOne({
-          where: { manifestId: activeManifest.id, status: AddonOfferStatus.PENDING },
-        });
+        const existingOffer = individually
+          ? await this.addonOfferRepo.findOne({
+              where: { manifestId: activeManifest.id, status: AddonOfferStatus.PENDING },
+            })
+          : (preloadedPendingOffer.get(activeManifest.id) ?? null);
         if (existingOffer) {
           this.logger.log(
             `Active manifest ${activeManifest.manifestCode} already has pending add-on offer ${existingOffer.id}.`,
@@ -3212,6 +3267,8 @@ export class DispatchService {
 
     let remaining = [...orders];
     const usedVehicleIds = new Set<string>();
+    // Manifest đang chạy của các xe ứng viên: nạp một lần (lười, lúc cần lần đầu) thay vì findOne mỗi vòng.
+    let activeManifestByVehicle: Map<string, Manifest> | undefined;
     while (remaining.length > 0) {
       const pool = candidates.filter(
         (vehicle) => !usedVehicleIds.has(vehicle.vehicleId),
@@ -3237,13 +3294,24 @@ export class DispatchService {
 
       const best = viable[0];
       usedVehicleIds.add(best.vehicle.vehicleId);
-      const manifest = await this.manifestRepo.findOne({
-        where: [
-          { vehicleId: best.vehicle.vehicleId, status: ManifestStatus.IN_PROGRESS },
-          { vehicleId: best.vehicle.vehicleId, status: ManifestStatus.ASSIGNED },
-        ],
-        relations: { stops: true },
-      });
+      if (!activeManifestByVehicle) {
+        activeManifestByVehicle = new Map();
+        const rows = await this.manifestRepo.find({
+          where: {
+            vehicleId: In(candidates.map((vehicle) => vehicle.vehicleId)),
+            status: In([ManifestStatus.IN_PROGRESS, ManifestStatus.ASSIGNED]),
+          },
+          relations: { stops: true },
+        });
+        for (const row of rows || []) {
+          const current = activeManifestByVehicle.get(row.vehicleId as string);
+          // Hai manifest đang chạy trên một xe: ưu tiên IN_PROGRESS như thứ tự điều kiện cũ.
+          if (!current || (current.status !== ManifestStatus.IN_PROGRESS && row.status === ManifestStatus.IN_PROGRESS)) {
+            activeManifestByVehicle.set(row.vehicleId as string, row);
+          }
+        }
+      }
+      const manifest = activeManifestByVehicle.get(best.vehicle.vehicleId);
       if (!manifest?.driverId || !manifest.vehicleId) continue;
       const existingOffer = await this.addonOfferRepo.findOne({
         where: { manifestId: manifest.id, status: AddonOfferStatus.PENDING },
@@ -4065,13 +4133,24 @@ export class DispatchService {
       const stops = await this.stopRepo.find({
         where: { manifestId, plannedEtaAt: IsNull() },
       });
+      const stopIds: string[] = [];
+      const etas: string[] = [];
       for (const stop of stops) {
         const estimatedArrivalAt = etaByStopId.get(stop.id);
         if (!estimatedArrivalAt || this.isStopTerminal(stop.status)) continue;
-        await this.stopRepo.update(stop.id, {
-          plannedEtaAt: new Date(estimatedArrivalAt),
-        });
+        stopIds.push(stop.id);
+        etas.push(new Date(estimatedArrivalAt).toISOString());
       }
+      if (stopIds.length === 0) return;
+      // Một câu UPDATE cho cả chuyến (trước đây update từng stop). Giữ điều kiện planned_eta_at IS NULL
+      // để không bao giờ đè lời hứa ETA đã có; updated_at đặt tay vì SQL thô không qua @UpdateDateColumn.
+      await this.stopRepo.query(
+        `UPDATE manifest_stops AS s
+            SET planned_eta_at = v.eta, updated_at = now()
+           FROM unnest($1::uuid[], $2::timestamptz[]) AS v(id, eta)
+          WHERE s.id = v.id AND s.planned_eta_at IS NULL`,
+        [stopIds, etas],
+      );
     })().catch((error: any) =>
       this.logger.warn(
         `Could not record planned ETAs for manifest ${manifestId}: ${error?.message}`,

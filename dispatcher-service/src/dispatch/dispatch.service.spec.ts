@@ -1041,8 +1041,7 @@ describe('DispatchService — Fleet-status reconciliation', () => {
 
   it('restores AVAILABLE only when no active manifest and Fleet still reports BUSY on that vehicle', async () => {
     const { service, manifestRepo } = buildService();
-    manifestRepo.find.mockResolvedValue([terminalManifest]);
-    manifestRepo.count.mockResolvedValue(0);
+    manifestRepo.find.mockResolvedValueOnce([terminalManifest]).mockResolvedValueOnce([]);
     global.fetch = jest.fn(async (url: string, options?: any) => {
       if (url.endsWith('/drivers/driver-1')) {
         return {
@@ -1059,14 +1058,17 @@ describe('DispatchService — Fleet-status reconciliation', () => {
 
     await (service as any).reconcileTerminalManifestFleetStatus();
 
-    expect(manifestRepo.count).toHaveBeenCalledTimes(1);
+    // MT 8.6: một query lấy manifest đang chạy cho mọi tài xế, không còn count từng người.
+    expect(manifestRepo.count).not.toHaveBeenCalled();
+    expect(manifestRepo.find).toHaveBeenCalledTimes(2);
     expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 
   it('never releases a driver with a new active manifest', async () => {
     const { service, manifestRepo } = buildService();
-    manifestRepo.find.mockResolvedValue([terminalManifest]);
-    manifestRepo.count.mockResolvedValue(1);
+    manifestRepo.find
+      .mockResolvedValueOnce([terminalManifest])
+      .mockResolvedValueOnce([{ id: 'active-1', driverId: 'driver-1' }]);
     global.fetch = jest.fn() as any;
 
     await (service as any).reconcileTerminalManifestFleetStatus();
@@ -1076,8 +1078,7 @@ describe('DispatchService — Fleet-status reconciliation', () => {
 
   it('does not overwrite OFFLINE/AVAILABLE or BUSY on a different vehicle', async () => {
     const { service, manifestRepo } = buildService();
-    manifestRepo.find.mockResolvedValue([terminalManifest]);
-    manifestRepo.count.mockResolvedValue(0);
+    manifestRepo.find.mockResolvedValueOnce([terminalManifest]).mockResolvedValueOnce([]);
     global.fetch = jest.fn(
       async () =>
         ({
@@ -1089,6 +1090,21 @@ describe('DispatchService — Fleet-status reconciliation', () => {
     await (service as any).reconcileTerminalManifestFleetStatus();
 
     expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks many drivers with one active-manifest query and releases only those without one', async () => {
+    const { service, manifestRepo } = buildService();
+    const terminals = ['d1', 'd2', 'd3'].map(driverId => ({ ...terminalManifest, id: `t-${driverId}`, driverId, vehicleId: `v-${driverId}` }));
+    manifestRepo.find
+      .mockResolvedValueOnce(terminals)
+      .mockResolvedValueOnce([{ id: 'a', driverId: 'd2' }]);
+    const restore = jest.spyOn(service as any, 'restoreFleetAvailabilityIfSafe').mockResolvedValue(undefined);
+
+    await (service as any).reconcileTerminalManifestFleetStatus();
+
+    expect(manifestRepo.find).toHaveBeenCalledTimes(2);
+    expect(manifestRepo.count).not.toHaveBeenCalled();
+    expect(restore.mock.calls.map(call => (call[0] as any).driverId)).toEqual(['d1', 'd3']);
   });
 
   it('keeps the next scheduled run possible after a repository error', async () => {
@@ -1421,14 +1437,16 @@ describe('DispatchService — add-on insertion (route re-sequencing)', () => {
         .spyOn(service as any, 'publishOfferCreated')
         .mockResolvedValue(undefined);
       manifestRepo.count.mockResolvedValue(1);
-      manifestRepo.findOne.mockResolvedValue({
+      // MT 8.7: manifest đang chạy của các xe ứng viên được nạp bằng một find thay cho findOne mỗi vòng.
+      manifestRepo.find.mockResolvedValue([{
         id: 'mnf-1',
         manifestCode: 'MNF-1',
         driverId: 'drv-1',
         vehicleId: 'veh-1',
+        status: 'IN_PROGRESS',
         version: 3,
         stops: [],
-      });
+      }]);
       addonOfferRepo.findOne.mockResolvedValue(null);
       addonOfferRepo.save.mockImplementation(async (offer: any) => ({
         ...offer,
@@ -3089,6 +3107,7 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
     etaStops: Array<{ stopId: string; estimatedArrivalAt: string | null }>,
   ) {
     const ctx = buildService();
+    (ctx.stopRepo as any).query = jest.fn().mockResolvedValue([]);
     const etaService = {
       getManifestEtas: jest.fn().mockResolvedValue({ stops: etaStops }),
     };
@@ -3127,10 +3146,45 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
       expect.objectContaining({ roles: ['SUPER_ADMIN'] }),
     );
     expect(stopRepo.find.mock.calls[0][0].where.manifestId).toBe('mnf-1');
-    expect(stopRepo.update).toHaveBeenCalledTimes(1);
-    expect(stopRepo.update).toHaveBeenCalledWith('s-new', {
-      plannedEtaAt: new Date('2026-09-23T03:00:00.000Z'),
-    });
+    // MT 8.8: một câu UPDATE ... FROM unnest cho cả chuyến, chỉ stop còn mở và có ETA.
+    expect(stopRepo.update).not.toHaveBeenCalled();
+    expect(stopRepo.query).toHaveBeenCalledTimes(1);
+    const [sql, params] = stopRepo.query.mock.calls[0];
+    expect(sql).toContain('FROM unnest($1::uuid[], $2::timestamptz[])');
+    expect(sql).toContain('s.planned_eta_at IS NULL');
+    expect(params).toEqual([['s-new'], ['2026-09-23T03:00:00.000Z']]);
+  });
+
+  it('batches several open stops into the same single UPDATE, in stop order', async () => {
+    const { service, stopRepo } = buildWithEta([
+      { stopId: 'a', estimatedArrivalAt: '2026-09-23T03:00:00.000Z' },
+      { stopId: 'b', estimatedArrivalAt: '2026-09-23T03:30:00.000Z' },
+      { stopId: 'c', estimatedArrivalAt: '2026-09-23T04:00:00.000Z' },
+    ]);
+    stopRepo.find.mockResolvedValue([
+      { id: 'a', status: 'PENDING' },
+      { id: 'b', status: 'CANCELED' },
+      { id: 'c', status: 'IN_PROGRESS' },
+    ]);
+
+    (service as any).recordPlannedEtas('mnf-1');
+    await flush();
+
+    expect(stopRepo.query).toHaveBeenCalledTimes(1);
+    expect(stopRepo.query.mock.calls[0][1]).toEqual([
+      ['a', 'c'],
+      ['2026-09-23T03:00:00.000Z', '2026-09-23T04:00:00.000Z'],
+    ]);
+  });
+
+  it('issues no UPDATE when no open stop has an ETA to pin', async () => {
+    const { service, stopRepo } = buildWithEta([{ stopId: 'a', estimatedArrivalAt: null }]);
+    stopRepo.find.mockResolvedValue([{ id: 'a', status: 'PENDING' }]);
+
+    (service as any).recordPlannedEtas('mnf-1');
+    await flush();
+
+    expect(stopRepo.query).not.toHaveBeenCalled();
   });
 
   it('never fails the caller when the ETA cannot be computed', async () => {
@@ -3141,6 +3195,7 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
     await flush();
 
     expect(stopRepo.update).not.toHaveBeenCalled();
+    expect(stopRepo.query).not.toHaveBeenCalled();
   });
 
   it('sends the promised ETA along with a completed delivery', async () => {
@@ -4090,6 +4145,18 @@ describe('C1/C2/C4 trusted dispatch eligibility (offline)', () => {
     await expect((f.service as any).assertOrderStopsEligible([stop])).resolves.toBeUndefined();
     f.manifestRepo.find.mockResolvedValue([]);
     await expect((f.service as any).assertOrderStopsEligible([stop])).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('loads incident-aborted manifests once for several orders in one call (MT 8.6)', async () => {
+    const f = eligibilitySetup(); f.order.status = 'PICKING_UP'; f.order.shipmentUnits[0].status = 'ASSIGNED';
+    global.fetch = jest.fn(async (url: any) => {
+      const id = String(url).split('/orders/')[1];
+      return { ok: true, json: async () => ({ data: { ...f.order, id, shipmentUnits: [{ ...f.order.shipmentUnits[0] }] } }) } as Response;
+    }) as any;
+    const stop = (orderId: string) => ({ orderId, stopType: 'PICKUP', shipmentUnitIds: ['unit-1'], status: 'CANCELED', lat: 10.8, lng: 106.7 });
+    f.manifestRepo.find.mockResolvedValue([{ id: 'aborted', status: 'ABORTED_INCIDENT', stops: [stop('o1'), stop('o2'), stop('o3')] }]);
+    await expect((f.service as any).assertOrderStopsEligible([stop('o1'), stop('o2'), stop('o3')])).resolves.toBeUndefined();
+    expect(f.manifestRepo.find).toHaveBeenCalledTimes(1);
   });
 
   it('a persisted accident handoff retains nonterminal recovery eligibility but cannot bypass a terminal parent', async () => {

@@ -6,7 +6,6 @@ import fit.iuh.se.orderservice.config.TierProperties.EnterpriseLevel;
 import fit.iuh.se.orderservice.dto.response.DriverTierResponse;
 import fit.iuh.se.orderservice.dto.response.EnterpriseTierResponse;
 import fit.iuh.se.orderservice.entities.DriverDeliveryOutcome;
-import fit.iuh.se.orderservice.entities.DriverRating;
 import fit.iuh.se.orderservice.entities.DriverTier;
 import fit.iuh.se.orderservice.entities.EnterpriseTier;
 import fit.iuh.se.orderservice.enums.MembershipTier;
@@ -21,7 +20,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,6 +28,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +58,8 @@ public class TierService {
     private final EnterpriseTierRepository enterpriseTierRepository;
     private final OrderRepository orderRepository;
     private final FeePolicyService feePolicyService;
+
+    private static final int LOAD_CHUNK = 1000;
 
     public record RecomputeSummary(
             int drivers,
@@ -132,21 +134,35 @@ public class TierService {
 
         // Bảng kết quả giao lưu giờ UTC (xem DeliveryOutcomeService).
         LocalDateTime outcomeSince = LocalDateTime.now(ZoneOffset.UTC).minusDays(config.getOutcomeWindowDays());
-        for (UUID driverId : driverIds) {
-            List<DriverRating> ratings = ratingRepository.findByDriverIdOrderByCreatedAtDesc(
-                    driverId, PageRequest.of(0, config.getRatingWindow()));
-            List<DriverDeliveryOutcome> outcomes = outcomeRepository.findByDriverIdAndCompletedAtAfter(driverId, outcomeSince);
+        FeePolicy fees = feePolicyService.current().policy();
+        // Nạp theo lô (thay vì 2 query cho mỗi tài xế). Mỗi lô tối đa LOAD_CHUNK id để không vượt giới hạn tham số JDBC.
+        Map<UUID, List<Integer>> starsByDriver = new HashMap<>();
+        Map<UUID, List<DriverDeliveryOutcome>> outcomesByDriver = new HashMap<>();
+        List<UUID> idList = new ArrayList<>(driverIds);
+        for (int from = 0; from < idList.size(); from += LOAD_CHUNK) {
+            List<UUID> chunk = idList.subList(from, Math.min(from + LOAD_CHUNK, idList.size()));
+            for (Object[] row : ratingRepository.findLatestStarsPerDriver(chunk, config.getRatingWindow())) {
+                starsByDriver.computeIfAbsent((UUID) row[0], k -> new ArrayList<>()).add(((Number) row[1]).intValue());
+            }
+            for (DriverDeliveryOutcome outcome : outcomeRepository.findByDriverIdInAndCompletedAtAfter(chunk, outcomeSince)) {
+                outcomesByDriver.computeIfAbsent(outcome.getDriverId(), k -> new ArrayList<>()).add(outcome);
+            }
+        }
 
-            long sumStars = ratings.stream().mapToLong(DriverRating::getStars).sum();
+        List<DriverTier> tiers = new ArrayList<>(driverIds.size());
+        for (UUID driverId : driverIds) {
+            List<Integer> ratings = starsByDriver.getOrDefault(driverId, List.of());
+            List<DriverDeliveryOutcome> outcomes = outcomesByDriver.getOrDefault(driverId, List.of());
+
+            long sumStars = ratings.stream().mapToLong(Integer::longValue).sum();
             int success = (int) outcomes.stream().filter(o -> DriverDeliveryOutcome.SUCCESS.equals(o.getOutcome())).count();
             int failed = outcomes.size() - success;
             int timed = (int) outcomes.stream().filter(o -> o.getOnTime() != null).count();
             int onTime = (int) outcomes.stream().filter(o -> Boolean.TRUE.equals(o.getOnTime())).count();
 
-            FeePolicy fees = feePolicyService.current().policy();
             TierPolicy.DriverEvaluation evaluation = policy.evaluateDriver(
                     new TierPolicy.DriverStats(sumStars, ratings.size(), success, failed, onTime, timed));
-            driverTierRepository.save(DriverTier.builder()
+            tiers.add(DriverTier.builder()
                     .driverId(driverId)
                     .tier(evaluation.tier())
                     .avgRating(evaluation.avgRating())
@@ -158,6 +174,7 @@ public class TierService {
                     .evaluatedAt(evaluatedAt)
                     .build());
         }
+        driverTierRepository.saveAll(tiers);
         return driverIds.size();
     }
 
@@ -165,12 +182,13 @@ public class TierService {
         LocalDateTime since = evaluatedAt.minusDays(properties.getEnterprise().getWindowDays());
         List<Object[]> rows = orderRepository.countDeliveredOrdersByEnterpriseSince(since);
         FeePolicy fees = feePolicyService.current().policy();
+        List<EnterpriseTier> tiers = new ArrayList<>(rows.size());
         for (Object[] row : rows) {
             UUID enterpriseId = (UUID) row[0];
             UUID ownerUserId = (UUID) row[1];
             int delivered = row[2] == null ? 0 : ((Number) row[2]).intValue();
             EnterpriseLevel level = policy.evaluateEnterprise(delivered);
-            enterpriseTierRepository.save(EnterpriseTier.builder()
+            tiers.add(EnterpriseTier.builder()
                     .enterpriseId(enterpriseId)
                     .ownerUserId(ownerUserId)
                     .tier(level.getTier())
@@ -179,6 +197,7 @@ public class TierService {
                     .evaluatedAt(evaluatedAt)
                     .build());
         }
+        enterpriseTierRepository.saveAll(tiers);
         return rows.size();
     }
 

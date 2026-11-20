@@ -13,6 +13,8 @@ public interface DriverDeliveryOutcomeRepository extends JpaRepository<DriverDel
 
     List<DriverDeliveryOutcome> findByDriverIdAndCompletedAtAfter(UUID driverId, LocalDateTime since);
 
+    List<DriverDeliveryOutcome> findByDriverIdInAndCompletedAtAfter(java.util.Collection<UUID> driverIds, LocalDateTime since);
+
     @Query("select distinct o.driverId from DriverDeliveryOutcome o")
     List<UUID> findDistinctDriverIds();
 }

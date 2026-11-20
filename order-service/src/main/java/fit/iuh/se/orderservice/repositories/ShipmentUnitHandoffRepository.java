@@ -11,6 +11,9 @@ public interface ShipmentUnitHandoffRepository extends JpaRepository<ShipmentUni
 
     boolean existsByShipmentUnitIdAndFromDriverId(UUID shipmentUnitId, UUID fromDriverId);
 
+    /** Các dòng bàn giao của tài xế này cho những kiện đã cho — thay cho {@code existsBy…} gọi từng kiện. */
+    List<ShipmentUnitHandoff> findByShipmentUnitIdInAndFromDriverId(java.util.Collection<UUID> shipmentUnitIds, UUID fromDriverId);
+
     /** Kiện tài xế gặp sự cố đã bàn giao mà ký quỹ còn giữ. */
     List<ShipmentUnitHandoff> findByOrderIdAndEscrowReleasedAtIsNull(UUID orderId);
 
