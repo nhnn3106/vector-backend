@@ -13,13 +13,14 @@ public enum ShipmentUnitStatus {
     }
 
     public boolean isLifecycleRegressionFrom(ShipmentUnitStatus currentStatus) {
-        int currentRank = lifecycleRank(currentStatus);
-        int targetRank = lifecycleRank(this);
+        int currentRank = currentStatus.rank();
+        int targetRank = rank();
         return currentRank >= 0 && targetRank >= 0 && targetRank < currentRank;
     }
 
-    private static int lifecycleRank(ShipmentUnitStatus status) {
-        return switch (status) {
+    /** Thứ hạng vòng đời; -1 cho các trạng thái không nằm trên đường đi thẳng. */
+    public int rank() {
+        return switch (this) {
             case CREATED -> 0;
             case ASSIGNED -> 1;
             case PICKING_UP -> 2;

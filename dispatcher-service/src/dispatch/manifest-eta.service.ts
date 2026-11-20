@@ -18,6 +18,7 @@ import type {
   ManifestEtaViewer,
   ManifestStopEtaDto,
 } from './dto/manifest-eta.dto';
+import { ManifestStatus, StopStatus } from '../entities/statuses';
 
 type Coordinate = { lat: number; lng: number };
 
@@ -194,7 +195,7 @@ export class ManifestEtaService {
     const calculatedAt = new Date();
     const sortedStops = this.validateAndSortStops(manifest.stops || []);
     const visibleStops = sortedStops.filter(
-      (stop) => stop.status.toUpperCase() !== 'CANCELED',
+      (stop) => stop.status.toUpperCase() !== StopStatus.CANCELED,
     );
     const stopEtas = visibleStops.map((stop) => this.toEmptyStopEta(stop));
     const responseBase = {
@@ -215,7 +216,9 @@ export class ManifestEtaService {
     }
 
     const targets = visibleStops.filter((stop) =>
-      ['PENDING', 'IN_PROGRESS'].includes(stop.status.toUpperCase()),
+      ([StopStatus.PENDING, StopStatus.IN_PROGRESS] as readonly string[]).includes(
+            stop.status.toUpperCase(),
+          ),
     );
     if (targets.length === 0) {
       return {
@@ -337,9 +340,11 @@ export class ManifestEtaService {
       .find(
         (stop) =>
           stop.sequenceOrder < firstTarget.sequenceOrder &&
-          ['ARRIVED', 'SUCCESS', 'COMPLETED'].includes(
-            stop.status.toUpperCase(),
-          ) &&
+          ([
+            StopStatus.ARRIVED,
+            StopStatus.SUCCESS,
+            StopStatus.COMPLETED,
+          ] as readonly string[]).includes(stop.status.toUpperCase()) &&
           this.hasValidCoordinates(stop),
       );
     if (!routePlanFallback) {
@@ -453,7 +458,7 @@ export class ManifestEtaService {
       .filter(
         (stop) =>
           stop.sequenceOrder < firstTargetSequence &&
-          stop.status.toUpperCase() === 'ARRIVED',
+          stop.status.toUpperCase() === StopStatus.ARRIVED,
       )
       .reduce(
         (total, stop) => total + this.getServiceDurationSeconds(stop.stopType),
@@ -500,9 +505,14 @@ export class ManifestEtaService {
   }
 
   private isTerminalManifest(status: string): boolean {
-    return ['COMPLETED', 'CANCELED', 'REJECTED', 'ABORTED_INCIDENT'].includes(
-      status.toUpperCase(),
-    );
+    return (
+      [
+        ManifestStatus.COMPLETED,
+        ManifestStatus.CANCELED,
+        ManifestStatus.REJECTED,
+        ManifestStatus.ABORTED_INCIDENT,
+      ] as readonly string[]
+    ).includes(status.toUpperCase());
   }
 
   private hasAnyRole(roles: string[], allowed: string[]): boolean {

@@ -1,5 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
+import { OrderDispatchStatus } from '../entities/statuses';
+import { AddonOfferStatus, LIVE_MANIFEST_STATUSES, StopStatus, toSqlInList } from '../entities/statuses';
 
 export type ShipmentUnitScope = {
   orderId: string;
@@ -55,14 +57,14 @@ async function validateReservations(
     );
   if (rows.length !== parents.length)
     throw new ConflictException('UNIT_RESERVATION_PARENT_MISSING');
-  if (rows.some((row) => row.dispatch_status === 'CANCELED'))
+  if (rows.some((row) => row.dispatch_status === OrderDispatchStatus.CANCELED))
     throw new ConflictException('ORDER_NOT_ELIGIBLE');
 
   const active: ShipmentUnitScope[] = await manager.query(
     `SELECT s.order_id AS "orderId", s.shipment_unit_ids AS "shipmentUnitIds"
      FROM public.manifest_stops s JOIN public.manifests m ON m.id=s.manifest_id
-     WHERE s.order_id=ANY($1::uuid[]) AND m.status IN ('OFFERED','ASSIGNED','IN_PROGRESS')
-       AND s.status NOT IN ('FAILED','CANCELED')
+     WHERE s.order_id=ANY($1::uuid[]) AND m.status IN (${toSqlInList(LIVE_MANIFEST_STATUSES)})
+       AND s.status NOT IN (${toSqlInList([StopStatus.FAILED, StopStatus.CANCELED])})
        AND ($2::uuid IS NULL OR m.id<>$2::uuid)`,
     [parents, exclude.manifestId ?? null],
   );
@@ -83,7 +85,7 @@ async function validateReservations(
     }[];
   }[] = await manager.query(
     `SELECT new_order_ids, new_order_snapshots FROM public.manifest_addon_offers
-     WHERE status='PENDING' AND ($1::uuid IS NULL OR id<>$1::uuid)`,
+     WHERE status='${AddonOfferStatus.PENDING}' AND ($1::uuid IS NULL OR id<>$1::uuid)`,
     [exclude.addonOfferId ?? null],
   );
   for (const offer of pending) {

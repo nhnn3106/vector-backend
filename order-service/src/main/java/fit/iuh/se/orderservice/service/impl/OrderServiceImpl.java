@@ -31,6 +31,8 @@ import fit.iuh.se.orderservice.exception.BadRequestException;
 import fit.iuh.se.orderservice.exception.ResourceNotFoundException;
 import fit.iuh.se.orderservice.mapper.OrderHistoryMapper;
 import fit.iuh.se.orderservice.mapper.OrderMapper;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeEvent;
+import fit.iuh.se.orderservice.realtime.OrderRealtimeNotifier;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.OrderRepository;
 import fit.iuh.se.orderservice.repositories.CancellationDecisionRepository;
@@ -59,7 +61,6 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.http.ResponseEntity;
 import java.time.LocalDateTime;
@@ -84,7 +85,7 @@ public class OrderServiceImpl implements OrderService {
     private final OrderHistoryMapper orderHistoryMapper;
     private final fit.iuh.se.orderservice.publisher.OrderEventPublisher orderEventPublisher;
     private final PricingQuoteService pricingQuoteService;
-    private final SimpMessagingTemplate messagingTemplate;
+    private final OrderRealtimeNotifier orderRealtimeNotifier;
     private final RestTemplate restTemplate;
     private final DriverEscrowService driverEscrowService;
     private final EnterpriseOwnershipResolver enterpriseOwnershipResolver;
@@ -324,32 +325,9 @@ public class OrderServiceImpl implements OrderService {
 
         orderHistoryRepository.save(history);
 
-        Runnable notifyCommittedStatus = () -> {
-        try {
-            Map<String, String> payload = Map.of(
-                "orderId", id.toString(),
-                "status", newStatus.name(),
-                "driverId", request.getDriverId() != null ? request.getDriverId().toString() : ""
-            );
-            
-            messagingTemplate.convertAndSend("/topic/orders/" + id, (Object) payload);
-            
-            if (updatedOrder.getCustomerId() != null) {
-                messagingTemplate.convertAndSend("/topic/customers/" + updatedOrder.getCustomerId() + "/orders", (Object) payload);
-            }
-        } catch (Exception e) {
-            log.error("Failed to push WebSocket event for order {}: {}", id, e.getMessage(), e);
-        }
-
-        };
-        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override public void afterCommit() { notifyCommittedStatus.run(); }
-                    });
-        } else {
-            notifyCommittedStatus.run();
-        }
+        // Đẩy realtime sau commit (OrderRealtimeStompRelay lo thời điểm)
+        orderRealtimeNotifier.publish(OrderRealtimeEvent.statusChanged(
+                id, updatedOrder.getCustomerId(), newStatus, request.getDriverId()));
 
         return orderMapper.toResponse(updatedOrder);
     }
