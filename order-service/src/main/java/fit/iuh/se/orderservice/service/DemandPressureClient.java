@@ -1,12 +1,15 @@
 package fit.iuh.se.orderservice.service;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import fit.iuh.se.orderservice.config.HttpClients;
+import org.springframework.http.client.ClientHttpRequestFactory;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
+
+import java.time.Duration;
 
 import java.util.Optional;
 
@@ -26,9 +29,8 @@ public class DemandPressureClient {
             @Value("${dispatcher-service.url:http://localhost:8086}") String dispatcherServiceUrl,
             @Value("${app.internal-api-key:}") String internalApiKey,
             @Value("${pricing.demand-timeout-ms:1500}") int timeoutMs) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(timeoutMs);
-        factory.setReadTimeout(timeoutMs);
+        ClientHttpRequestFactory factory = HttpClients.requestFactory(
+                Duration.ofMillis(timeoutMs), Duration.ofMillis(timeoutMs));
         this.restClient = RestClient.builder()
                 .requestFactory(factory)
                 .baseUrl(dispatcherServiceUrl)

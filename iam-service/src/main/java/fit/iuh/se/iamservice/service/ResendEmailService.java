@@ -1,9 +1,11 @@
 package fit.iuh.se.iamservice.service;
 
+import fit.iuh.se.iamservice.config.HttpClients;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
+import java.time.Duration;
 import java.util.Map;
 
 import lombok.extern.slf4j.Slf4j;
@@ -21,7 +23,9 @@ public class ResendEmailService {
             @Value("${app.resend.from-email}") String fromEmail) {
         this.apiKey = apiKey;
         this.fromEmail = fromEmail;
-        this.restClient = RestClient.create();
+        this.restClient = RestClient.builder()
+                .requestFactory(HttpClients.requestFactory(Duration.ofSeconds(2), Duration.ofSeconds(10)))
+                .build();
     }
 
     public void sendOtpEmail(String toEmail, String otp) {

@@ -20,12 +20,9 @@ public class RestTemplateConfig {
      */
     @Bean
     public RestTemplate restTemplate(@Value("${app.internal-api-key:}") String internalApiKey) {
-        RestTemplate restTemplate = new RestTemplate();
         // Không để một service chậm kéo theo cả luồng thanh toán treo.
-        var factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout((int) Duration.ofSeconds(3).toMillis());
-        factory.setReadTimeout((int) Duration.ofSeconds(5).toMillis());
-        restTemplate.setRequestFactory(factory);
+        RestTemplate restTemplate = new RestTemplate(
+                HttpClients.requestFactory(Duration.ofSeconds(3), Duration.ofSeconds(5)));
 
         if (StringUtils.hasText(internalApiKey)) {
             restTemplate.getInterceptors().add((request, body, execution) -> {

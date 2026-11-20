@@ -2,6 +2,7 @@ package fit.iuh.se.orderservice.service.impl;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import fit.iuh.se.orderservice.config.HttpClients;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
 import fit.iuh.se.orderservice.dto.request.PricingPackageRequest;
 import fit.iuh.se.orderservice.dto.request.PricingQuoteRequest;
@@ -16,6 +17,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
 
 @Service
@@ -26,10 +28,11 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
 
     public AiRoutingPricingQuoteService(
             @Value("${ai-routing-service.url:http://localhost:8087}") String aiRoutingServiceUrl,
+            @Value("${ai-routing-service.quote-timeout-ms:5000}") long quoteTimeoutMs,
             DemandPressureClient demandPressureClient) {
         this.demandPressureClient = demandPressureClient;
         this.restClient = RestClient.builder()
-                .requestFactory(new org.springframework.http.client.SimpleClientHttpRequestFactory())
+                .requestFactory(HttpClients.requestFactory(Duration.ofSeconds(2), Duration.ofMillis(quoteTimeoutMs)))
                 .baseUrl(aiRoutingServiceUrl)
                 .build();
     }
