@@ -30,6 +30,7 @@ import {
   ManifestStatus,
   StopStatus,
   OrderDispatchStatus,
+  AddonOfferStatus,
   LIVE_MANIFEST_STATUSES,
   RUNNING_MANIFEST_STATUSES,
   CLOSED_MANIFEST_STATUSES,
@@ -2358,8 +2359,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     for (const plan of vrpResult.manifests) {
       const activeManifest = await this.manifestRepo.findOne({
         where: [
-          { vehicleId: plan.vehicleId, status: 'IN_PROGRESS' },
-          { vehicleId: plan.vehicleId, status: 'ASSIGNED' },
+          { vehicleId: plan.vehicleId, status: ManifestStatus.IN_PROGRESS },
+          { vehicleId: plan.vehicleId, status: ManifestStatus.ASSIGNED },
         ],
       });
       const newPlanOrderIds = this.getNewPlanOrderIds(plan.orderIds, orders);
@@ -2391,7 +2392,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         }
 
         const existingOffer = await this.addonOfferRepo.findOne({
-          where: { manifestId: activeManifest.id, status: 'PENDING' },
+          where: { manifestId: activeManifest.id, status: AddonOfferStatus.PENDING },
         });
         if (existingOffer) {
           this.logger.log(
@@ -2412,7 +2413,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           ),
           proposedStops: this.buildStopSnapshots(plan, orders, vehicles),
           proposedMetrics: this.buildAddonOfferMetrics(plan, activeManifest),
-          status: 'PENDING',
+          status: AddonOfferStatus.PENDING,
           expiresAt: new Date(Date.now() + 60_000),
         });
         let savedOffer: ManifestAddonOffer;
@@ -2635,7 +2636,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           orderId: In(parentIds),
           stopType: 'PICKUP',
           manifest: {
-            status: 'REJECTED',
+            status: ManifestStatus.REJECTED,
             // RETRY_EXHAUSTED ghi đè lý do của lần từ chối cuối cùng.
             offerResolution: In(['DRIVER_REJECTED', 'OFFER_TIMEOUT', 'RETRY_EXHAUSTED']),
             updatedAt: declinedRecently,
@@ -2645,7 +2646,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }),
       this.addonOfferRepo.find({
         where: {
-          status: In(['REJECTED', 'EXPIRED']),
+          status: In([AddonOfferStatus.REJECTED, AddonOfferStatus.EXPIRED]),
           updatedAt: declinedRecently,
         },
       }),
@@ -2839,15 +2840,15 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const wanted = new Set(unitIds);
     const openManifests = await this.manifestRepo.find({
       where: [
-        { status: 'OFFERED' },
-        { status: 'ASSIGNED' },
-        { status: 'IN_PROGRESS' },
+        { status: ManifestStatus.OFFERED },
+        { status: ManifestStatus.ASSIGNED },
+        { status: ManifestStatus.IN_PROGRESS },
       ],
       relations: { stops: true },
     });
     for (const manifest of openManifests) {
       for (const stop of manifest.stops || []) {
-        if (stop.status === 'FAILED' || stop.status === 'CANCELED') continue;
+        if (stop.status === StopStatus.FAILED || stop.status === StopStatus.CANCELED) continue;
         const carried = stop.shipmentUnitIds?.length
           ? stop.shipmentUnitIds
           : [stop.orderId];
@@ -2890,7 +2891,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       );
       if (parentOrderIds.length > 0) {
         const canceledOrders = await this.orderRepo.count({
-          where: { orderId: In(parentOrderIds), dispatchStatus: 'CANCELED' },
+          where: { orderId: In(parentOrderIds), dispatchStatus: OrderDispatchStatus.CANCELED },
         });
         if (canceledOrders > 0) {
           this.logger.warn(
@@ -2914,8 +2915,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
       const pendingResourceOffer = await this.manifestRepo.findOne({
         where: [
-          { driverId: plan.driverId, status: 'OFFERED' },
-          { vehicleId: plan.vehicleId, status: 'OFFERED' },
+          { driverId: plan.driverId, status: ManifestStatus.OFFERED },
+          { vehicleId: plan.vehicleId, status: ManifestStatus.OFFERED },
         ],
       });
       if (pendingResourceOffer) {
@@ -2932,7 +2933,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         driverId: plan.driverId,
         vehicleId: plan.vehicleId,
         zoneId: request.zoneId || 'HCM-ALL',
-        status: 'OFFERED',
+        status: ManifestStatus.OFFERED,
         serviceType,
         offerExpiresAt: new Date(
           Date.now() + this.manifestOfferTimeoutSeconds * 1_000,
@@ -2975,7 +2976,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               businessUserId: stop.businessUserId || null,
               customerName: stop.customerName || null,
               customerPhone: stop.customerPhone || null,
-              status: 'PENDING',
+              status: StopStatus.PENDING,
             }),
           );
 
@@ -3275,7 +3276,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       newOrderSnapshots: this.getSourceOrdersForPlan(acceptedIds, orders),
       proposedStops: this.buildStopSnapshots(insertion.plan, orders, [vehicle]),
       proposedMetrics: this.buildInsertionMetrics(insertion),
-      status: 'PENDING',
+      status: AddonOfferStatus.PENDING,
       expiresAt: new Date(Date.now() + expiresInMs),
     });
   }
@@ -3287,7 +3288,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       await lockShipmentUnitReservations(manager, pickups);
       const locked = await manager.getRepository(Manifest).createQueryBuilder('manifest')
         .setLock('pessimistic_write').where('manifest.id = :id', { id: offer.manifestId }).getOne();
-      if (!locked || !['ASSIGNED', 'IN_PROGRESS'].includes(locked.status)
+      if (!locked || !(RUNNING_MANIFEST_STATUSES as readonly string[]).includes(locked.status)
         || locked.version !== offer.baseManifestVersion || locked.serviceType === 'EXPRESS'
         || locked.driverId !== offer.driverId || locked.vehicleId !== offer.vehicleId
         || offer.expiresAt.getTime() <= Date.now())
@@ -3320,7 +3321,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     };
 
     const activeManifests = await this.manifestRepo.count({
-      where: [{ status: 'ASSIGNED' }, { status: 'IN_PROGRESS' }],
+      where: [{ status: ManifestStatus.ASSIGNED }, { status: ManifestStatus.IN_PROGRESS }],
     });
     if (activeManifests === 0) return outcome;
 
@@ -3365,14 +3366,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       usedVehicleIds.add(best.vehicle.vehicleId);
       const manifest = await this.manifestRepo.findOne({
         where: [
-          { vehicleId: best.vehicle.vehicleId, status: 'IN_PROGRESS' },
-          { vehicleId: best.vehicle.vehicleId, status: 'ASSIGNED' },
+          { vehicleId: best.vehicle.vehicleId, status: ManifestStatus.IN_PROGRESS },
+          { vehicleId: best.vehicle.vehicleId, status: ManifestStatus.ASSIGNED },
         ],
         relations: { stops: true },
       });
       if (!manifest?.driverId || !manifest.vehicleId) continue;
       const existingOffer = await this.addonOfferRepo.findOne({
-        where: { manifestId: manifest.id, status: 'PENDING' },
+        where: { manifestId: manifest.id, status: AddonOfferStatus.PENDING },
       });
       if (existingOffer) continue;
 
@@ -3517,7 +3518,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             where: { orderId: In(delayedParentIds) },
           });
           for (const row of handoffRows) {
-            if (row.dispatchStatus === 'AWAITING_HANDOFF') {
+            if (row.dispatchStatus === OrderDispatchStatus.AWAITING_HANDOFF) {
               awaitingHandoffOrderIds.add(row.orderId);
             } else if (row.handoffLat != null && row.handoffLng != null) {
               handoffByOrderId.set(row.orderId, row);
@@ -3661,10 +3662,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         // Filter out orders that are already active in dispatcher
         const activeManifests = await this.manifestRepo.find({
           where: [
-            { status: 'OFFERED' },
-            { status: 'ASSIGNED' },
-            { status: 'IN_PROGRESS' },
-            { status: 'COMPLETED' },
+            { status: ManifestStatus.OFFERED },
+            { status: ManifestStatus.ASSIGNED },
+            { status: ManifestStatus.IN_PROGRESS },
+            { status: ManifestStatus.COMPLETED },
           ],
           relations: { stops: true },
         });
@@ -3676,7 +3677,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         const activeOrderIds = new Set<string>();
         for (const m of [...activeManifests, ...exhaustedManifests]) {
           for (const stop of m.stops || []) {
-            if (stop.status !== 'FAILED') {
+            if (stop.status !== StopStatus.FAILED) {
               for (const unitId of stop.shipmentUnitIds || [stop.orderId]) {
                 activeOrderIds.add(unitId);
               }
@@ -3687,7 +3688,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         // An order in a pending add-on offer is reserved for the responding
         // driver. Do not let a scheduled dispatch cycle offer it again.
         const pendingAddonOffers = await this.addonOfferRepo.find({
-          where: { status: 'PENDING' },
+          where: { status: AddonOfferStatus.PENDING },
         });
         for (const offer of pendingAddonOffers) {
           for (const orderId of offer.newOrderIds) {
@@ -3803,21 +3804,21 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // add-on proposal against that same active manifest.
       const lockedManifests = await this.manifestRepo.find({
         where: [
-          { status: 'OFFERED' },
-          { status: 'ASSIGNED' },
-          { status: 'IN_PROGRESS' },
+          { status: ManifestStatus.OFFERED },
+          { status: ManifestStatus.ASSIGNED },
+          { status: ManifestStatus.IN_PROGRESS },
         ],
         relations: { stops: true },
       });
       const offeredDriverIds = new Set(
         lockedManifests
-          .filter((manifest) => manifest.status === 'OFFERED')
+          .filter((manifest) => manifest.status === ManifestStatus.OFFERED)
           .map((manifest) => manifest.driverId)
           .filter(Boolean),
       );
       const offeredVehicleIds = new Set(
         lockedManifests
-          .filter((manifest) => manifest.status === 'OFFERED')
+          .filter((manifest) => manifest.status === ManifestStatus.OFFERED)
           .map((manifest) => manifest.vehicleId)
           .filter(Boolean),
       );
@@ -3825,7 +3826,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       lockedManifests
         .filter(
           (manifest) =>
-            ['ASSIGNED', 'IN_PROGRESS'].includes(manifest.status) &&
+            (RUNNING_MANIFEST_STATUSES as readonly string[]).includes(manifest.status) &&
             manifest.driverId,
         )
         .forEach((manifest) =>
@@ -3913,7 +3914,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           if (mode === 'BUSY' && !activeManifest) return null;
           if (activeManifest?.serviceType === 'EXPRESS') return null;
           if (activeManifest && activeManifest.vehicleId !== vehicle.id) return null;
-          if (lockedManifests.some(m => m.id !== activeManifest?.id && (m.vehicleId === vehicle.id || m.driverId === driverId) && ['ASSIGNED', 'IN_PROGRESS'].includes(m.status))) return null;
+          if (lockedManifests.some(m => m.id !== activeManifest?.id && (m.vehicleId === vehicle.id || m.driverId === driverId) && (RUNNING_MANIFEST_STATUSES as readonly string[]).includes(m.status))) return null;
 
           const { currentWeightKg, currentVolumeCbm, pendingStops } =
             this.summarizeActiveManifest(activeManifest);
@@ -4224,7 +4225,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     await this.assertOrderStopsEligible(pickupOrders);
     const { operation, replay } = await coordinator.claim(id, id, 'INITIAL', manifest.driverId,
       async (manager, locked) => {
-        if (locked.status !== 'OFFERED' || (locked.offerExpiresAt && locked.offerExpiresAt.getTime() <= Date.now()))
+        if (locked.status !== ManifestStatus.OFFERED || (locked.offerExpiresAt && locked.offerExpiresAt.getTime() <= Date.now()))
           throw new ConflictException('Manifest offer is no longer available');
         const stops = await manager.getRepository(ManifestStop).find({ where: { manifestId: id } });
         return this.escrowHoldsFor(id, stops.filter(stop => stop.stopType === 'PICKUP'));
@@ -4234,14 +4235,14 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       await lockShipmentUnitReservations(manager, pickupOrders, { manifestId: id });
       const locked = await manager.getRepository(Manifest).createQueryBuilder('manifest')
         .setLock('pessimistic_write').where('manifest.id = :id', { id }).getOne();
-      if (!locked || locked.status !== 'OFFERED' || locked.driverId !== operation.driverId
+      if (!locked || locked.status !== ManifestStatus.OFFERED || locked.driverId !== operation.driverId
         || locked.version !== manifest.version
         || (locked.offerExpiresAt && locked.offerExpiresAt.getTime() <= Date.now()))
         throw new ConflictException('Manifest offer is no longer available');
       const changed = await manager.getRepository(Manifest).createQueryBuilder().update(Manifest)
-        .set({ status: 'ASSIGNED' }).where('id = :id AND status = :offered', { id, offered: 'OFFERED' }).execute();
+        .set({ status: ManifestStatus.ASSIGNED }).where('id = :id AND status = :offered', { id, offered: ManifestStatus.OFFERED }).execute();
       if (!changed.affected) throw new ConflictException('Manifest offer is no longer available');
-      locked.status = 'ASSIGNED';
+      locked.status = ManifestStatus.ASSIGNED;
       locked.stops = await manager.getRepository(ManifestStop).find({ where: { manifestId: id } });
       await enqueueAssignmentEvents(manager, operation.id, locked, locked.stops.filter(stop => stop.stopType === 'PICKUP'));
       // Only a fully successful acceptance (escrow included) breaks a rejection streak.
@@ -4253,7 +4254,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       await this.assertOrderStopsEligible(pickupOrders);
     });
     if (!accepted) return this.manifestRepo.findOneOrFail({ where: { id }, relations: { stops: true } });
-    manifest.status = 'ASSIGNED';
+    manifest.status = ManifestStatus.ASSIGNED;
     await this.synchronizeFleetDriverStatus(
       manifest.driverId,
       'BUSY',
@@ -4330,7 +4331,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }>
   > {
     const rows = await this.orderRepo.find({
-      where: { dispatchStatus: 'AWAITING_HANDOFF' },
+      where: { dispatchStatus: OrderDispatchStatus.AWAITING_HANDOFF },
       order: { updatedAt: 'ASC' },
     });
     const result: Awaited<ReturnType<DispatchService['listAwaitingHandoffs']>> = [];
@@ -4361,7 +4362,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
     const row = await this.orderRepo.findOne({ where: { orderId } });
     if (!row) throw new NotFoundException(`Order ${orderId} is unknown to dispatcher.`);
-    if (row.dispatchStatus !== 'AWAITING_HANDOFF') {
+    if (row.dispatchStatus !== OrderDispatchStatus.AWAITING_HANDOFF) {
       throw new ConflictException({
         code: 'HANDOFF_NOT_AWAITING',
         message: 'Đơn này không chờ nhập điểm bàn giao.',
@@ -4373,7 +4374,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .set({
         handoffLat: lat,
         handoffLng: lng,
-        dispatchStatus: 'WAITING_FOR_DRIVER',
+        dispatchStatus: OrderDispatchStatus.WAITING_FOR_DRIVER,
         waitingReason: null,
       })
       .where('order_id = :orderId', { orderId })
@@ -4463,7 +4464,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     const manifest = await this.manifestRepo.findOne({
-      where: { driverId, status: In(['ASSIGNED', 'IN_PROGRESS']) },
+      where: { driverId, status: In([...RUNNING_MANIFEST_STATUSES]) },
       relations: { stops: true },
     });
 
@@ -4478,7 +4479,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       (stop) => !this.isStopTerminal(stop.status),
     );
     if (incompleteStops.length === 0) {
-      manifest.status = 'ABORTED_INCIDENT';
+      manifest.status = ManifestStatus.ABORTED_INCIDENT;
       await this.manifestRepo.save(manifest);
       this.logger.log(
         `Manifest ${manifest.manifestCode} had no incomplete stops when driver ${driverId}'s accident was confirmed.`,
@@ -4495,11 +4496,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       manifest.stops.map((stop) => [stop.id, stop.status]),
     );
     for (const stop of incompleteStops) {
-      stop.status = 'CANCELED';
+      stop.status = StopStatus.CANCELED;
       stop.completionNotes = `Manifest aborted: driver reported ${incidentType === 'BREAKDOWN' ? 'a breakdown' : 'an accident'}.`;
     }
     await this.stopRepo.save(incompleteStops);
-    manifest.status = 'ABORTED_INCIDENT';
+    manifest.status = ManifestStatus.ABORTED_INCIDENT;
     await this.manifestRepo.save(manifest);
 
     const incidentLocation =
@@ -4545,7 +4546,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         .createQueryBuilder()
         .update(DispatcherOrder)
         .set({
-          dispatchStatus: 'AWAITING_HANDOFF',
+          dispatchStatus: OrderDispatchStatus.AWAITING_HANDOFF,
           waitingReason: 'NO_HANDOFF_LOCATION',
           handoffLat: null,
           handoffLng: null,
@@ -4868,7 +4869,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           // a C1 event. Known current facts must still meet the retry boundary.
           if (
             !source ||
-            source.status !== 'REJECTED' ||
+            source.status !== ManifestStatus.REJECTED ||
             (source.offerResolution != null &&
               !['DRIVER_REJECTED', 'OFFER_TIMEOUT'].includes(
                 source.offerResolution,
@@ -4905,7 +4906,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
             Manifest,
             {
               id: source.id,
-              status: 'REJECTED',
+              status: ManifestStatus.REJECTED,
               offerResolution: source.offerResolution ?? IsNull(),
             },
             { offerResolution: 'RETRY_EXHAUSTED' },
@@ -4993,7 +4994,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   async expirePendingAddonOffers() {
     const expiredOffers = await this.addonOfferRepo.find({
       where: {
-        status: 'PENDING',
+        status: AddonOfferStatus.PENDING,
         expiresAt: LessThanOrEqual(new Date()),
       },
     });
