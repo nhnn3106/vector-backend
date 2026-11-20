@@ -55,6 +55,7 @@ function buildService() {
       work({ getRepository: (entity: any) => (entity === Manifest ? manifestRepo : stopRepo) }),
     ),
   };
+  const channel = { publish: jest.fn().mockResolvedValue(true) };
   const service = new DispatchService(
     manifestRepo as any,
     stopRepo as any,
@@ -64,9 +65,10 @@ function buildService() {
     gateway as any,
     { verifyArrival: jest.fn(), getCurrentDistanceInfo: jest.fn(), exceptionMaxDistance: 300 } as any,
     stopStatusEventOutbox as any,
+    undefined,
+    undefined,
+    channel as any,
   );
-  const channel = { publish: jest.fn() };
-  jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue(channel);
   return { service, manifestRepo, stopRepo, orderRepo, addonOfferRepo, gateway, stopStatusEventOutbox, channel };
 }
 
@@ -219,12 +221,11 @@ describe('Dispatcher enters the handoff point', () => {
       }),
     );
     expect(channel.publish).toHaveBeenCalledWith(
-      'vector.events',
       'dispatch.handoff.located',
-      expect.any(Buffer),
       expect.anything(),
+      { persistent: true, contentType: 'application/json' },
     );
-    const payload = JSON.parse(channel.publish.mock.calls[0][2].toString());
+    const payload = channel.publish.mock.calls[0][1];
     expect(payload).toMatchObject({ orderId: 'order-1', fromDriverId: 'driver-A', lat: 10.78, lng: 106.705, source: 'MANUAL' });
     expect(recovery).toHaveBeenCalled();
   });

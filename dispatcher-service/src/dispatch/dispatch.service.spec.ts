@@ -90,8 +90,10 @@ function buildService() {
     gateway as any,
     arrivalGeofenceService as any,
     stopStatusEventOutbox as any,
+    undefined,
+    undefined,
+    { publish: jest.fn().mockResolvedValue(false) } as any,
   );
-  jest.spyOn(service as any, 'ensureRabbitPublisherChannel').mockResolvedValue(null);
   jest.spyOn(service as any, 'persistReservedAddonOffer').mockImplementation(
     async (offer: any) => addonOfferRepo.save(offer),
   );
@@ -163,9 +165,7 @@ describe('DispatchService arrival concurrency', () => {
       changed: false,
       previousStatus: 'COMPLETED',
     });
-    const publish = jest
-      .spyOn(service as any, 'ensureRabbitPublisherChannel')
-      .mockResolvedValue(null);
+    const publish = (service as any).rabbitPublisher.publish as jest.Mock;
 
     await expect(
       service.updateStopStatus('stop-1', 'COMPLETED', {
@@ -195,9 +195,6 @@ describe('DispatchService arrival concurrency', () => {
       changed: false,
       previousStatus: 'ARRIVED',
     });
-    jest
-      .spyOn(service as any, 'ensureRabbitPublisherChannel')
-      .mockResolvedValue(null);
 
     await expect(
       service.updateStopStatus('stop-1', 'ARRIVED', undefined, 'driver-1'),
@@ -208,9 +205,7 @@ describe('DispatchService arrival concurrency', () => {
       'driver-1',
     );
     expect(stopStatusEventOutbox.transition).toHaveBeenCalledTimes(1);
-    expect(
-      (service as any).ensureRabbitPublisherChannel,
-    ).not.toHaveBeenCalled();
+    expect((service as any).rabbitPublisher.publish).not.toHaveBeenCalled();
   });
 });
 
@@ -742,11 +737,6 @@ describe('DispatchService — re-dispatch exhaustion releases the reservation', 
       transaction: (work: (port: typeof manager) => Promise<unknown>) =>
         work(manager),
     };
-    // Keep the intervention notice from opening a real RabbitMQ connection.
-    jest
-      .spyOn(service as any, 'ensureRabbitPublisherChannel')
-      .mockResolvedValue(null);
-
     await (service as any).redispatchClosedManifestOffer(exhausted);
 
     expect(manager.update).toHaveBeenCalledWith(
