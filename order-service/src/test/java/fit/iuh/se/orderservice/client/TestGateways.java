@@ -24,6 +24,10 @@ public final class TestGateways {
         return new FleetGateway(restTemplate, url, key, 1500, breakers(), retries());
     }
 
+    public static PaymentGateway payment(RestTemplate restTemplate, String url) {
+        return new PaymentGateway(restTemplate, url, breakers(), retries());
+    }
+
     public static IamGateway iam(RestTemplate restTemplate, String url) {
         return new IamGateway(restTemplate, url, breakers(), retries());
     }

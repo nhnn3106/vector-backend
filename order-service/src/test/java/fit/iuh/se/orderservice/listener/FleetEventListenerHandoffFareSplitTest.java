@@ -77,6 +77,12 @@ class FleetEventListenerHandoffFareSplitTest {
 
     @InjectMocks private FleetEventListener listener;
 
+    @org.junit.jupiter.api.BeforeEach
+    void wirePaymentGateway() {
+        org.springframework.test.util.ReflectionTestUtils.setField(listener, "paymentGateway",
+                fit.iuh.se.orderservice.client.TestGateways.payment(restTemplate, "http://payment"));
+    }
+
     private final UUID orderId = UUID.randomUUID();
     private final UUID driverA = UUID.randomUUID();
     private final UUID driverB = UUID.randomUUID();

@@ -54,6 +54,12 @@ class FleetEventListenerHistoryMetadataTest {
 
     @InjectMocks private FleetEventListener listener;
 
+    @org.junit.jupiter.api.BeforeEach
+    void wirePaymentGateway() {
+        org.springframework.test.util.ReflectionTestUtils.setField(listener, "paymentGateway",
+                fit.iuh.se.orderservice.client.TestGateways.payment(restTemplate, "http://payment"));
+    }
+
     @Test
     void fansOutStableSourceMetadataAndDeduplicatesEventDelivery() {
         UUID orderId = UUID.randomUUID();

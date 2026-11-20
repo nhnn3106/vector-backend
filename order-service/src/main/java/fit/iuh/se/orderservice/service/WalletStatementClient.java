@@ -1,13 +1,12 @@
 package fit.iuh.se.orderservice.service;
 
+import fit.iuh.se.orderservice.client.PaymentGateway;
 import fit.iuh.se.orderservice.dto.response.WalletStatementSection;
 import fit.iuh.se.orderservice.exception.PricingUnavailableException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -17,8 +16,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Hỏi payment-service phần "đối soát ví" của bảng kê. RestTemplate bean đã tự
- * gắn khoá nội bộ (xem RestTemplateConfig), payment-service chỉ nhận lời gọi
+ * Hỏi payment-service phần "đối soát ví" của bảng kê. Gọi qua PaymentGateway (khoá nội bộ do RestTemplate gắn), payment-service chỉ nhận lời gọi
  * nội bộ cho endpoint này.
  */
 @Component
@@ -26,10 +24,7 @@ import java.util.UUID;
 @Slf4j
 public class WalletStatementClient {
 
-    private final RestTemplate restTemplate;
-
-    @Value("${payment-service.url:http://localhost:8084}")
-    private String paymentServiceBaseUrl;
+    private final PaymentGateway paymentGateway;
 
     public WalletStatementSection fetch(UUID ownerUserId, Instant from, Instant to, Collection<UUID> orderIds) {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -38,9 +33,7 @@ public class WalletStatementClient {
         body.put("to", to.toString());
         body.put("orderIds", orderIds.stream().map(UUID::toString).toList());
         try {
-            WalletStatementSection section = restTemplate.postForObject(
-                    paymentServiceBaseUrl + "/api/v1/payments/internal/wallet-statements",
-                    body, WalletStatementSection.class);
+            WalletStatementSection section = paymentGateway.walletStatements(body);
             if (section == null) {
                 throw new PricingUnavailableException("Payment-service trả về bảng kê ví rỗng.");
             }
