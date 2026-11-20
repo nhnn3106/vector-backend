@@ -9,8 +9,6 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  OnModuleDestroy,
-  OnModuleInit,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -51,7 +49,8 @@ import {
   VehicleInputDto,
   ManifestStopInputDto,
 } from './dto/dispatch.dto';
-import { connect, ChannelModel, Channel } from 'amqplib';
+import type { Options } from 'amqplib';
+import { RabbitPublisher } from '../messaging/rabbit-publisher.service';
 import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway, OrderOwnerMap } from './dispatch.gateway';
 import { ArrivalGeofenceService } from './arrival-geofence.service';
@@ -156,13 +155,8 @@ type OrderCancellationInstruction = {
 };
 
 @Injectable()
-export class DispatchService implements OnModuleInit, OnModuleDestroy {
+export class DispatchService {
   private readonly logger = new Logger(DispatchService.name);
-  private connection: ChannelModel | null = null;
-  private channel: Channel | null = null;
-  private publisherConnectionInFlight: Promise<Channel | null> | null = null;
-  private publisherReconnectTimer: NodeJS.Timeout | null = null;
-  private isShuttingDown = false;
   private fleetStatusReconciliationRunning = false;
   private isRecoveringUnassignedOrders = false;
   /**
@@ -306,126 +300,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(forwardRef(() => PeakHourBatchService))
     private readonly peakHourBatch?: PeakHourBatchService,
+    @Optional()
+    private readonly rabbitPublisher?: RabbitPublisher,
   ) {}
 
-  async onModuleInit() {
-    await this.ensureRabbitPublisherChannel();
-  }
-
-  async onModuleDestroy() {
-    this.isShuttingDown = true;
-    if (this.publisherReconnectTimer) {
-      clearTimeout(this.publisherReconnectTimer);
-      this.publisherReconnectTimer = null;
-    }
-
-    const channel = this.channel;
-    const connection = this.connection;
-    this.channel = null;
-    this.connection = null;
-
-    try {
-      if (channel) await channel.close();
-      if (connection) await (connection as any).close();
-    } catch {
-      // ignore shutdown errors
-    }
-  }
-
-  private async ensureRabbitPublisherChannel(): Promise<Channel | null> {
-    if (this.channel) {
-      return this.channel;
-    }
-    if (this.isShuttingDown) {
-      return null;
-    }
-
-    const connectionAttempt =
-      this.publisherConnectionInFlight ??
-      (this.publisherConnectionInFlight = this.connectRabbitPublisher());
-
-    try {
-      return await connectionAttempt;
-    } finally {
-      if (this.publisherConnectionInFlight === connectionAttempt) {
-        this.publisherConnectionInFlight = null;
-      }
-    }
-  }
-
-  private async connectRabbitPublisher(): Promise<Channel | null> {
-    try {
-      const host = process.env.RABBITMQ_HOST || 'localhost';
-      const port = process.env.RABBITMQ_PORT || '5672';
-      const user = process.env.RABBITMQ_USERNAME || 'admin';
-      const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
-      const rmqUrl = `amqp://${user}:${pass}@${host}:${port}`;
-      const connection = await connect(rmqUrl);
-      const channel = await connection.createChannel();
-
-      if (this.isShuttingDown) {
-        await channel.close();
-        await (connection as any).close();
-        return null;
-      }
-
-      connection.on('error', (error) => {
-        this.logger.warn(
-          `[DispatchService] RabbitMQ publisher connection error: ${error.message}`,
-        );
-      });
-      connection.on('close', () => this.invalidateRabbitPublisher(connection));
-      channel.on('error', (error) => {
-        this.logger.warn(
-          `[DispatchService] RabbitMQ publisher channel error: ${error.message}`,
-        );
-      });
-      channel.on('close', () =>
-        this.invalidateRabbitPublisher(connection, channel),
-      );
-
-      this.connection = connection;
-      this.channel = channel;
-      this.logger.log(
-        '[DispatchService] RabbitMQ publisher channel connected successfully.',
-      );
-      return channel;
-    } catch (error: any) {
-      this.logger.warn(
-        `[DispatchService] Could not connect to RabbitMQ broker: ${error.message}`,
-      );
-      this.scheduleRabbitPublisherReconnect();
-      return null;
-    }
-  }
-
-  private invalidateRabbitPublisher(
-    connection: ChannelModel,
-    channel?: Channel,
-  ): void {
-    if (
-      this.connection !== connection ||
-      (channel && this.channel !== channel)
-    ) {
-      return;
-    }
-
-    this.connection = null;
-    this.channel = null;
-    this.scheduleRabbitPublisherReconnect();
-  }
-
-  private scheduleRabbitPublisherReconnect(): void {
-    if (this.isShuttingDown || this.channel || this.publisherReconnectTimer) {
-      return;
-    }
-
-    this.publisherReconnectTimer = setTimeout(() => {
-      this.publisherReconnectTimer = null;
-      void this.ensureRabbitPublisherChannel();
-    }, 5_000);
-    // Không giữ tiến trình sống chỉ vì timer thử lại (vd. Jest không thoát được khi không có RabbitMQ).
-    this.publisherReconnectTimer.unref?.();
+  /** Phát event qua RabbitPublisher dùng chung; false nếu không có kênh hoặc publish lỗi. */
+  private async publishEvent(
+    routingKey: string,
+    payload: unknown,
+    options?: Options.Publish,
+  ): Promise<boolean> {
+    return (
+      (await this.rabbitPublisher?.publish(routingKey, payload, options)) ??
+      false
+    );
   }
 
   /**
@@ -631,22 +519,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private async publishOfferCreated(
     payload: Record<string, unknown>,
   ): Promise<void> {
-    const channel = await this.ensureRabbitPublisherChannel();
-    if (!channel) {
+    const published = await this.publishEvent('dispatch.offer.created', payload);
+    if (!published) {
       this.logger.warn(
         'Could not publish dispatch.offer.created: no RabbitMQ channel.',
-      );
-      return;
-    }
-    try {
-      channel.publish(
-        'vector.events',
-        'dispatch.offer.created',
-        Buffer.from(JSON.stringify(payload)),
-      );
-    } catch (error: any) {
-      this.logger.error(
-        `Failed to publish dispatch.offer.created: ${error.message}`,
       );
     }
   }
@@ -814,28 +690,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.orderOwnerMap(ownerSources),
     );
 
-    const channel = await this.ensureRabbitPublisherChannel();
-    if (!channel) {
+    const published = await this.publishEvent(
+      'dispatch.manual_intervention_required',
+      event,
+    );
+    if (!published) {
       this.logger.warn(
         `Could not persist dispatch-attention event for orders: ${orderIds.join(', ')}`,
       );
       return;
     }
-
-    try {
-      channel.publish(
-        'vector.events',
-        'dispatch.manual_intervention_required',
-        Buffer.from(JSON.stringify(event)),
-      );
-      this.logger.log(
-        `Published dispatch.manual_intervention_required for ${orderIds.length} order(s).`,
-      );
-    } catch (error: any) {
-      this.logger.error(
-        `Failed to publish dispatch-attention event: ${error.message}`,
-      );
-    }
+    this.logger.log(
+      `Published dispatch.manual_intervention_required for ${orderIds.length} order(s).`,
+    );
   }
 
   /**
@@ -4388,28 +4255,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .execute();
 
     const crashed = await this.findCrashedManifestForOrder(orderId);
-    const channel = await this.ensureRabbitPublisherChannel();
-    if (channel) {
-      try {
-        channel.publish(
-          'vector.events',
-          'dispatch.handoff.located',
-          Buffer.from(
-            JSON.stringify({
-              orderId,
-              fromDriverId: crashed?.manifest.driverId ?? null,
-              lat,
-              lng,
-              source: 'MANUAL',
-              timestamp: new Date().toISOString(),
-            }),
-          ),
-          { persistent: true, contentType: 'application/json' },
-        );
-      } catch (error: any) {
-        this.logger.error(`Failed to publish dispatch.handoff.located for ${orderId}: ${error.message}`);
-      }
-    } else {
+    const published = await this.publishEvent(
+      'dispatch.handoff.located',
+      {
+        orderId,
+        fromDriverId: crashed?.manifest.driverId ?? null,
+        lat,
+        lng,
+        source: 'MANUAL',
+        timestamp: new Date().toISOString(),
+      },
+      { persistent: true, contentType: 'application/json' },
+    );
+    if (!published) {
       this.logger.warn(`Could not publish dispatch.handoff.located for ${orderId}; fare split keeps the old rule.`);
     }
     this.triggerFastRecoveryCheck(`handoff location set for order ${orderId}`);
@@ -4834,33 +4692,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private async publishManifestRejectedEvent(
     manifest: Manifest,
   ): Promise<void> {
-    const channel = await this.ensureRabbitPublisherChannel();
-    if (!channel) {
-      return;
-    }
-
-    try {
-      const rejectEvent = {
-        manifestId: manifest.id,
-        manifestCode: manifest.manifestCode,
-        driverId: manifest.driverId,
-        vehicleId: manifest.vehicleId,
-        orderIds: manifest.stops
-          .filter((stop) => stop.stopType === 'PICKUP')
-          .map((stop) => stop.orderId),
-        rejectedAt: new Date().toISOString(),
-      };
-      channel.publish(
-        'vector.events',
-        'manifest.rejected',
-        Buffer.from(JSON.stringify(rejectEvent)),
-      );
+    const rejectEvent = {
+      manifestId: manifest.id,
+      manifestCode: manifest.manifestCode,
+      driverId: manifest.driverId,
+      vehicleId: manifest.vehicleId,
+      orderIds: manifest.stops
+        .filter((stop) => stop.stopType === 'PICKUP')
+        .map((stop) => stop.orderId),
+      rejectedAt: new Date().toISOString(),
+    };
+    const published = await this.publishEvent('manifest.rejected', rejectEvent);
+    if (published) {
       this.logger.log(
         `[DispatchService] Published manifest.rejected RMQ event for ${manifest.manifestCode}`,
-      );
-    } catch (error: any) {
-      this.logger.warn(
-        `Failed to publish manifest.rejected RMQ event: ${error.message}`,
       );
     }
   }
@@ -6946,26 +6791,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         );
 
         // Publish manifest.completed event
-        const channel = await this.ensureRabbitPublisherChannel();
-        if (channel) {
-          try {
-            channel.publish(
-              'vector.events',
-              'manifest.completed',
-              Buffer.from(
-                JSON.stringify({
-                  manifestId: manifest.id,
-                  vehicleId: manifest.vehicleId,
-                  driverId: manifest.driverId,
-                }),
-              ),
-            );
-          } catch (e: any) {
-            this.logger.error(
-              `Failed to publish manifest.completed event: ${e.message}`,
-            );
-          }
-        }
+        await this.publishEvent('manifest.completed', {
+          manifestId: manifest.id,
+          vehicleId: manifest.vehicleId,
+          driverId: manifest.driverId,
+        });
       } else if (!allDone && manifest.status === ManifestStatus.ASSIGNED) {
         // If manifest was just ASSIGNED, update to IN_PROGRESS upon first stop activity
         manifest.status = ManifestStatus.IN_PROGRESS;

@@ -6,6 +6,7 @@ import { ManifestStop } from '../entities/manifest-stop.entity';
 import { StopStatusEventOutbox1760000000000 } from '../migrations/1760000000000-StopStatusEventOutbox';
 import { StopStatusEventOutboxService } from './stop-status-event-outbox.service';
 import { StopStatusEventPublisher } from './stop-status-event-publisher.service';
+import { RabbitPublisher } from '../messaging/rabbit-publisher.service';
 
 // Set only to a disposable, dedicated PostgreSQL database. This suite writes
 // fixtures and a temporary trigger to verify actual transaction rollback.
@@ -172,7 +173,7 @@ integration('stop status PostgreSQL outbox integration', () => {
     const oldPort = process.env.RABBITMQ_PORT;
     process.env.RABBITMQ_PORT = '1';
     try {
-      await new StopStatusEventPublisher(database).drain();
+      await new StopStatusEventPublisher(database, new RabbitPublisher()).drain();
       let rows = await database.query(
         'SELECT status, attempt_count FROM stop_status_event_outbox WHERE aggregate_id = $1',
         [stop.id],
@@ -183,7 +184,7 @@ integration('stop status PostgreSQL outbox integration', () => {
         'UPDATE stop_status_event_outbox SET next_attempt_at = now() WHERE aggregate_id = $1',
         [stop.id],
       );
-      await new StopStatusEventPublisher(database).drain();
+      await new StopStatusEventPublisher(database, new RabbitPublisher()).drain();
       rows = await database.query(
         'SELECT status, attempt_count FROM stop_status_event_outbox WHERE aggregate_id = $1',
         [stop.id],
@@ -226,7 +227,12 @@ integration('stop status PostgreSQL outbox integration', () => {
       try {
         const stop = await fixture();
         await service.transition({ stopId: stop.id, status: 'IN_PROGRESS' });
-        await new StopStatusEventPublisher(database).drain();
+        const rabbit = new RabbitPublisher();
+        try {
+          await new StopStatusEventPublisher(database, rabbit).drain();
+        } finally {
+          await rabbit.onModuleDestroy();
+        }
         const rows = await database.query(
           'SELECT id, status FROM stop_status_event_outbox WHERE aggregate_id = $1',
           [stop.id],
@@ -259,8 +265,8 @@ integration('stop status PostgreSQL outbox integration', () => {
   it('prevents concurrent workers from claiming the same record using FOR UPDATE SKIP LOCKED and lease', async () => {
     const stop = await fixture();
     await service.transition({ stopId: stop.id, status: 'IN_PROGRESS' });
-    const publisherA = new StopStatusEventPublisher(database);
-    const publisherB = new StopStatusEventPublisher(database);
+    const publisherA = new StopStatusEventPublisher(database, new RabbitPublisher());
+    const publisherB = new StopStatusEventPublisher(database, new RabbitPublisher());
     const [claimedA, claimedB] = await Promise.all([
       (publisherA as any).claimOne(),
       (publisherB as any).claimOne(),
@@ -270,7 +276,7 @@ integration('stop status PostgreSQL outbox integration', () => {
     expect(claimedResults[0].id).toBeDefined();
 
     // While lease is active, a third claim attempt also finds nothing
-    const publisherC = new StopStatusEventPublisher(database);
+    const publisherC = new StopStatusEventPublisher(database, new RabbitPublisher());
     const claimedC = await (publisherC as any).claimOne();
     expect(claimedC).toBeNull();
 

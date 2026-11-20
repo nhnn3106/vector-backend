@@ -40,6 +40,7 @@ import { RejectionWarningController } from './dispatch/cascading-rejection/rejec
 import { DispatchOfferOutcomes1760000000005 } from './migrations/1760000000005-DispatchOfferOutcomes';
 import { DispatchRejectionWarnings1760000000006 } from './migrations/1760000000006-DispatchRejectionWarnings';
 import { AgentApprovalReceiptParts1760000000007 } from './migrations/1760000000007-AgentApprovalReceiptParts';
+import { RabbitPublisher } from './messaging/rabbit-publisher.service';
 import { RedisModule } from './redis/redis.module';
 import { DemandModule } from './demand/demand.module';
 import { AgentModule } from './agent/host/agent.module';
@@ -151,6 +152,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     AgentApprovalService,
     AgentMultiVehicleApprovalService,
     AppService,
+    RabbitPublisher,
     DispatchService,
     DispatchGateway,
     PeakHourBatchService,
