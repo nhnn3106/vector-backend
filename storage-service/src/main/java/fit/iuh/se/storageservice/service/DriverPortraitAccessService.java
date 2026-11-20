@@ -1,5 +1,6 @@
 package fit.iuh.se.storageservice.service;
 
+import fit.iuh.se.storageservice.config.HttpClients;
 import tools.jackson.databind.JsonNode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
@@ -9,6 +10,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Duration;
 import java.util.Collection;
 
 /**
@@ -25,7 +27,9 @@ public class DriverPortraitAccessService {
 
     private static final String PORTRAIT_KEY_PREFIX = "driver-portraits/";
 
-    private final RestClient restClient = RestClient.create();
+    private final RestClient restClient = RestClient.builder()
+            .requestFactory(HttpClients.requestFactory(Duration.ofSeconds(2), Duration.ofSeconds(5)))
+            .build();
     private final S3Service s3Service;
     private final String orderServiceUrl;
     private final String fleetServiceUrl;

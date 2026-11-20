@@ -1,5 +1,6 @@
 package fit.iuh.se.storageservice.service;
 
+import fit.iuh.se.storageservice.config.HttpClients;
 import fit.iuh.se.storageservice.security.JwtAuthenticationFilter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -8,6 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -21,7 +23,10 @@ public class EvidenceAuthorizationService {
     public EvidenceAuthorizationService(
             @Value("${order-service.url}") String orderServiceUrl,
             @Value("${app.internal-api-key:}") String internalApiKey) {
-        this.restClient = RestClient.create(orderServiceUrl);
+        this.restClient = RestClient.builder()
+                .requestFactory(HttpClients.requestFactory(Duration.ofSeconds(2), Duration.ofSeconds(5)))
+                .baseUrl(orderServiceUrl)
+                .build();
         this.internalApiKey = internalApiKey;
     }
 
