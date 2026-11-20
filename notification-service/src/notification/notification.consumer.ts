@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { connect, ChannelModel, Channel, ConsumeMessage } from 'amqplib';
 import { NotificationService } from './notification.service';
 import { NotificationGateway } from './notification.gateway';
+import { DriverDirectory } from './driver-directory.service';
 import type { PushOptions } from '../push/expo-push.service';
 
 const EXCHANGE = 'vector.events';
@@ -33,11 +34,11 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(NotificationConsumer.name);
   private connection: ChannelModel | null = null;
   private channel: Channel | null = null;
-  private readonly driverUserIdCache = new Map<string, string>();
 
   constructor(
     private readonly notificationService: NotificationService,
     private readonly notificationGateway: NotificationGateway,
+    private readonly driverDirectory: DriverDirectory,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -357,39 +358,13 @@ export class NotificationConsumer implements OnModuleInit, OnModuleDestroy {
     if (!driverId) {
       return;
     }
-    const userId = await this.resolveDriverUserId(driverId);
+    const userId = await this.driverDirectory.resolveDriverUserId(driverId);
     if (!userId) {
       this.logger.warn(`Could not resolve userId for driver ${driverId}.`);
       return;
     }
     const notification = await this.notificationService.createAndNotify({ userId, ...content });
     this.notificationGateway.notifyUser(userId, notification);
-  }
-
-  private async resolveDriverUserId(driverId: string): Promise<string | undefined> {
-    const cached = this.driverUserIdCache.get(driverId);
-    if (cached) {
-      return cached;
-    }
-    const fleetUrl = process.env.FLEET_SERVICE_URL || 'http://localhost:8082';
-    try {
-      const response = await fetch(`${fleetUrl}/api/v1/drivers/${encodeURIComponent(driverId)}`, {
-        headers: process.env.INTERNAL_API_KEY ? { 'X-Internal-Api-Key': process.env.INTERNAL_API_KEY } : {},
-        signal: AbortSignal.timeout(5_000),
-      });
-      if (!response.ok) {
-        return undefined;
-      }
-      const payload = (await response.json()) as { userId?: string; data?: { userId?: string } };
-      const userId = payload.data?.userId ?? payload.userId;
-      if (userId) {
-        this.driverUserIdCache.set(driverId, userId);
-      }
-      return userId;
-    } catch (error: any) {
-      this.logger.warn(`Could not resolve driver ${driverId}: ${error.message}`);
-      return undefined;
-    }
   }
 
   async onModuleDestroy(): Promise<void> {

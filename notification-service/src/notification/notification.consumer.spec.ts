@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { NotificationConsumer } from './notification.consumer';
+import { DriverDirectory } from './driver-directory.service';
 
 /**
  * Test bắt hành vi dispatch() — dùng chung trước và sau khi tách handler.
@@ -9,7 +10,7 @@ function buildConsumer() {
   const notification = { id: 'n1' };
   const service = { createAndNotify: jest.fn().mockResolvedValue(notification) };
   const gateway = { notifyUser: jest.fn() };
-  const consumer = new NotificationConsumer(service as any, gateway as any);
+  const consumer = new NotificationConsumer(service as any, gateway as any, new DriverDirectory());
   return { consumer, service, gateway, notification };
 }
 

@@ -6,6 +6,7 @@ import { NotificationController } from './notification.controller';
 import { NotificationService } from './notification.service';
 import { NotificationGateway } from './notification.gateway';
 import { NotificationConsumer } from './notification.consumer';
+import { DriverDirectory } from './driver-directory.service';
 import { ExpoPushService } from '../push/expo-push.service';
 
 @Module({
@@ -16,6 +17,6 @@ import { ExpoPushService } from '../push/expo-push.service';
     ]),
   ],
   controllers: [NotificationController],
-  providers: [NotificationService, NotificationGateway, NotificationConsumer, ExpoPushService],
+  providers: [NotificationService, NotificationGateway, NotificationConsumer, DriverDirectory, ExpoPushService],
 })
 export class NotificationModule {}
