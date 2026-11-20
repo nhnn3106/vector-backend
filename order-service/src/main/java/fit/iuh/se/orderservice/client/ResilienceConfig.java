@@ -88,13 +88,31 @@ public class ResilienceConfig {
         return newRetryRegistry(2, Duration.ofMillis(200));
     }
 
+    /**
+     * Chỉ retry lỗi xảy ra nhanh (từ chối kết nối, reset, 502/503/504). Hết thời gian
+     * chờ (connect/read timeout) thì không retry: thử lại sẽ nhân độ trễ lên nhiều lần
+     * timeout (báo giá 5s → 15s) trước khi breaker kịp mở.
+     */
     static boolean retryable(Throwable error) {
         if (error instanceof ResourceAccessException) {
-            return true;
+            return !causedByTimeout(error);
         }
         if (error instanceof HttpServerErrorException serverError) {
             HttpStatusCode status = serverError.getStatusCode();
             return status.value() == 502 || status.value() == 503 || status.value() == 504;
+        }
+        return false;
+    }
+
+    static boolean causedByTimeout(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.net.http.HttpTimeoutException
+                    || cause instanceof java.net.SocketTimeoutException) {
+                return true;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
         }
         return false;
     }

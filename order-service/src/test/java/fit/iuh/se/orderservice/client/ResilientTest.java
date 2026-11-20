@@ -137,4 +137,32 @@ class ResilientTest {
         })).isInstanceOf(ResourceAccessException.class);
         assertThat(calls.get()).isZero();
     }
+
+    @Test
+    void doesNotRetryTimeouts() {
+        AtomicInteger calls = new AtomicInteger();
+        assertThatThrownBy(() -> Resilient.call(breaker(), retry(), () -> {
+            calls.incrementAndGet();
+            throw new ResourceAccessException("I/O error",
+                    new java.net.http.HttpTimeoutException("request timed out"));
+        })).isInstanceOf(ResourceAccessException.class);
+        assertThat(calls.get()).isEqualTo(1);
+
+        calls.set(0);
+        assertThatThrownBy(() -> Resilient.call(breaker(), retry(), () -> {
+            calls.incrementAndGet();
+            throw new ResourceAccessException("I/O error", new java.net.SocketTimeoutException("Read timed out"));
+        })).isInstanceOf(ResourceAccessException.class);
+        assertThat(calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void retriesConnectionRefused() {
+        AtomicInteger calls = new AtomicInteger();
+        assertThatThrownBy(() -> Resilient.call(breaker(), retry(), () -> {
+            calls.incrementAndGet();
+            throw new ResourceAccessException("I/O error", new java.net.ConnectException("Connection refused"));
+        })).isInstanceOf(ResourceAccessException.class);
+        assertThat(calls.get()).isEqualTo(3);
+    }
 }
