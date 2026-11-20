@@ -1110,6 +1110,8 @@ export class DispatchService {
 
   private async assertOrderStopsEligible(stops: { orderId: string; shipmentUnitIds?: string[] | null; lat?: number | null; lng?: number | null }[]): Promise<void> {
     const parents = this.uniqueIds(stops.map(stop => stop.orderId.split('_PART_')[0]));
+    // Manifest ABORTED_INCIDENT kèm stops nạp lười MỘT lần cho cả hàm (trước đây nạp lại ở mỗi đơn).
+    let abortedManifests: Manifest[] | undefined;
     for (const id of parents) {
       let order: any;
       try {
@@ -1137,7 +1139,8 @@ export class DispatchService {
       let abortedPickup = false;
       if (!hasHandoff && ['ASSIGNED', 'PICKING_UP', ...PARTIALLY_DISPATCHED_ORDER_STATUSES].includes(order.status) // status-literal-ok: trạng thái đơn/kiện của order-service
         && selected.every(unit => ['CREATED', 'ASSIGNED', 'PICKING_UP'].includes(unit.status))) { // status-literal-ok: trạng thái đơn/kiện của order-service
-        const aborted = (await this.manifestRepo.find({ where: { status: ManifestStatus.ABORTED_INCIDENT }, relations: { stops: true } })) || [];
+        abortedManifests ??= (await this.manifestRepo.find({ where: { status: ManifestStatus.ABORTED_INCIDENT }, relations: { stops: true } })) || [];
+        const aborted = abortedManifests;
         abortedPickup = parentStops.every(stop => aborted.some(manifest => manifest.status === ManifestStatus.ABORTED_INCIDENT && (manifest.stops || []).some(old =>
           old.orderId === id && old.stopType === 'PICKUP' && old.status === StopStatus.CANCELED
           && stop.lat != null && stop.lng != null && old.lat != null && old.lng != null
@@ -1469,15 +1472,23 @@ export class DispatchService {
         }
       }
 
-      for (const [driverId, terminalManifest] of candidates) {
-        const activeManifestCount = await this.manifestRepo.count({
-          where: [
-            { driverId, status: ManifestStatus.OFFERED },
-            { driverId, status: ManifestStatus.ASSIGNED },
-            { driverId, status: ManifestStatus.IN_PROGRESS },
-          ],
+      // Một query cho mọi tài xế (trước đây count từng tài xế): chỉ cần biết ai còn manifest đang chạy.
+      const driversWithActiveManifest = new Set<string>();
+      if (candidates.size > 0) {
+        const activeManifests = await this.manifestRepo.find({
+          where: {
+            driverId: In([...candidates.keys()]),
+            status: In([ManifestStatus.OFFERED, ManifestStatus.ASSIGNED, ManifestStatus.IN_PROGRESS]),
+          },
+          select: { id: true, driverId: true },
         });
-        if (activeManifestCount > 0) {
+        for (const active of activeManifests) {
+          if (active.driverId) driversWithActiveManifest.add(active.driverId);
+        }
+      }
+
+      for (const [driverId, terminalManifest] of candidates) {
+        if (driversWithActiveManifest.has(driverId)) {
           continue;
         }
         await this.restoreFleetAvailabilityIfSafe(terminalManifest);
