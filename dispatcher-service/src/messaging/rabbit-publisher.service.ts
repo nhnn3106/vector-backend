@@ -229,7 +229,8 @@ export class RabbitPublisher implements OnModuleInit, OnModuleDestroy {
       const user = process.env.RABBITMQ_USERNAME || 'admin';
       const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
       const rmqUrl = `amqp://${user}:${pass}@${host}:${port}`;
-      const connection = await connect(rmqUrl);
+      // Giữ mốc 5s của outbox cũ: broker không trả lời thì không treo vòng xả.
+      const connection = await connect(rmqUrl, { timeout: 5000 });
       const channel = await connection.createChannel();
 
       if (this.isShuttingDown) {
