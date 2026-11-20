@@ -9,8 +9,6 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  OnModuleDestroy,
-  OnModuleInit,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -51,7 +49,8 @@ import {
   VehicleInputDto,
   ManifestStopInputDto,
 } from './dto/dispatch.dto';
-import { connect, ChannelModel, Channel } from 'amqplib';
+import type { Options } from 'amqplib';
+import { RabbitPublisher } from '../messaging/rabbit-publisher.service';
 import { v4 as uuidv4 } from 'uuid';
 import { DispatchGateway, OrderOwnerMap } from './dispatch.gateway';
 import { ArrivalGeofenceService } from './arrival-geofence.service';
@@ -156,13 +155,8 @@ type OrderCancellationInstruction = {
 };
 
 @Injectable()
-export class DispatchService implements OnModuleInit, OnModuleDestroy {
+export class DispatchService {
   private readonly logger = new Logger(DispatchService.name);
-  private connection: ChannelModel | null = null;
-  private channel: Channel | null = null;
-  private publisherConnectionInFlight: Promise<Channel | null> | null = null;
-  private publisherReconnectTimer: NodeJS.Timeout | null = null;
-  private isShuttingDown = false;
   private fleetStatusReconciliationRunning = false;
   private isRecoveringUnassignedOrders = false;
   /**
@@ -306,126 +300,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(forwardRef(() => PeakHourBatchService))
     private readonly peakHourBatch?: PeakHourBatchService,
+    @Optional()
+    private readonly rabbitPublisher?: RabbitPublisher,
   ) {}
 
-  async onModuleInit() {
-    await this.ensureRabbitPublisherChannel();
-  }
-
-  async onModuleDestroy() {
-    this.isShuttingDown = true;
-    if (this.publisherReconnectTimer) {
-      clearTimeout(this.publisherReconnectTimer);
-      this.publisherReconnectTimer = null;
-    }
-
-    const channel = this.channel;
-    const connection = this.connection;
-    this.channel = null;
-    this.connection = null;
-
-    try {
-      if (channel) await channel.close();
-      if (connection) await (connection as any).close();
-    } catch {
-      // ignore shutdown errors
-    }
-  }
-
-  private async ensureRabbitPublisherChannel(): Promise<Channel | null> {
-    if (this.channel) {
-      return this.channel;
-    }
-    if (this.isShuttingDown) {
-      return null;
-    }
-
-    const connectionAttempt =
-      this.publisherConnectionInFlight ??
-      (this.publisherConnectionInFlight = this.connectRabbitPublisher());
-
-    try {
-      return await connectionAttempt;
-    } finally {
-      if (this.publisherConnectionInFlight === connectionAttempt) {
-        this.publisherConnectionInFlight = null;
-      }
-    }
-  }
-
-  private async connectRabbitPublisher(): Promise<Channel | null> {
-    try {
-      const host = process.env.RABBITMQ_HOST || 'localhost';
-      const port = process.env.RABBITMQ_PORT || '5672';
-      const user = process.env.RABBITMQ_USERNAME || 'admin';
-      const pass = process.env.RABBITMQ_PASSWORD || 'rabbit123';
-      const rmqUrl = `amqp://${user}:${pass}@${host}:${port}`;
-      const connection = await connect(rmqUrl);
-      const channel = await connection.createChannel();
-
-      if (this.isShuttingDown) {
-        await channel.close();
-        await (connection as any).close();
-        return null;
-      }
-
-      connection.on('error', (error) => {
-        this.logger.warn(
-          `[DispatchService] RabbitMQ publisher connection error: ${error.message}`,
-        );
-      });
-      connection.on('close', () => this.invalidateRabbitPublisher(connection));
-      channel.on('error', (error) => {
-        this.logger.warn(
-          `[DispatchService] RabbitMQ publisher channel error: ${error.message}`,
-        );
-      });
-      channel.on('close', () =>
-        this.invalidateRabbitPublisher(connection, channel),
-      );
-
-      this.connection = connection;
-      this.channel = channel;
-      this.logger.log(
-        '[DispatchService] RabbitMQ publisher channel connected successfully.',
-      );
-      return channel;
-    } catch (error: any) {
-      this.logger.warn(
-        `[DispatchService] Could not connect to RabbitMQ broker: ${error.message}`,
-      );
-      this.scheduleRabbitPublisherReconnect();
-      return null;
-    }
-  }
-
-  private invalidateRabbitPublisher(
-    connection: ChannelModel,
-    channel?: Channel,
-  ): void {
-    if (
-      this.connection !== connection ||
-      (channel && this.channel !== channel)
-    ) {
-      return;
-    }
-
-    this.connection = null;
-    this.channel = null;
-    this.scheduleRabbitPublisherReconnect();
-  }
-
-  private scheduleRabbitPublisherReconnect(): void {
-    if (this.isShuttingDown || this.channel || this.publisherReconnectTimer) {
-      return;
-    }
-
-    this.publisherReconnectTimer = setTimeout(() => {
-      this.publisherReconnectTimer = null;
-      void this.ensureRabbitPublisherChannel();
-    }, 5_000);
-    // Không giữ tiến trình sống chỉ vì timer thử lại (vd. Jest không thoát được khi không có RabbitMQ).
-    this.publisherReconnectTimer.unref?.();
+  /** Phát event qua RabbitPublisher dùng chung; false nếu không có kênh hoặc publish lỗi. */
+  private async publishEvent(
+    routingKey: string,
+    payload: unknown,
+    options?: Options.Publish,
+  ): Promise<boolean> {
+    return (
+      (await this.rabbitPublisher?.publish(routingKey, payload, options)) ??
+      false
+    );
   }
 
   /**
@@ -631,22 +519,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private async publishOfferCreated(
     payload: Record<string, unknown>,
   ): Promise<void> {
-    const channel = await this.ensureRabbitPublisherChannel();
-    if (!channel) {
+    const published = await this.publishEvent('dispatch.offer.created', payload);
+    if (!published) {
       this.logger.warn(
         'Could not publish dispatch.offer.created: no RabbitMQ channel.',
-      );
-      return;
-    }
-    try {
-      channel.publish(
-        'vector.events',
-        'dispatch.offer.created',
-        Buffer.from(JSON.stringify(payload)),
-      );
-    } catch (error: any) {
-      this.logger.error(
-        `Failed to publish dispatch.offer.created: ${error.message}`,
       );
     }
   }
@@ -814,28 +690,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       this.orderOwnerMap(ownerSources),
     );
 
-    const channel = await this.ensureRabbitPublisherChannel();
-    if (!channel) {
+    const published = await this.publishEvent(
+      'dispatch.manual_intervention_required',
+      event,
+    );
+    if (!published) {
       this.logger.warn(
         `Could not persist dispatch-attention event for orders: ${orderIds.join(', ')}`,
       );
       return;
     }
-
-    try {
-      channel.publish(
-        'vector.events',
-        'dispatch.manual_intervention_required',
-        Buffer.from(JSON.stringify(event)),
-      );
-      this.logger.log(
-        `Published dispatch.manual_intervention_required for ${orderIds.length} order(s).`,
-      );
-    } catch (error: any) {
-      this.logger.error(
-        `Failed to publish dispatch-attention event: ${error.message}`,
-      );
-    }
+    this.logger.log(
+      `Published dispatch.manual_intervention_required for ${orderIds.length} order(s).`,
+    );
   }
 
   /**
@@ -1243,6 +1110,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
   private async assertOrderStopsEligible(stops: { orderId: string; shipmentUnitIds?: string[] | null; lat?: number | null; lng?: number | null }[]): Promise<void> {
     const parents = this.uniqueIds(stops.map(stop => stop.orderId.split('_PART_')[0]));
+    // Manifest ABORTED_INCIDENT kèm stops nạp lười MỘT lần cho cả hàm (trước đây nạp lại ở mỗi đơn).
+    let abortedManifests: Manifest[] | undefined;
     for (const id of parents) {
       let order: any;
       try {
@@ -1270,7 +1139,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       let abortedPickup = false;
       if (!hasHandoff && ['ASSIGNED', 'PICKING_UP', ...PARTIALLY_DISPATCHED_ORDER_STATUSES].includes(order.status) // status-literal-ok: trạng thái đơn/kiện của order-service
         && selected.every(unit => ['CREATED', 'ASSIGNED', 'PICKING_UP'].includes(unit.status))) { // status-literal-ok: trạng thái đơn/kiện của order-service
-        const aborted = (await this.manifestRepo.find({ where: { status: ManifestStatus.ABORTED_INCIDENT }, relations: { stops: true } })) || [];
+        abortedManifests ??= (await this.manifestRepo.find({ where: { status: ManifestStatus.ABORTED_INCIDENT }, relations: { stops: true } })) || [];
+        const aborted = abortedManifests;
         abortedPickup = parentStops.every(stop => aborted.some(manifest => manifest.status === ManifestStatus.ABORTED_INCIDENT && (manifest.stops || []).some(old =>
           old.orderId === id && old.stopType === 'PICKUP' && old.status === StopStatus.CANCELED
           && stop.lat != null && stop.lng != null && old.lat != null && old.lng != null
@@ -1602,15 +1472,23 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      for (const [driverId, terminalManifest] of candidates) {
-        const activeManifestCount = await this.manifestRepo.count({
-          where: [
-            { driverId, status: ManifestStatus.OFFERED },
-            { driverId, status: ManifestStatus.ASSIGNED },
-            { driverId, status: ManifestStatus.IN_PROGRESS },
-          ],
+      // Một query cho mọi tài xế (trước đây count từng tài xế): chỉ cần biết ai còn manifest đang chạy.
+      const driversWithActiveManifest = new Set<string>();
+      if (candidates.size > 0) {
+        const activeManifests = await this.manifestRepo.find({
+          where: {
+            driverId: In([...candidates.keys()]),
+            status: In([ManifestStatus.OFFERED, ManifestStatus.ASSIGNED, ManifestStatus.IN_PROGRESS]),
+          },
+          select: { id: true, driverId: true },
         });
-        if (activeManifestCount > 0) {
+        for (const active of activeManifests) {
+          if (active.driverId) driversWithActiveManifest.add(active.driverId);
+        }
+      }
+
+      for (const [driverId, terminalManifest] of candidates) {
+        if (driversWithActiveManifest.has(driverId)) {
           continue;
         }
         await this.restoreFleetAvailabilityIfSafe(terminalManifest);
@@ -2362,13 +2240,55 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const savedManifests: Manifest[] = [];
     const addonOffers: ManifestAddonOffer[] = [...addon.offers];
 
+    // Nạp trước manifest đang chạy của các xe trong kết quả VRP (thay cho findOne từng plan).
+    // Xe xuất hiện >= 2 lần (hoặc không có vehicleId) quay về cách tra cũ trong vòng lặp,
+    // vì lượt trước của chính xe đó có thể vừa tạo manifest/offer mới.
+    const planVehicleCount = new Map<string, number>();
     for (const plan of vrpResult.manifests) {
-      const activeManifest = await this.manifestRepo.findOne({
-        where: [
-          { vehicleId: plan.vehicleId, status: ManifestStatus.IN_PROGRESS },
-          { vehicleId: plan.vehicleId, status: ManifestStatus.ASSIGNED },
-        ],
+      planVehicleCount.set(plan.vehicleId, (planVehicleCount.get(plan.vehicleId) ?? 0) + 1);
+    }
+    const lookupIndividually = (vehicleId: string | undefined | null) =>
+      !vehicleId || (planVehicleCount.get(vehicleId) ?? 0) > 1;
+    const preloadVehicleIds = [...planVehicleCount.keys()].filter(id => !lookupIndividually(id));
+    const preloadedActive = new Map<string, Manifest>();
+    const preloadedPendingOffer = new Map<string, ManifestAddonOffer>();
+    if (preloadVehicleIds.length > 0) {
+      const rows = await this.manifestRepo.find({
+        where: {
+          vehicleId: In(preloadVehicleIds),
+          status: In([ManifestStatus.IN_PROGRESS, ManifestStatus.ASSIGNED]),
+        },
       });
+      for (const row of rows || []) {
+        const current = preloadedActive.get(row.vehicleId as string);
+        // Một xe có đồng thời hai manifest đang chạy thì ưu tiên IN_PROGRESS (như thứ tự điều kiện cũ).
+        if (!current || (current.status !== ManifestStatus.IN_PROGRESS && row.status === ManifestStatus.IN_PROGRESS)) {
+          preloadedActive.set(row.vehicleId as string, row);
+        }
+      }
+      if (preloadedActive.size > 0) {
+        const offers = await this.addonOfferRepo.find({
+          where: {
+            manifestId: In([...preloadedActive.values()].map(manifest => manifest.id)),
+            status: AddonOfferStatus.PENDING,
+          },
+        });
+        for (const offer of offers || []) {
+          if (!preloadedPendingOffer.has(offer.manifestId)) preloadedPendingOffer.set(offer.manifestId, offer);
+        }
+      }
+    }
+
+    for (const plan of vrpResult.manifests) {
+      const individually = lookupIndividually(plan.vehicleId);
+      const activeManifest = individually
+        ? await this.manifestRepo.findOne({
+            where: [
+              { vehicleId: plan.vehicleId, status: ManifestStatus.IN_PROGRESS },
+              { vehicleId: plan.vehicleId, status: ManifestStatus.ASSIGNED },
+            ],
+          })
+        : (preloadedActive.get(plan.vehicleId) ?? null);
       const newPlanOrderIds = this.getNewPlanOrderIds(plan.orderIds, orders);
       const hasNewOrders = newPlanOrderIds.length > 0;
 
@@ -2397,9 +2317,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
 
-        const existingOffer = await this.addonOfferRepo.findOne({
-          where: { manifestId: activeManifest.id, status: AddonOfferStatus.PENDING },
-        });
+        const existingOffer = individually
+          ? await this.addonOfferRepo.findOne({
+              where: { manifestId: activeManifest.id, status: AddonOfferStatus.PENDING },
+            })
+          : (preloadedPendingOffer.get(activeManifest.id) ?? null);
         if (existingOffer) {
           this.logger.log(
             `Active manifest ${activeManifest.manifestCode} already has pending add-on offer ${existingOffer.id}.`,
@@ -3345,6 +3267,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
     let remaining = [...orders];
     const usedVehicleIds = new Set<string>();
+    // Manifest đang chạy của các xe ứng viên: nạp một lần (lười, lúc cần lần đầu) thay vì findOne mỗi vòng.
+    let activeManifestByVehicle: Map<string, Manifest> | undefined;
     while (remaining.length > 0) {
       const pool = candidates.filter(
         (vehicle) => !usedVehicleIds.has(vehicle.vehicleId),
@@ -3370,13 +3294,24 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
 
       const best = viable[0];
       usedVehicleIds.add(best.vehicle.vehicleId);
-      const manifest = await this.manifestRepo.findOne({
-        where: [
-          { vehicleId: best.vehicle.vehicleId, status: ManifestStatus.IN_PROGRESS },
-          { vehicleId: best.vehicle.vehicleId, status: ManifestStatus.ASSIGNED },
-        ],
-        relations: { stops: true },
-      });
+      if (!activeManifestByVehicle) {
+        activeManifestByVehicle = new Map();
+        const rows = await this.manifestRepo.find({
+          where: {
+            vehicleId: In(candidates.map((vehicle) => vehicle.vehicleId)),
+            status: In([ManifestStatus.IN_PROGRESS, ManifestStatus.ASSIGNED]),
+          },
+          relations: { stops: true },
+        });
+        for (const row of rows || []) {
+          const current = activeManifestByVehicle.get(row.vehicleId as string);
+          // Hai manifest đang chạy trên một xe: ưu tiên IN_PROGRESS như thứ tự điều kiện cũ.
+          if (!current || (current.status !== ManifestStatus.IN_PROGRESS && row.status === ManifestStatus.IN_PROGRESS)) {
+            activeManifestByVehicle.set(row.vehicleId as string, row);
+          }
+        }
+      }
+      const manifest = activeManifestByVehicle.get(best.vehicle.vehicleId);
       if (!manifest?.driverId || !manifest.vehicleId) continue;
       const existingOffer = await this.addonOfferRepo.findOne({
         where: { manifestId: manifest.id, status: AddonOfferStatus.PENDING },
@@ -4198,13 +4133,24 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       const stops = await this.stopRepo.find({
         where: { manifestId, plannedEtaAt: IsNull() },
       });
+      const stopIds: string[] = [];
+      const etas: string[] = [];
       for (const stop of stops) {
         const estimatedArrivalAt = etaByStopId.get(stop.id);
         if (!estimatedArrivalAt || this.isStopTerminal(stop.status)) continue;
-        await this.stopRepo.update(stop.id, {
-          plannedEtaAt: new Date(estimatedArrivalAt),
-        });
+        stopIds.push(stop.id);
+        etas.push(new Date(estimatedArrivalAt).toISOString());
       }
+      if (stopIds.length === 0) return;
+      // Một câu UPDATE cho cả chuyến (trước đây update từng stop). Giữ điều kiện planned_eta_at IS NULL
+      // để không bao giờ đè lời hứa ETA đã có; updated_at đặt tay vì SQL thô không qua @UpdateDateColumn.
+      await this.stopRepo.query(
+        `UPDATE manifest_stops AS s
+            SET planned_eta_at = v.eta, updated_at = now()
+           FROM unnest($1::uuid[], $2::timestamptz[]) AS v(id, eta)
+          WHERE s.id = v.id AND s.planned_eta_at IS NULL`,
+        [stopIds, etas],
+      );
     })().catch((error: any) =>
       this.logger.warn(
         `Could not record planned ETAs for manifest ${manifestId}: ${error?.message}`,
@@ -4388,28 +4334,19 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .execute();
 
     const crashed = await this.findCrashedManifestForOrder(orderId);
-    const channel = await this.ensureRabbitPublisherChannel();
-    if (channel) {
-      try {
-        channel.publish(
-          'vector.events',
-          'dispatch.handoff.located',
-          Buffer.from(
-            JSON.stringify({
-              orderId,
-              fromDriverId: crashed?.manifest.driverId ?? null,
-              lat,
-              lng,
-              source: 'MANUAL',
-              timestamp: new Date().toISOString(),
-            }),
-          ),
-          { persistent: true, contentType: 'application/json' },
-        );
-      } catch (error: any) {
-        this.logger.error(`Failed to publish dispatch.handoff.located for ${orderId}: ${error.message}`);
-      }
-    } else {
+    const published = await this.publishEvent(
+      'dispatch.handoff.located',
+      {
+        orderId,
+        fromDriverId: crashed?.manifest.driverId ?? null,
+        lat,
+        lng,
+        source: 'MANUAL',
+        timestamp: new Date().toISOString(),
+      },
+      { persistent: true, contentType: 'application/json' },
+    );
+    if (!published) {
       this.logger.warn(`Could not publish dispatch.handoff.located for ${orderId}; fare split keeps the old rule.`);
     }
     this.triggerFastRecoveryCheck(`handoff location set for order ${orderId}`);
@@ -4834,33 +4771,20 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   private async publishManifestRejectedEvent(
     manifest: Manifest,
   ): Promise<void> {
-    const channel = await this.ensureRabbitPublisherChannel();
-    if (!channel) {
-      return;
-    }
-
-    try {
-      const rejectEvent = {
-        manifestId: manifest.id,
-        manifestCode: manifest.manifestCode,
-        driverId: manifest.driverId,
-        vehicleId: manifest.vehicleId,
-        orderIds: manifest.stops
-          .filter((stop) => stop.stopType === 'PICKUP')
-          .map((stop) => stop.orderId),
-        rejectedAt: new Date().toISOString(),
-      };
-      channel.publish(
-        'vector.events',
-        'manifest.rejected',
-        Buffer.from(JSON.stringify(rejectEvent)),
-      );
+    const rejectEvent = {
+      manifestId: manifest.id,
+      manifestCode: manifest.manifestCode,
+      driverId: manifest.driverId,
+      vehicleId: manifest.vehicleId,
+      orderIds: manifest.stops
+        .filter((stop) => stop.stopType === 'PICKUP')
+        .map((stop) => stop.orderId),
+      rejectedAt: new Date().toISOString(),
+    };
+    const published = await this.publishEvent('manifest.rejected', rejectEvent);
+    if (published) {
       this.logger.log(
         `[DispatchService] Published manifest.rejected RMQ event for ${manifest.manifestCode}`,
-      );
-    } catch (error: any) {
-      this.logger.warn(
-        `Failed to publish manifest.rejected RMQ event: ${error.message}`,
       );
     }
   }
@@ -6946,26 +6870,11 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         );
 
         // Publish manifest.completed event
-        const channel = await this.ensureRabbitPublisherChannel();
-        if (channel) {
-          try {
-            channel.publish(
-              'vector.events',
-              'manifest.completed',
-              Buffer.from(
-                JSON.stringify({
-                  manifestId: manifest.id,
-                  vehicleId: manifest.vehicleId,
-                  driverId: manifest.driverId,
-                }),
-              ),
-            );
-          } catch (e: any) {
-            this.logger.error(
-              `Failed to publish manifest.completed event: ${e.message}`,
-            );
-          }
-        }
+        await this.publishEvent('manifest.completed', {
+          manifestId: manifest.id,
+          vehicleId: manifest.vehicleId,
+          driverId: manifest.driverId,
+        });
       } else if (!allDone && manifest.status === ManifestStatus.ASSIGNED) {
         // If manifest was just ASSIGNED, update to IN_PROGRESS upon first stop activity
         manifest.status = ManifestStatus.IN_PROGRESS;

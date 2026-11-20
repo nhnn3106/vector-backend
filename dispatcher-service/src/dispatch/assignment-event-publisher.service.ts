@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { StopStatusEventPublisher } from './stop-status-event-publisher.service';
+import { RabbitPublisher } from '../messaging/rabbit-publisher.service';
 
 /** Separate assignment queue; reuse the existing lease/confirm/retry implementation. */
 @Injectable()
@@ -11,7 +12,7 @@ export class AssignmentEventPublisher extends StopStatusEventPublisher {
     'driver.assigned',
     'manifest.created',
   ];
-  constructor(dataSource: DataSource) {
-    super(dataSource);
+  constructor(dataSource: DataSource, rabbitPublisher: RabbitPublisher) {
+    super(dataSource, rabbitPublisher);
   }
 }

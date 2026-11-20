@@ -1,20 +1,16 @@
 package fit.iuh.se.paymentservice.service;
 
+import fit.iuh.se.paymentservice.client.OrderGateway;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
 
 import java.util.*;
 
 /**
  * Hỏi order-service doanh nghiệp / phương thức thanh toán / loại dịch vụ của
  * các đơn đã tất toán trước khi có sổ doanh thu (bút toán ví chỉ có mã đơn).
- * Khoá nội bộ do RestTemplateConfig tự gắn.
+ * Gọi qua OrderGateway (breaker + retry).
  */
 @Component
 @RequiredArgsConstructor
@@ -22,10 +18,7 @@ public class OrderRevenueContextClient {
 
     private static final int BATCH = 500;
 
-    private final RestTemplate restTemplate;
-
-    @Value("${order-service.url:http://localhost:8083}")
-    private String orderServiceUrl;
+    private final OrderGateway orderGateway;
 
     public record OrderContext(String orderId, String orderCode, String businessUserId,
                                String paymentMethod, String serviceType) {
@@ -39,12 +32,7 @@ public class OrderRevenueContextClient {
             List<String> batch = ids.subList(start, Math.min(ids.size(), start + BATCH));
             List<Map<String, Object>> rows;
             try {
-                rows = restTemplate.exchange(
-                        orderServiceUrl + "/api/v1/orders/internal/revenue-context",
-                        HttpMethod.POST,
-                        new HttpEntity<>(Map.of("orderIds", batch)),
-                        new ParameterizedTypeReference<List<Map<String, Object>>>() {
-                        }).getBody();
+                rows = orderGateway.revenueContext(batch);
             } catch (RestClientException e) {
                 throw new IllegalStateException("Không lấy được thông tin đơn từ order-service, vui lòng thử lại sau.", e);
             }

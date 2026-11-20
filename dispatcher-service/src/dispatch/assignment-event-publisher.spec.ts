@@ -1,5 +1,6 @@
 import { AssignmentEventPublisher } from './assignment-event-publisher.service';
 import { connect } from 'amqplib';
+import { RabbitPublisher } from '../messaging/rabbit-publisher.service';
 import { SCHEDULE_INTERVAL_OPTIONS } from '@nestjs/schedule/dist/schedule.constants';
 
 jest.mock('amqplib', () => ({ connect: jest.fn() }));
@@ -58,12 +59,18 @@ describe('assignment publisher (offline broker/lease doubles)', () => {
     (connect as jest.Mock)
       .mockReset()
       .mockResolvedValue({
+        createChannel: async () => ({
+          on: jest.fn(),
+          close: async () => undefined,
+          publish: jest.fn(),
+        }),
         createConfirmChannel: async () => channel,
+        on: jest.fn(),
         close: async () => undefined,
       });
   });
   const tick = () => new Promise((resolve) => setImmediate(resolve));
-  const publisher = () => new AssignmentEventPublisher({ query } as any);
+  const publisher = () => new AssignmentEventPublisher({ query } as any, new RabbitPublisher());
 
   it('inherits an active scheduled drain and waits for publisher confirm before PUBLISHED', async () => {
     const worker = publisher();

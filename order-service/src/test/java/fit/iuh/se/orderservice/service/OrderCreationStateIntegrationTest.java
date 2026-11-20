@@ -41,7 +41,7 @@ class OrderCreationStateIntegrationTest {
     @EnableJpaRepositories(basePackageClasses = OrderRepository.class)
     @ComponentScan(basePackageClasses = OrderMapper.class)
     @Import({OrderCreationState.class, OrderCreationJson.class, PrepaidHoldProperties.class,
-            OrderCreationService.class, PrepaidHoldReconciler.class, EnterpriseLoyaltyService.class,
+            OrderCreationService.class, PrepaidHoldReconciler.class, fit.iuh.se.orderservice.client.PaymentGateway.class, EnterpriseLoyaltyService.class,
             EnterpriseLoyaltyPolicy.class, fit.iuh.se.orderservice.config.EnterpriseLoyaltyProperties.class})
     static class Config {
         @Bean DataSource dataSource() {
@@ -63,6 +63,8 @@ class OrderCreationStateIntegrationTest {
         @Bean OrderServiceImpl orderService() { return mock(OrderServiceImpl.class); }
         @Bean OrderHistoryRepository histories() { return mock(OrderHistoryRepository.class); }
         @Bean org.springframework.web.client.RestTemplate restTemplate() { return new org.springframework.web.client.RestTemplate(); }
+        @Bean io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry circuitBreakerRegistry() { return fit.iuh.se.orderservice.client.ResilienceConfig.defaultCircuitBreakerRegistry(); }
+        @Bean io.github.resilience4j.retry.RetryRegistry retryRegistry() { return fit.iuh.se.orderservice.client.ResilienceConfig.defaultRetryRegistry(); }
         @Bean JdbcTemplate jdbcTemplate(DataSource dataSource) { return new JdbcTemplate(dataSource); }
     }
 
@@ -75,6 +77,8 @@ class OrderCreationStateIntegrationTest {
     @Autowired PrepaidHoldProperties properties;
     @Autowired OrderCreationService creation;
     @Autowired PrepaidHoldReconciler reconciler;
+    @Autowired fit.iuh.se.orderservice.client.PaymentGateway paymentGateway;
+    @Autowired io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry circuitBreakers;
     JdbcTemplate jdbc;
 
     @BeforeAll void migrations() {
@@ -90,6 +94,8 @@ class OrderCreationStateIntegrationTest {
     @BeforeEach void resetCallbacks() {
         orderService = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(orderService);
         reset(orderService);
+        // Breaker dùng chung cả context: không để lỗi kết nối của test trước làm test sau bị chặn.
+        circuitBreakers.circuitBreaker(fit.iuh.se.orderservice.client.ResilienceConfig.PAYMENT).reset();
     }
 
     @Test void prepaidIsDurablePendingAndReplayHasNoTerminalSnapshot() {
@@ -219,7 +225,7 @@ class OrderCreationStateIntegrationTest {
             exchange.close();
         });
         server.start();
-        org.springframework.test.util.ReflectionTestUtils.setField(reconciler, "paymentUrl", "http://127.0.0.1:" + server.getAddress().getPort());
+        org.springframework.test.util.ReflectionTestUtils.setField(paymentGateway, "paymentServiceUrl", "http://127.0.0.1:" + server.getAddress().getPort());
         try {
             reconciler.attempt(id);
             assertEquals(PrepaidHoldIntentStatus.FAILED_RETRYABLE, intents.findById(id).orElseThrow().getStatus());

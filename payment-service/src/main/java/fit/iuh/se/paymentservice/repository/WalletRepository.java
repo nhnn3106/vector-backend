@@ -16,6 +16,9 @@ import java.util.Optional;
 public interface WalletRepository extends JpaRepository<Wallet, Long> {
     Optional<Wallet> findByUserId(String userId);
 
+    /** Nhiều ví một lượt theo id người dùng (thay cho {@link #findByUserId} gọi từng id). */
+    List<Wallet> findByUserIdIn(java.util.Collection<String> userIds);
+
     /** Ví đang âm (tài xế/doanh nghiệp nợ nền tảng) — cho khối đối chiếu của báo cáo doanh thu. */
     List<Wallet> findByBalanceLessThan(java.math.BigDecimal amount);
 

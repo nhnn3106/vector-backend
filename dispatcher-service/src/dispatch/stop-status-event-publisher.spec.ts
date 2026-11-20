@@ -1,6 +1,7 @@
 import { StopStatusEventPublisher } from './stop-status-event-publisher.service';
 import { connect } from 'amqplib';
 import type { DataSource } from 'typeorm';
+import { RabbitPublisher } from '../messaging/rabbit-publisher.service';
 
 jest.mock('amqplib', () => ({ connect: jest.fn() }));
 
@@ -19,7 +20,7 @@ describe('StopStatusEventPublisher state changes', () => {
       .mockResolvedValueOnce([event])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([]);
-    const publisher = new StopStatusEventPublisher({ query } as any);
+    const publisher = new StopStatusEventPublisher({ query } as any, {} as any);
     let releaseConfirm!: () => void;
     const confirmed = new Promise<void>((resolve) => {
       releaseConfirm = resolve;
@@ -46,7 +47,7 @@ describe('StopStatusEventPublisher state changes', () => {
       .fn()
       .mockResolvedValueOnce([event])
       .mockResolvedValueOnce([]);
-    const publisher = new StopStatusEventPublisher({ query } as any);
+    const publisher = new StopStatusEventPublisher({ query } as any, {} as any);
     jest
       .spyOn(publisher as any, 'publishConfirmed')
       .mockRejectedValue(new Error('broker down'));
@@ -110,8 +111,15 @@ describe('persisted outbox event routing', () => {
       ),
       close: jest.fn().mockResolvedValue(undefined),
     };
+    const plainChannel = {
+      on: jest.fn(),
+      close: jest.fn().mockResolvedValue(undefined),
+      publish: jest.fn(),
+    };
     const connection = {
+      createChannel: jest.fn().mockResolvedValue(plainChannel),
       createConfirmChannel: jest.fn().mockResolvedValue(channel),
+      on: jest.fn(),
       close: jest.fn().mockResolvedValue(undefined),
     };
     jest
@@ -131,7 +139,7 @@ describe('persisted outbox event routing', () => {
     'publishes the persisted %s routing key with unchanged payload and ID',
     async (eventType) => {
       const channel = broker();
-      const publisher = new StopStatusEventPublisher({} as DataSource);
+      const publisher = new StopStatusEventPublisher({} as DataSource, new RabbitPublisher());
       const record = {
         ...event,
         event_type: eventType,
@@ -153,12 +161,13 @@ describe('persisted outbox event routing', () => {
         },
         expect.any(Function),
       );
-      expect(channel.close).toHaveBeenCalledTimes(1);
+      // Confirm channel dùng chung, không đóng sau mỗi event.
+      expect(channel.close).not.toHaveBeenCalled();
     },
   );
 
   it('rejects unknown event types before opening a connection', async () => {
-    const publisher = new StopStatusEventPublisher({} as DataSource);
+    const publisher = new StopStatusEventPublisher({} as DataSource, new RabbitPublisher());
     await expect(
       port(publisher).publishConfirmed({
         ...event,
@@ -173,9 +182,10 @@ describe('persisted outbox event routing', () => {
       .fn<Promise<unknown[]>, [string, unknown[]]>()
       .mockResolvedValueOnce([{ ...event, event_type: 'unknown.event' }])
       .mockResolvedValueOnce([]);
-    const publisher = new StopStatusEventPublisher({
-      query,
-    } as unknown as DataSource);
+    const publisher = new StopStatusEventPublisher(
+      { query } as unknown as DataSource,
+      {} as unknown as RabbitPublisher,
+    );
     await publisher.drain();
     expect(query.mock.calls[1][0]).toContain("SET status = 'RETRY_WAIT'");
     expect(query.mock.calls[1][1].slice(0, 2)).toEqual([
@@ -189,9 +199,10 @@ describe('persisted outbox event routing', () => {
     const query = jest
       .fn<Promise<unknown[]>, [string, unknown[]]>()
       .mockResolvedValue([event]);
-    const publisher = new StopStatusEventPublisher({
-      query,
-    } as unknown as DataSource);
+    const publisher = new StopStatusEventPublisher(
+      { query } as unknown as DataSource,
+      {} as unknown as RabbitPublisher,
+    );
     expect(await port(publisher).claimOne()).toEqual(event);
     expect(query.mock.calls[0][0]).toContain('event.event_type');
     expect(query.mock.calls[0][0]).toContain('FOR UPDATE SKIP LOCKED');
@@ -206,7 +217,7 @@ describe('persisted outbox event routing', () => {
         return false;
       },
     );
-    const publisher = new StopStatusEventPublisher({} as DataSource);
+    const publisher = new StopStatusEventPublisher({} as DataSource, new RabbitPublisher());
     await expect(port(publisher).publishConfirmed(event)).rejects.toThrow(
       'confirm failed',
     );
