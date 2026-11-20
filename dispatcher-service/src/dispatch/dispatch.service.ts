@@ -601,7 +601,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // điểm bàn giao); kiện CREATED khác của cùng đơn vẫn điều bình thường.
       // SQL thô giữ nguyên chuỗi (test ghim đúng câu này): các literal là
       // OrderDispatchStatus.CANCELED / AWAITING_HANDOFF trong statuses.ts.
-      .andWhere("dispatch_status NOT IN ('CANCELED', 'AWAITING_HANDOFF')")
+      .andWhere("dispatch_status NOT IN ('CANCELED', 'AWAITING_HANDOFF')") // status-literal-ok: SQL pinned bởi test
       .execute();
   }
 
@@ -619,7 +619,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // after the enterprise already canceled the order.
       // SQL thô giữ nguyên chuỗi (test ghim đúng câu này): các literal là
       // OrderDispatchStatus.CANCELED / AWAITING_HANDOFF trong statuses.ts.
-      .andWhere("dispatch_status NOT IN ('CANCELED', 'AWAITING_HANDOFF')")
+      .andWhere("dispatch_status NOT IN ('CANCELED', 'AWAITING_HANDOFF')") // status-literal-ok: SQL pinned bởi test
       .execute();
   }
 
@@ -1233,7 +1233,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     if (['CREATED', 'DELAYED'].includes(order?.status)) return true;
     if ((PARTIALLY_DISPATCHED_ORDER_STATUSES as readonly string[]).includes(order?.status))
       return Array.isArray(order.shipmentUnits) && order.shipmentUnits.length > 0;
-    return handoff && ['ASSIGNED', 'PICKING_UP', 'PICKED_UP', 'IN_TRANSIT', 'RETURNING'].includes(order?.status);
+    return handoff && ['ASSIGNED', 'PICKING_UP', 'PICKED_UP', 'IN_TRANSIT', 'RETURNING'].includes(order?.status); // status-literal-ok: trạng thái đơn/kiện của order-service
   }
 
   private assertManualOrderEligible(order: any): void {
@@ -1268,8 +1268,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // Accident events may precede Order's DELAYED update. Preserve an uncollected
       // pickup only when the persisted incident-aborted route proves its provenance.
       let abortedPickup = false;
-      if (!hasHandoff && ['ASSIGNED', 'PICKING_UP', ...PARTIALLY_DISPATCHED_ORDER_STATUSES].includes(order.status)
-        && selected.every(unit => ['CREATED', 'ASSIGNED', 'PICKING_UP'].includes(unit.status))) {
+      if (!hasHandoff && ['ASSIGNED', 'PICKING_UP', ...PARTIALLY_DISPATCHED_ORDER_STATUSES].includes(order.status) // status-literal-ok: trạng thái đơn/kiện của order-service
+        && selected.every(unit => ['CREATED', 'ASSIGNED', 'PICKING_UP'].includes(unit.status))) { // status-literal-ok: trạng thái đơn/kiện của order-service
         const aborted = (await this.manifestRepo.find({ where: { status: ManifestStatus.ABORTED_INCIDENT }, relations: { stops: true } })) || [];
         abortedPickup = parentStops.every(stop => aborted.some(manifest => manifest.status === ManifestStatus.ABORTED_INCIDENT && (manifest.stops || []).some(old =>
           old.orderId === id && old.stopType === 'PICKUP' && old.status === StopStatus.CANCELED
@@ -1281,8 +1281,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       }
       if (!this.isDispatchOrderEligible(order, hasHandoff || abortedPickup))
         throw new ConflictException({ code: 'ORDER_NOT_ELIGIBLE', message: `Order ${id} is no longer eligible.` });
-      if (selected.some(unit => !(abortedPickup && ['ASSIGNED', 'PICKING_UP'].includes(unit.status)) && unit.status !== 'CREATED' && !((order.status === 'DELAYED' || hasHandoff)
-        && ['ASSIGNED', 'PICKING_UP', 'PICKED_UP', 'IN_TRANSIT', 'DELAYED'].includes(unit.status))
+      if (selected.some(unit => !(abortedPickup && ['ASSIGNED', 'PICKING_UP'].includes(unit.status)) && unit.status !== 'CREATED' && !((order.status === 'DELAYED' || hasHandoff) // status-literal-ok: trạng thái đơn/kiện của order-service
+        && ['ASSIGNED', 'PICKING_UP', 'PICKED_UP', 'IN_TRANSIT', 'DELAYED'].includes(unit.status)) // status-literal-ok: trạng thái đơn/kiện của order-service
         && !(hasHandoff && unit.status === 'RETURNING'))) throw new ConflictException('ORDER_UNIT_NOT_ELIGIBLE');
       if (order.status === 'RETURNING' && selected.some(unit => unit.status !== 'RETURNING')) throw new ConflictException('ORDER_UNIT_NOT_ELIGIBLE');
     }
@@ -3581,7 +3581,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
               // offered twice.
               .filter(
                 (unit: any) =>
-                  !['DELIVERED', 'CANCELED', 'RETURNED'].includes(unit.status)
+                  !['DELIVERED', 'CANCELED', 'RETURNED'].includes(unit.status) // status-literal-ok: trạng thái đơn/kiện của order-service
                   // Kiện đang hoàn chỉ điều lại khi đang chờ bàn giao ở chỗ tai nạn.
                   && (unit.status !== 'RETURNING' || !!handoffForReturn)
                   && (o.status !== 'RETURNING' || unit.status === 'RETURNING')
@@ -7176,7 +7176,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     }
 
     const existingPending = await this.arrivalExceptionRepo.findOne({
-      where: { stopId, driverId, status: 'PENDING' },
+      where: { stopId, driverId, status: 'PENDING' }, // status-literal-ok: miền yêu cầu ngoại lệ vị trí
     });
     if (existingPending) {
       if (
@@ -7200,7 +7200,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       requestLongitude: longitude,
       requestDistanceMeters: distanceMeters,
       requestedAt: new Date(),
-      status: 'PENDING',
+      status: 'PENDING', // status-literal-ok: miền yêu cầu ngoại lệ vị trí
     });
     return this.arrivalExceptionRepo.save(request);
   }
@@ -7215,7 +7215,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       where: { id: requestId },
     });
     if (!request) throw new NotFoundException('Exception request not found.');
-    if (request.status !== 'PENDING') {
+    if (request.status !== 'PENDING') { // status-literal-ok: miền yêu cầu ngoại lệ vị trí
       if (request.status === decision) {
         return request; // Idempotent
       }
@@ -7230,7 +7230,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   async listArrivalExceptions(
-    status?: 'PENDING' | 'APPROVED' | 'REJECTED',
+    status?: 'PENDING' | 'APPROVED' | 'REJECTED', // status-literal-ok: miền yêu cầu ngoại lệ vị trí
   ): Promise<ArrivalExceptionRequest[]> {
     const where: any = {};
     if (status) {

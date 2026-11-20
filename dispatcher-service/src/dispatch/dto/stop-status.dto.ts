@@ -18,12 +18,12 @@ export type DeliveryFailureReason = (typeof DELIVERY_FAILURE_REASONS)[number];
 
 export class StopStatusUpdateDto {
   @ApiProperty({
-    enum: ['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'],
-    example: 'COMPLETED',
+    enum: ['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'], // status-literal-ok: metadata Swagger
+    example: 'COMPLETED', // status-literal-ok: metadata Swagger
   })
   status: Extract<
     StopStatus,
-    'IN_PROGRESS' | 'ARRIVED' | 'COMPLETED' | 'FAILED'
+    'IN_PROGRESS' | 'ARRIVED' | 'COMPLETED' | 'FAILED' // status-literal-ok: metadata Swagger
   >;
 
   @ApiPropertyOptional({ example: 'Recipient confirmed handover.' })
