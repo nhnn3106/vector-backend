@@ -86,3 +86,11 @@ export function isTerminalStop(status: string | null | undefined): boolean {
     status as string,
   );
 }
+
+/**
+ * Chuỗi `'A', 'B'` để nối vào SQL thô dạng `IN (...)` khi không dùng được tham số
+ * (vd. `manager.query` với `$n`). Chỉ nhận hằng nội bộ, không nhận input người dùng.
+ */
+export function toSqlInList(statuses: readonly string[]): string {
+  return statuses.map((s) => `'${s}'`).join(', ');
+}

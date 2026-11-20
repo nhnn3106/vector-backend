@@ -36,6 +36,7 @@ import {
   CLOSED_MANIFEST_STATUSES,
   TERMINAL_STOP_STATUSES,
   isTerminalStop,
+  toSqlInList,
 } from '../entities/statuses';
 import {
   AddonOfferMetrics,
@@ -598,6 +599,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       // Never resurrect a terminal retry row after cancellation won.
       // AWAITING_HANDOFF chỉ được gỡ bởi setHandoffLocation (điều phối viên nhập
       // điểm bàn giao); kiện CREATED khác của cùng đơn vẫn điều bình thường.
+      // SQL thô giữ nguyên chuỗi (test ghim đúng câu này): các literal là
+      // OrderDispatchStatus.CANCELED / AWAITING_HANDOFF trong statuses.ts.
       .andWhere("dispatch_status NOT IN ('CANCELED', 'AWAITING_HANDOFF')")
       .execute();
   }
@@ -614,6 +617,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .where('order_id IN (:...ids)', { ids: parentOrderIds })
       // The same guard is required when a slow planning pass found a driver
       // after the enterprise already canceled the order.
+      // SQL thô giữ nguyên chuỗi (test ghim đúng câu này): các literal là
+      // OrderDispatchStatus.CANCELED / AWAITING_HANDOFF trong statuses.ts.
       .andWhere("dispatch_status NOT IN ('CANCELED', 'AWAITING_HANDOFF')")
       .execute();
   }
@@ -4418,7 +4423,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       .createQueryBuilder('stop')
       .innerJoinAndSelect('stop.manifest', 'manifest')
       .where('stop.order_id = :orderId', { orderId })
-      .andWhere("manifest.status = 'ABORTED_INCIDENT'")
+      .andWhere('manifest.status = :abortedStatus', {
+        abortedStatus: ManifestStatus.ABORTED_INCIDENT,
+      })
       .orderBy('manifest.updated_at', 'DESC')
       .getOne();
     if (!stop?.manifest) return null;
@@ -4555,7 +4562,9 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           handoffContactPhone: crashedDriver?.driverPhone || null,
         })
         .where('order_id IN (:...ids)', { ids: awaitingOrderIds })
-        .andWhere("dispatch_status <> 'CANCELED'")
+        .andWhere('dispatch_status <> :canceledDispatchStatus', {
+          canceledDispatchStatus: OrderDispatchStatus.CANCELED,
+        })
         .execute();
       await this.notifyManualInterventionRequired({
         orderIds: awaitingOrderIds,
@@ -4591,6 +4600,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           handoffContactName,
           handoffContactPhone: crashedDriver?.driverPhone || null,
           // Một sự cố trước của cùng đơn thiếu GPS: giờ đã biết hàng ở đâu.
+          // SQL thô: các literal bên dưới là OrderDispatchStatus.AWAITING_HANDOFF /
+          // WAITING_FOR_DRIVER (src/entities/statuses.ts); giữ nguyên dạng CASE.
           dispatchStatus: () =>
             "CASE WHEN dispatch_status = 'AWAITING_HANDOFF' THEN 'WAITING_FOR_DRIVER' ELSE dispatch_status END",
           waitingReason: () =>
@@ -5514,13 +5525,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const [row] = await this.stopRepo.query(
       `SELECT
          (SELECT s.id FROM manifest_stops s
-            WHERE s.manifest_id = ANY(active.ids) AND s.status = 'ARRIVED'
+            WHERE s.manifest_id = ANY(active.ids) AND s.status = '${StopStatus.ARRIVED}'
             ORDER BY s.sequence_order LIMIT 1) AS arrived_stop_id,
          (SELECT MAX(o.created_at) FROM stop_status_event_outbox o
             WHERE o.aggregate_id IN (
               SELECT s.id FROM manifest_stops s WHERE s.manifest_id = ANY(active.ids))) AS last_stop_action_at
        FROM (SELECT COALESCE(array_agg(m.id), '{}') AS ids FROM manifests m
-               WHERE m.driver_id = $1 AND m.status IN ('ASSIGNED', 'IN_PROGRESS')) active`,
+               WHERE m.driver_id = $1 AND m.status IN (${toSqlInList(RUNNING_MANIFEST_STATUSES)})) active`,
       [driverId],
     );
     return {

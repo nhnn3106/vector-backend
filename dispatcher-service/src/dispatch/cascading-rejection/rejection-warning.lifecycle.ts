@@ -1,4 +1,5 @@
 import { CASCADING_REJECTION_WINDOW_SECONDS } from '../../agent/contracts/agent-events';
+import { OrderDispatchStatus } from '../../entities/statuses';
 
 export type RejectionWarningLifecycle =
   'ACTIVE' | 'RESOLVED' | 'EXHAUSTED' | 'SUPERSEDED' | 'STALE';
@@ -31,7 +32,7 @@ export function deriveLifecycle(facts: LifecycleFacts): {
     return { lifecycle: 'RESOLVED', lifecycleVerified: true };
   const verified = facts.orderDispatchStatus !== null;
   const lifecycle: RejectionWarningLifecycle =
-    facts.orderDispatchStatus === 'CANCELED'
+    facts.orderDispatchStatus === OrderDispatchStatus.CANCELED
       ? 'RESOLVED'
       : facts.exhaustedAfterWarning
         ? 'EXHAUSTED'

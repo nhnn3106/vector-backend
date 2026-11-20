@@ -6,6 +6,7 @@ import {
   StopStatus,
   TERMINAL_STOP_STATUSES,
   isTerminalStop,
+  toSqlInList,
 } from './statuses';
 
 describe('statuses', () => {
@@ -36,5 +37,11 @@ describe('statuses', () => {
       expect(isTerminalStop(s)).toBe(true);
     for (const s of ['PENDING', 'IN_PROGRESS', 'ARRIVED', '', null, undefined])
       expect(isTerminalStop(s)).toBe(false);
+  });
+});
+
+describe('toSqlInList', () => {
+  it('nối hằng thành danh sách SQL', () => {
+    expect(toSqlInList(RUNNING_MANIFEST_STATUSES)).toBe("'ASSIGNED', 'IN_PROGRESS'");
   });
 });
