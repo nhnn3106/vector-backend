@@ -405,7 +405,7 @@ public class FleetEventListener {
             return "Giao không thành công (" + failureReasonLabel(event.getFailureReason())
                     + "). Hàng đang được hoàn về điểm lấy.";
         }
-        return describeStatusForCustomer(status);
+        return status.customerMessage();
     }
 
     private UUID historyId(TaskStatusChangedEvent event, UUID unitId) {
@@ -1015,7 +1015,7 @@ public class FleetEventListener {
     }
 
     private void pushOrderStatus(Order order, OrderStatus status, UUID driverId) {
-        pushOrderStatus(order, status, driverId, describeStatusForCustomer(status));
+        pushOrderStatus(order, status, driverId, status.customerMessage());
     }
 
     private void pushOrderStatus(Order order, OrderStatus status, UUID driverId, String description) {
@@ -1040,7 +1040,7 @@ public class FleetEventListener {
      * bước chuyển trạng thái nội bộ.
      */
     private void notifyCustomerOfStatus(Order order, OrderStatus status) {
-        notifyCustomerOfStatus(order, status, describeStatusForCustomer(status));
+        notifyCustomerOfStatus(order, status, status.customerMessage());
     }
 
     /** Same push, with an explicit description instead of the generic per-status one — see handleAccidentConfirmed. */
@@ -1060,20 +1060,6 @@ public class FleetEventListener {
         } catch (Exception e) {
             log.error("Failed to publish OrderStatusChangedEvent for order {}: {}", order.getId(), e.getMessage());
         }
-    }
-
-    private String describeStatusForCustomer(OrderStatus status) {
-        return switch (status) {
-            case PICKED_UP -> "Đơn hàng đã được lấy thành công.";
-            case IN_TRANSIT -> "Đơn hàng đang trên đường giao.";
-            case DELIVERED -> "Đơn hàng đã giao thành công.";
-            case PARTIALLY_DELIVERED -> "Một phần đơn hàng đã được giao thành công.";
-            case DELAYED -> "Đơn hàng đang bị trễ.";
-            case RETURNING -> "Đơn hàng đang được hoàn trả.";
-            case RETURNED -> "Hàng đã được hoàn về điểm lấy.";
-            case CANCELED -> "Đơn hàng đã bị huỷ.";
-            default -> "Đơn hàng có cập nhật mới.";
-        };
     }
 
     @RabbitListener(queues = RabbitMQConfig.INCIDENT_QUEUE)
