@@ -4133,13 +4133,24 @@ export class DispatchService {
       const stops = await this.stopRepo.find({
         where: { manifestId, plannedEtaAt: IsNull() },
       });
+      const stopIds: string[] = [];
+      const etas: string[] = [];
       for (const stop of stops) {
         const estimatedArrivalAt = etaByStopId.get(stop.id);
         if (!estimatedArrivalAt || this.isStopTerminal(stop.status)) continue;
-        await this.stopRepo.update(stop.id, {
-          plannedEtaAt: new Date(estimatedArrivalAt),
-        });
+        stopIds.push(stop.id);
+        etas.push(new Date(estimatedArrivalAt).toISOString());
       }
+      if (stopIds.length === 0) return;
+      // Một câu UPDATE cho cả chuyến (trước đây update từng stop). Giữ điều kiện planned_eta_at IS NULL
+      // để không bao giờ đè lời hứa ETA đã có; updated_at đặt tay vì SQL thô không qua @UpdateDateColumn.
+      await this.stopRepo.query(
+        `UPDATE manifest_stops AS s
+            SET planned_eta_at = v.eta, updated_at = now()
+           FROM unnest($1::uuid[], $2::timestamptz[]) AS v(id, eta)
+          WHERE s.id = v.id AND s.planned_eta_at IS NULL`,
+        [stopIds, etas],
+      );
     })().catch((error: any) =>
       this.logger.warn(
         `Could not record planned ETAs for manifest ${manifestId}: ${error?.message}`,

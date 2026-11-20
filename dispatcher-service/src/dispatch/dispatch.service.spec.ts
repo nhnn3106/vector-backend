@@ -3107,6 +3107,7 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
     etaStops: Array<{ stopId: string; estimatedArrivalAt: string | null }>,
   ) {
     const ctx = buildService();
+    (ctx.stopRepo as any).query = jest.fn().mockResolvedValue([]);
     const etaService = {
       getManifestEtas: jest.fn().mockResolvedValue({ stops: etaStops }),
     };
@@ -3145,10 +3146,45 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
       expect.objectContaining({ roles: ['SUPER_ADMIN'] }),
     );
     expect(stopRepo.find.mock.calls[0][0].where.manifestId).toBe('mnf-1');
-    expect(stopRepo.update).toHaveBeenCalledTimes(1);
-    expect(stopRepo.update).toHaveBeenCalledWith('s-new', {
-      plannedEtaAt: new Date('2026-09-23T03:00:00.000Z'),
-    });
+    // MT 8.8: một câu UPDATE ... FROM unnest cho cả chuyến, chỉ stop còn mở và có ETA.
+    expect(stopRepo.update).not.toHaveBeenCalled();
+    expect(stopRepo.query).toHaveBeenCalledTimes(1);
+    const [sql, params] = stopRepo.query.mock.calls[0];
+    expect(sql).toContain('FROM unnest($1::uuid[], $2::timestamptz[])');
+    expect(sql).toContain('s.planned_eta_at IS NULL');
+    expect(params).toEqual([['s-new'], ['2026-09-23T03:00:00.000Z']]);
+  });
+
+  it('batches several open stops into the same single UPDATE, in stop order', async () => {
+    const { service, stopRepo } = buildWithEta([
+      { stopId: 'a', estimatedArrivalAt: '2026-09-23T03:00:00.000Z' },
+      { stopId: 'b', estimatedArrivalAt: '2026-09-23T03:30:00.000Z' },
+      { stopId: 'c', estimatedArrivalAt: '2026-09-23T04:00:00.000Z' },
+    ]);
+    stopRepo.find.mockResolvedValue([
+      { id: 'a', status: 'PENDING' },
+      { id: 'b', status: 'CANCELED' },
+      { id: 'c', status: 'IN_PROGRESS' },
+    ]);
+
+    (service as any).recordPlannedEtas('mnf-1');
+    await flush();
+
+    expect(stopRepo.query).toHaveBeenCalledTimes(1);
+    expect(stopRepo.query.mock.calls[0][1]).toEqual([
+      ['a', 'c'],
+      ['2026-09-23T03:00:00.000Z', '2026-09-23T04:00:00.000Z'],
+    ]);
+  });
+
+  it('issues no UPDATE when no open stop has an ETA to pin', async () => {
+    const { service, stopRepo } = buildWithEta([{ stopId: 'a', estimatedArrivalAt: null }]);
+    stopRepo.find.mockResolvedValue([{ id: 'a', status: 'PENDING' }]);
+
+    (service as any).recordPlannedEtas('mnf-1');
+    await flush();
+
+    expect(stopRepo.query).not.toHaveBeenCalled();
   });
 
   it('never fails the caller when the ETA cannot be computed', async () => {
@@ -3159,6 +3195,7 @@ describe('DispatchService — promised ETA for on-time scoring', () => {
     await flush();
 
     expect(stopRepo.update).not.toHaveBeenCalled();
+    expect(stopRepo.query).not.toHaveBeenCalled();
   });
 
   it('sends the promised ETA along with a completed delivery', async () => {
