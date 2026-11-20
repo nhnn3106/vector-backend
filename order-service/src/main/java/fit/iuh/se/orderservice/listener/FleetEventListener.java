@@ -11,6 +11,7 @@ import fit.iuh.se.orderservice.entities.Order;
 import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.ShipmentUnit;
 import fit.iuh.se.orderservice.entities.ShipmentUnitHandoff;
+import fit.iuh.se.orderservice.enums.DeliveryFailureReason;
 import fit.iuh.se.orderservice.enums.OrderStatus;
 import fit.iuh.se.orderservice.enums.ReturnCause;
 import fit.iuh.se.orderservice.enums.ShipmentUnitStatus;
@@ -395,14 +396,7 @@ public class FleetEventListener {
     }
 
     static String failureReasonLabel(String reason) {
-        if (reason == null) return "không rõ lý do";
-        return switch (reason) {
-            case "RECIPIENT_UNREACHABLE" -> "không liên lạc được người nhận";
-            case "RECIPIENT_RESCHEDULED" -> "người nhận hẹn giao lại";
-            case "WRONG_ADDRESS" -> "sai hoặc không tìm thấy địa chỉ";
-            case "RECIPIENT_REFUSED" -> "người nhận từ chối nhận hàng";
-            default -> "lý do khác";
-        };
+        return DeliveryFailureReason.labelOf(reason);
     }
 
     /** Thông báo cho doanh nghiệp: lúc giao thất bại nêu rõ lý do thay cho câu "đang hoàn trả" chung chung. */
