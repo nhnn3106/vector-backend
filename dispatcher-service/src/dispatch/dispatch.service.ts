@@ -951,15 +951,10 @@ export class DispatchService {
       );
       if (allStopsCanceled) {
         manifest.status = ManifestStatus.CANCELED;
-        await this.synchronizeFleetDriverStatus(
-          manifest.driverId,
-          'AVAILABLE',
-          `cancelled ${manifest.manifestCode}`,
-        ).catch((error: Error) =>
-          this.logger.error(
-            `Manifest ${manifest.manifestCode} cancelled but Fleet AVAILABLE sync failed: ${error.message}`,
-          ),
-        );
+        // Chỉ trả tài xế về AVAILABLE khi đang BUSY trên đúng xe của chuyến này.
+        // Chuyến OFFERED chưa làm tài xế BUSY; tài xế đã OFFLINE (tự tắt, hoặc
+        // fleet tắt vì mất GPS) thì phải giữ OFFLINE, không bật lại "đang online".
+        await this.restoreFleetAvailabilityIfSafe(manifest);
       } else if (allStopsTerminal) {
         manifest.status = ManifestStatus.COMPLETED;
       } else {

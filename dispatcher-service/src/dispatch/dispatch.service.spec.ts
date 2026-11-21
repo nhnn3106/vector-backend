@@ -2217,6 +2217,53 @@ describe('DispatchService order cancellation cleanup', () => {
 
     expect(orderRepo.update).not.toHaveBeenCalled();
   });
+
+  describe('Fleet driver status when a whole manifest is cancelled', () => {
+    const originalFetch = global.fetch;
+    afterEach(() => {
+      global.fetch = originalFetch;
+      jest.restoreAllMocks();
+    });
+
+    const cancelOnlyOrderOf = async (manifestStatus: string, fleetDriver: any) => {
+      const { service, stopRepo, manifestRepo } = buildService();
+      const manifest: any = {
+        id: 'manifest-c', manifestCode: 'MNF-C', status: manifestStatus, totalOrders: 1,
+        driverId: 'driver-1', vehicleId: 'vehicle-1',
+        stops: [
+          { id: 'p', manifestId: 'manifest-c', orderId: 'order-c', shipmentUnitIds: ['u'], stopType: 'PICKUP', status: 'PENDING', sequenceOrder: 1 },
+          { id: 'd', manifestId: 'manifest-c', orderId: 'order-c', shipmentUnitIds: ['u'], stopType: 'DELIVERY', status: 'PENDING', sequenceOrder: 2 },
+        ],
+      };
+      stopRepo.find.mockResolvedValue([{ manifestId: manifest.id }]);
+      manifestRepo.find.mockResolvedValue([manifest]);
+      manifestRepo.findOne.mockResolvedValue(null);
+      global.fetch = jest.fn(async () => ({ ok: true, json: async () => fleetDriver })) as any;
+      const sync = jest.spyOn(service as any, 'synchronizeFleetDriverStatus').mockResolvedValue(undefined);
+
+      await service.applyOrderCancellation({
+        orderId: 'order-c', cancelShipmentUnitIds: ['u'], returnShipmentUnitIds: [],
+        cancelWholeOrder: true, returnWholeOrder: false,
+      });
+      expect(manifest.status).toBe('CANCELED');
+      return sync;
+    };
+
+    it('keeps an OFFLINE driver OFFLINE when their offered manifest is cancelled (D1)', async () => {
+      const sync = await cancelOnlyOrderOf('OFFERED', { id: 'driver-1', status: 'OFFLINE', currentVehicleId: 'vehicle-1' });
+      expect(sync).not.toHaveBeenCalled();
+    });
+
+    it('leaves an AVAILABLE driver untouched (an offer never made them BUSY)', async () => {
+      const sync = await cancelOnlyOrderOf('OFFERED', { id: 'driver-1', status: 'AVAILABLE', currentVehicleId: 'vehicle-1' });
+      expect(sync).not.toHaveBeenCalled();
+    });
+
+    it('still frees a BUSY driver on the same vehicle', async () => {
+      const sync = await cancelOnlyOrderOf('ASSIGNED', { id: 'driver-1', status: 'BUSY', currentVehicleId: 'vehicle-1' });
+      expect(sync).toHaveBeenCalledWith('driver-1', 'AVAILABLE', 'reconciled terminal MNF-C');
+    });
+  });
 });
 
 describe('DispatchService — one order never gets two open manifests (BUG-5)', () => {
