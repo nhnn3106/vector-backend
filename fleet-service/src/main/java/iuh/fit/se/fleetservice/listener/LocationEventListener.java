@@ -66,26 +66,43 @@ public class LocationEventListener {
             
             // Only create an incident if the driver was BUSY (delivering)
             if (driver.getStatus() == DriverStatus.BUSY) {
-                logger.warn("Driver {} lost connection while BUSY. Creating network incident.", driver.getId());
-                
-                Incidents incident = new Incidents();
-                incident.setDriver(driver);
-                if (driver.getCurrentVehicleId() != null) {
-                    vehiclesRepository.findById(driver.getCurrentVehicleId()).ifPresent(incident::setVehicle);
-                }
-                Tasks activeTask = tasksRepository
-                        .findByDriverIdAndStatusNotIn(driver.getId(), List.of(TaskStatus.SUCCESS, TaskStatus.FAILED, TaskStatus.CANCELLED))
-                        .stream()
-                        .min(Comparator.comparing(Tasks::getSequenceOrder, Comparator.nullsLast(Comparator.naturalOrder())))
-                        .orElse(null);
-                incident.setTask(activeTask);
-                incident.setIncidentType(IncidentType.NETWORK_ISSUE);
-                incident.setStatus(IncidentStatus.REPORTED);
-                incident.setDescription(driver.getAccountLockedAt() != null
+                String reason = driver.getAccountLockedAt() != null
                         // Bị admin khoá giữa chuyến => đã bị đăng xuất; báo rõ để điều phối xử lý chuyến dở.
                         ? "Tài khoản tài xế đã bị quản trị viên khoá khi đang chạy chuyến (tài xế đã bị đăng xuất). Điều phối cần liên hệ tài xế để xử lý chuyến dở."
-                        : "Tài xế mất kết nối mạng quá thời gian cho phép trong lúc đang giao hàng.");
-                
+                        : "Tài xế mất kết nối mạng quá thời gian cho phép trong lúc đang giao hàng.";
+
+                // Một tài xế chỉ giữ MỘT sự cố mất kết nối đang mở: mất kết nối lần nữa thì mở lại
+                // sự cố cũ (kể cả đang "phục hồi") và ghi thêm mốc, không tạo dòng mới mỗi lần.
+                Incidents incident = incidentsRepository
+                        .findByDriver_IdAndIncidentTypeAndStatusNot(driver.getId(), IncidentType.NETWORK_ISSUE, IncidentStatus.RESOLVED)
+                        .stream()
+                        .max(Comparator.comparing(Incidents::getCreatedAt, Comparator.nullsFirst(Comparator.naturalOrder())))
+                        .orElse(null);
+                if (incident != null) {
+                    logger.warn("Driver {} lost connection again while BUSY. Reopening network incident {}.", driver.getId(), incident.getId());
+                    incident.setStatus(IncidentStatus.REPORTED);
+                    String note = "[Tự động] Tài xế mất kết nối lại lúc " + java.time.LocalDateTime.now() + ". " + reason;
+                    incident.setDescription(incident.getDescription() != null && !incident.getDescription().isBlank()
+                            ? incident.getDescription() + "\n" + note
+                            : note);
+                } else {
+                    logger.warn("Driver {} lost connection while BUSY. Creating network incident.", driver.getId());
+                    incident = new Incidents();
+                    incident.setDriver(driver);
+                    if (driver.getCurrentVehicleId() != null) {
+                        vehiclesRepository.findById(driver.getCurrentVehicleId()).ifPresent(incident::setVehicle);
+                    }
+                    Tasks activeTask = tasksRepository
+                            .findByDriverIdAndStatusNotIn(driver.getId(), List.of(TaskStatus.SUCCESS, TaskStatus.FAILED, TaskStatus.CANCELLED))
+                            .stream()
+                            .min(Comparator.comparing(Tasks::getSequenceOrder, Comparator.nullsLast(Comparator.naturalOrder())))
+                            .orElse(null);
+                    incident.setTask(activeTask);
+                    incident.setIncidentType(IncidentType.NETWORK_ISSUE);
+                    incident.setStatus(IncidentStatus.REPORTED);
+                    incident.setDescription(reason);
+                }
+
                 Incidents savedIncident = incidentsRepository.save(incident);
                 
                 // Publish incident reported event

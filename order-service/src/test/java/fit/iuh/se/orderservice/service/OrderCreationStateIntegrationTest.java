@@ -163,7 +163,7 @@ class OrderCreationStateIntegrationTest {
         try { assertThrows(RuntimeException.class, () -> state.succeeded(claim, 456L)); }
         finally { jdbc.execute("ALTER TABLE orders DROP CONSTRAINT test_finalization_fault"); }
         assertEquals(OrderStatus.PAYMENT_PENDING, orders.findById(order.getId()).orElseThrow().getStatus());
-        jdbc.update("UPDATE prepaid_hold_intents SET next_attempt_at = CURRENT_TIMESTAMP WHERE operation_id = ?", intent.getOperationId());
+        jdbc.update("UPDATE prepaid_hold_intents SET next_attempt_at = CURRENT_TIMESTAMP - INTERVAL '1 minute' WHERE operation_id = ?", intent.getOperationId());
         state.succeeded(state.claim(intent.getOperationId()), 456L);
         assertEquals(201, state.result(key, order.getCustomerId(), "f".repeat(64)).httpStatus());
     }
@@ -195,7 +195,7 @@ class OrderCreationStateIntegrationTest {
         var retry = intents.findById(id).orElseThrow();
         assertEquals(PrepaidHoldIntentStatus.FAILED_RETRYABLE, retry.getStatus());
         assertNotNull(retry.getNextAttemptAt()); assertNull(retry.getCompletedAt());
-        jdbc.update("UPDATE prepaid_hold_intents SET attempt_count = max_attempts, next_attempt_at = CURRENT_TIMESTAMP WHERE operation_id = ?", id);
+        jdbc.update("UPDATE prepaid_hold_intents SET attempt_count = max_attempts, next_attempt_at = CURRENT_TIMESTAMP - INTERVAL '1 minute' WHERE operation_id = ?", id);
         assertNull(state.claim(id));
         assertEquals(503, state.result(key, order.getCustomerId(), "2".repeat(64)).httpStatus());
         assertEquals("USED", voucherStatus(voucherId),
@@ -230,7 +230,7 @@ class OrderCreationStateIntegrationTest {
             reconciler.attempt(id);
             assertEquals(PrepaidHoldIntentStatus.FAILED_RETRYABLE, intents.findById(id).orElseThrow().getStatus());
             assertEquals(202, state.result(key, order.getCustomerId(), "3".repeat(64)).httpStatus());
-            jdbc.update("UPDATE prepaid_hold_intents SET next_attempt_at = CURRENT_TIMESTAMP WHERE operation_id = ?", id);
+            jdbc.update("UPDATE prepaid_hold_intents SET next_attempt_at = CURRENT_TIMESTAMP - INTERVAL '1 minute' WHERE operation_id = ?", id);
             reconciler.attempt(id);
             assertEquals(201, state.result(key, order.getCustomerId(), "3".repeat(64)).httpStatus());
             assertEquals(List.of(id.toString(), id.toString()), operationIds);
