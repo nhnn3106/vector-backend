@@ -19,7 +19,6 @@ import { DispatchService } from './dispatch/dispatch.service';
 import { AgentApprovalService } from './dispatch/agent-approval.service';
 import { AgentMultiVehicleApprovalService } from './dispatch/agent-multi-vehicle-approval.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
-import { PeakHourBatchService } from './dispatch/peak-hour-batch.service';
 import { DriverAuthGuard } from './dispatch/driver-auth.guard';
 import { ManifestListAuthGuard } from './dispatch/manifest-list-auth.guard';
 import { DriverManifestListCache } from './dispatch/driver-manifest-list.cache';
@@ -155,7 +154,6 @@ import { ScheduleModule } from '@nestjs/schedule';
     RabbitPublisher,
     DispatchService,
     DispatchGateway,
-    PeakHourBatchService,
     DriverAuthGuard,
     ManifestListAuthGuard,
     DriverManifestListCache,

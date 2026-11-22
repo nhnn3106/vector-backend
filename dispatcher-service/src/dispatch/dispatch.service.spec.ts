@@ -91,7 +91,6 @@ function buildService() {
     arrivalGeofenceService as any,
     stopStatusEventOutbox as any,
     undefined,
-    undefined,
     { publish: jest.fn().mockResolvedValue(false) } as any,
   );
   jest.spyOn(service as any, 'persistReservedAddonOffer').mockImplementation(

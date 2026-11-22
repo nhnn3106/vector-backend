@@ -7,7 +7,7 @@ import { DispatchService } from './dispatch.service';
 function build(publishResult = true) {
   const rabbit = { publish: jest.fn().mockResolvedValue(publishResult) };
   const deps = Array(8).fill({}) as [any, any, any, any, any, any, any, any];
-  const service = new DispatchService(...deps, undefined, undefined, rabbit as any);
+  const service = new DispatchService(...deps, undefined, rabbit as any);
   return { service: service as any, rabbit };
 }
 
