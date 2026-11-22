@@ -4,8 +4,6 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  forwardRef,
-  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -68,7 +66,6 @@ import {
 import { lockShipmentUnitReservations } from './shipment-unit-reservation';
 import type { z } from 'zod';
 import type { VrpProposalSchema } from '../agent/contracts/vrp-proposal.schemas';
-import { PeakHourBatchService } from './peak-hour-batch.service';
 import {
   CascadingRejectionRecorder,
   cascadingRejectionEnabled,
@@ -127,8 +124,6 @@ type PickupCluster = {
 };
 
 const SPLIT_EVENT_COOLDOWN_MS = 5 * 60 * 1000;
-/** Fleet-wide for a city; location-service still caps the candidate list. */
-const GLOBAL_BATCH_SEARCH_RADIUS_KM = 1000;
 
 type ManifestOfferResolution = Exclude<Manifest['offerResolution'], null>;
 
@@ -297,9 +292,6 @@ export class DispatchService {
     private readonly stopStatusEventOutbox: StopStatusEventOutboxService,
     @Optional()
     private readonly manifestEtaService?: ManifestEtaService,
-    @Optional()
-    @Inject(forwardRef(() => PeakHourBatchService))
-    private readonly peakHourBatch?: PeakHourBatchService,
     @Optional()
     private readonly rabbitPublisher?: RabbitPublisher,
   ) {}
@@ -1570,26 +1562,10 @@ export class DispatchService {
       const waiting = await this.gatherCandidateOrders({ orders: [] });
       const orders = await this.limitRecoveryBatch(waiting, ignoreBackoff);
       if (orders && orders.length > 0) {
-        let dispatchNow = orders;
-        let batchDue = false;
-        if (this.peakHourBatch) {
-          try {
-            ({ dispatchNow, batchDue } =
-              await this.peakHourBatch.intercept(orders));
-          } catch (err) {
-            this.logger.warn(
-              `Peak-hour batch unavailable, dispatching greedily: ${(err as Error).message}`,
-            );
-          }
-        }
-        if (dispatchNow.length > 0) {
-          this.logger.log(
-            `Found ${dispatchNow.length} unassigned CREATED order unit(s). Triggering auto-dispatch.`,
-          );
-          await this.planAutoDispatch({ orders: dispatchNow });
-        }
-        // EXPRESS above always goes first; the batch runs after it in the same tick.
-        if (batchDue) await this.peakHourBatch!.dispatchDueBatch();
+        this.logger.log(
+          `Found ${orders.length} unassigned CREATED order unit(s). Triggering auto-dispatch.`,
+        );
+        await this.planAutoDispatch({ orders });
       }
     } catch (err: any) {
       this.logger.error(`Periodic recovery failed: ${err.message}`);
@@ -1727,31 +1703,10 @@ export class DispatchService {
     return clusters;
   }
 
-  /**
-   * Entry point for a freshly created order. While peak batching is active,
-   * STANDARD units stay CREATED for the next recovery tick to batch; EXPRESS
-   * (and everything off-peak, or when the batch state is unreadable) goes now.
-   */
+  /** Entry point for a freshly created order: dispatched right away. */
   async dispatchNewOrders(orders: OrderInputDto[]) {
-    let dispatchNow = orders;
-    if (this.peakHourBatch) {
-      try {
-        if (await this.peakHourBatch.isActive()) {
-          dispatchNow = orders.filter((o) => this.isExpressOrder(o));
-          if (dispatchNow.length < orders.length) {
-            this.logger.log(
-              `Peak batch active: ${orders.length - dispatchNow.length} new order unit(s) left for the next batch.`,
-            );
-          }
-        }
-      } catch (err) {
-        this.logger.warn(
-          `Peak-hour batch unavailable, dispatching new order now: ${(err as Error).message}`,
-        );
-      }
-    }
-    if (dispatchNow.length === 0) return null;
-    return this.coalesceNewOrders(dispatchNow);
+    if (orders.length === 0) return null;
+    return this.coalesceNewOrders(orders);
   }
 
   /** Xếp đơn vào lượt điều phối đơn mới; xong khi lượt chứa đơn này chạy xong. */
@@ -1813,16 +1768,6 @@ export class DispatchService {
       this.pendingNewOrders.splice(i, 1);
     }
     return batch;
-  }
-
-  /** Every dispatchable order unit right now (same source as the recovery cron). */
-  listDispatchableOrders(): Promise<OrderInputDto[]> {
-    return this.gatherCandidateOrders({ orders: [] });
-  }
-
-  /** Pickup-proximity groups, same clustering planAutoDispatch uses. */
-  clusterOrdersForBatch(orders: OrderInputDto[]): OrderInputDto[][] {
-    return this.clusterOrdersByPickup(orders).map((cluster) => cluster.orders);
   }
 
   /** Load eligible orders server-side before entering the internal snapshot workflow. */
@@ -2412,98 +2357,6 @@ export class DispatchService {
       unassignedOrderIds: vrpResult.unassignedOrders || [],
       manifests: savedManifests,
       addonOffers,
-    };
-  }
-
-  /**
-   * Peak-hour global VRP: every order of the batch against every idle vehicle
-   * in one solver call. No add-on insertion and no radius loop. Orders with a
-   * recently declined offer are returned as `deferredOrders` so the caller
-   * dispatches them through planAutoDispatch, which applies the exclusions.
-   * VRP failure/timeout throws so the caller can fall back.
-   */
-  async planGlobalBatch(
-    orders: OrderInputDto[],
-    opts: { timeoutMs: number },
-  ): Promise<{
-    manifests: Manifest[];
-    unassignedOrderIds: string[];
-    vehiclesConsidered: number;
-    deferredOrders: OrderInputDto[];
-  }> {
-    const declinedByParent = await this.findRecentlyDeclinedOffers(orders);
-    const deferredOrders = orders.filter((order) =>
-      declinedByParent.has(order.parentOrderId || order.orderId),
-    );
-    const batchOrders = orders.filter(
-      (order) => !deferredOrders.includes(order),
-    );
-    if (batchOrders.length === 0) {
-      return {
-        manifests: [],
-        unassignedOrderIds: [],
-        vehiclesConsidered: 0,
-        deferredOrders,
-      };
-    }
-
-    const centerLat =
-      batchOrders.reduce((sum, order) => sum + order.pickup.lat, 0) /
-      batchOrders.length;
-    const centerLng =
-      batchOrders.reduce((sum, order) => sum + order.pickup.lng, 0) /
-      batchOrders.length;
-    const retryContext = this.resolveRetryContext([], undefined);
-    const request: AutoDispatchPlanRequest = { orders: batchOrders };
-    const vehicles = await this.gatherAvailableVehicles(
-      request,
-      centerLng,
-      centerLat,
-      GLOBAL_BATCH_SEARCH_RADIUS_KM,
-      retryContext.excludedVehicleIds,
-      retryContext.excludedDriverIds,
-    );
-
-    const markAllWaiting = async () => {
-      const ids = batchOrders.map((order) => order.orderId);
-      await this.markOrdersWaitingForDriver(
-        this.toParentOrderIds(ids, batchOrders),
-        vehicles.length === 0 ? 'NO_AVAILABLE_DRIVER' : 'NO_CAPACITY',
-      );
-      return {
-        manifests: [],
-        unassignedOrderIds: ids,
-        vehiclesConsidered: vehicles.length,
-        deferredOrders,
-      };
-    };
-    if (vehicles.length === 0) return markAllWaiting();
-
-    const effectiveOrders = this.preprocessOrdersForSplitting(
-      batchOrders,
-      vehicles,
-    );
-    const vrpResult = (await this.callAiRoutingVrp(
-      effectiveOrders,
-      vehicles,
-      opts.timeoutMs,
-    )) as { manifests?: unknown[]; unassignedOrders?: string[] } | null;
-    if (!vrpResult?.manifests?.length) return markAllWaiting();
-
-    const persisted = await this.persistVrpResult(
-      vrpResult,
-      batchOrders,
-      vehicles,
-      request,
-      retryContext,
-      false,
-      { offers: [], acceptedOrderIds: new Set<string>() },
-    );
-    return {
-      manifests: persisted.manifests,
-      unassignedOrderIds: vrpResult.unassignedOrders ?? [],
-      vehiclesConsidered: vehicles.length,
-      deferredOrders,
     };
   }
 

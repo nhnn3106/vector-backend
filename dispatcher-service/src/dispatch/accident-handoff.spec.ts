@@ -66,7 +66,6 @@ function buildService() {
     { verifyArrival: jest.fn(), getCurrentDistanceInfo: jest.fn(), exceptionMaxDistance: 300 } as any,
     stopStatusEventOutbox as any,
     undefined,
-    undefined,
     channel as any,
   );
   return { service, manifestRepo, stopRepo, orderRepo, addonOfferRepo, gateway, stopStatusEventOutbox, channel };
