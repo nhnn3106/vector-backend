@@ -1185,7 +1185,9 @@ class VrpService:
         manifests: List[ManifestPlanResponse] = []
         for k, v in enumerate(vehicles):
             route = routes[k]
-            if not route:
+            # Như thuật toán cũ: chỉ trả manifest cho xe nhận thêm đơn mới. Xe đang chạy
+            # không nhận gì thì giữ nguyên lộ trình đang có, không phát lại manifest.
+            if not any(nid < 2 * n for nid in route):
                 continue
             etas = solver.simulate(k, route) or [None] * len(route)
             stops: List[ManifestStopResponse] = []
