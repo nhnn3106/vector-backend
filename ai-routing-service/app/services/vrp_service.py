@@ -21,6 +21,7 @@ from app.models.vrp_schemas import (
 )
 from app.services.osrm_service import OsrmService
 from app.services.bin_packing_service import BinPackingService
+from app.services.pdp_heuristic import PdpHeuristic, PdpOrder, PdpVehicle
 
 logger = logging.getLogger("vrp_service")
 
@@ -392,8 +393,8 @@ class VrpService:
                     _reason("SOLVER_ERROR")
                     logger.error(f"OR-Tools solver encountered error: {e}. Falling back to heuristic.", exc_info=True)
 
-        # 2. Fallback to Nearest Neighbor Heuristic with Precedence & Capacity
-        logger.info("Executing robust Nearest-Neighbor PDP Heuristic solver...")
+        # 2. Fallback: regret insertion + LNS + A* on the same travel matrix
+        logger.info("Executing fallback PDP heuristic (regret insertion + LNS + A*)...")
         trace = _execution_trace.get()
         if trace is not None:
             if not ORTOOLS_AVAILABLE:
@@ -406,7 +407,7 @@ class VrpService:
             trace["metric_distance"] = "HAVERSINE"
             trace["packing"] = {}
             trace["rejected"] = False
-        result = self._solve_with_heuristic(orders, vehicles)
+        result = await self._solve_heuristic_with_matrix(orders, vehicles)
         if trace is not None:
             trace["solver"]["outcome"] = "SOLUTION"
         return result
@@ -491,6 +492,79 @@ class VrpService:
                     pinned.pop(order_id, None)
                     forbidden.add((order_id, vehicle_id))
         return result
+
+    # =========================================================================
+    # TRAVEL MATRICES (shared by OR-Tools and the fallback heuristic)
+    # =========================================================================
+    SERVICE_TIME_MIN = 5  # minutes per stop
+
+    def _haversine_matrices(
+        self, node_locations: List[Tuple[float, float]], ends: List[int]
+    ) -> Tuple[List[List[int]], List[List[int]]]:
+        end_set = set(ends)
+        distance_matrix: List[List[int]] = []
+        time_matrix: List[List[int]] = []
+        for i in range(len(node_locations)):
+            dist_row = []
+            time_row = []
+            for j in range(len(node_locations)):
+                if i == j or j in end_set:
+                    dist_row.append(0)
+                    time_row.append(0)
+                else:
+                    dist_km = self.haversine_distance(
+                        node_locations[i][0], node_locations[i][1],
+                        node_locations[j][0], node_locations[j][1]
+                    )
+                    dur_min = (dist_km / 30.0) * 60.0
+                    dist_row.append(int(dist_km * 1000))
+                    time_row.append(int(dur_min) + self.SERVICE_TIME_MIN)
+            distance_matrix.append(dist_row)
+            time_matrix.append(time_row)
+        return distance_matrix, time_matrix
+
+    async def _travel_matrices(
+        self, node_locations: List[Tuple[float, float]], ends: List[int]
+    ) -> Tuple[List[List[int]], List[List[int]]]:
+        """Distance (m) and time (min, + service time) matrices from OSRM, haversine fallback."""
+        num_nodes = len(node_locations)
+        end_set = set(ends)
+        try:
+            # osrm_service expects (lon, lat)
+            osrm_coords = [(lon, lat) for lat, lon in node_locations]
+            matrix_data = await OsrmService().get_distance_matrix(osrm_coords)
+            _observe_matrix(matrix_data, num_nodes, ends)
+            osrm_distances = matrix_data.get("distances_km", [])
+            osrm_durations = matrix_data.get("durations_min", [])
+            distance_matrix: List[List[int]] = []
+            time_matrix: List[List[int]] = []
+            for i in range(num_nodes):
+                dist_row = []
+                time_row = []
+                for j in range(num_nodes):
+                    if i == j or j in end_set:
+                        dist_row.append(0)
+                        time_row.append(0)
+                    else:
+                        dist_km = osrm_distances[i][j]
+                        dur_min = osrm_durations[i][j] if i < len(osrm_durations) and j < len(osrm_durations[i]) else None
+                        if dist_km is None or dist_km >= 9999.0:
+                            dist_km = 9999.0 # large penalty
+                        if dur_min is None or dur_min >= 9999.0:
+                            dur_min = (dist_km / 30.0) * 60.0 # fallback: 30 km/h
+                        dist_row.append(int(dist_km * 1000))
+                        time_row.append(int(dur_min) + self.SERVICE_TIME_MIN)
+                distance_matrix.append(dist_row)
+                time_matrix.append(time_row)
+            logger.info("Successfully fetched OSRM distance and time matrix.")
+            trace = _execution_trace.get()
+            if trace is not None:
+                trace["metric_distance"] = trace["matrix"]["distanceSource"]
+            return distance_matrix, time_matrix
+        except Exception as e:
+            _observe_matrix_fallback()
+            logger.warning(f"OSRM distance matrix failed: {e}. Falling back to Haversine.")
+            return self._haversine_matrices(node_locations, ends)
 
     # =========================================================================
     # GOOGLE OR-TOOLS SOLVER (VRP-PDP with Dual-Capacity Constraints & En-route)
@@ -618,65 +692,7 @@ class VrpService:
         end_set = set(ends)
 
         # Distance Matrix & Time Matrix
-        distance_matrix: List[List[int]] = []
-        time_matrix: List[List[int]] = []
-        SERVICE_TIME_MIN = 5 # 5 mins per stop
-        
-        try:
-            # osrm_service expects (lon, lat)
-            osrm_coords = [(lon, lat) for lat, lon in node_locations]
-            osrm_client = OsrmService()
-            matrix_data = await osrm_client.get_distance_matrix(osrm_coords)
-            _observe_matrix(matrix_data, num_nodes, ends)
-            osrm_distances = matrix_data.get("distances_km", [])
-            osrm_durations = matrix_data.get("durations_min", [])
-            
-            for i in range(num_nodes):
-                dist_row = []
-                time_row = []
-                for j in range(num_nodes):
-                    if i == j or j in end_set:
-                        dist_row.append(0)
-                        time_row.append(0)
-                    else:
-                        dist_km = osrm_distances[i][j]
-                        dur_min = osrm_durations[i][j] if i < len(osrm_durations) and j < len(osrm_durations[i]) else None
-                        
-                        if dist_km is None or dist_km >= 9999.0:
-                            dist_km = 9999.0 # large penalty
-                        if dur_min is None or dur_min >= 9999.0:
-                            dur_min = (dist_km / 30.0) * 60.0 # fallback: 30 km/h
-                            
-                        dist_row.append(int(dist_km * 1000))
-                        time_row.append(int(dur_min) + SERVICE_TIME_MIN)
-                distance_matrix.append(dist_row)
-                time_matrix.append(time_row)
-            logger.info("Successfully fetched OSRM distance and time matrix.")
-            trace = _execution_trace.get()
-            if trace is not None:
-                trace["metric_distance"] = trace["matrix"]["distanceSource"]
-        except Exception as e:
-            _observe_matrix_fallback()
-            logger.warning(f"OSRM distance matrix failed: {e}. Falling back to Haversine.")
-            distance_matrix = []
-            time_matrix = []
-            for i in range(num_nodes):
-                dist_row = []
-                time_row = []
-                for j in range(num_nodes):
-                    if i == j or j in end_set:
-                        dist_row.append(0)
-                        time_row.append(0)
-                    else:
-                        dist_km = self.haversine_distance(
-                            node_locations[i][0], node_locations[i][1],
-                            node_locations[j][0], node_locations[j][1]
-                        )
-                        dur_min = (dist_km / 30.0) * 60.0
-                        dist_row.append(int(dist_km * 1000))
-                        time_row.append(int(dur_min) + SERVICE_TIME_MIN)
-                distance_matrix.append(dist_row)
-                time_matrix.append(time_row)
+        distance_matrix, time_matrix = await self._travel_matrices(node_locations, ends)
 
         # Dựng mô hình (kể cả kiểm xếp thùng từng cặp đơn-xe), giải (tới 3 s, gọi lại
         # callback Python) và đọc lời giải đều là việc CPU: chạy trong luồng riêng để
@@ -1025,150 +1041,211 @@ class VrpService:
         return await asyncio.to_thread(build_and_solve)
 
     # =========================================================================
-    # ROBUST GREEDY HEURISTIC SOLVER (Guaranteed never crashes)
+    # FALLBACK HEURISTIC SOLVER (no OR-Tools): regret insertion + LNS + A*
     # =========================================================================
+    def _heuristic_locations(
+        self,
+        orders: List[OrderDispatchInput],
+        vehicles: List[VehicleDispatchInput],
+    ) -> List[Tuple[float, float]]:
+        """Node layout: pickups, deliveries, pending stops (per vehicle), vehicle starts."""
+        locations = [(o.pickup.lat, o.pickup.lng) for o in orders]
+        locations += [(o.delivery.lat, o.delivery.lng) for o in orders]
+        for v in vehicles:
+            locations += [(s.lat, s.lng) for s in (v.pendingStops or [])]
+        for v in vehicles:
+            if v.currentLocation:
+                locations.append((v.currentLocation.lat, v.currentLocation.lng))
+            elif orders:
+                locations.append((orders[0].pickup.lat, orders[0].pickup.lng))
+            else:
+                locations.append((0.0, 0.0))
+        return locations
+
+    async def _solve_heuristic_with_matrix(
+        self,
+        orders: List[OrderDispatchInput],
+        vehicles: List[VehicleDispatchInput],
+    ) -> OptimizeVrpResponse:
+        """Fallback on the same OSRM matrix as OR-Tools (haversine when OSRM fails)."""
+        if not orders or not vehicles:
+            return self._solve_with_heuristic(orders, vehicles)
+        matrices = await self._travel_matrices(self._heuristic_locations(orders, vehicles), [])
+        return await asyncio.to_thread(self._solve_with_heuristic, orders, vehicles, matrices)
+
     def _solve_with_heuristic(
         self,
         orders: List[OrderDispatchInput],
-        vehicles: List[VehicleDispatchInput]
+        vehicles: List[VehicleDispatchInput],
+        matrices: Optional[Tuple[List[List[int]], List[List[int]]]] = None,
     ) -> OptimizeVrpResponse:
-        manifests: List[ManifestPlanResponse] = []
-        unassigned_orders = list(orders)
+        """Never-failing PDP solver minimising total distance (see pdp_heuristic.py).
 
+        ``matrices`` = (distance m, time min) over ``_heuristic_locations``; when
+        omitted a haversine matrix is used (same formula as the OR-Tools fallback).
+        """
+        n = len(orders)
+        if not orders or not vehicles:
+            return OptimizeVrpResponse(success=True, totalManifests=0,
+                                       unassignedOrders=[o.orderId for o in orders], manifests=[])
+        locations = self._heuristic_locations(orders, vehicles)
+        if matrices is None:
+            matrices = self._haversine_matrices(locations, [])
+        dist, travel = matrices
+
+        num_nodes = len(locations)
+        weight = [0] * num_nodes
+        volume = [0] * num_nodes
+        escrow = [0] * num_nodes
+        windows: List[Optional[Tuple[float, float]]] = [None] * num_nodes
+        pdp_orders: List[PdpOrder] = []
+        for i, o in enumerate(orders):
+            w = int(math.ceil(o.weightKg or 1.0))
+            vol = int(math.ceil(self.get_order_volume(o) * 1000))
+            weight[i], weight[n + i] = w, -w
+            volume[i], volume[n + i] = vol, -vol
+            escrow[i] = self.get_escrow_demand(o)
+            if getattr(o, "pickupTimeWindow", None):
+                windows[i] = (o.pickupTimeWindow.startMin, o.pickupTimeWindow.endMin)
+            if getattr(o, "deliveryTimeWindow", None):
+                windows[n + i] = (o.deliveryTimeWindow.startMin, o.deliveryTimeWindow.endMin)
+            pdp_orders.append(PdpOrder(pickup=i, delivery=n + i))
+
+        pending_nodes: Dict[int, Any] = {}
+        node = 2 * n
+        pending_lists: List[List[int]] = []
         for v in vehicles:
-            if not unassigned_orders:
-                break
+            ids = []
+            for stop in (v.pendingStops or []):
+                w = int(math.ceil(stop.weightKg or 0.0))
+                vol = int(math.ceil((stop.volumeCbm or 0.0) * 1000))
+                sign = -1 if stop.type == "DELIVERY" else 1
+                weight[node], volume[node] = sign * w, sign * vol
+                pending_nodes[node] = stop
+                ids.append(node)
+                node += 1
+            pending_lists.append(ids)
+        pdp_vehicles: List[PdpVehicle] = []
+        for k, v in enumerate(vehicles):
+            shift = getattr(v, "shiftTimeWindow", None)
+            pdp_vehicles.append(PdpVehicle(
+                start=node + k,
+                weight_cap=max(0, math.floor(v.maxWeightKg - (v.currentWeightKg or 0))),
+                volume_cap=max(0, math.floor(
+                    (self.get_vehicle_max_volume(v) - (v.currentVolumeCbm or 0)) * 1000)),
+                escrow_cap=self.get_escrow_capacity(v),
+                shift_end=float(shift.endMin) if shift else None,
+                pending=pending_lists[k],
+            ))
 
+        # Same per-order vehicle screening as the OR-Tools model.
+        packer = BinPackingService()
+        allowed: List[Set[int]] = []
+        for o in orders:
+            ok: Set[int] = set()
+            o_escrow = self.get_escrow_demand(o)
+            for k, v in enumerate(vehicles):
+                cap = pdp_vehicles[k].escrow_cap
+                if cap is not None and o_escrow > cap:
+                    continue
+                if (o.weightKg or 0.0) > v.maxWeightKg - (v.currentWeightKg or 0):
+                    continue
+                if self.get_order_volume(o) > self.get_vehicle_max_volume(v) - (v.currentVolumeCbm or 0):
+                    continue
+                if packer.evaluate_packing([o], v).get("is_feasible", False):
+                    ok.add(k)
+            allowed.append(ok)
+
+        solver = PdpHeuristic(dist, travel, weight, volume, escrow, windows,
+                              pdp_orders, pdp_vehicles, allowed)
+        routes, assign = solver.solve(_solve_time_limit_ms(node))
+
+        # 3D packing repair, like the OR-Tools branch: an order that cannot be
+        # arranged in a vehicle's box is forbidden there and re-inserted elsewhere.
+        for attempt in range(MAX_PACKING_REPAIRS + 1):
+            moved = False
+            for k, v in enumerate(vehicles):
+                items = [orders[i] for i in range(n) if assign[i] == k]
+                if len(items) < 2:
+                    continue
+                unfit = set(packer.unpackable_orders(items, v))
+                for i in range(n):
+                    if assign[i] == k and orders[i].orderId in unfit:
+                        allowed[i].discard(k)
+                        routes[k] = [x for x in routes[k] if x not in (i, n + i)]
+                        assign[i] = None
+                        moved = True
+            if not moved:
+                break
+            if attempt == MAX_PACKING_REPAIRS:
+                _reason("PACKING_REPAIR_LIMIT")
+                break
+            solver.recreate(routes, assign, [i for i in range(n) if assign[i] is None])
+
+        manifests: List[ManifestPlanResponse] = []
+        for k, v in enumerate(vehicles):
+            route = routes[k]
+            if not route:
+                continue
+            etas = solver.simulate(k, route) or [None] * len(route)
+            stops: List[ManifestStopResponse] = []
+            assigned_orders: List[OrderDispatchInput] = []
+            order_ids: List[str] = []
+            total_w = v.currentWeightKg or 0.0
+            total_v = v.currentVolumeCbm or 0.0
+            for seq, (nid, eta) in enumerate(zip(route, etas), start=1):
+                if nid < 2 * n:
+                    o = orders[nid % n]
+                    is_pickup = nid < n
+                    point = o.pickup if is_pickup else o.delivery
+                    if is_pickup:
+                        assigned_orders.append(o)
+                        order_ids.append(o.orderId)
+                        total_w += o.weightKg or 0.0
+                        total_v += self.get_order_volume(o)
+                    stop = ManifestStopResponse(
+                        sequence=seq, orderId=o.orderId, orderCode=o.orderCode,
+                        type="PICKUP" if is_pickup else "DELIVERY",
+                        address=point.address or ("Pickup" if is_pickup else "Delivery"),
+                        lat=point.lat, lng=point.lng)
+                else:
+                    p = pending_nodes[nid]
+                    if p.orderId not in order_ids:
+                        order_ids.append(p.orderId)
+                    stop = ManifestStopResponse(
+                        sequence=seq, orderId=p.orderId, orderCode=p.orderCode,
+                        type="DELIVERY" if p.type == "DELIVERY" else "PICKUP",
+                        address=p.address or ("Pickup" if p.type == "PICKUP" else "Delivery"),
+                        lat=p.lat, lng=p.lng)
+                if eta is not None:
+                    stop.etaMin = float(eta)
+                stops.append(stop)
+
+            dist_km = round(solver.route_cost(k, route) / 1000.0, 2)
             max_w = v.maxWeightKg or 1500.0
             max_v = self.get_vehicle_max_volume(v)
-            cur_w = v.currentWeightKg or 0.0
-            cur_v = v.currentVolumeCbm or 0.0
-
-            cur_lat = v.currentLocation.lat if v.currentLocation else unassigned_orders[0].pickup.lat
-            cur_lng = v.currentLocation.lng if v.currentLocation else unassigned_orders[0].pickup.lng
-
-            assigned_orders: List[OrderDispatchInput] = []
-            remaining_orders: List[OrderDispatchInput] = []
-            escrow_left = self.get_escrow_capacity(v)
-
-            for o in unassigned_orders:
-                o_vol = self.get_order_volume(o)
-                o_w = o.weightKg or 1.0
-                o_escrow = self.get_escrow_demand(o)
-                escrow_ok = escrow_left is None or o_escrow <= escrow_left
-                if (
-                    (cur_w + o_w <= max_w)
-                    and (cur_v + o_vol <= max_v)
-                    and escrow_ok
-                    # Cùng phép kiểm kích thước từng kiện như nhánh OR-Tools: tổng
-                    # trọng lượng/thể tích còn chỗ chưa đủ, kiện dài hơn thùng thì
-                    # vẫn không xếp được.
-                    and BinPackingService().evaluate_packing([o], v).get("is_feasible", False)
-                ):
-                    cur_w += o_w
-                    cur_v += o_vol
-                    if escrow_left is not None:
-                        escrow_left -= o_escrow
-                    assigned_orders.append(o)
-                else:
-                    remaining_orders.append(o)
-
-            if not assigned_orders:
-                continue
-
-            unassigned_orders = remaining_orders
-
-            # Build sequence of stops: existing pending stops first (the vehicle
-            # is already committed to them and must not lose them), then new
-            # pickups/deliveries grouped and sorted by distance.
-            stops: List[ManifestStopResponse] = []
-            seq = 1
-            total_dist_km = 0.0
-            last_lat, last_lng = cur_lat, cur_lng
-
-            for pending in (v.pendingStops or []):
-                total_dist_km += self.haversine_distance(last_lat, last_lng, pending.lat, pending.lng)
-                last_lat, last_lng = pending.lat, pending.lng
-                stops.append(ManifestStopResponse(
-                    sequence=seq,
-                    orderId=pending.orderId,
-                    orderCode=pending.orderCode,
-                    type=pending.type,
-                    address=pending.address or ("Pickup" if pending.type == "PICKUP" else "Delivery"),
-                    lat=pending.lat,
-                    lng=pending.lng
-                ))
-                seq += 1
-
-            # 1. First add Pickups sorted by nearest neighbor
-            pending_pickups = list(assigned_orders)
-            while pending_pickups:
-                nearest = min(pending_pickups, key=lambda x: self.haversine_distance(last_lat, last_lng, x.pickup.lat, x.pickup.lng))
-                dist = self.haversine_distance(last_lat, last_lng, nearest.pickup.lat, nearest.pickup.lng)
-                total_dist_km += dist
-                last_lat, last_lng = nearest.pickup.lat, nearest.pickup.lng
-
-                stops.append(ManifestStopResponse(
-                    sequence=seq,
-                    orderId=nearest.orderId,
-                    orderCode=nearest.orderCode,
-                    type="PICKUP",
-                    address=nearest.pickup.address or "Pickup",
-                    lat=nearest.pickup.lat,
-                    lng=nearest.pickup.lng
-                ))
-                seq += 1
-                pending_pickups.remove(nearest)
-
-            # 2. Then add Deliveries sorted by nearest neighbor
-            pending_deliveries = list(assigned_orders)
-            while pending_deliveries:
-                nearest = min(pending_deliveries, key=lambda x: self.haversine_distance(last_lat, last_lng, x.delivery.lat, x.delivery.lng))
-                dist = self.haversine_distance(last_lat, last_lng, nearest.delivery.lat, nearest.delivery.lng)
-                total_dist_km += dist
-                last_lat, last_lng = nearest.delivery.lat, nearest.delivery.lng
-
-                stops.append(ManifestStopResponse(
-                    sequence=seq,
-                    orderId=nearest.orderId,
-                    orderCode=nearest.orderCode,
-                    type="DELIVERY",
-                    address=nearest.delivery.address or "Delivery",
-                    lat=nearest.delivery.lat,
-                    lng=nearest.delivery.lng
-                ))
-                seq += 1
-                pending_deliveries.remove(nearest)
-
-            total_dist_km = round(total_dist_km, 2)
-            est_minutes = self.estimate_travel_minutes(total_dist_km, len(stops))
-
-            # Check 3D Bin Packing
-            packing_eval = BinPackingService().evaluate_packing(assigned_orders, v)
+            packing_eval = packer.evaluate_packing(assigned_orders, v)
             _observe_packing(v.vehicleId, packing_eval)
-            warnings = packing_eval.get("warnings", [])
-
-            manifest = ManifestPlanResponse(
+            manifests.append(ManifestPlanResponse(
                 vehicleId=v.vehicleId,
                 driverId=v.driverId,
                 plateNumber=v.plateNumber,
-                totalWeightKg=round(cur_w, 2),
-                totalVolumeCbm=round(cur_v, 3),
-                weightUtilizationPercent=round(min(100.0, (cur_w / max_w) * 100.0), 1),
-                volumeUtilizationPercent=round(min(100.0, (cur_v / max_v) * 100.0), 1),
-                totalDistanceKm=total_dist_km,
-                estimatedMinutes=est_minutes,
-                orderIds=[o.orderId for o in assigned_orders],
+                totalWeightKg=round(total_w, 2),
+                totalVolumeCbm=round(total_v, 3),
+                weightUtilizationPercent=round(min(100.0, (total_w / max_w) * 100.0), 1),
+                volumeUtilizationPercent=round(min(100.0, (total_v / max_v) * 100.0), 1),
+                totalDistanceKm=dist_km,
+                estimatedMinutes=self.estimate_travel_minutes(dist_km, len(stops)),
+                orderIds=order_ids,
                 stops=stops,
-                packingWarnings=warnings
-            )
-            manifests.append(manifest)
+                packingWarnings=packing_eval.get("warnings", []),
+            ))
 
         return OptimizeVrpResponse(
             success=True,
             totalManifests=len(manifests),
-            unassignedOrders=[o.orderId for o in unassigned_orders],
-            manifests=manifests
+            unassignedOrders=[orders[i].orderId for i in range(n) if assign[i] is None],
+            manifests=manifests,
         )
 
 
