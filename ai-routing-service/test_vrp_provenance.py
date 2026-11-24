@@ -35,6 +35,12 @@ class ProvenanceTests(unittest.IsolatedAsyncioTestCase):
         guard_mock = provider_guard.start()
         self.addCleanup(provider_guard.stop)
         self.addCleanup(guard_mock.assert_not_called)
+        # The fallback heuristic asks OSRM for its matrix; offline, OSRM is "down"
+        # so it degrades to haversine without touching the network.
+        osrm_down = patch("app.services.vrp_service.OsrmService.get_distance_matrix",
+                          side_effect=ConnectionError("OSRM offline in unit tests"))
+        osrm_down.start()
+        self.addCleanup(osrm_down.stop)
 
     async def test_all_missing_matrix_durations_are_speed_estimates(self):
         p = (await self.solve(matrix={"distances_km": [[0, 1], [1, 0]], "durations_min": []})).provenance

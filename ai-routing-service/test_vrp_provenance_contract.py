@@ -16,6 +16,12 @@ class ProvenanceContractTests(unittest.IsolatedAsyncioTestCase):
         guard_mock = provider_guard.start()
         self.addCleanup(provider_guard.stop)
         self.addCleanup(guard_mock.assert_not_called)
+        # The fallback heuristic asks OSRM for its matrix; offline, OSRM is "down"
+        # so it degrades to haversine without touching the network.
+        osrm_down = patch("app.services.vrp_service.OsrmService.get_distance_matrix",
+                          side_effect=ConnectionError("OSRM offline in unit tests"))
+        osrm_down.start()
+        self.addCleanup(osrm_down.stop)
 
     async def test_fixed_legacy_golden_values(self):
         golden = solution().model_dump(mode="json")
@@ -23,6 +29,9 @@ class ProvenanceContractTests(unittest.IsolatedAsyncioTestCase):
         plan.update(plateNumber="PRIVATE", totalDistanceKm=15.61, estimatedMinutes=41.2)
         plan["stops"][0]["address"] = "private"
         plan["stops"][1]["address"] = "Delivery"
+        # The fallback now reports the schedule (travel + 5 min service) like OR-Tools.
+        plan["stops"][0]["etaMin"] = 5.0
+        plan["stops"][1]["etaMin"] = 41.0
         with patch.object(vrp, "ORTOOLS_AVAILABLE", False):
             actual = (await vrp.VrpService().optimize_routes(request())).model_dump(mode="json")
         actual.pop("provenance")
