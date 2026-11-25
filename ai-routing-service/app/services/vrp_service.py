@@ -51,9 +51,27 @@ SOLVE_MIN_MS = _positive_int_env("VRP_SOLVE_MIN_MS", 300)
 SOLVE_MAX_MS = _positive_int_env("VRP_SOLVE_MAX_MS", 3000)
 
 
+# Khi đã có bài khác xếp hàng chờ bộ giải, kẹp thời gian giải xuống mức này để hàng chờ
+# chạy nhanh hơn (kiểm thử tải 24/11/2026, giữ 2 EC2): tuyến kém tối ưu hơn chút nhưng
+# đơn ra chuyến sớm hơn thay vì bị 503 vì hàng đầy.
+SOLVE_BUSY_MAX_MS = _positive_int_env("VRP_SOLVE_BUSY_MAX_MS", 1000)
+
+
 def _solve_time_limit_ms(stop_count: int) -> int:
-    """Giới hạn thời gian giải theo số điểm dừng (đón + giao mới + điểm dở dang)."""
-    return max(SOLVE_MIN_MS, min(SOLVE_MAX_MS, SOLVE_MS_PER_STOP * max(0, stop_count)))
+    """Giới hạn thời gian giải theo số điểm dừng (đón + giao mới + điểm dở dang).
+
+    Có bài khác đang chờ (_waiting_solves > 0) thì trần là SOLVE_BUSY_MAX_MS.
+    """
+    upper = SOLVE_MAX_MS
+    if _waiting_solves > 0:
+        upper = max(SOLVE_MIN_MS, min(SOLVE_MAX_MS, SOLVE_BUSY_MAX_MS))
+    limit = max(SOLVE_MIN_MS, min(upper, SOLVE_MS_PER_STOP * max(0, stop_count)))
+    if upper < SOLVE_MAX_MS and SOLVE_MS_PER_STOP * stop_count > upper:
+        logger.info(
+            "VRP solver busy (%d waiting): time limit capped at %d ms for %d stops",
+            _waiting_solves, limit, stop_count,
+        )
+    return limit
 
 # Context binding is task-local; each invocation owns a fresh trace and resets it.
 _execution_trace: ContextVar[Optional[dict]] = ContextVar("vrp_execution_trace", default=None)

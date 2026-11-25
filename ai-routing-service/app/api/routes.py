@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 from fastapi import APIRouter, HTTPException, Header, Depends
 from fastapi.responses import JSONResponse
@@ -18,14 +19,15 @@ from app.models.vrp_schemas import (
 )
 from app.services.bin_packing_service import BinPackingService
 from app.services.mapbox_service import MapboxService
-from app.services.osrm_service import OsrmService
+from app.services.osrm_service import OsrmOutOfCoverageError, OsrmService
 from app.services.pricing_override_store import get_pricing_provider
 from app.services.pricing_service import PricingService
 from app.services.route_cache import RouteSummaryCache
 from app.services.route_insertion import RouteInsertionService
-from app.services.vrp_service import VrpBusyError, VrpOptimizationService
+from app.services.vrp_service import VrpBusyError, VrpOptimizationService, VrpService
 from app.services.weather_service import WeatherService
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 osrm_service = OsrmService()
 mapbox_service = MapboxService()
@@ -36,6 +38,37 @@ vrp_service = VrpOptimizationService()
 route_insertion_service = RouteInsertionService()
 weather_service = WeatherService()
 quote_route_cache = RouteSummaryCache()
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        value = float(environ.get(name, default))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+# Báo giá khi OSRM bận (kiểm thử tải 24/11/2026, giữ 2 EC2): OSRM dùng chung với ma
+# trận VRP nên có lúc chậm vài giây. Chờ tối đa QUOTE_OSRM_TIMEOUT_MS rồi ước tính
+# quãng đường = đường chim bay × QUOTE_ROAD_FACTOR, thời gian theo
+# QUOTE_ESTIMATE_SPEED_KMH. Kết quả ghi routeSource="estimate".
+QUOTE_OSRM_TIMEOUT_SECONDS = _env_float("QUOTE_OSRM_TIMEOUT_MS", 1500) / 1000.0
+QUOTE_ROAD_FACTOR = _env_float("QUOTE_ROAD_FACTOR", 1.35)
+QUOTE_ESTIMATE_SPEED_KMH = _env_float("QUOTE_ESTIMATE_SPEED_KMH", 25)
+
+
+def estimate_quote_route(coords):
+    """Quãng đường/thời gian ước tính từ đường chim bay (coords: [(lon, lat), ...])."""
+    straight_km = sum(
+        VrpService.haversine_distance(a[1], a[0], b[1], b[0])
+        for a, b in zip(coords, coords[1:])
+    )
+    distance_km = round(straight_km * QUOTE_ROAD_FACTOR, 2)
+    return {
+        "distance_km": distance_km,
+        "duration_minutes": round(distance_km / QUOTE_ESTIMATE_SPEED_KMH * 60.0, 2),
+        "source": "estimate",
+    }
 MAX_ETA_ROUTE_LOCATIONS = 100
 MAX_ETA_ROUTE_LEGS = 99
 INTERNAL_API_KEY_HEADER = "X-Internal-Api-Key"
@@ -179,9 +212,18 @@ async def quote_pricing(request: PricingQuoteRequest):
 
     async def load_route():
         try:
-            return await osrm_service.get_route(coords, include_geometry=False)
-        except Exception:
-            return await mapbox_service.get_route(coords)
+            route = await osrm_service.get_route(
+                coords, include_geometry=False, timeout_seconds=QUOTE_OSRM_TIMEOUT_SECONDS
+            )
+            return {**route, "source": "osrm"}
+        except OsrmOutOfCoverageError:
+            # Ngoài vùng bản đồ OSRM (đơn liên tỉnh): cần quãng đường thật, hỏi Mapbox
+            # như trước; Mapbox lỗi thì báo giá lỗi (503).
+            route = await mapbox_service.get_route(coords)
+            return {**route, "source": "mapbox"}
+        except Exception as error:  # noqa: BLE001 - OSRM chậm/lỗi: ước tính, không chặn báo giá
+            logger.warning("Quote: OSRM unavailable (%s); using estimated distance.", error)
+            return estimate_quote_route(coords)
 
     async def route():
         # Báo giá chỉ cần quãng đường + thời gian: nhớ theo cặp toạ độ (Redis).
@@ -211,6 +253,7 @@ async def quote_pricing(request: PricingQuoteRequest):
                 "currency": "VND",
                 "distanceKm": route_data["distance_km"],
                 "durationMinutes": route_data["duration_minutes"],
+                "routeSource": route_data.get("source", "osrm"),
                 "baseFare": estimate.base_fare,
                 "distanceFee": estimate.distance_fee,
                 "serviceMultiplier": estimate.service_multiplier,

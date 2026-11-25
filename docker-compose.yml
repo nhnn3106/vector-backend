@@ -64,6 +64,8 @@ services:
       dockerfile: Dockerfile
     container_name: vector_iam_service
     mem_limit: 640m
+    # Uu tien CPU (cpu_shares chi co tac dung khi tranh CPU; mac dinh 1024). Xem ghi chu o ai-routing-service.
+    cpu_shares: 2048
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8081:8081"
@@ -159,6 +161,8 @@ services:
       dockerfile: Dockerfile
     container_name: vector_order_service
     mem_limit: 640m
+    # Uu tien CPU cao: dat don/bao gia. Xem ghi chu o ai-routing-service.
+    cpu_shares: 2048
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8083:8083"
@@ -317,6 +321,9 @@ services:
       - DB_SSL=${DB_SSL:-true}
       - DB_CONNECT_TIMEOUT_MS=${DB_CONNECT_TIMEOUT_MS:-10000}
       - DB_POOL_SIZE=${DISPATCHER_DB_POOL_SIZE:-10}
+      # Lo don moi: 40 kien/luot; hang cho dai hon 2 lo thi toi muc BACKLOG.
+      - DISPATCH_NEW_ORDER_BATCH_MAX_UNITS=${DISPATCH_NEW_ORDER_BATCH_MAX_UNITS:-40}
+      - DISPATCH_NEW_ORDER_BATCH_MAX_UNITS_BACKLOG=${DISPATCH_NEW_ORDER_BATCH_MAX_UNITS_BACKLOG:-80}
       - DB_IDLE_TIMEOUT_MS=${DB_IDLE_TIMEOUT_MS:-30000}
       - DB_RETRY_ATTEMPTS=${DB_RETRY_ATTEMPTS:-20}
       - DB_RETRY_DELAY_MS=${DB_RETRY_DELAY_MS:-5000}
@@ -376,6 +383,9 @@ services:
     image: osrm/osrm-backend
     container_name: vector_osrm
     mem_limit: 1g
+    # Dung chung cho bao gia va ma tran VRP: duoi muc mac dinh mot chut. Bao gia co cache
+    # Redis + uoc tinh khi OSRM cham nen chiu duoc.
+    cpu_shares: 768
     # Chi ai-routing-service goi OSRM qua mang docker, khong can lo ra host.
     expose:
       - "5000"
@@ -398,6 +408,12 @@ services:
       dockerfile: Dockerfile
     container_name: vector_ai_routing_service
     mem_limit: 512m
+    # Giu 2 EC2 (kiem thu tai 24/11/2026): may dich vu 2 vCPU, VRP (OR-Tools) tung chiem
+    # het CPU lam dat don/bao gia cham theo. cpu_shares chi la trong so khi tranh CPU
+    # (mac dinh 1024; gateway/order/iam/pricing 2048, osrm 768, VRP 512); luc may nhan
+    # VRP van dung du. cpus: 1.5 = tran cung, VRP khong bao gio lay ca 2 vCPU.
+    cpu_shares: 512
+    cpus: 1.5
     # Cong noi bo, khong mo ra host. Xem ghi chu dau file.
     # ports:
     #   - "8087:8087"
@@ -413,7 +429,15 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_PASSWORD=${REDIS_PASSWORD}
-      - QUOTE_ROUTE_CACHE_TTL_SEC=${QUOTE_ROUTE_CACHE_TTL_SEC:-600}
+      - QUOTE_ROUTE_CACHE_TTL_SEC=${QUOTE_ROUTE_CACHE_TTL_SEC:-1800}
+      # OSRM cham hon QUOTE_OSRM_TIMEOUT_MS thi bao gia uoc tinh quang duong = duong chim bay
+      # x QUOTE_ROAD_FACTOR (routeSource=estimate), chi nho QUOTE_ESTIMATE_CACHE_TTL_SEC.
+      - QUOTE_OSRM_TIMEOUT_MS=${QUOTE_OSRM_TIMEOUT_MS:-1500}
+      - QUOTE_ROAD_FACTOR=${QUOTE_ROAD_FACTOR:-1.35}
+      - QUOTE_ESTIMATE_SPEED_KMH=${QUOTE_ESTIMATE_SPEED_KMH:-25}
+      - QUOTE_ESTIMATE_CACHE_TTL_SEC=${QUOTE_ESTIMATE_CACHE_TTL_SEC:-60}
+      # Co bai VRP khac dang cho thi kep thoi gian giai xuong muc nay (ms).
+      - VRP_SOLVE_BUSY_MAX_MS=${VRP_SOLVE_BUSY_MAX_MS:-1000}
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       # Bang gia cuoc. Xem app/config/pricing_config.py; mac dinh o day trung
       # voi mac dinh trong ma, de doi gia khong phai build lai image.
@@ -467,6 +491,9 @@ services:
       service: ai-routing-service
     container_name: vector_ai_routing_pricing
     mem_limit: 384m
+    # extends ke thua cpu_shares/cpus cua VRP: ghi de. Bao gia uu tien cao, khong tran cung.
+    cpu_shares: 2048
+    cpus: 2
     environment:
       - PRICING_JOB_ENABLED=false
     depends_on:
@@ -575,6 +602,8 @@ services:
       dockerfile: Dockerfile
     container_name: vector_api_gateway
     mem_limit: 384m
+    # Uu tien CPU cao: moi request deu qua day. Xem ghi chu o ai-routing-service.
+    cpu_shares: 2048
     ports:
       - "8080:8080"
     environment:

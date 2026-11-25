@@ -102,6 +102,10 @@ public class PricingQuote {
     @Column(name = "demand_surcharge_rate", precision = 6, scale = 4)
     private BigDecimal demandSurchargeRate;
 
+    /** Nguồn quãng đường: osrm | cache | mapbox | estimate (OSRM bận, ước tính); null = báo giá cũ. */
+    @Column(name = "route_source", length = 16)
+    private String routeSource;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

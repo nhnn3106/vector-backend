@@ -85,6 +85,24 @@ describe('dispatchNewOrders coalescing', () => {
     }
   });
 
+  it('takes a bigger batch when the backlog is longer than two batches', async () => {
+    process.env.DISPATCH_NEW_ORDER_BATCH_MAX_UNITS = '2';
+    process.env.DISPATCH_NEW_ORDER_BATCH_MAX_UNITS_BACKLOG = '4';
+    try {
+      const { service, calls, releaseNext } = build();
+      const pending = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((id) =>
+        service.dispatchNewOrders(order(id)),
+      );
+      for (let i = 0; i < 3; i += 1) await releaseNext();
+      await Promise.all(pending);
+      // A chạy ngay; còn 6 kiện > 2 lô → lô 4; còn 2 kiện → lô thường 2.
+      expect(calls).toEqual([['A'], ['B', 'C', 'D', 'E'], ['F', 'G']]);
+    } finally {
+      delete process.env.DISPATCH_NEW_ORDER_BATCH_MAX_UNITS;
+      delete process.env.DISPATCH_NEW_ORDER_BATCH_MAX_UNITS_BACKLOG;
+    }
+  });
+
   it('dispatches an order with bad coordinates on its own', async () => {
     const { service, calls, releaseNext } = build();
     const pending = [

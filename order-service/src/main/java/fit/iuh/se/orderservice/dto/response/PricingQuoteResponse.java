@@ -50,6 +50,8 @@ public class PricingQuoteResponse {
     private BigDecimal demandFee;
     /** Tỉ lệ cầu/cung đã dùng; null = không có dữ liệu, không thu phụ phí. */
     private Double demandRatio;
+    /** Nguồn quãng đường: osrm | cache | mapbox | estimate (OSRM bận, quãng đường ước tính). */
+    private String routeSource;
     /** Phụ phí cung – cầu thực áp dụng (vd 0.1 = +10%), sau khi chạm trần. */
     private BigDecimal demandSurchargeRate;
     private Integer packageCount;

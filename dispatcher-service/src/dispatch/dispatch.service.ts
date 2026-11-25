@@ -168,6 +168,15 @@ export class DispatchService {
     'DISPATCH_NEW_ORDER_BATCH_MAX_UNITS',
     40,
   );
+  /**
+   * Hàng chờ đơn mới dài hơn 2 lô thường (dồn đơn, kiểm thử tải 24/11/2026) thì
+   * một lượt lấy tới mức này: ít lượt VRP hơn, đơn ra chuyến sớm hơn thay vì xếp
+   * hàng sau từng lô 40 kiện. Tải thấp vẫn dùng newOrderBatchMaxUnits.
+   */
+  private readonly newOrderBacklogBatchMaxUnits = Math.max(
+    this.newOrderBatchMaxUnits,
+    this.readPositiveIntegerEnv('DISPATCH_NEW_ORDER_BATCH_MAX_UNITS_BACKLOG', 80),
+  );
   private escrowRecoveryRunning = false;
   private readonly dispatchAttentionNotifiedAt = new Map<string, number>();
   private readonly splitEventEmittedAt = new Map<string, number>();
@@ -1741,7 +1750,8 @@ export class DispatchService {
 
   /**
    * Lấy các đơn đầu hàng (giữ nguyên đơn, không tách kiện) tới tối đa
-   * DISPATCH_NEW_ORDER_BATCH_MAX_UNITS kiện. Đơn có toạ độ sai đi riêng: một
+   * DISPATCH_NEW_ORDER_BATCH_MAX_UNITS kiện (hàng chờ dài hơn 2 lô thì tới
+   * DISPATCH_NEW_ORDER_BATCH_MAX_UNITS_BACKLOG). Đơn có toạ độ sai đi riêng: một
    * lượt có toạ độ sai bị planAutoDispatch từ chối cả lượt.
    */
   private takeNewOrderBatch(): PendingNewOrders[] {
@@ -1754,6 +1764,14 @@ export class DispatchService {
     if (!hasValidCoordinates(this.pendingNewOrders[0])) {
       return [this.pendingNewOrders.shift()!];
     }
+    const pendingUnits = this.pendingNewOrders.reduce(
+      (sum, entry) => sum + entry.orders.length,
+      0,
+    );
+    const maxUnits =
+      pendingUnits > 2 * this.newOrderBatchMaxUnits
+        ? this.newOrderBacklogBatchMaxUnits
+        : this.newOrderBatchMaxUnits;
     const batch: PendingNewOrders[] = [];
     let units = 0;
     for (let i = 0; i < this.pendingNewOrders.length; ) {
@@ -1762,7 +1780,7 @@ export class DispatchService {
         i += 1;
         continue;
       }
-      if (batch.length > 0 && units + entry.orders.length > this.newOrderBatchMaxUnits) break;
+      if (batch.length > 0 && units + entry.orders.length > maxUnits) break;
       batch.push(entry);
       units += entry.orders.length;
       this.pendingNewOrders.splice(i, 1);
