@@ -63,4 +63,18 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, JpaSpecific
             group by o.enterpriseId, o.customerId
             """)
     List<Object[]> countDeliveredOrdersByEnterpriseSince(@Param("since") LocalDateTime since);
+
+    /**
+     * Đơn PREPAID đã chốt (giao/hoàn xong) mà tiền giữ vẫn HELD, không đổi gì từ
+     * trước {@code before}: lời giải ngân lúc chốt đơn đã hỏng. Xem
+     * {@code PrepaidSettlementReconciler}.
+     */
+    @Query("""
+            select o.id from Order o
+            where o.paymentMethod = 'PREPAID' and o.paymentStatus = 'HELD'
+              and o.status in :statuses and o.updatedAt < :before
+            order by o.updatedAt
+            """)
+    List<UUID> findHeldPrepaidOrderIds(@Param("statuses") List<OrderStatus> statuses,
+                                       @Param("before") LocalDateTime before, Pageable pageable);
 }

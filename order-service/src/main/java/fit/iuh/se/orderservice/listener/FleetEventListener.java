@@ -507,6 +507,37 @@ public class FleetEventListener {
         }
     }
 
+    /**
+     * Chạy lại bước giải ngân tiền giữ PREPAID cho một đơn đã chốt mà vẫn HELD
+     * (lời gọi payment lúc chốt đơn hỏng, vd. circuit breaker {@code payment} đang
+     * mở — kiểm thử tải 25/11/2026: tài xế đã được trả nhưng doanh nghiệp chưa bị
+     * trừ). payment-service bỏ qua SETTLE/REFUND đã ghi cho đơn, nên gọi lại an toàn.
+     *
+     * @return true nếu đơn đã chuyển sang PAID
+     */
+    @Transactional
+    public boolean retryPrepaidSettlement(UUID orderId) {
+        orderRepository.lockForStatusChange(orderId);
+        Order order = orderRepository.findById(orderId).orElse(null);
+        if (order == null || !"PREPAID".equals(order.getPaymentMethod())
+                || !"HELD".equals(order.getPaymentStatus())) {
+            return false;
+        }
+        OrderStatus status = order.getStatus();
+        if (status != OrderStatus.DELIVERED && status != OrderStatus.RETURNED
+                && status != OrderStatus.PARTIALLY_DELIVERED) {
+            return false;
+        }
+        List<ShipmentUnit> units = shipmentUnitRepository.findByOrderId(orderId);
+        settlePrepaidIfApplicable(order, status, units.isEmpty() ? null : units);
+        if (!"PAID".equals(order.getPaymentStatus())) {
+            return false;
+        }
+        orderRepository.save(order);
+        log.info("Đã giải ngân lại tiền giữ PREPAID đơn {} ({}).", order.getOrderCode(), status);
+        return true;
+    }
+
     private void settlePrepaidIfApplicable(Order order, OrderStatus targetStatus, List<ShipmentUnit> units) {
         if (!"PREPAID".equals(order.getPaymentMethod())) {
             return;
