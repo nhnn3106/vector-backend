@@ -164,6 +164,8 @@ export class DispatchService {
    */
   private readonly pendingNewOrders: PendingNewOrders[] = [];
   private drainingNewOrders = false;
+  /** Kiện của lô đơn mới đang giải VRP (đã lấy khỏi pendingNewOrders). */
+  private newOrderBatchInFlight: OrderInputDto[] = [];
   private readonly newOrderBatchMaxUnits = this.readPositiveIntegerEnv(
     'DISPATCH_NEW_ORDER_BATCH_MAX_UNITS',
     40,
@@ -1733,6 +1735,7 @@ export class DispatchService {
     try {
       while (this.pendingNewOrders.length > 0) {
         const batch = this.takeNewOrderBatch();
+        this.newOrderBatchInFlight = batch.flatMap((entry) => entry.orders);
         try {
           // Vòng điều phối lại (20 s) có thể đã nhặt và chào một phần các đơn này
           // trong lúc chúng xếp hàng ở đây. Trước đây cả lô vẫn đi giải VRP rồi hỏng
@@ -1752,6 +1755,8 @@ export class DispatchService {
           batch.forEach((entry) => entry.resolve(result));
         } catch (err) {
           batch.forEach((entry) => entry.reject(err));
+        } finally {
+          this.newOrderBatchInFlight = [];
         }
       }
     } finally {
@@ -2801,6 +2806,20 @@ export class DispatchService {
         }
         if (['55P03', '40P01', '40001'].includes(error?.code))
           throw new ConflictException('UNIT_RESERVATION_BUSY');
+        // Kiện của chuyến này vừa bị lượt khác giữ (chuyến/đề nghị ghép đơn) trong
+        // lúc giải VRP: bỏ riêng chuyến này. Trước đây lỗi ném ra làm hỏng cả lượt,
+        // các chuyến hợp lệ phía sau cũng không được ghi (kiểm thử tải 26/11/2026).
+        // Kiện bị bỏ vẫn CREATED nên vòng điều phối lại sẽ xét tiếp.
+        const reservationCode = error?.response?.message ?? error?.message;
+        if (
+          error instanceof ConflictException &&
+          ['SHIPMENT_UNIT_ALREADY_RESERVED', 'ORDER_NOT_ELIGIBLE'].includes(reservationCode)
+        ) {
+          this.logger.warn(
+            `Skipping manifest plan for driver ${plan.driverId}: ${reservationCode} (claimed by another dispatch while planning).`,
+          );
+          return null;
+        }
         throw error;
       }
 
@@ -3480,6 +3499,10 @@ export class DispatchService {
 
         // Filter out orders that are already active in dispatcher
         const activeOrderIds = await this.reservedOrderIds(mappedOrders);
+        // Đơn mới đang xếp hàng / đang giải ở luồng đơn mới: để luồng đó lo. Trước
+        // đây vòng điều phối lại giải VRP trùng các kiện này cùng lúc, lượt ghi sau
+        // đụng giữ chỗ (kiểm thử tải 26/11/2026: 509 lần) và tốn CPU giải hai lần.
+        for (const unitId of this.queuedNewOrderUnitIds()) activeOrderIds.add(unitId);
         return mappedOrders.filter((o: any) => !activeOrderIds.has(o.orderId));
       }
     } catch (e: any) {
@@ -3544,6 +3567,16 @@ export class DispatchService {
       }
     }
     return reserved;
+  }
+
+  /** Kiện còn trong hàng đơn mới hoặc thuộc lô đơn mới đang giải. */
+  private queuedNewOrderUnitIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const order of this.newOrderBatchInFlight) ids.add(order.orderId);
+    for (const entry of this.pendingNewOrders) {
+      for (const order of entry.orders) ids.add(order.orderId);
+    }
+    return ids;
   }
 
   /** Bỏ các kiện đã có chỗ khỏi lô đơn mới; tra lỗi thì giữ nguyên lô (bước ghi vẫn chặn trùng). */

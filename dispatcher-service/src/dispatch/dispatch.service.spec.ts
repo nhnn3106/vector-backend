@@ -1876,6 +1876,31 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
     );
   });
 
+  it('leaves units still queued for new-order dispatch to that path', async () => {
+    const { service, addonOfferRepo, stopRepo } = buildService();
+    addonOfferRepo.find.mockResolvedValue([]);
+    stopRepo.find.mockResolvedValue([]);
+    (service as any).pendingNewOrders.push({ orders: [{ orderId: 'unit-12' }], resolve: jest.fn(), reject: jest.fn() });
+    const order = {
+      status: 'CREATED', id: 'order-12', orderCode: 'ORD-12', customerId: 'cust-1', paymentMethod: 'PREPAID', shippingFee: 12000,
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69 },
+      items: [{ id: 'item-12', weight: 5, quantity: 2 }],
+      shipmentUnits: [
+        { id: 'unit-11', orderItemId: 'item-12', status: 'CREATED', unitCode: 'ORD-12-P001' },
+        { id: 'unit-12', orderItemId: 'item-12', status: 'CREATED', unitCode: 'ORD-12-P002' },
+      ],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=CREATED') ? [order] : [] } }),
+      })) as any);
+
+    const candidates = await (service as any).gatherCandidateOrders({});
+
+    expect(candidates.map((c: any) => c.shipmentUnitId)).toEqual(['unit-11']);
+  });
+
   it('also fetches DELAYED orders (a failed accident redispatch never goes back to CREATED)', async () => {
     const { service, manifestRepo, addonOfferRepo, stopRepo, orderRepo } = buildService();
     stopRepo.find.mockResolvedValue([]); // no stop holds these orders
