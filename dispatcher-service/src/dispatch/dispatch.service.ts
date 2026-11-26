@@ -1734,9 +1734,21 @@ export class DispatchService {
       while (this.pendingNewOrders.length > 0) {
         const batch = this.takeNewOrderBatch();
         try {
-          const result = await this.planAutoDispatch({
-            orders: batch.flatMap((entry) => entry.orders),
-          });
+          // Vòng điều phối lại (20 s) có thể đã nhặt và chào một phần các đơn này
+          // trong lúc chúng xếp hàng ở đây. Trước đây cả lô vẫn đi giải VRP rồi hỏng
+          // lúc ghi (SHIPMENT_UNIT_ALREADY_RESERVED) — mất trắng cả lô 40–80 kiện
+          // (kiểm thử tải 25/11/2026: 557 lần). Giờ bỏ các kiện đã có chỗ trước.
+          const orders = await this.withoutReservedOrders(
+            batch.flatMap((entry) => entry.orders),
+          );
+          const result = orders.length
+            ? await this.planAutoDispatch({ orders })
+            : {
+                success: true,
+                message: 'All orders in this batch are already reserved.',
+                totalManifests: 0,
+                manifests: [],
+              };
           batch.forEach((entry) => entry.resolve(result));
         } catch (err) {
           batch.forEach((entry) => entry.reject(err));
@@ -3467,45 +3479,7 @@ export class DispatchService {
         });
 
         // Filter out orders that are already active in dispatcher
-        const activeManifests = await this.manifestRepo.find({
-          where: [
-            { status: ManifestStatus.OFFERED },
-            { status: ManifestStatus.ASSIGNED },
-            { status: ManifestStatus.IN_PROGRESS },
-            { status: ManifestStatus.COMPLETED },
-          ],
-          relations: { stops: true },
-        });
-        const exhaustedManifests = await this.manifestRepo.find({
-          where: { offerResolution: 'RETRY_EXHAUSTED' },
-          relations: { stops: true },
-        });
-
-        const activeOrderIds = new Set<string>();
-        for (const m of [...activeManifests, ...exhaustedManifests]) {
-          for (const stop of m.stops || []) {
-            if (stop.status !== StopStatus.FAILED) {
-              for (const unitId of stop.shipmentUnitIds || [stop.orderId]) {
-                activeOrderIds.add(unitId);
-              }
-            }
-          }
-        }
-
-        // An order in a pending add-on offer is reserved for the responding
-        // driver. Do not let a scheduled dispatch cycle offer it again.
-        const pendingAddonOffers = await this.addonOfferRepo.find({
-          where: { status: AddonOfferStatus.PENDING },
-        });
-        for (const offer of pendingAddonOffers) {
-          for (const orderId of offer.newOrderIds) {
-            activeOrderIds.add(orderId);
-          }
-          for (const order of offer.newOrderSnapshots || []) {
-            activeOrderIds.add(order.orderId);
-          }
-        }
-
+        const activeOrderIds = await this.reservedOrderIds(mappedOrders);
         return mappedOrders.filter((o: any) => !activeOrderIds.has(o.orderId));
       }
     } catch (e: any) {
@@ -3515,6 +3489,79 @@ export class DispatchService {
     }
 
     return [];
+  }
+
+  /**
+   * Kiện/đơn (theo {@code orderId} của ứng viên) đã có chỗ: nằm trên một chuyến
+   * OFFERED/ASSIGNED/IN_PROGRESS/COMPLETED hoặc RETRY_EXHAUSTED (điểm dừng chưa
+   * FAILED), hay trong một đề nghị ghép đơn đang chờ.
+   *
+   * Trước đây mỗi vòng điều phối lại tải MỌI chuyến từng có (kể cả COMPLETED)
+   * kèm toàn bộ điểm dừng — càng chạy càng nặng; kiểm thử tải 25/11/2026 vòng
+   * 20 s không kịp xong (1.476 lần bỏ lượt). Giờ chỉ tra điểm dừng của đúng các
+   * đơn đang xét.
+   */
+  private async reservedOrderIds(
+    orders: Array<{ orderId: string; parentOrderId?: string }>,
+  ): Promise<Set<string>> {
+    const reserved = new Set<string>();
+    const ids = this.uniqueIds(orders.flatMap((o) => [o.parentOrderId, o.orderId]));
+    if (ids.length) {
+      const stops = await this.stopRepo.find({
+        where: { orderId: In(ids) },
+        relations: { manifest: true },
+      });
+      const reservingStatuses: string[] = [
+        ManifestStatus.OFFERED,
+        ManifestStatus.ASSIGNED,
+        ManifestStatus.IN_PROGRESS,
+        ManifestStatus.COMPLETED,
+      ];
+      for (const stop of stops) {
+        const manifest = stop.manifest;
+        const reserving =
+          !!manifest &&
+          (reservingStatuses.includes(manifest.status) ||
+            manifest.offerResolution === 'RETRY_EXHAUSTED');
+        if (!reserving || stop.status === StopStatus.FAILED) continue;
+        for (const unitId of stop.shipmentUnitIds || [stop.orderId]) {
+          reserved.add(unitId);
+        }
+      }
+    }
+
+    // An order in a pending add-on offer is reserved for the responding
+    // driver. Do not let a scheduled dispatch cycle offer it again.
+    const pendingAddonOffers = await this.addonOfferRepo.find({
+      where: { status: AddonOfferStatus.PENDING },
+    });
+    for (const offer of pendingAddonOffers) {
+      for (const orderId of offer.newOrderIds) {
+        reserved.add(orderId);
+      }
+      for (const order of offer.newOrderSnapshots || []) {
+        reserved.add(order.orderId);
+      }
+    }
+    return reserved;
+  }
+
+  /** Bỏ các kiện đã có chỗ khỏi lô đơn mới; tra lỗi thì giữ nguyên lô (bước ghi vẫn chặn trùng). */
+  private async withoutReservedOrders(orders: OrderInputDto[]): Promise<OrderInputDto[]> {
+    try {
+      const reserved = await this.reservedOrderIds(orders);
+      if (!reserved.size) return orders;
+      const kept = orders.filter((o) => !reserved.has(o.orderId));
+      if (kept.length < orders.length) {
+        this.logger.log(
+          `New-order batch: skipped ${orders.length - kept.length} unit(s) already reserved by another dispatch.`,
+        );
+      }
+      return kept;
+    } catch (error: any) {
+      this.logger.warn(`Could not check reservations for new orders: ${error?.message}`);
+      return orders;
+    }
   }
 
   /**

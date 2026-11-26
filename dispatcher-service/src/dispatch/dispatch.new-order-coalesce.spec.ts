@@ -57,7 +57,7 @@ describe('dispatchNewOrders coalescing', () => {
   it('never runs two new-order dispatches at the same time', async () => {
     const { service, plan, releaseNext } = build();
     const pending = [1, 2, 3, 4].map((n) => service.dispatchNewOrders(order(`O${n}`)));
-    await Promise.resolve();
+    for (let i = 0; i < 20 && plan.mock.calls.length === 0; i += 1) await Promise.resolve();
     expect(plan).toHaveBeenCalledTimes(1);
     await releaseNext();
     await releaseNext();
@@ -133,5 +133,27 @@ describe('dispatchNewOrders coalescing', () => {
 
     // Hàng đã rỗng: đơn sau mở lượt mới.
     await expect(service.dispatchNewOrders(order('C'))).resolves.toEqual({ manifests: [] });
+  });
+
+  it('drops units already reserved by another dispatch before solving', async () => {
+    const { service, calls, releaseNext } = build();
+    jest
+      .spyOn(service as any, 'reservedOrderIds')
+      .mockResolvedValue(new Set(['B-u0']));
+    const pending = [service.dispatchNewOrders(order('A')), service.dispatchNewOrders(order('B', { units: 2 }))];
+    await releaseNext();
+    await releaseNext();
+    await Promise.all(pending);
+    expect(calls).toEqual([['A'], ['B']]);
+  });
+
+  it('skips the solver when every unit in the batch is already reserved', async () => {
+    const { service, plan } = build();
+    jest
+      .spyOn(service as any, 'reservedOrderIds')
+      .mockResolvedValue(new Set(['A-u0']));
+    const result: any = await service.dispatchNewOrders(order('A'));
+    expect(plan).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: true, totalManifests: 0 });
   });
 });
