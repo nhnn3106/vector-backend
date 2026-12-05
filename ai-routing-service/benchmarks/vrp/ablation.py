@@ -76,7 +76,24 @@ def audit(result, orders, vehicles) -> Dict[str, int]:
             "escrow_over_trips": escrow_trips}
 
 
-def patches(config: str) -> List[Any]:
+def patches(config: str, stats: Dict[str, int]) -> List[Any]:
+    """``stats`` đếm số lần vòng xếp thùng sau giải được gọi và số kiện bị từ chối."""
+    original_rejects = VrpService._packing_rejects
+
+    def counting_rejects(self, *a, **k):
+        rejected = original_rejects(self, *a, **k)
+        stats["checks"] += 1
+        stats["rejected_items"] += sum(len(v) for v in rejected.values())
+        return rejected
+
+    if config == "size_only":
+        # Giữ sàng lọc kích thước từng cặp kiện-xe trước giải, bỏ vòng xếp thùng
+        # (Thuật toán 1) sau giải: tách đóng góp của hai bước.
+        return [patch.object(VrpService, "_packing_rejects", lambda self, *a, **k: {})]
+    if config in ("full", "no_escrow"):
+        extra = [patch.object(VrpService, "_packing_rejects", counting_rejects)]
+    else:
+        extra = []
     if config == "no_3d":
         def always_fits(self, items, vehicle, *a, **k):
             return {"is_feasible": True, "warnings": []}
@@ -85,8 +102,8 @@ def patches(config: str) -> List[Any]:
             patch.object(VrpService, "_packing_rejects", lambda self, *a, **k: {}),
         ]
     if config == "no_escrow":
-        return [patch.object(VrpService, "get_escrow_capacity", staticmethod(lambda v: None))]
-    return []
+        return extra + [patch.object(VrpService, "get_escrow_capacity", staticmethod(lambda v: None))]
+    return extra
 
 
 async def run_config(config, orders, vehicles, runs, warmup) -> Dict[str, Any]:
@@ -95,9 +112,10 @@ async def run_config(config, orders, vehicles, runs, warmup) -> Dict[str, Any]:
     records = []
     for i in range(warmup + runs):
         service = VrpService()
+        stats = {"checks": 0, "rejected_items": 0}
         with ExitStack() as stack:
             stack.enter_context(adapter.patched())
-            for p in patches(config):
+            for p in patches(config, stats):
                 stack.enter_context(p)
             t0 = time.perf_counter_ns()
             result = await service._solve_ortools_with_repairs(orders, vehicles)
@@ -111,6 +129,9 @@ async def run_config(config, orders, vehicles, runs, warmup) -> Dict[str, Any]:
             "distance_km": round(sum(m.totalDistanceKm for m in result.manifests), 2),
             "assigned": len(orders) - len(result.unassignedOrders),
             "trips": result.totalManifests,
+            # số lần giải lại = số lần kiểm xếp thùng - 1 (lần kiểm cuối không từ chối)
+            "resolves": max(0, stats["checks"] - 1),
+            "rejected_items": stats["rejected_items"],
             **audit(result, orders, vehicles),
         })
 
@@ -127,6 +148,8 @@ async def run_config(config, orders, vehicles, runs, warmup) -> Dict[str, Any]:
         "assigned_median": med("assigned"), "trips_median": med("trips"),
         "unfit_trips_median": med("unfit_trips"), "unfit_items_median": med("unfit_items"),
         "escrow_over_trips_median": med("escrow_over_trips"),
+        "resolves_max": max(r["resolves"] for r in records),
+        "rejected_items_max": max(r["rejected_items"] for r in records),
         "per_run": records,
     }
 
@@ -149,13 +172,14 @@ async def main() -> None:
            "escrow_demand_total": sum(VrpService.get_escrow_demand(o) for o in orders),
            "escrow_capacity_total": sum(VrpService.get_escrow_capacity(v) for v in vehicles),
            "results": []}
-    for config in ("full", "no_3d", "no_escrow"):
+    for config in ("full", "size_only", "no_3d", "no_escrow"):
         r = await run_config(config, orders, vehicles, args.runs, args.warmup)
         out["results"].append(r)
         print(f"{config:10} dist={r['distance_km_median']:8.2f} "
               f"p95={r['total_ms_p95']/1000:5.2f}s assigned={r['assigned_median']:5} "
               f"trips={r['trips_median']:4} unfit_trips={r['unfit_trips_median']} "
-              f"unfit_items={r['unfit_items_median']} escrow_over={r['escrow_over_trips_median']}")
+              f"unfit_items={r['unfit_items_median']} escrow_over={r['escrow_over_trips_median']} "
+              f"resolves_max={r['resolves_max']} rejected_max={r['rejected_items_max']}")
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:
             json.dump(out, f, ensure_ascii=False, indent=2)
