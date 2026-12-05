@@ -123,20 +123,17 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
       lng: expect.any(Number),
       orders: 2,
       drivers: 0,
-      score: 1,
-      level: 'HIGH',
     });
-    expect(Object.keys(res.body.cells[0]).sort()).toEqual([
-      'drivers',
-      'lat',
-      'level',
-      'lng',
-      'orders',
-      'score',
-    ]);
     expect(res.body.generatedAt).toEqual(expect.any(String));
     expect(res.body.cellSizeDeg).toBe(0.01);
-    console.log('EVIDENCE response body:', JSON.stringify(res.body));
+    expect(res.body.windowHours).toBe(5);
+    expect(res.body.bands).toEqual([
+      { min: 2, max: 3 },
+      { min: 4, max: 6 },
+      { min: 7, max: 9 },
+      { min: 10, max: null },
+    ]);
+    expect(res.body.drivers).toEqual([]);
   });
 
   it('caches demand in Redis and excludes cells outside the radius', async () => {
@@ -153,7 +150,7 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
     expect(far.body.cells).toEqual([]);
   });
 
-  it('lowers the score when drivers are present in the hot cell', async () => {
+  it('returns other drivers as bare positions, without the viewer or any id', async () => {
     (global.fetch as jest.Mock).mockImplementation(async (url: any) => {
       if (String(url).includes('/drivers/user/')) {
         return {
@@ -166,7 +163,11 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
         ok: true,
         status: 200,
         json: async () => ({
-          data: [{ driverId: 'd1', latitude: 10.7763, longitude: 106.7003 }],
+          data: [
+            { driverId: 'd1', latitude: 10.7763, longitude: 106.7003 },
+            // Chính người xem: không được trả lại.
+            { driverId: 'driver-1', latitude: 10.7701, longitude: 106.7001 },
+          ],
         }),
       } as Response;
     });
@@ -174,6 +175,8 @@ describe('GET /api/v1/dispatch/demand-heatmap', () => {
       .get('/api/v1/dispatch/demand-heatmap?lat=10.77&lng=106.7&radiusKm=5')
       .set('Authorization', `Bearer ${token(['DRIVER'])}`)
       .expect(200);
-    expect(res.body.cells[0]).toMatchObject({ orders: 2, drivers: 1 });
+    // Số tài xế trong ô vẫn tính cả người xem; chỉ danh sách icon là bỏ người xem.
+    expect(res.body.cells[0]).toMatchObject({ orders: 2, drivers: 2 });
+    expect(res.body.drivers).toEqual([{ lat: 10.7763, lng: 106.7003 }]);
   });
 });
