@@ -3,10 +3,12 @@ import {
   Controller,
   Get,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { DriverAuthGuard } from '../dispatch/driver-auth.guard';
+import type { AuthenticatedDriverRequest } from '../dispatch/driver-auth.guard';
 import { DemandService } from './demand.service';
 import { InternalApiKeyGuard } from './internal-api-key.guard';
 
@@ -19,9 +21,10 @@ export class DemandController {
   @UseGuards(DriverAuthGuard)
   @ApiOperation({
     summary:
-      'Aggregated order demand vs driver supply per grid cell around the driver',
+      'Order count per grid cell plus positions of online drivers around the driver',
   })
   async getHeatmap(
+    @Req() request: AuthenticatedDriverRequest,
     @Query('lat') lat: string,
     @Query('lng') lng: string,
     @Query('radiusKm') radiusKm?: string,
@@ -41,6 +44,7 @@ export class DemandController {
       latitude,
       longitude,
       Number.isFinite(radius) && radius > 0 ? radius : 30,
+      request.driver?.id,
     );
   }
 

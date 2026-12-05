@@ -7,17 +7,28 @@ import { DispatcherOrder } from '../entities/dispatcher-order.entity';
 import { haversineKm } from '../dispatch/geo.util';
 import {
   bucketDemand,
+  buildBands,
+  buildCells,
   CELL_SIZE_DEG,
+  DEFAULT_BAND_STARTS,
+  DemandBand,
   DemandBucket,
   DemandCell,
-  scoreCells,
 } from './demand-grid.util';
 
-/** cellSizeDeg: cạnh ô lưới (độ) để client vẽ đúng ô vuông quanh tâm lat/lng. */
+/**
+ * cellSizeDeg: cạnh ô lưới (độ) để client vẽ đúng ô vuông quanh tâm lat/lng.
+ * bands: các khoảng số đơn để tô màu ô và vẽ chú thích.
+ * drivers: vị trí tài xế đang online quanh người xem (không kèm danh tính,
+ * không gồm chính người xem).
+ */
 export type DemandHeatmap = {
   generatedAt: string;
   cellSizeDeg: number;
+  windowHours: number;
+  bands: DemandBand[];
   cells: DemandCell[];
+  drivers: { lat: number; lng: number }[];
 };
 
 /**
@@ -38,7 +49,8 @@ export type DemandPressure = {
 
 const CACHE_KEY = 'demand:buckets';
 const CACHE_TTL_SECONDS = 120;
-const DEMAND_WINDOW_MS = 5 * 60 * 60_000;
+const DEMAND_WINDOW_HOURS = 5;
+const DEMAND_WINDOW_MS = DEMAND_WINDOW_HOURS * 60 * 60_000;
 const WAITING_WEIGHT = 2;
 const MAX_RADIUS_KM = 30;
 const MAX_CELLS = 300;
@@ -55,6 +67,13 @@ export class DemandService {
   private readonly minOrders = Number(process.env.DEMAND_MIN_ORDERS) > 0
     ? Number(process.env.DEMAND_MIN_ORDERS)
     : 2;
+  /** Khoảng số đơn trên chú thích, vd. DEMAND_ORDER_BANDS=4,7,10 → 2–3, 4–6, 7–9, ≥10. */
+  private readonly bands = buildBands(
+    this.minOrders,
+    process.env.DEMAND_ORDER_BANDS
+      ? process.env.DEMAND_ORDER_BANDS.split(',').map((value) => Number(value.trim()))
+      : DEFAULT_BAND_STARTS,
+  );
   /** Bán kính quanh điểm lấy dùng để đo cung – cầu cho báo giá. */
   private readonly pressureRadiusKm = readPositiveNumberEnv('DEMAND_PRICING_RADIUS_KM', 3);
   /** Chỉ đếm đơn còn chờ được tạo trong ngần này phút — đơn kẹt lâu hơn là việc của điều phối viên. */
@@ -104,6 +123,7 @@ export class DemandService {
     lat: number,
     lng: number,
     radiusKm: number,
+    viewerDriverId?: string,
   ): Promise<DemandHeatmap> {
     const radius = Math.min(Math.max(radiusKm, 1), MAX_RADIUS_KM);
     let cached = await this.readCache();
@@ -111,21 +131,23 @@ export class DemandService {
       await this.refreshDemand();
       cached = await this.readCache();
     }
-    if (!cached)
-      return {
-        generatedAt: new Date().toISOString(),
-        cellSizeDeg: CELL_SIZE_DEG,
-        cells: [],
-      };
 
     const drivers = (await this.fetchFreshDrivers(lat, lng, radius)) ?? [];
-    const cells = scoreCells(cached.buckets, drivers, this.minOrders)
-      .filter((cell) => haversineKm(lat, lng, cell.lat, cell.lng) <= radius)
-      .slice(0, MAX_CELLS);
+    const cells = cached
+      ? buildCells(cached.buckets, drivers, this.minOrders)
+          .filter((cell) => haversineKm(lat, lng, cell.lat, cell.lng) <= radius)
+          .slice(0, MAX_CELLS)
+      : [];
     return {
-      generatedAt: cached.generatedAt,
+      generatedAt: cached?.generatedAt ?? new Date().toISOString(),
       cellSizeDeg: CELL_SIZE_DEG,
+      windowHours: DEMAND_WINDOW_HOURS,
+      bands: this.bands,
       cells,
+      // Người xem đã có marker riêng trên app nên không trả lại vị trí của chính họ.
+      drivers: drivers
+        .filter((driver) => !viewerDriverId || driver.driverId !== viewerDriverId)
+        .map((driver) => ({ lat: driver.lat, lng: driver.lng })),
     };
   }
 
@@ -195,7 +217,7 @@ export class DemandService {
     lat: number,
     lng: number,
     radiusKm: number,
-  ): Promise<{ lat: number; lng: number }[] | null> {
+  ): Promise<{ driverId?: string; lat: number; lng: number }[] | null> {
     const locationUrl = process.env.LOCATION_SERVICE_URL || 'http://localhost:8085';
     const key = process.env.INTERNAL_API_KEY;
     try {
@@ -210,6 +232,7 @@ export class DemandService {
       const payload = await response.json();
       return (Array.isArray(payload?.data) ? payload.data : []).map(
         (d: any) => ({
+          driverId: d.driverId,
           lat: d.latitude,
           lng: d.longitude,
         }),
