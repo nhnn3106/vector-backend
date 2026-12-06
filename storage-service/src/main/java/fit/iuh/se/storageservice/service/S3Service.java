@@ -168,6 +168,69 @@ public class S3Service {
 
     public record StoredFile(byte[] bytes, String contentType) {}
 
+    /** Ảnh gốc tài xế vừa PUT: evidences/{pickup|delivery}/{userId}/{uuid}.{jpg|png}. */
+    private static final java.util.regex.Pattern ORIGINAL_EVIDENCE_KEY = java.util.regex.Pattern.compile(
+            "evidences/(pickup|delivery)/([0-9a-fA-F-]{36})/([0-9a-fA-F-]{36})\\.(jpg|png)");
+
+    /**
+     * Key ảnh bằng chứng gốc của đúng tài xế {@code userId}, hoặc lỗi nếu URL
+     * không phải ảnh gốc của người đó (ảnh người khác, ảnh đã đóng dấu, thư mục khác).
+     */
+    public String ownedOriginalEvidenceKey(String fileUrl, String userId) {
+        String key = bucketKeyOf(fileUrl);
+        java.util.regex.Matcher matcher = ORIGINAL_EVIDENCE_KEY.matcher(key);
+        if (!matcher.matches() || !matcher.group(2).equalsIgnoreCase(userId)) {
+            throw new IllegalArgumentException("Không phải ảnh bằng chứng gốc của tài xế này");
+        }
+        return key;
+    }
+
+    /** Ảnh đã đóng dấu nằm cạnh ảnh gốc, luôn là JPEG: .../{uuid}-stamped.jpg. */
+    public static String stampedKeyOf(String originalKey) {
+        return originalKey.substring(0, originalKey.lastIndexOf('.')) + "-stamped.jpg";
+    }
+
+    public String fileUrlOf(String key) {
+        return String.format("https://%s.s3.%s.amazonaws.com/%s", bucketName, region, key);
+    }
+
+    public boolean evidenceExists(String key) {
+        try {
+            s3Client.headObject(software.amazon.awssdk.services.s3.model.HeadObjectRequest.builder()
+                    .bucket(bucketName).key(key).build());
+            return true;
+        } catch (software.amazon.awssdk.services.s3.model.NoSuchKeyException e) {
+            return false;
+        } catch (software.amazon.awssdk.services.s3.model.S3Exception e) {
+            if (e.statusCode() == 404) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    /** Đọc ảnh bằng chứng; ảnh lớn hơn {@code maxBytes} bị từ chối trước khi tải về. */
+    public byte[] readEvidence(String key, long maxBytes) {
+        var head = s3Client.headObject(software.amazon.awssdk.services.s3.model.HeadObjectRequest.builder()
+                .bucket(bucketName).key(key).build());
+        if (head.contentLength() != null && head.contentLength() > maxBytes) {
+            throw new EvidenceTooLargeException(head.contentLength());
+        }
+        return s3Client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucketName).key(key).build())
+                .asByteArray();
+    }
+
+    public void putEvidenceJpeg(String key, byte[] bytes) {
+        s3Client.putObject(PutObjectRequest.builder().bucket(bucketName).key(key).contentType("image/jpeg").build(),
+                software.amazon.awssdk.core.sync.RequestBody.fromBytes(bytes));
+    }
+
+    public static class EvidenceTooLargeException extends RuntimeException {
+        public EvidenceTooLargeException(long size) {
+            super("Ảnh quá lớn: " + size + " byte");
+        }
+    }
+
     /** URL đọc có hạn cho một ảnh trong đúng thư mục {@code requiredPrefix}. */
     public String generateViewUrl(String fileUrl, String requiredPrefix) {
         String key = bucketKeyOf(fileUrl);
