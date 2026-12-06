@@ -32,7 +32,7 @@ describe('order.created contract (consumer)', () => {
     return { service, orderRepo, dispatchService };
   }
 
-  it('lưu đơn của dispatcher với merchant, điểm lấy và tên kiện từ mẫu', async () => {
+  it('lưu đơn của dispatcher với merchant, điểm lấy, tên kiện và mã kiện từ mẫu', async () => {
     const { service, orderRepo } = build();
 
     await service.processNewOrder(sample);
@@ -44,6 +44,9 @@ describe('order.created contract (consumer)', () => {
       pickupLng: sample.senderLng,
       unitItemNames: {
         [sample.shipmentUnits[0].shipmentUnitId]: sample.shipmentUnits[0].itemName,
+      },
+      unitCodes: {
+        [sample.shipmentUnits[0].shipmentUnitId]: sample.shipmentUnits[0].unitCode,
       },
     });
     expect(orderRepo.save).toHaveBeenCalledTimes(1);

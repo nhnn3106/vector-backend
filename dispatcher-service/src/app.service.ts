@@ -48,6 +48,7 @@ export class AppService {
           pickupLat: Number.isFinite(data.senderLat) ? data.senderLat : null,
           pickupLng: Number.isFinite(data.senderLng) ? data.senderLng : null,
           unitItemNames: this.unitItemNamesOf(data),
+          unitCodes: this.unitCodesOf(data),
         });
         await this.orderRepo.save(dispatcherOrder);
         console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
@@ -130,6 +131,17 @@ export class AppService {
       if (unit?.shipmentUnitId && name) names[unit.shipmentUnitId] = name;
     }
     return Object.keys(names).length > 0 ? names : null;
+  }
+
+  private unitCodesOf(data: any): Record<string, string> | null {
+    if (!Array.isArray(data.shipmentUnits)) return null;
+    const codes: Record<string, string> = {};
+    for (const unit of data.shipmentUnits) {
+      const code =
+        typeof unit?.unitCode === 'string' ? unit.unitCode.trim() : '';
+      if (unit?.shipmentUnitId && code) codes[unit.shipmentUnitId] = code;
+    }
+    return Object.keys(codes).length > 0 ? codes : null;
   }
 
   async processOrderCancellation(data: any) {
