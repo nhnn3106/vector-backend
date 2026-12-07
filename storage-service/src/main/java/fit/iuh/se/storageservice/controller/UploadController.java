@@ -116,6 +116,7 @@ public class UploadController {
                 .contentType(org.springframework.http.MediaType.parseMediaType(file.contentType()))
                 .header(org.springframework.http.HttpHeaders.CACHE_CONTROL, "private, no-store")
                 .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .header("X-Content-Type-Options", "nosniff")
                 .body(file.bytes());
     }
 

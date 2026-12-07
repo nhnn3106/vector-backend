@@ -27,6 +27,13 @@ public class S3Service {
             "driver-portraits/", "driver-national-ids/", "driver-licenses/", "vehicle-registrations/",
             "business-licenses/", "registration/business-licenses/");
 
+    /** Loại tệp được phép tải lên qua presigned URL, kèm đuôi file do server quyết định. */
+    private static final java.util.Map<String, String> ALLOWED_UPLOAD_CONTENT_TYPES = java.util.Map.of(
+            "image/jpeg", ".jpg",
+            "image/png", ".png",
+            "image/webp", ".webp",
+            "application/pdf", ".pdf");
+
     private final S3Presigner s3Presigner;
     /** Đọc file về server để trả thẳng cho admin, không đưa link S3 ra trình duyệt. Null trong test. */
     private final software.amazon.awssdk.services.s3.S3Client s3Client;
@@ -56,12 +63,18 @@ public class S3Service {
      * @return URL có thể dùng để PUT file lên
      */
     public PresignedUrlResponse generatePresignedUrl(String fileName, String contentType, String folderPrefix, String userId) {
-        // Sinh tên file duy nhất tránh trùng lặp
-        String extension = "";
-        if (fileName != null && fileName.contains(".")) {
-            extension = fileName.substring(fileName.lastIndexOf("."));
+        // Chỉ nhận ảnh/PDF: contentType do client gửi được ký thẳng vào URL PUT, nên nếu để
+        // tự do thì có thể tải file text/html lên rồi bắt admin mở (XSS lưu trữ). Đuôi file
+        // do server suy ra từ loại đã kiểm, không lấy từ fileName của client.
+        String normalizedContentType = contentType == null ? "" : contentType.trim().toLowerCase(java.util.Locale.ROOT);
+        String extension = ALLOWED_UPLOAD_CONTENT_TYPES.get(normalizedContentType);
+        if (extension == null) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "Chỉ nhận ảnh JPEG, PNG, WEBP hoặc PDF");
         }
-        
+        contentType = normalizedContentType;
+
         String pathPrefix = folderPrefix;
         if (userId != null && !userId.trim().isEmpty()) {
             pathPrefix = folderPrefix + "/" + userId;
@@ -159,9 +172,14 @@ public class S3Service {
         }
         software.amazon.awssdk.core.ResponseBytes<software.amazon.awssdk.services.s3.model.GetObjectResponse> object =
                 s3Client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucketName).key(key).build());
+        // File cũ có thể đã được tải lên với loại tuỳ ý: chỉ trả lại loại nằm trong whitelist,
+        // còn lại ép về octet-stream để trình duyệt không chạy nó như trang web.
         String contentType = object.response().contentType();
-        if (contentType == null || contentType.isBlank()) {
+        String normalized = contentType == null ? "" : contentType.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!ALLOWED_UPLOAD_CONTENT_TYPES.containsKey(normalized)) {
             contentType = key.toLowerCase().endsWith(".pdf") ? "application/pdf" : "application/octet-stream";
+        } else {
+            contentType = normalized;
         }
         return new StoredFile(object.asByteArray(), contentType);
     }
