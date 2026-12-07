@@ -115,20 +115,25 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
         }
         driverRepository.save(driver);
 
-        // The license and CCCD photos already have a home on Driver itself;
-        // write through instead of duplicating them in the vehicle-document table.
-        if (request.getLicenseImageUrl() != null && !request.getLicenseImageUrl().isBlank()) {
-            driver.setLicenseFrontUrl(request.getLicenseImageUrl());
-        }
-        driver.setNationalIdFrontUrl(request.getNationalIdFrontImageUrl().trim());
-        driver.setNationalIdBackUrl(request.getNationalIdBackImageUrl().trim());
-        driver.setLicenseExpiryDate(licenseExpiryDate);
-        driverRepository.save(driver);
-        // Selfie chụp khi đăng ký là ảnh đại diện của tài xế (admin đối chiếu với
-        // GPLX khi duyệt KYC; doanh nghiệp thấy khi tài xế nhận đơn của họ).
-        if (request.getPortraitImageUrl() != null && !request.getPortraitImageUrl().isBlank()) {
-            driver.getUser().setAvatarUrl(request.getPortraitImageUrl());
-            userRepository.save(driver.getUser());
+        // Hồ sơ đã duyệt thì ảnh chân dung/CCCD/GPLX đã được admin đối chiếu: không ghi đè
+        // im lặng (đổi sang khuôn mặt khác mà không ai duyệt lại), giống như danh tính ở trên.
+        // Muốn đổi thì hồ sơ phải bị thu hồi/từ chối rồi nộp lại.
+        if (driver.getVerifyStatus() != VerifyStatus.APPROVED) {
+            // The license and CCCD photos already have a home on Driver itself;
+            // write through instead of duplicating them in the vehicle-document table.
+            if (request.getLicenseImageUrl() != null && !request.getLicenseImageUrl().isBlank()) {
+                driver.setLicenseFrontUrl(request.getLicenseImageUrl());
+            }
+            driver.setNationalIdFrontUrl(request.getNationalIdFrontImageUrl().trim());
+            driver.setNationalIdBackUrl(request.getNationalIdBackImageUrl().trim());
+            driver.setLicenseExpiryDate(licenseExpiryDate);
+            driverRepository.save(driver);
+            // Selfie chụp khi đăng ký là ảnh đại diện của tài xế (admin đối chiếu với
+            // GPLX khi duyệt KYC; doanh nghiệp thấy khi tài xế nhận đơn của họ).
+            if (request.getPortraitImageUrl() != null && !request.getPortraitImageUrl().isBlank()) {
+                driver.getUser().setAvatarUrl(request.getPortraitImageUrl());
+                userRepository.save(driver.getUser());
+            }
         }
 
         DriverVehicleDocument document = driverVehicleDocumentRepository.findByDriverId(driver.getId())
@@ -144,6 +149,11 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
         document.setVehicleInspectionExpiryDate(inspectionExpiryDate);
         driverVehicleDocumentRepository.save(document);
 
+        // Hồ sơ đã duyệt giữ nguyên ảnh cũ: event cũng phải mang ảnh đang lưu, nếu không fleet
+        // sẽ ghi avatar mới còn iam thì giữ avatar cũ (hai bên lệch nhau).
+        boolean keepStoredPhotos = driver.getVerifyStatus() == VerifyStatus.APPROVED;
+        String eventPortraitUrl = keepStoredPhotos ? driver.getUser().getAvatarUrl() : request.getPortraitImageUrl();
+        String eventLicenseImageUrl = keepStoredPhotos ? driver.getLicenseFrontUrl() : request.getLicenseImageUrl();
         try {
             userEventPublisherService.publishDriverDocumentSubmitted(DriverDocumentSubmittedEvent.builder()
                     .userId(userId)
@@ -152,8 +162,8 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
                     .licenseNumber(driver.getLicenseNumber())
                     .licenseClass(driver.getLicenseClass())
                     .nationalId(driver.getNationalId())
-                    .portraitImageUrl(request.getPortraitImageUrl())
-                    .licenseImageUrl(request.getLicenseImageUrl())
+                    .portraitImageUrl(eventPortraitUrl)
+                    .licenseImageUrl(eventLicenseImageUrl)
                     .vehicleImageUrl(request.getVehicleImageUrl())
                     .vehiclePlateNumber(request.getVehiclePlateNumber())
                     .vehicleType(request.getVehicleType())
