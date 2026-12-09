@@ -51,12 +51,33 @@ const MOCK_DRIVER_ACCOUNTS = Object.freeze([
   { email: 'driver05@vector.test', fullName: 'Vector Driver 05', phoneNumber: '0900000205' }
 ]);
 
-// Dynamic simulator entries resolved from Fleet profiles for the accounts above.
+// Ngoai 5 tai khoan seed o tren, simulator lay THEM moi tai xe da duyet KYC,
+// khong bi khoa tu fleet-service (vd tai xe vua dang ky tren EC2) de test.
+// Tai xe dang ky moi khong co email -> dang nhap simulator-token bang SĐT.
+// Bo qua tai khoan kiem thu tai (perf-drv-NNN, SĐT 0981xxxxxx) cho khoi mo
+// hang tram socket; doi bang SIMULATOR_EXCLUDE_PHONE_PREFIXES (rong = lay het).
+const EXCLUDE_PHONE_PREFIXES = (process.env.SIMULATOR_EXCLUDE_PHONE_PREFIXES ?? '0981')
+  .split(',').map(prefix => prefix.trim()).filter(Boolean);
+// Chu ky lay lai danh sach tai xe de tai xe moi duyet tu hien ra, khong can
+// khoi dong lai simulator.
+const DRIVER_LIST_REFRESH_INTERVAL_MS = Number(process.env.SIMULATOR_DRIVER_REFRESH_MS) || 60 * 1000;
+
+// Dynamic simulator entries resolved from Fleet profiles.
 let drivers = [];
-const driverAccessTokensByEmail = new Map();
+// Token theo SĐT (dinh danh dang nhap ma tai xe nao cung co).
+const driverAccessTokensByPhone = new Map();
 const locationSocketsByDriverId = new Map();
 const dispatchSocketsByDriverId = new Map();
 
+function hasDriverToken(driver) {
+  return driverAccessTokensByPhone.has(driver.phoneNumber);
+}
+
+function driverToken(driver) {
+  return driverAccessTokensByPhone.get(driver.phoneNumber);
+}
+
+// account/driver chi can phoneNumber.
 async function authenticateMockDriver(account) {
   // IAM is exposed through Gateway at /v1/auth. /api/v1/auth is public too,
   // but it is proxied without a path rewrite and reaches an IAM 404.
@@ -66,7 +87,7 @@ async function authenticateMockDriver(account) {
       'Content-Type': 'application/json',
       'X-Internal-Api-Key': INTERNAL_API_KEY || ''
     },
-    body: JSON.stringify({ username: account.email })
+    body: JSON.stringify({ username: account.phoneNumber })
   });
   if (!response.ok) {
     throw new Error(`Simulator token request failed with HTTP ${response.status}`);
@@ -77,10 +98,12 @@ async function authenticateMockDriver(account) {
   if (!accessToken) {
     throw new Error('Simulator token response did not include an access token');
   }
-  driverAccessTokensByEmail.set(account.email, accessToken);
+  driverAccessTokensByPhone.set(account.phoneNumber, accessToken);
 }
 
-async function authenticateMockDrivers() {
+// Lan dau: chi 5 tai khoan seed (can it nhat 1 token de doc danh sach
+// fleet). Sau do: moi tai xe dang co trong danh sach.
+async function authenticateMockDrivers(accounts = drivers.length > 0 ? drivers : MOCK_DRIVER_ACCOUNTS) {
   if (!INTERNAL_API_KEY) {
     console.error(
       'INTERNAL_API_KEY chua duoc cau hinh - driver-simulator khong the lay ' +
@@ -89,28 +112,28 @@ async function authenticateMockDrivers() {
     );
     return;
   }
-  const results = await Promise.allSettled(MOCK_DRIVER_ACCOUNTS.map(authenticateMockDriver));
-  const failedEmails = results
-    .map((result, index) => result.status === 'rejected' ? MOCK_DRIVER_ACCOUNTS[index].email : null)
+  if (accounts.length === 0) return;
+  const results = await Promise.allSettled(accounts.map(authenticateMockDriver));
+  const failedPhones = results
+    .map((result, index) => result.status === 'rejected' ? accounts[index].phoneNumber : null)
     .filter(Boolean);
-  if (failedEmails.length > 0) {
-    console.error(`Could not authenticate mock drivers: ${failedEmails.join(', ')}`);
-  } else {
-    console.log(`Authenticated ${MOCK_DRIVER_ACCOUNTS.length} mock driver sessions for simulator actions`);
+  if (failedPhones.length > 0) {
+    console.error(`Could not authenticate mock drivers: ${failedPhones.join(', ')}`);
   }
+  console.log(`Authenticated ${accounts.length - failedPhones.length}/${accounts.length} driver sessions for simulator actions`);
 }
 
 function connectLocationSocket(driver) {
   if (locationSocketsByDriverId.has(driver.driverId)) return;
 
-  if (!driverAccessTokensByEmail.has(driver.email)) return;
+  if (!hasDriverToken(driver)) return;
 
   const socket = io(API_GATEWAY_URL, {
     path: LOCATION_SOCKET_PATH,
     // Callback instead of a static object: socket.io-client re-invokes this
     // on every (re)connect, so a token refreshed after this socket was first
     // created is still picked up instead of reconnecting with a stale one.
-    auth: (callback) => callback({ token: driverAccessTokensByEmail.get(driver.email) }),
+    auth: (callback) => callback({ token: driverToken(driver) }),
   });
   locationSocketsByDriverId.set(driver.driverId, socket);
 
@@ -128,13 +151,13 @@ function connectLocationSocket(driver) {
 function connectDispatchSocket(driver) {
   if (dispatchSocketsByDriverId.has(driver.driverId)) return;
 
-  if (!driverAccessTokensByEmail.has(driver.email)) return;
+  if (!hasDriverToken(driver)) return;
 
   const socket = io(API_GATEWAY_URL, {
     path: DISPATCH_SOCKET_PATH,
     query: { driverId: driver.driverId },
     // See connectLocationSocket: read the token fresh on every (re)connect.
-    auth: (callback) => callback({ token: driverAccessTokensByEmail.get(driver.email) }),
+    auth: (callback) => callback({ token: driverToken(driver) }),
   });
   dispatchSocketsByDriverId.set(driver.driverId, socket);
 
@@ -191,8 +214,7 @@ function connectDispatchSocket(driver) {
 // mock driver's token is enough to read the driver list — it's not
 // role-restricted, just `anyRequest().authenticated()`.
 function anyDriverAuthHeaders() {
-  for (const account of MOCK_DRIVER_ACCOUNTS) {
-    const token = driverAccessTokensByEmail.get(account.email);
+  for (const token of driverAccessTokensByPhone.values()) {
     if (token) return { Authorization: `Bearer ${token}` };
   }
   return {};
@@ -230,18 +252,18 @@ async function fetchActiveManifestsByDriverId() {
 }
 
 async function fetchPendingAddonOfferForDriver(driver) {
-  if (!driverAccessTokensByEmail.has(driver.email)) return null;
+  if (!hasDriverToken(driver)) return null;
   try {
     const response = await fetch(
       `${API_GATEWAY_URL}/api/v1/drivers/${driver.driverId}/addon-offers?status=PENDING`,
-      { headers: { Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}` } },
+      { headers: { Authorization: `Bearer ${driverToken(driver)}` } },
     );
     if (!response.ok) return null;
     const payload = await response.json();
     const offers = payload?.data || [];
     return offers[0] || null;
   } catch (error) {
-    console.error(`Could not rehydrate add-on offer for ${driver.email}:`, error.message);
+    console.error(`Could not rehydrate add-on offer for ${driver.phoneNumber}:`, error.message);
     return null;
   }
 }
@@ -275,21 +297,45 @@ async function fetchDrivers() {
       const missingAccounts = [];
       const driversNeedingRehydration = [];
 
-      drivers = MOCK_DRIVER_ACCOUNTS.flatMap(account => {
+      // 1) 5 tai khoan seed: khop theo SĐT (khong so ten - ten tren may du
+      // lieu da doi thanh ten that 06/12/2026).
+      const seedPhones = new Set(MOCK_DRIVER_ACCOUNTS.map(account => account.phoneNumber));
+      const selected = MOCK_DRIVER_ACCOUNTS.flatMap(account => {
         const fleetDriver = fleetDriversByPhone.get(account.phoneNumber);
-        if (!fleetDriver || fleetDriver.fullName !== account.fullName) {
+        if (!fleetDriver) {
           missingAccounts.push(account.email);
           return [];
         }
+        // So tren ghim ban do lay tu email (driver01 -> 1), khong tu ten.
+        const pinLabel = String(Number(account.email.match(/\d+/)?.[0] || 0) || '?');
+        return [{ fleetDriver, email: account.email, fallbackName: account.fullName, pinLabel }];
+      });
 
+      // 2) Moi tai xe khac da duyet KYC, khong bi khoa (vd vua dang ky).
+      const registeredDrivers = driverList
+        .filter(driver => driver.phoneNumber && !seedPhones.has(driver.phoneNumber))
+        .filter(driver => driver.verifyStatus === 'APPROVED' && !driver.accountLocked)
+        .filter(driver => !EXCLUDE_PHONE_PREFIXES.some(prefix => driver.phoneNumber.startsWith(prefix)))
+        .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'vi'));
+      registeredDrivers.forEach(fleetDriver => selected.push({
+        fleetDriver,
+        email: null,
+        fallbackName: fleetDriver.phoneNumber,
+        pinLabel: fleetDriver.phoneNumber.slice(-2),
+      }));
+
+      drivers = selected.map(({ fleetDriver, email, fallbackName, pinLabel }) => {
         const existingState = simulatorStateByDriverId.get(fleetDriver.id);
         const driver = {
           driverId: fleetDriver.id,
           userId: fleetDriver.userId,
-          email: account.email,
-          displayName: account.fullName,
-          lat: LAT_MIN + Math.random() * (LAT_MAX - LAT_MIN),
-          lng: LNG_MIN + Math.random() * (LNG_MAX - LNG_MIN),
+          email,
+          phoneNumber: fleetDriver.phoneNumber,
+          displayName: fleetDriver.fullName || fallbackName,
+          pinLabel,
+          // Giu toa do cu khi lam moi danh sach, chi tai xe moi moi random.
+          lat: existingState?.lat ?? LAT_MIN + Math.random() * (LAT_MAX - LAT_MIN),
+          lng: existingState?.lng ?? LNG_MIN + Math.random() * (LNG_MAX - LNG_MIN),
           // Fleet is the operational availability source of truth. The
           // simulator keeps its last generated coordinate but must not keep a
           // stale local ONLINE/OFFLINE state after Dispatcher changes it.
@@ -298,8 +344,23 @@ async function fetchDrivers() {
           addonOffer: existingState?.addonOffer || null,
         };
         if (!existingState) driversNeedingRehydration.push(driver);
-        return [driver];
+        return driver;
       });
+
+      // Tai xe moi xuat hien: lay token truoc khi mo socket.
+      const driversWithoutToken = drivers.filter(driver => !hasDriverToken(driver));
+      if (driversWithoutToken.length > 0) await authenticateMockDrivers(driversWithoutToken);
+
+      // Tai xe roi khoi danh sach (bi khoa, bi thu hoi KYC): dong socket.
+      const currentDriverIds = new Set(drivers.map(driver => driver.driverId));
+      for (const socketsByDriverId of [locationSocketsByDriverId, dispatchSocketsByDriverId]) {
+        for (const [driverId, socket] of socketsByDriverId) {
+          if (!currentDriverIds.has(driverId)) {
+            socket.disconnect();
+            socketsByDriverId.delete(driverId);
+          }
+        }
+      }
 
       drivers.forEach((driver) => {
         connectLocationSocket(driver);
@@ -311,7 +372,10 @@ async function fetchDrivers() {
       if (missingAccounts.length > 0) {
         console.warn(`Mock driver Fleet profiles are not ready: ${missingAccounts.join(', ')}`);
       }
-      console.log(`Resolved ${drivers.length}/${MOCK_DRIVER_ACCOUNTS.length} seeded mock drivers from fleet-service`);
+      if (driversNeedingRehydration.length > 0) {
+        console.log(`Resolved ${drivers.length} drivers from fleet-service `
+          + `(${drivers.length - registeredDrivers.length} seed + ${registeredDrivers.length} registered)`);
+      }
     } else {
       console.error('Failed to fetch drivers from fleet-service, status:', res.status);
     }
@@ -327,7 +391,9 @@ void (async () => {
 // Existing sockets pick up the renewed token on their next reconnect via the
 // auth callback in connectLocationSocket/connectDispatchSocket; HTTP calls
 // pick it up on their next request since they read the map at call time.
-setInterval(authenticateMockDrivers, TOKEN_REFRESH_INTERVAL_MS);
+setInterval(() => authenticateMockDrivers(), TOKEN_REFRESH_INTERVAL_MS);
+// Tai xe moi dang ky/duyet tren EC2 tu hien ra sau toi da 1 chu ky.
+setInterval(fetchDrivers, DRIVER_LIST_REFRESH_INTERVAL_MS);
 
 async function syncFleetDriverStatuses() {
   try {
@@ -389,15 +455,15 @@ app.post('/api/drivers/:id/status', async (req, res) => {
   }
 
   try {
-    if (!driverAccessTokensByEmail.has(driver.email)) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find(account => account.email === driver.email));
+    if (!hasDriverToken(driver)) {
+      await authenticateMockDriver(driver);
     }
 
     const response = await fetch(`${API_GATEWAY_URL}/api/v1/drivers/${driver.driverId}/status`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}`,
+        Authorization: `Bearer ${driverToken(driver)}`,
       },
       body: JSON.stringify({ status: req.body.status }),
     });
@@ -409,7 +475,7 @@ app.post('/api/drivers/:id/status', async (req, res) => {
     driver.status = req.body.status;
     return res.json(driver);
   } catch (error) {
-    console.error(`Could not update status for ${driver.email}:`, error.message);
+    console.error(`Could not update status for ${driver.phoneNumber}:`, error.message);
     return res.status(502).json({ error: 'Could not contact API Gateway' });
   }
 });
@@ -431,7 +497,7 @@ app.get('/api/drivers/:id/orders', async (req, res) => {
     const manifests = Array.isArray(payload) ? payload : (payload.data || []);
     res.json(manifests.filter((manifest) => manifest.driverId === driver.driverId));
   } catch (error) {
-    console.error(`Could not fetch order history for ${driver.email}:`, error.message);
+    console.error(`Could not fetch order history for ${driver.phoneNumber}:`, error.message);
     res.status(502).json({ error: 'Could not contact API Gateway' });
   }
 });
@@ -443,12 +509,12 @@ app.get('/api/drivers/:id/wallet', async (req, res) => {
   }
 
   try {
-    if (!driverAccessTokensByEmail.has(driver.email)) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+    if (!hasDriverToken(driver)) {
+      await authenticateMockDriver(driver);
     }
 
     const response = await fetch(`${API_GATEWAY_URL}/api/v1/wallets/user/${driver.userId}`, {
-      headers: { Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}` },
+      headers: { Authorization: `Bearer ${driverToken(driver)}` },
     });
     if (!response.ok) {
       return res.status(response.status).send(await response.text());
@@ -456,7 +522,7 @@ app.get('/api/drivers/:id/wallet', async (req, res) => {
     const payload = await response.json();
     res.json(payload?.data || payload);
   } catch (error) {
-    console.error(`Could not fetch wallet for ${driver.email}:`, error.message);
+    console.error(`Could not fetch wallet for ${driver.phoneNumber}:`, error.message);
     res.status(502).json({ error: 'Could not contact API Gateway' });
   }
 });
@@ -473,22 +539,22 @@ app.post('/api/drivers/:id/wallet/deposit', async (req, res) => {
   }
 
   try {
-    if (!driverAccessTokensByEmail.has(driver.email)) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+    if (!hasDriverToken(driver)) {
+      await authenticateMockDriver(driver);
     }
 
     const send = async () => fetch(`${API_GATEWAY_URL}/api/v1/wallets/user/${driver.userId}/simulate-deposit`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}`,
+        Authorization: `Bearer ${driverToken(driver)}`,
       },
       body: JSON.stringify({ amount: req.body.amount, type: req.body.type }),
     });
 
     let response = await send();
     if (response.status === 401) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+      await authenticateMockDriver(driver);
       response = await send();
     }
 
@@ -497,7 +563,7 @@ app.post('/api/drivers/:id/wallet/deposit', async (req, res) => {
     }
     res.json(await response.json());
   } catch (error) {
-    console.error(`Could not simulate deposit for ${driver.email}:`, error.message);
+    console.error(`Could not simulate deposit for ${driver.phoneNumber}:`, error.message);
     res.status(502).json({ error: 'Could not contact API Gateway' });
   }
 });
@@ -509,22 +575,22 @@ async function forwardDispatcherAction(req, res, path) {
   }
 
   try {
-    if (!driverAccessTokensByEmail.has(driver.email)) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+    if (!hasDriverToken(driver)) {
+      await authenticateMockDriver(driver);
     }
 
     const send = async () => fetch(`${API_GATEWAY_URL}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}`
+        Authorization: `Bearer ${driverToken(driver)}`
       },
       body: JSON.stringify({ driverId: driver.driverId })
     });
 
     let response = await send();
     if (response.status === 401) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+      await authenticateMockDriver(driver);
       response = await send();
     }
 
@@ -533,7 +599,7 @@ async function forwardDispatcherAction(req, res, path) {
       .type(response.headers.get('content-type') || 'application/json')
       .send(payload);
   } catch (error) {
-    console.error(`Dispatcher action ${path} failed for ${driver.email}:`, error.message);
+    console.error(`Dispatcher action ${path} failed for ${driver.phoneNumber}:`, error.message);
     res.status(502).json({ error: 'Could not authenticate the mock driver or contact dispatcher-service' });
   }
 }
@@ -550,8 +616,8 @@ async function reportAccident(req, res) {
   }
 
   try {
-    if (!driverAccessTokensByEmail.has(driver.email)) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+    if (!hasDriverToken(driver)) {
+      await authenticateMockDriver(driver);
     }
 
     // BREAKDOWN (hỏng xe) đi chung luồng tai nạn. withoutLocation: giả lập app
@@ -575,14 +641,14 @@ async function reportAccident(req, res) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}`
+        Authorization: `Bearer ${driverToken(driver)}`
       },
       body: JSON.stringify(body)
     });
 
     let response = await send();
     if (response.status === 401) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+      await authenticateMockDriver(driver);
       response = await send();
     }
 
@@ -591,7 +657,7 @@ async function reportAccident(req, res) {
       .type(response.headers.get('content-type') || 'application/json')
       .send(payload);
   } catch (error) {
-    console.error(`Report accident failed for ${driver.email}:`, error.message);
+    console.error(`Report accident failed for ${driver.phoneNumber}:`, error.message);
     res.status(502).json({ error: 'Could not authenticate the mock driver or contact fleet-service' });
   }
 }
@@ -603,15 +669,15 @@ async function updateManifestStopStatus(req, res) {
   }
 
   try {
-    if (!driverAccessTokensByEmail.has(driver.email)) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+    if (!hasDriverToken(driver)) {
+      await authenticateMockDriver(driver);
     }
 
     const send = async () => fetch(`${API_GATEWAY_URL}/api/v1/manifests/stops/${req.params.stopId}/status`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}`
+        Authorization: `Bearer ${driverToken(driver)}`
       },
       body: JSON.stringify({
         status: req.body.status,
@@ -624,7 +690,7 @@ async function updateManifestStopStatus(req, res) {
 
     let response = await send();
     if (response.status === 401) {
-      await authenticateMockDriver(MOCK_DRIVER_ACCOUNTS.find((account) => account.email === driver.email));
+      await authenticateMockDriver(driver);
       response = await send();
     }
 
@@ -644,7 +710,7 @@ async function updateManifestStopStatus(req, res) {
     // outside /v1/auth — this call needs one too, even though the PATCH's
     // token would still be fresh here.
     const manifestRes = await fetch(`${API_GATEWAY_URL}/api/v1/manifests/${req.params.manifestId}`, {
-      headers: { Authorization: `Bearer ${driverAccessTokensByEmail.get(driver.email)}` },
+      headers: { Authorization: `Bearer ${driverToken(driver)}` },
     });
     if (!manifestRes.ok) {
       return res.status(502).json({ error: 'Stop status updated, but failed to refresh manifest details' });
@@ -654,7 +720,7 @@ async function updateManifestStopStatus(req, res) {
     driver.activeManifest = manifestPayload.data || manifestPayload;
     return res.json({ success: true, data: driver.activeManifest });
   } catch (error) {
-    console.error(`Stop status update failed for ${driver.email}:`, error.message);
+    console.error(`Stop status update failed for ${driver.phoneNumber}:`, error.message);
     return res.status(502).json({ error: 'Could not authenticate the mock driver or contact dispatcher-service' });
   }
 }
