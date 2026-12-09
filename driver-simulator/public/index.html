@@ -35,7 +35,10 @@
                         <h2 class="text-lg font-bold text-gray-800" title="Driver ID">
                             {{ driver.displayName }}
                         </h2>
-                        <p class="text-sm text-gray-600">{{ driver.email }}</p>
+                        <p class="text-sm text-gray-600">
+                            {{ driver.phoneNumber }}<span v-if="driver.email"> · {{ driver.email }}</span>
+                            <span v-else class="ml-1 px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 text-xs">đăng ký mới</span>
+                        </p>
                         <p class="text-xs text-gray-500 font-mono">{{ driver.driverId }}</p>
                     </div>
                     
@@ -290,7 +293,7 @@
                 driverIcon(driver) {
                     return L.divIcon({
                         className: '',
-                        html: `<div class="driver-pin" style="background:${this.driverColor(driver.status)}">${driver.displayName.replace(/[^0-9]/g, '') || '?'}</div>`,
+                        html: `<div class="driver-pin" style="background:${this.driverColor(driver.status)}">${driver.pinLabel || driver.displayName.replace(/[^0-9]/g, '') || '?'}</div>`,
                         iconSize: [28, 28],
                         iconAnchor: [14, 14],
                     });
