@@ -178,7 +178,7 @@ public class GeminiDocumentVisionService {
     }
 
     /**
-     * Thông báo chặn khi hạn in trên giấy đã qua (theo ngày giờ Việt Nam).
+     * Thông báo chặn khi hạn GPLX in trên giấy đã qua (theo ngày giờ Việt Nam).
      * Không đọc được hạn thì không chặn ở đây — bước nộp hồ sơ bắt tài xế
      * nhập hạn và kiểm lại.
      */
@@ -191,13 +191,8 @@ public class GeminiDocumentVisionService {
                             + ". Vui lòng dùng GPLX còn hạn.")
                     .orElse(null);
         }
-        if (fields instanceof VehicleRegistrationFields vehicle) {
-            return DocumentExpiry.dateOf(vehicle.getInspectionExpiryDate())
-                    .filter(expiry -> DocumentExpiry.isExpired(expiry, today))
-                    .map(expiry -> "Giấy đăng kiểm đã hết hạn (hạn đến ngày " + DocumentExpiry.format(expiry) + ")"
-                            + ". Vui lòng đăng kiểm lại xe trước khi đăng ký.")
-                    .orElse(null);
-        }
+        // Giấy đăng kiểm hết hạn không bị chặn: vẫn trả các trường đã đọc để tự điền,
+        // app tự cảnh báo từ inspectionExpiryDate.
         return null;
     }
 

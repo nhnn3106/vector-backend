@@ -57,7 +57,8 @@ class DriverDocumentExpiryMonitorTest {
     }
 
     private void inspectionExpiresOn(LocalDate date) {
-        when(driverVehicleDocumentRepository.findByDriverId(driver.getId())).thenReturn(Optional.of(
+        // lenient: monitor không còn đọc đăng kiểm — test chứng minh hạn đăng kiểm không ảnh hưởng.
+        org.mockito.Mockito.lenient().when(driverVehicleDocumentRepository.findByDriverId(driver.getId())).thenReturn(Optional.of(
                 DriverVehicleDocument.builder().vehicleInspectionExpiryDate(DocumentExpiry.format(date)).build()));
     }
 
@@ -84,13 +85,12 @@ class DriverDocumentExpiryMonitorTest {
     }
 
     @Test
-    void anInspectionExpiringTodayIsWarnedButNotRevoked() {
+    void anInspectionExpiringTodayIsNotTrackedAtAll() {
         inspectionExpiresOn(TODAY);
 
         monitor.checkAll(TODAY);
 
-        Map<String, Object> payload = publishedBroadcast();
-        assertTrue(((String) payload.get("broadcastId")).endsWith(":INSPECTION:2026-10-23:1"));
+        verify(userEventPublisher, never()).publishNotificationBroadcast(any());
         assertEquals(VerifyStatus.APPROVED, driver.getVerifyStatus());
     }
 
@@ -107,15 +107,15 @@ class DriverDocumentExpiryMonitorTest {
     }
 
     @Test
-    void anExpiredInspectionRevokesKycAndTellsFleetAndTheDriver() {
-        driver.setLicenseExpiryDate(DocumentExpiry.format(TODAY.plusDays(3)));
-        inspectionExpiresOn(TODAY.minusDays(1));
+    void anExpiredLicenseRevokesKycAndTellsFleetAndTheDriver() {
+        driver.setLicenseExpiryDate(DocumentExpiry.format(TODAY.minusDays(1)));
+        inspectionExpiresOn(TODAY.plusDays(90));
 
         DriverDocumentExpiryMonitor.CheckResult result = monitor.checkAll(TODAY);
 
         assertEquals(new DriverDocumentExpiryMonitor.CheckResult(1, 0, 1), result);
         assertEquals(VerifyStatus.REJECTED, driver.getVerifyStatus());
-        assertTrue(driver.getRejectReason().contains("Giấy đăng kiểm đã hết hạn (hạn đến ngày 22/10/2026)"));
+        assertTrue(driver.getRejectReason().contains("Giấy phép lái xe đã hết hạn (hạn đến ngày 22/10/2026)"));
         verify(driverRepository).save(driver);
 
         ArgumentCaptor<DriverVerifiedEvent> verified = ArgumentCaptor.forClass(DriverVerifiedEvent.class);
@@ -126,7 +126,7 @@ class DriverDocumentExpiryMonitorTest {
         ArgumentCaptor<KycReviewedEvent> reviewed = ArgumentCaptor.forClass(KycReviewedEvent.class);
         verify(userEventPublisher).publishKycReviewed(reviewed.capture());
         assertEquals(driver.getRejectReason(), reviewed.getValue().getRejectReason());
-        // Đã thu hồi thì không gửi thêm nhắc "sắp hết hạn" cho GPLX.
+        // Đã thu hồi thì không gửi thêm nhắc "sắp hết hạn".
         verify(userEventPublisher, never()).publishNotificationBroadcast(any());
     }
 }

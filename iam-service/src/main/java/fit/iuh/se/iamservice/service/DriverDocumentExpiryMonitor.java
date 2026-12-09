@@ -109,10 +109,7 @@ public class DriverDocumentExpiryMonitor {
         List<DocumentDeadline> deadlines = new ArrayList<>();
         DocumentExpiry.dateOf(driver.getLicenseExpiryDate())
                 .ifPresent(date -> deadlines.add(new DocumentDeadline(DocumentKind.LICENSE, date)));
-        driverVehicleDocumentRepository.findByDriverId(driver.getId())
-                .map(DriverVehicleDocument::getVehicleInspectionExpiryDate)
-                .flatMap(DocumentExpiry::dateOf)
-                .ifPresent(date -> deadlines.add(new DocumentDeadline(DocumentKind.INSPECTION, date)));
+        // Giấy đăng kiểm không theo dõi: hết hạn không nhắc, không thu hồi KYC.
 
         List<DocumentDeadline> expired = deadlines.stream()
                 .filter(deadline -> DocumentExpiry.isExpired(deadline.expiryDate(), today))
