@@ -96,7 +96,11 @@ public class GeminiDocumentVisionService {
         // bị treo (rớt gói tin, half-open connection) thì request-thread đợi vô
         // thời hạn, không bao giờ vào catch (RestClientException) bên dưới để trả
         // lỗi cho client, và cũng không bao giờ được giải phóng lại vào pool.
+        // Ép HTTP/1.1: trên EC2 (trong Docker) yêu cầu kèm ảnh ~100 KB qua HTTP/2 của
+        // JDK bị treo tới hết read-timeout, trong khi curl (HTTP/1.1) cùng máy trả lời
+        // trong dưới 1 giây.
         HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(15))
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
