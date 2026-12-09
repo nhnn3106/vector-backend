@@ -67,11 +67,7 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
         }
         String inspectionExpiryDate;
         if (DocumentExpiry.parse(request.getVehicleInspectionExpiryDate()) instanceof DocumentExpiry.Dated dated) {
-            if (DocumentExpiry.isExpired(dated.date(), today)) {
-                return AuthResponse.builder().status(400)
-                        .message("Giấy đăng kiểm đã hết hạn (hạn đến ngày " + DocumentExpiry.format(dated.date())
-                                + "). Vui lòng đăng kiểm lại xe.").build();
-            }
+            // Đăng kiểm hết hạn vẫn nhận (app chỉ cảnh báo); chỉ bắt buộc đúng định dạng ngày.
             inspectionExpiryDate = DocumentExpiry.format(dated.date());
         } else {
             return AuthResponse.builder().status(400)

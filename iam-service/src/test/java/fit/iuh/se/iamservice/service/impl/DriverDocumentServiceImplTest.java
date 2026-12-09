@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -171,16 +172,15 @@ class DriverDocumentServiceImplTest {
     }
 
     @Test
-    void anExpiredInspectionCertificateIsRefused() {
+    void anExpiredInspectionCertificateIsStillAccepted() {
         driver.setVerifyStatus(VerifyStatus.REJECTED);
         DriverVehicleDocumentRequest request = resubmission();
         request.setVehicleInspectionExpiryDate(daysFromToday(-30));
 
         AuthResponse response = service.submitDocuments(userId, request);
 
-        assertEquals(400, response.getStatus());
-        assertTrue(response.getMessage().contains("Giấy đăng kiểm đã hết hạn"));
-        verify(driverRepository, never()).save(any());
+        assertEquals(200, response.getStatus());
+        verify(driverRepository, atLeastOnce()).save(any());
     }
 
     @Test

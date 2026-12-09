@@ -41,7 +41,7 @@ class DocumentExpiryTest {
     }
 
     @Test
-    void scanRefusesExpiredLicensesAndInspectionCertificatesOnly() {
+    void scanRefusesExpiredLicensesButOnlyWarnsOnInspectionCertificates() {
         String yesterday = DocumentExpiry.format(DocumentExpiry.today().minusDays(1));
         String nextYear = DocumentExpiry.format(DocumentExpiry.today().plusYears(1));
 
@@ -55,7 +55,8 @@ class DocumentExpiryTest {
 
         String inspectionMessage = GeminiDocumentVisionService.expiredDocumentMessage(
                 VehicleRegistrationFields.builder().inspectionExpiryDate(yesterday).build());
-        assertTrue(inspectionMessage.startsWith("Giấy đăng kiểm đã hết hạn"));
+        // Đăng kiểm hết hạn không bị chặn: vẫn tự điền, app tự cảnh báo.
+        assertNull(inspectionMessage);
         assertNull(GeminiDocumentVisionService.expiredDocumentMessage(
                 VehicleRegistrationFields.builder().inspectionExpiryDate(nextYear).build()));
 
