@@ -94,6 +94,13 @@ export class DispatcherOrder {
   @Column({ name: 'unit_item_names', type: 'jsonb', nullable: true })
   unitItemNames: Record<string, string> | null;
 
+  /**
+   * shipmentUnitId -> mã kiện (vd ORD-12-P001), chụp từ order.created. Cùng
+   * subscriber trên gắn packageCodes cho stop, để đóng dấu lên ảnh bằng chứng.
+   */
+  @Column({ name: 'unit_codes', type: 'jsonb', nullable: true })
+  unitCodes: Record<string, string> | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

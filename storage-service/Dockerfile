@@ -11,6 +11,9 @@ RUN --mount=type=cache,id=vector-maven-repository,target=/root/.m2,sharing=locke
 # Run stage
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
+# JRE alpine không có font nào: Java2D cần fontconfig + DejaVu (đủ dấu tiếng Việt)
+# để đóng dấu chữ lên ảnh bằng chứng (EvidenceStampRenderer).
+RUN apk add --no-cache fontconfig ttf-dejavu
 RUN addgroup -S app && adduser -S app -G app
 COPY --from=builder --chown=app:app /app/target/*.jar app.jar
 USER app
