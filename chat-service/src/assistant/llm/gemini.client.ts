@@ -36,7 +36,7 @@ export class GeminiClient {
   private readonly logger = new Logger(GeminiClient.name);
   private readonly apiKey = process.env.GEMINI_API_KEY ?? '';
   private readonly model =
-    process.env.ASSISTANT_GEMINI_MODEL || process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
+    process.env.ASSISTANT_GEMINI_MODEL || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
   isConfigured(): boolean {
     return !!this.apiKey;
