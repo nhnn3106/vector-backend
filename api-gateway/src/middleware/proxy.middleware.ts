@@ -215,6 +215,14 @@ export class ProxyMiddleware implements NestMiddleware {
     const pathname = this.getPathname(req.originalUrl);
     console.log(`[API Gateway] Incoming: ${req.method} ${req.originalUrl}`);
 
+    // Trang /admin/logs: gateway tự trả lời (AdminLogsController đọc log qua
+    // docker-socket-proxy), không chuyển tiếp. Phải thoát TRƯỚC khi ghi đè
+    // req.url bên dưới: Express ghép lại tiền tố đã cắt vào req.url sau next(),
+    // url đầy đủ sẽ bị nhân đôi và router của Nest trả 404.
+    if (/^\/api\/v1\/admin\/logs(?:\/|$)/.test(pathname)) {
+      return next();
+    }
+
     // Nest's route matcher can strip a prefix. Preserve the complete path for
     // every downstream service and for pathRewrite rules below.
     req.url = req.originalUrl;
