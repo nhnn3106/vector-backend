@@ -597,6 +597,21 @@ services:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8089"]
     restart: unless-stopped
 
+  # Cua doc log cho trang /admin/logs (api-gateway -> AdminLogsController).
+  # Gateway KHONG gan thang docker.sock: di qua proxy nay, chi mo CONTAINERS
+  # (liet ke + doc log), con POST/DELETE, exec, images, networks... deu bi chan.
+  # Khong publish cong ra host; chi mang noi bo compose goi duoc.
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: vector_docker_socket_proxy
+    mem_limit: 64m
+    environment:
+      - CONTAINERS=1
+      - POST=0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+
   api-gateway:
     build:
       context: ./api-gateway
@@ -621,6 +636,8 @@ services:
       - PAYMENT_SERVICE_URL=http://payment-service:8084
       - CHAT_SERVICE_URL=http://chat-service:8089
       - NOTIFICATION_SERVICE_URL=http://notification-service:8090
+      # /admin/logs doc log container qua docker-socket-proxy (chi quyen doc).
+      - DOCKER_API_URL=http://docker-socket-proxy:2375
       - JWT_SECRET=${JWT_SECRET}
       - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
