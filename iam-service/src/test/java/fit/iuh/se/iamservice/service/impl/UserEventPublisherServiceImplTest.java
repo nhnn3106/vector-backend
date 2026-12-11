@@ -8,7 +8,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import fit.iuh.se.iamservice.outbox.OutboxWriter;
 
 import java.util.UUID;
 
@@ -16,7 +16,7 @@ import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
 class UserEventPublisherServiceImplTest {
-    @Mock private RabbitTemplate rabbitTemplate;
+    @Mock private OutboxWriter outbox;
     @InjectMocks private UserEventPublisherServiceImpl publisher;
 
     @Test
@@ -28,7 +28,7 @@ class UserEventPublisherServiceImplTest {
 
         publisher.publishDriverCreated(event);
 
-        verify(rabbitTemplate).convertAndSend(
+        verify(outbox).enqueue("User:" + event.getUserId(), "DriverCreated",
                 RabbitMQConfig.USER_EXCHANGE, RabbitMQConfig.DRIVER_CREATED_ROUTING_KEY, event);
     }
 
@@ -40,7 +40,7 @@ class UserEventPublisherServiceImplTest {
 
         publisher.publishDriverVerified(event);
 
-        verify(rabbitTemplate).convertAndSend(
+        verify(outbox).enqueue("User:" + event.getUserId(), "DriverVerified",
                 RabbitMQConfig.USER_EXCHANGE, RabbitMQConfig.DRIVER_VERIFIED_ROUTING_KEY, event);
     }
 }

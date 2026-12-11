@@ -39,8 +39,6 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -139,7 +137,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         // session:revoked để các socket đang mở ngắt kết nối.
         authService.revokeAllSessions(user.getId());
 
-        publishAfterCommit(UserAccountLockChangedEvent.builder()
+        publishInTransaction(UserAccountLockChangedEvent.builder()
                 .userId(user.getId())
                 .locked(true)
                 .reason(reason)
@@ -180,7 +178,7 @@ public class AdminUserServiceImpl implements AdminUserService {
 
         if (wasAdminLocked) {
             // Mở khoá chỉ gỡ chặn; tài xế vẫn phải tự bật nhận chuyến lại trên app.
-            publishAfterCommit(UserAccountLockChangedEvent.builder()
+            publishInTransaction(UserAccountLockChangedEvent.builder()
                     .userId(user.getId())
                     .locked(false)
                     .reason(note)
@@ -480,27 +478,11 @@ public class AdminUserServiceImpl implements AdminUserService {
     }
 
     /**
-     * Chỉ phát event khi transaction đã commit - khoá bị rollback thì fleet không
-     * được nhận lệnh chặn tài xế. Rabbit lỗi chỉ ghi log: đăng nhập/phiên đã bị
-     * chặn trong iam, và tài xế mất GPS sau khi bị đá ra cũng tự rơi về OFFLINE.
+     * Ghi event vào outbox TRONG transaction khoá/mở khoá: khoá bị rollback thì
+     * event cũng mất (fleet không nhận lệnh chặn tài xế), commit xong OutboxRelay
+     * mới gửi và tự thử lại nếu RabbitMQ đang lỗi.
      */
-    private void publishAfterCommit(UserAccountLockChangedEvent event) {
-        Runnable publish = () -> {
-            try {
-                userEventPublisher.publishAccountLockChanged(event);
-            } catch (RuntimeException exception) {
-                log.error("Could not publish account lock change for user {}: {}", event.getUserId(), exception.getMessage());
-            }
-        };
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    publish.run();
-                }
-            });
-        } else {
-            publish.run();
-        }
+    private void publishInTransaction(UserAccountLockChangedEvent event) {
+        userEventPublisher.publishAccountLockChanged(event);
     }
 }
