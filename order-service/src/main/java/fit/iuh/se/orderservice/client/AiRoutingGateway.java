@@ -2,6 +2,7 @@ package fit.iuh.se.orderservice.client;
 
 import fit.iuh.se.orderservice.config.HttpClients;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryRegistry;
@@ -16,8 +17,12 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 
 /**
- * Cổng gọi ai-routing-service. Báo giá là POST nhưng chỉ tính toán, không ghi
- * trạng thái, nên retry được như lời gọi đọc.
+ * Cổng gọi ai-routing-service.
+ *
+ * <p>Báo giá dùng breaker riêng ({@link ResilienceConfig#AI_ROUTING_PRICING}, chỉ tính
+ * lỗi kết nối/timeout) và KHÔNG retry: báo giá tốn CPU (tìm đường), thử lại lúc
+ * pricing quá tải chỉ làm tải nặng thêm (kiểm thử tải 24/11/2026). Lấy cường độ mưa
+ * vẫn dùng breaker + retry chung.
  */
 @Component
 public class AiRoutingGateway {
@@ -29,6 +34,7 @@ public class AiRoutingGateway {
     private final RestClient rainClient;
     private final String internalApiKey;
     private final CircuitBreaker breaker;
+    private final CircuitBreaker quoteBreaker;
     private final Retry retry;
 
     public AiRoutingGateway(
@@ -37,7 +43,8 @@ public class AiRoutingGateway {
             @Value("${ai-routing-service.quote-timeout-ms:5000}") long quoteTimeoutMs,
             @Value("${tier.driver.rain-timeout-ms:3000}") int rainTimeoutMs,
             CircuitBreakerRegistry breakers,
-            RetryRegistry retries) {
+            RetryRegistry retries,
+            CircuitBreakerConfig pricingBreakerConfig) {
         this.quoteClient = RestClient.builder()
                 .requestFactory(HttpClients.requestFactory(Duration.ofSeconds(2), Duration.ofMillis(quoteTimeoutMs)))
                 .baseUrl(aiRoutingServiceUrl)
@@ -48,6 +55,7 @@ public class AiRoutingGateway {
                 .build();
         this.internalApiKey = internalApiKey;
         this.breaker = breakers.circuitBreaker(ResilienceConfig.AI_ROUTING);
+        this.quoteBreaker = breakers.circuitBreaker(ResilienceConfig.AI_ROUTING_PRICING, pricingBreakerConfig);
         this.retry = retries.retry(ResilienceConfig.AI_ROUTING);
     }
 
@@ -55,9 +63,9 @@ public class AiRoutingGateway {
         return StringUtils.hasText(internalApiKey);
     }
 
-    /** POST báo giá (không gắn khoá nội bộ, như trước đây). */
+    /** POST báo giá (không gắn khoá nội bộ, như trước đây). Không retry. */
     public <T> T quote(Object payload, Class<T> type) {
-        return Resilient.call(breaker, retry, () -> quoteClient.post()
+        return Resilient.call(quoteBreaker, null, () -> quoteClient.post()
                 .uri("/api/v1/pricing/quote")
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(payload)

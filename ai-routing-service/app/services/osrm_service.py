@@ -45,13 +45,18 @@ class OsrmService:
         self.max_snap_meters = max_snap_meters or _max_snap_meters()
 
     async def get_route(
-        self, coordinates: List[Tuple[float, float]], include_geometry: bool = True
+        self,
+        coordinates: List[Tuple[float, float]],
+        include_geometry: bool = True,
+        timeout_seconds: float = 10.0,
     ) -> Dict[str, Any]:
         """
         Fetch routing details between sequential coordinates.
         coordinates format: list of (lon, lat) tuples.
         include_geometry=False: chỉ cần quãng đường/thời gian (báo giá) nên không bắt
         OSRM dựng và gửi cả đường vẽ.
+        timeout_seconds: báo giá đặt ngắn (QUOTE_OSRM_TIMEOUT_MS) để rơi về ước tính
+        thay vì bắt doanh nghiệp chờ khi OSRM đang bận ma trận VRP.
         """
         # Format: lon1,lat1;lon2,lat2;...
         coord_str = ";".join([f"{lon:.6f},{lat:.6f}" for lon, lat in coordinates])
@@ -63,7 +68,7 @@ class OsrmService:
             "steps": "false"
         }
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
             try:
                 response = await client.get(url, params=params)
                 response.raise_for_status()

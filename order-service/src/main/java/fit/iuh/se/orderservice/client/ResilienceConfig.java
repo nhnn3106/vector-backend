@@ -36,6 +36,8 @@ public class ResilienceConfig {
     public static final String IAM = "iam";
     public static final String DISPATCHER = "dispatcher";
     public static final String AI_ROUTING = "ai-routing";
+    /** Báo giá: breaker riêng, xem {@link #pricingBreakerConfig}. */
+    public static final String AI_ROUTING_PRICING = "ai-routing-pricing";
     public static final String ORDER = "order";
 
     @Bean
@@ -54,6 +56,43 @@ public class ResilienceConfig {
             @Value("${app.resilience.retry-extra-attempts:2}") int extraAttempts,
             @Value("${app.resilience.retry-wait-ms:200}") long waitMs) {
         return newRetryRegistry(extraAttempts, Duration.ofMillis(waitMs));
+    }
+
+    /**
+     * Breaker riêng cho báo giá (kiểm thử tải 24/11/2026). Breaker chung tính cả 5xx, nên
+     * khi ai-routing-pricing bận và trả 503 thì breaker mở 30 s, lượt nửa mở lại gặp lúc
+     * quá tải và mở tiếp: 1.609 lượt tạo đơn bị từ chối dù pricing vẫn đang trả lời.
+     * Ở đây chỉ tính lỗi kết nối/timeout (đích chết hoặc treo thật); 5xx là đích còn sống,
+     * trả lời nhanh, để nó tự từ chối. Mở ngắn hơn để hồi phục sớm.
+     */
+    @Bean
+    public CircuitBreakerConfig pricingBreakerConfig(
+            @Value("${app.resilience.pricing.window-size:50}") int windowSize,
+            @Value("${app.resilience.pricing.minimum-calls:20}") int minimumCalls,
+            @Value("${app.resilience.pricing.failure-rate-threshold:50}") float failureRateThreshold,
+            @Value("${app.resilience.pricing.open-duration-ms:10000}") long openDurationMs,
+            @Value("${app.resilience.pricing.half-open-calls:10}") int halfOpenCalls) {
+        return newPricingBreakerConfig(windowSize, minimumCalls, failureRateThreshold,
+                Duration.ofMillis(openDurationMs), halfOpenCalls);
+    }
+
+    public static CircuitBreakerConfig newPricingBreakerConfig(
+            int windowSize, int minimumCalls, float failureRateThreshold, Duration openDuration, int halfOpenCalls) {
+        return CircuitBreakerConfig.custom()
+                .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
+                .slidingWindowSize(windowSize)
+                .minimumNumberOfCalls(minimumCalls)
+                .failureRateThreshold(failureRateThreshold)
+                .waitDurationInOpenState(openDuration)
+                .permittedNumberOfCallsInHalfOpenState(halfOpenCalls)
+                .recordExceptions(ResourceAccessException.class)
+                .ignoreExceptions(HttpClientErrorException.class, HttpServerErrorException.class)
+                .build();
+    }
+
+    /** Mặc định của breaker báo giá (cửa sổ 50, tối thiểu 20, 50%, mở 10s, nửa mở 10) — dùng cho test. */
+    public static CircuitBreakerConfig defaultPricingBreakerConfig() {
+        return newPricingBreakerConfig(50, 20, 50f, Duration.ofSeconds(10), 10);
     }
 
     public static CircuitBreakerRegistry newCircuitBreakerRegistry(

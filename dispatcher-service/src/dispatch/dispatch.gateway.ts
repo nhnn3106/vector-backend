@@ -10,7 +10,6 @@ import { Inject, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import Redis from 'ioredis';
 import { DriverManifestListCache } from './driver-manifest-list.cache';
-import { ManifestStatus } from '../entities/statuses';
 
 type JwtClaims = {
   sub?: string;
@@ -223,24 +222,17 @@ export class DispatchGateway
         `Driver ${driverId} is not connected to DispatchGateway`,
       );
     }
-    // Also broadcast to admin monitoring
-    this.server.emit('manifest.created', payload);
+    // Trước đây còn server.emit('manifest.created', manifest): gửi chuyến đầy đủ
+    // (tên/SĐT người nhận) tới MỌI socket — tài xế khác, doanh nghiệp khác — mà
+    // không client nào nghe. Đã bỏ (26/11/2026): lộ dữ liệu và thêm tải khi đông tài xế.
   }
 
   emitManifestAccepted(driverId: string, payload: any) {
     this.emitToDriver(driverId, 'manifest.accepted', payload);
-    this.server.emit('manifest.status_changed', {
-      ...payload,
-      status: ManifestStatus.ASSIGNED,
-    });
   }
 
   emitManifestRejected(driverId: string, payload: any) {
     this.emitToDriver(driverId, 'manifest.rejected', payload);
-    this.server.emit('manifest.status_changed', {
-      ...payload,
-      status: ManifestStatus.REJECTED,
-    });
   }
 
   emitManifestAddonOffered(driverId: string, payload: any) {

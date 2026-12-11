@@ -1,17 +1,23 @@
 export const CELL_SIZE_DEG = 0.01; // ~1.1km
 
-export type DemandLevel = 'LOW' | 'MEDIUM' | 'HIGH';
-
+/**
+ * Một ô lưới trên bản đồ: số đơn (cung) và số tài xế đang online trong ô.
+ * Màu của ô do client suy từ `orders` theo các khoảng `bands` trả kèm.
+ */
 export type DemandCell = {
   lat: number;
   lng: number;
   orders: number;
   drivers: number;
-  score: number;
-  level: DemandLevel;
 };
 
+/** Một khoảng số đơn trên chú thích; max = null là khoảng cuối, không giới hạn trên. */
+export type DemandBand = { min: number; max: number | null };
+
 export type DemandPoint = { lat: number; lng: number; weight: number };
+
+/** Cận dưới mặc định của các khoảng sau khoảng đầu (khoảng đầu luôn bắt đầu ở minOrders). */
+export const DEFAULT_BAND_STARTS = [4, 7, 10];
 
 export const cellIndex = (lat: number, lng: number): [number, number] => [
   Math.floor(lat / CELL_SIZE_DEG),
@@ -25,8 +31,22 @@ export const cellCenter = (iLat: number, iLng: number) => ({
   lng: Number(((iLng + 0.5) * CELL_SIZE_DEG).toFixed(5)),
 });
 
-export const levelOf = (score: number): DemandLevel =>
-  score >= 0.66 ? 'HIGH' : score >= 0.33 ? 'MEDIUM' : 'LOW';
+/**
+ * Dựng dãy khoảng số đơn cho chú thích. Khoảng đầu bắt đầu ở minOrders (ngưỡng
+ * riêng tư), các cận còn lại phải lớn hơn và tăng dần; cận không hợp lệ bị bỏ.
+ */
+export function buildBands(minOrders: number, starts: number[]): DemandBand[] {
+  const lowers = [minOrders];
+  for (const start of [...starts].sort((a, b) => a - b)) {
+    if (Number.isInteger(start) && start > lowers[lowers.length - 1]) {
+      lowers.push(start);
+    }
+  }
+  return lowers.map((min, index) => ({
+    min,
+    max: index + 1 < lowers.length ? lowers[index + 1] - 1 : null,
+  }));
+}
 
 /** Aggregated demand per cell: raw order count and weighted demand. */
 export type DemandBucket = {
@@ -51,11 +71,10 @@ export function bucketDemand(points: DemandPoint[]): DemandBucket[] {
 }
 
 /**
- * score = weighted demand / (drivers + 1), normalised against the hottest cell.
- * Cells with fewer than `minOrders` orders are dropped so a single order can
- * never be pinpointed by a driver.
+ * Ghép số đơn với số tài xế trong từng ô, xếp ô nhiều đơn lên trước.
+ * Ô có ít hơn `minOrders` đơn bị bỏ để tài xế không lần ra được một đơn lẻ.
  */
-export function scoreCells(
+export function buildCells(
   buckets: DemandBucket[],
   driverPoints: { lat: number; lng: number }[],
   minOrders: number,
@@ -67,25 +86,12 @@ export function scoreCells(
     drivers.set(key, (drivers.get(key) ?? 0) + 1);
   }
 
-  const raw = buckets
+  return buckets
     .filter((bucket) => bucket.orders >= minOrders)
-    .map((bucket) => {
-      const driverCount = drivers.get(cellKey(bucket.iLat, bucket.iLng)) ?? 0;
-      return { bucket, driverCount, raw: bucket.weighted / (driverCount + 1) };
-    });
-  const max = Math.max(0, ...raw.map((entry) => entry.raw));
-  if (max === 0) return [];
-
-  return raw
-    .map(({ bucket, driverCount, raw: value }) => {
-      const score = Number((value / max).toFixed(3));
-      return {
-        ...cellCenter(bucket.iLat, bucket.iLng),
-        orders: bucket.orders,
-        drivers: driverCount,
-        score,
-        level: levelOf(score),
-      };
-    })
-    .sort((a, b) => b.score - a.score);
+    .map((bucket) => ({
+      ...cellCenter(bucket.iLat, bucket.iLng),
+      orders: bucket.orders,
+      drivers: drivers.get(cellKey(bucket.iLat, bucket.iLng)) ?? 0,
+    }))
+    .sort((a, b) => b.orders - a.orders);
 }

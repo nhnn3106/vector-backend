@@ -345,7 +345,19 @@ public class WalletService {
         // hold_balance là tổng gộp của mọi đơn: trước đây một đơn bị hoàn hai lần
         // vẫn qua được kiểm tra dưới, lấy mất tiền giữ của đơn khác (đơn đó huỷ
         // xong không hoàn được và kẹt HELD). Giới hạn theo phần còn giữ của ĐÚNG đơn.
+        boolean isRefund = "REFUND".equalsIgnoreCase(action);
         if (orderId != null) {
+            // Mỗi đơn chỉ tất toán một lần và hoàn một lần qua đây (order-service gọi
+            // SETTLE phần đã chở, REFUND phần kiện huỷ trước khi lên xe). Lời gọi lặp
+            // lại — job đối soát của order-service chạy lại sau khi lời trước hỏng giữa
+            // chừng hoặc mất phản hồi (kiểm thử tải 25/11/2026) — thì bỏ qua, không ghi lần hai.
+            TransactionType releaseType = isRefund ? TransactionType.REFUND : TransactionType.PAYMENT;
+            if (transactionRepository.existsByOrderIdAndWalletAndTransactionTypeAndStatus(
+                    orderId, wallet, releaseType, TransactionStatus.SUCCESS)) {
+                log.info("Bỏ qua {} {} đơn {}: đã {} trước đó.", action, amount,
+                        orderCode != null ? orderCode : orderId, isRefund ? "hoàn" : "tất toán");
+                return false;
+            }
             BigDecimal held = transactionRepository.sumPrepaidHeld(wallet.getId(), orderId);
             if (held.signum() > 0) {
                 BigDecimal open = held.subtract(transactionRepository.sumPrepaidReleased(wallet.getId(), orderId));
@@ -367,7 +379,6 @@ public class WalletService {
 
         wallet.setHoldBalance(wallet.getHoldBalance().subtract(amount));
 
-        boolean isRefund = "REFUND".equalsIgnoreCase(action);
         if (isRefund) {
             wallet.setBalance(wallet.getBalance().add(amount));
         }

@@ -12,6 +12,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.multipart.MultipartFile;
@@ -20,6 +23,8 @@ import java.io.IOException;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -85,18 +90,27 @@ public class GeminiDocumentVisionService {
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
     private final String apiKey;
-    private final String model;
+    /** Model chính đứng đầu, sau đó là các model dự phòng theo thứ tự. */
+    private final List<String> models;
+
+    /** Chờ trước khi thử lại cùng model khi Gemini báo quá tải (503/500/429). */
+    static final long RETRY_DELAY_MS = 1500;
 
     public GeminiDocumentVisionService(
             @Value("${app.google.gemini.api-key:}") String apiKey,
-            @Value("${app.google.gemini.model:gemini-3.1-flash-lite}") String model) {
+            @Value("${app.google.gemini.model:gemini-3.5-flash-lite}") String model,
+            @Value("${app.google.gemini.fallback-models:}") String fallbackModels) {
         this.apiKey = apiKey;
-        this.model = model;
+        this.models = modelChain(model, fallbackModels);
         // RestClient.create() mặc định không đặt timeout — nếu kết nối tới Gemini
         // bị treo (rớt gói tin, half-open connection) thì request-thread đợi vô
         // thời hạn, không bao giờ vào catch (RestClientException) bên dưới để trả
         // lỗi cho client, và cũng không bao giờ được giải phóng lại vào pool.
+        // Ép HTTP/1.1: trên EC2 (trong Docker) yêu cầu kèm ảnh ~100 KB qua HTTP/2 của
+        // JDK bị treo tới hết read-timeout, trong khi curl (HTTP/1.1) cùng máy trả lời
+        // trong dưới 1 giây.
         HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(15))
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
@@ -123,15 +137,7 @@ public class GeminiDocumentVisionService {
                     ? file.getContentType() : "image/jpeg";
 
             Map<String, Object> requestBody = buildGeminiRequest(documentType, base64Image, mimeType);
-            String uri = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s"
-                    .formatted(model, apiKey);
-
-            String rawResponse = restClient.post()
-                    .uri(uri)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(requestBody)
-                    .retrieve()
-                    .body(String.class);
+            String rawResponse = callWithFallback(requestBody);
 
             String extractedJson = extractModelJson(rawResponse);
             Object fields = switch (documentType) {
@@ -174,7 +180,96 @@ public class GeminiDocumentVisionService {
     }
 
     /**
-     * Thông báo chặn khi hạn in trên giấy đã qua (theo ngày giờ Việt Nam).
+     * Gemini bản free hay trả 503 "high demand" khi model quá tải phía Google
+     * (không phải hết quota của mình). Mỗi model: lỗi quá tải (503/500/429) thì
+     * thử lại một lần; vẫn lỗi, hết thời gian chờ, hoặc model không tồn tại (404)
+     * thì chuyển sang model dự phòng kế tiếp. Lỗi 4xx khác (ảnh/yêu cầu sai) thì
+     * dừng luôn vì đổi model cũng không khác.
+     */
+    String callWithFallback(Map<String, Object> requestBody) {
+        RestClientException last = null;
+        for (int i = 0; i < models.size(); i++) {
+            String model = models.get(i);
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                try {
+                    String response = postToModel(model, requestBody);
+                    if (i > 0 || attempt > 1) {
+                        log.info("Gemini scan succeeded with model {} (attempt {})", model, attempt);
+                    }
+                    return response;
+                } catch (RestClientException e) {
+                    last = e;
+                    if (!isOverloaded(e) && !isTimeout(e) && !isModelMissing(e)) throw e;
+                    log.warn("Gemini model {} failed (attempt {}): {}", model, attempt, shortReason(e));
+                    // Hết giờ chờ / model không có: thử lại cùng model vô ích, sang model sau.
+                    if (attempt == 1 && isOverloaded(e)) {
+                        sleep(RETRY_DELAY_MS);
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        throw last;
+    }
+
+    /** Gửi một yêu cầu tới một model; tách riêng để test thay thế được. */
+    String postToModel(String model, Map<String, Object> requestBody) {
+        String uri = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s"
+                .formatted(model, apiKey);
+        return restClient.post()
+                .uri(uri)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(requestBody)
+                .retrieve()
+                .body(String.class);
+    }
+
+    void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    List<String> models() {
+        return models;
+    }
+
+    static List<String> modelChain(String primary, String fallbacks) {
+        List<String> chain = new ArrayList<>();
+        if (primary != null && !primary.isBlank()) chain.add(primary.trim());
+        if (fallbacks != null) {
+            Arrays.stream(fallbacks.split(","))
+                    .map(String::trim)
+                    .filter(m -> !m.isEmpty() && !chain.contains(m))
+                    .forEach(chain::add);
+        }
+        if (chain.isEmpty()) chain.add("gemini-3.5-flash-lite");
+        return List.copyOf(chain);
+    }
+
+    private static boolean isOverloaded(RestClientException e) {
+        return e instanceof HttpServerErrorException
+                || e instanceof HttpClientErrorException.TooManyRequests;
+    }
+
+    private static boolean isTimeout(RestClientException e) {
+        return e instanceof ResourceAccessException;
+    }
+
+    private static boolean isModelMissing(RestClientException e) {
+        return e instanceof HttpClientErrorException.NotFound;
+    }
+
+    private static String shortReason(RestClientException e) {
+        String msg = String.valueOf(e.getMessage());
+        return msg.length() > 120 ? msg.substring(0, 120) + "…" : msg;
+    }
+
+    /**
+     * Thông báo chặn khi hạn GPLX in trên giấy đã qua (theo ngày giờ Việt Nam).
      * Không đọc được hạn thì không chặn ở đây — bước nộp hồ sơ bắt tài xế
      * nhập hạn và kiểm lại.
      */
@@ -187,13 +282,8 @@ public class GeminiDocumentVisionService {
                             + ". Vui lòng dùng GPLX còn hạn.")
                     .orElse(null);
         }
-        if (fields instanceof VehicleRegistrationFields vehicle) {
-            return DocumentExpiry.dateOf(vehicle.getInspectionExpiryDate())
-                    .filter(expiry -> DocumentExpiry.isExpired(expiry, today))
-                    .map(expiry -> "Giấy đăng kiểm đã hết hạn (hạn đến ngày " + DocumentExpiry.format(expiry) + ")"
-                            + ". Vui lòng đăng kiểm lại xe trước khi đăng ký.")
-                    .orElse(null);
-        }
+        // Giấy đăng kiểm hết hạn không bị chặn: vẫn trả các trường đã đọc để tự điền,
+        // app tự cảnh báo từ inspectionExpiryDate.
         return null;
     }
 

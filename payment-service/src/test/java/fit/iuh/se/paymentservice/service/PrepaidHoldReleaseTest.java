@@ -124,6 +124,27 @@ class PrepaidHoldReleaseTest {
     }
 
     @Test
+    void retryingSettleAndRefundAfterAPartialFailureWritesEachOnlyOnce() {
+        walletService.holdFunds(BUSINESS, vnd("21000"), "order-a", "ORD-A");
+        walletService.holdFunds(BUSINESS, vnd("21000"), "order-b", "ORD-B");
+
+        // Lần đầu: tất toán xong nhưng hoàn hỏng (order-service vẫn để HELD).
+        assertTrue(walletService.releaseFunds(BUSINESS, vnd("15000"), "SETTLE", "order-a", "ORD-A"));
+
+        // Job đối soát của order-service gọi lại cả hai: SETTLE bỏ qua, REFUND chạy.
+        assertFalse(walletService.releaseFunds(BUSINESS, vnd("15000"), "SETTLE", "order-a", "ORD-A"));
+        assertTrue(walletService.releaseFunds(BUSINESS, vnd("6000"), "REFUND", "order-a", "ORD-A"));
+        // Lần gọi lại thứ hai (phản hồi lần trước bị mất): không ghi gì thêm.
+        assertFalse(walletService.releaseFunds(BUSINESS, vnd("15000"), "SETTLE", "order-a", "ORD-A"));
+        assertFalse(walletService.releaseFunds(BUSINESS, vnd("6000"), "REFUND", "order-a", "ORD-A"));
+
+        assertMoney("64000", wallet().getBalance());
+        assertMoney("21000", wallet().getHoldBalance());
+        assertEquals(2, transactionRepository.findAll().stream()
+                .filter(tx -> "order-a".equals(tx.getOrderId()) && !PrepaidHoldStates.isHold(tx)).count());
+    }
+
+    @Test
     void walletHistoryMarksEachHoldWithItsOutcome() {
         walletService.holdFunds(BUSINESS, vnd("21000"), "order-settled", "ORD-S");
         walletService.holdFunds(BUSINESS, vnd("21000"), "order-refunded", "ORD-R");

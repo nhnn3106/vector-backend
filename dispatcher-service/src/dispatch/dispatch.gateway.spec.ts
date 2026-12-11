@@ -285,4 +285,19 @@ describe('DispatchGateway — cảnh báo chỉ tới back-office và doanh nghi
     expect(biz01).toEqual([]);
     expect(driverWeb).toEqual([]);
   });
+
+  it('chào/nhận/từ chối chuyến chỉ tới tài xế đó, không phát chuyến cho socket khác', async () => {
+    const staff = await connect('staff-x', { sub: 'admin-1', roles: ['SUPER_ADMIN'] });
+    const biz01 = await connect('biz-x', { sub: 'biz-01', roles: ['BUSINESS'] });
+    const otherDriver = await connect('driver-x', { sub: 'u-drv', roles: ['DRIVER'] });
+    const manifest = { id: 'mnf-1', stops: [{ customerName: 'Nguyễn Văn A', customerPhone: '0900000000' }] };
+
+    gateway.emitManifestOffered('driver-02', manifest);
+    gateway.emitManifestAccepted('driver-02', manifest);
+    gateway.emitManifestRejected('driver-02', manifest);
+
+    expect(staff).toEqual([]);
+    expect(biz01).toEqual([]);
+    expect(otherDriver).toEqual([]);
+  });
 });

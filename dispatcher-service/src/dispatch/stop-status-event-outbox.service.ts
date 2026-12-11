@@ -285,6 +285,7 @@ export class StopStatusEventOutboxService {
       customerName: pickupStop.customerName,
       customerPhone: pickupStop.customerPhone,
       packageNames: failedStop.packageNames,
+      packageCodes: failedStop.packageCodes,
       weightKg: failedStop.weightKg,
       volumeCbm: failedStop.volumeCbm,
       businessUserId: failedStop.businessUserId,

@@ -34,13 +34,16 @@ public class UploadController {
     private final S3Service s3Service;
     private final EvidenceAuthorizationService evidenceAuthorizationService;
     private final fit.iuh.se.storageservice.service.DriverPortraitAccessService driverPortraitAccessService;
+    private final fit.iuh.se.storageservice.stamp.EvidenceStampService evidenceStampService;
 
     public UploadController(S3Service s3Service,
                             EvidenceAuthorizationService evidenceAuthorizationService,
-                            fit.iuh.se.storageservice.service.DriverPortraitAccessService driverPortraitAccessService) {
+                            fit.iuh.se.storageservice.service.DriverPortraitAccessService driverPortraitAccessService,
+                            fit.iuh.se.storageservice.stamp.EvidenceStampService evidenceStampService) {
         this.s3Service = s3Service;
         this.evidenceAuthorizationService = evidenceAuthorizationService;
         this.driverPortraitAccessService = driverPortraitAccessService;
+        this.evidenceStampService = evidenceStampService;
     }
 
     /**
@@ -116,6 +119,7 @@ public class UploadController {
                 .contentType(org.springframework.http.MediaType.parseMediaType(file.contentType()))
                 .header(org.springframework.http.HttpHeaders.CACHE_CONTROL, "private, no-store")
                 .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .header("X-Content-Type-Options", "nosniff")
                 .body(file.bytes());
     }
 
@@ -250,6 +254,22 @@ public class UploadController {
                 "uploadUrl", response.uploadUrl(),
                 "fileUrl", response.fileUrl()
         ));
+    }
+
+    @PostMapping("/driver/evidence/stamp")
+    @Operation(summary = "Stamp pickup/delivery evidence", description = "Driver bearer token required. Call after the PUT to the presigned URL succeeds. Draws capture time, coordinates (location-service), stop address, order/package codes, driver name and plate into the bottom-left corner, stores it next to the original as ...-stamped.jpg and returns that fileUrl. Idempotent per original photo.", security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponse(responseCode = "200", description = "JSON with the stamped fileUrl")
+    @ApiResponse(responseCode = "400", description = "fileUrl is not this driver's original evidence photo")
+    @ApiResponse(responseCode = "403", description = "Manifest stop does not belong to this driver")
+    @ApiResponse(responseCode = "422", description = "Photo cannot be decoded")
+    @ApiResponse(responseCode = "503", description = "Too many photos being stamped or a dependency is down; retry")
+    public ResponseEntity<Map<String, String>> stampEvidence(
+            @RequestBody fit.iuh.se.storageservice.stamp.EvidenceStampService.StampRequest request,
+            @RequestHeader(org.springframework.http.HttpHeaders.AUTHORIZATION) String authorizationHeader,
+            Authentication authentication) {
+        requireRole(authentication, "ROLE_DRIVER");
+        String fileUrl = evidenceStampService.stamp(authentication.getName(), authorizationHeader, request);
+        return ResponseEntity.ok(Map.of("fileUrl", fileUrl));
     }
 
     /**

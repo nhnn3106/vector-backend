@@ -1,8 +1,8 @@
 import {
   bucketDemand,
+  buildBands,
+  buildCells,
   cellIndex,
-  levelOf,
-  scoreCells,
 } from './demand-grid.util';
 
 describe('demand-grid util', () => {
@@ -23,36 +23,32 @@ describe('demand-grid util', () => {
 
   it('drops cells below the privacy threshold', () => {
     const buckets = bucketDemand([{ lat: 10.77, lng: 106.7, weight: 1 }]);
-    expect(scoreCells(buckets, [], 2)).toEqual([]);
+    expect(buildCells(buckets, [], 2)).toEqual([]);
   });
 
-  it('lowers the score when more drivers are already in the cell', () => {
+  it('counts drivers per cell and sorts busier cells first', () => {
     const points = [
       { lat: 10.7701, lng: 106.7001, weight: 1 },
       { lat: 10.7702, lng: 106.7002, weight: 1 },
       { lat: 10.8701, lng: 106.8001, weight: 1 },
-      { lat: 10.8702, lng: 106.8002, weight: 1 },
+      { lat: 10.8702, lng: 106.8002, weight: 2 },
+      { lat: 10.8703, lng: 106.8003, weight: 1 },
     ];
     const drivers = [
       { lat: 10.7703, lng: 106.7003 },
       { lat: 10.7704, lng: 106.7004 },
     ];
-    const cells = scoreCells(bucketDemand(points), drivers, 2);
-    expect(cells).toHaveLength(2);
-    expect(cells[0]).toMatchObject({
-      orders: 2,
-      drivers: 0,
-      score: 1,
-      level: 'HIGH',
-    });
-    expect(cells[1]).toMatchObject({ orders: 2, drivers: 2, level: 'MEDIUM' });
-    expect(cells[1].score).toBeCloseTo(1 / 3, 2);
+    const cells = buildCells(bucketDemand(points), drivers, 2);
+    expect(cells).toEqual([
+      { lat: expect.any(Number), lng: expect.any(Number), orders: 3, drivers: 0 },
+      { lat: expect.any(Number), lng: expect.any(Number), orders: 2, drivers: 2 },
+    ]);
   });
 
   it('places the cell center inside the source cell', () => {
     const [iLat, iLng] = cellIndex(10.7761, 106.7001);
     const [cLat, cLng] = cellIndex(
-      scoreCells(
+      buildCells(
         bucketDemand([
           { lat: 10.7761, lng: 106.7001, weight: 1 },
           { lat: 10.7762, lng: 106.7002, weight: 1 },
@@ -60,7 +56,7 @@ describe('demand-grid util', () => {
         [],
         2,
       )[0].lat,
-      scoreCells(
+      buildCells(
         bucketDemand([
           { lat: 10.7761, lng: 106.7001, weight: 1 },
           { lat: 10.7762, lng: 106.7002, weight: 1 },
@@ -72,9 +68,20 @@ describe('demand-grid util', () => {
     expect([cLat, cLng]).toEqual([iLat, iLng]);
   });
 
-  it('maps score to level', () => {
-    expect(levelOf(0.1)).toBe('LOW');
-    expect(levelOf(0.4)).toBe('MEDIUM');
-    expect(levelOf(0.9)).toBe('HIGH');
+  it('builds contiguous order bands starting at the privacy threshold', () => {
+    expect(buildBands(2, [4, 7, 10])).toEqual([
+      { min: 2, max: 3 },
+      { min: 4, max: 6 },
+      { min: 7, max: 9 },
+      { min: 10, max: null },
+    ]);
+  });
+
+  it('drops band starts that are not above the previous bound', () => {
+    expect(buildBands(3, [10, 2, 3, NaN, 5])).toEqual([
+      { min: 3, max: 4 },
+      { min: 5, max: 9 },
+      { min: 10, max: null },
+    ]);
   });
 });

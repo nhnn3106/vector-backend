@@ -2838,6 +2838,16 @@ exports[`ORM mapping snapshot khớp ánh xạ entity đã chốt 1`] = `
     {
       "mode": "regular",
       "options": {
+        "name": "package_codes",
+        "nullable": true,
+        "type": "jsonb",
+      },
+      "propertyName": "packageCodes",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
         "name": "package_names",
         "nullable": true,
         "type": "jsonb",
@@ -3496,6 +3506,16 @@ exports[`ORM mapping snapshot khớp ánh xạ entity đã chốt 1`] = `
         "type": "varchar",
       },
       "propertyName": "trackingCode3pl",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "unit_codes",
+        "nullable": true,
+        "type": "jsonb",
+      },
+      "propertyName": "unitCodes",
       "target": "DispatcherOrder",
     },
     {

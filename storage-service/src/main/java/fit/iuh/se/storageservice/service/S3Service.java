@@ -27,6 +27,13 @@ public class S3Service {
             "driver-portraits/", "driver-national-ids/", "driver-licenses/", "vehicle-registrations/",
             "business-licenses/", "registration/business-licenses/");
 
+    /** Loại tệp được phép tải lên qua presigned URL, kèm đuôi file do server quyết định. */
+    private static final java.util.Map<String, String> ALLOWED_UPLOAD_CONTENT_TYPES = java.util.Map.of(
+            "image/jpeg", ".jpg",
+            "image/png", ".png",
+            "image/webp", ".webp",
+            "application/pdf", ".pdf");
+
     private final S3Presigner s3Presigner;
     /** Đọc file về server để trả thẳng cho admin, không đưa link S3 ra trình duyệt. Null trong test. */
     private final software.amazon.awssdk.services.s3.S3Client s3Client;
@@ -56,12 +63,18 @@ public class S3Service {
      * @return URL có thể dùng để PUT file lên
      */
     public PresignedUrlResponse generatePresignedUrl(String fileName, String contentType, String folderPrefix, String userId) {
-        // Sinh tên file duy nhất tránh trùng lặp
-        String extension = "";
-        if (fileName != null && fileName.contains(".")) {
-            extension = fileName.substring(fileName.lastIndexOf("."));
+        // Chỉ nhận ảnh/PDF: contentType do client gửi được ký thẳng vào URL PUT, nên nếu để
+        // tự do thì có thể tải file text/html lên rồi bắt admin mở (XSS lưu trữ). Đuôi file
+        // do server suy ra từ loại đã kiểm, không lấy từ fileName của client.
+        String normalizedContentType = contentType == null ? "" : contentType.trim().toLowerCase(java.util.Locale.ROOT);
+        String extension = ALLOWED_UPLOAD_CONTENT_TYPES.get(normalizedContentType);
+        if (extension == null) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "Chỉ nhận ảnh JPEG, PNG, WEBP hoặc PDF");
         }
-        
+        contentType = normalizedContentType;
+
         String pathPrefix = folderPrefix;
         if (userId != null && !userId.trim().isEmpty()) {
             pathPrefix = folderPrefix + "/" + userId;
@@ -159,14 +172,82 @@ public class S3Service {
         }
         software.amazon.awssdk.core.ResponseBytes<software.amazon.awssdk.services.s3.model.GetObjectResponse> object =
                 s3Client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucketName).key(key).build());
+        // File cũ có thể đã được tải lên với loại tuỳ ý: chỉ trả lại loại nằm trong whitelist,
+        // còn lại ép về octet-stream để trình duyệt không chạy nó như trang web.
         String contentType = object.response().contentType();
-        if (contentType == null || contentType.isBlank()) {
+        String normalized = contentType == null ? "" : contentType.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!ALLOWED_UPLOAD_CONTENT_TYPES.containsKey(normalized)) {
             contentType = key.toLowerCase().endsWith(".pdf") ? "application/pdf" : "application/octet-stream";
+        } else {
+            contentType = normalized;
         }
         return new StoredFile(object.asByteArray(), contentType);
     }
 
     public record StoredFile(byte[] bytes, String contentType) {}
+
+    /** Ảnh gốc tài xế vừa PUT: evidences/{pickup|delivery}/{userId}/{uuid}.{jpg|png}. */
+    private static final java.util.regex.Pattern ORIGINAL_EVIDENCE_KEY = java.util.regex.Pattern.compile(
+            "evidences/(pickup|delivery)/([0-9a-fA-F-]{36})/([0-9a-fA-F-]{36})\\.(jpg|png)");
+
+    /**
+     * Key ảnh bằng chứng gốc của đúng tài xế {@code userId}, hoặc lỗi nếu URL
+     * không phải ảnh gốc của người đó (ảnh người khác, ảnh đã đóng dấu, thư mục khác).
+     */
+    public String ownedOriginalEvidenceKey(String fileUrl, String userId) {
+        String key = bucketKeyOf(fileUrl);
+        java.util.regex.Matcher matcher = ORIGINAL_EVIDENCE_KEY.matcher(key);
+        if (!matcher.matches() || !matcher.group(2).equalsIgnoreCase(userId)) {
+            throw new IllegalArgumentException("Không phải ảnh bằng chứng gốc của tài xế này");
+        }
+        return key;
+    }
+
+    /** Ảnh đã đóng dấu nằm cạnh ảnh gốc, luôn là JPEG: .../{uuid}-stamped.jpg. */
+    public static String stampedKeyOf(String originalKey) {
+        return originalKey.substring(0, originalKey.lastIndexOf('.')) + "-stamped.jpg";
+    }
+
+    public String fileUrlOf(String key) {
+        return String.format("https://%s.s3.%s.amazonaws.com/%s", bucketName, region, key);
+    }
+
+    public boolean evidenceExists(String key) {
+        try {
+            s3Client.headObject(software.amazon.awssdk.services.s3.model.HeadObjectRequest.builder()
+                    .bucket(bucketName).key(key).build());
+            return true;
+        } catch (software.amazon.awssdk.services.s3.model.NoSuchKeyException e) {
+            return false;
+        } catch (software.amazon.awssdk.services.s3.model.S3Exception e) {
+            if (e.statusCode() == 404) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    /** Đọc ảnh bằng chứng; ảnh lớn hơn {@code maxBytes} bị từ chối trước khi tải về. */
+    public byte[] readEvidence(String key, long maxBytes) {
+        var head = s3Client.headObject(software.amazon.awssdk.services.s3.model.HeadObjectRequest.builder()
+                .bucket(bucketName).key(key).build());
+        if (head.contentLength() != null && head.contentLength() > maxBytes) {
+            throw new EvidenceTooLargeException(head.contentLength());
+        }
+        return s3Client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucketName).key(key).build())
+                .asByteArray();
+    }
+
+    public void putEvidenceJpeg(String key, byte[] bytes) {
+        s3Client.putObject(PutObjectRequest.builder().bucket(bucketName).key(key).contentType("image/jpeg").build(),
+                software.amazon.awssdk.core.sync.RequestBody.fromBytes(bytes));
+    }
+
+    public static class EvidenceTooLargeException extends RuntimeException {
+        public EvidenceTooLargeException(long size) {
+            super("Ảnh quá lớn: " + size + " byte");
+        }
+    }
 
     /** URL đọc có hạn cho một ảnh trong đúng thư mục {@code requiredPrefix}. */
     public String generateViewUrl(String fileUrl, String requiredPrefix) {

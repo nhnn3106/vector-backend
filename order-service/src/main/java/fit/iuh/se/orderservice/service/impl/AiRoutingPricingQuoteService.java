@@ -71,6 +71,7 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
                     .rainFee(quote.rainFee())
                     .rainMmPerHour(quote.rainMmPerHour())
                     .rainSurchargeRate(quote.rainSurchargeRate())
+                    .routeSource(quote.routeSource())
                     .packageCount(packageCount)
                     .totalWeightKg(totalWeightKg)
                     .totalVolumeCbm(totalVolumeCbm)
@@ -126,6 +127,7 @@ public class AiRoutingPricingQuoteService implements PricingQuoteService {
             BigDecimal demandSurchargeRate,
             BigDecimal rainFee,
             Double rainMmPerHour,
-            BigDecimal rainSurchargeRate) {
+            BigDecimal rainSurchargeRate,
+            String routeSource) {
     }
 }

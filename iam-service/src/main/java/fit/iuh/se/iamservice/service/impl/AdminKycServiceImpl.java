@@ -124,7 +124,7 @@ public class AdminKycServiceImpl implements AdminKycService {
     }
 
     /**
-     * Không cho duyệt hồ sơ có GPLX hoặc giấy đăng kiểm đã hết hạn — cùng cách hiểu
+     * Không cho duyệt hồ sơ có GPLX đã hết hạn (giấy đăng kiểm hết hạn vẫn được duyệt) — cùng cách hiểu
      * "hết hạn" với job theo dõi giấy tờ ({@link DocumentExpiry}), nếu không job
      * 7h sáng sẽ thu hồi ngay hồ sơ admin vừa duyệt.
      */
@@ -134,11 +134,6 @@ public class AdminKycServiceImpl implements AdminKycService {
         DocumentExpiry.dateOf(driver.getLicenseExpiryDate())
                 .filter(date -> DocumentExpiry.isExpired(date, today))
                 .ifPresent(date -> expired.add("GPLX hết hạn ngày " + DocumentExpiry.format(date)));
-        driverVehicleDocumentRepository.findByDriverId(driver.getId())
-                .map(DriverVehicleDocument::getVehicleInspectionExpiryDate)
-                .flatMap(DocumentExpiry::dateOf)
-                .filter(date -> DocumentExpiry.isExpired(date, today))
-                .ifPresent(date -> expired.add("giấy đăng kiểm hết hạn ngày " + DocumentExpiry.format(date)));
         if (!expired.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "Không thể duyệt hồ sơ: " + String.join(", ", expired) + ". Vui lòng yêu cầu tài xế cập nhật giấy tờ.");

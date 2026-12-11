@@ -83,6 +83,7 @@ public class QuotedPriceService {
                 .rainFee(fresh.getRainFee())
                 .rainMmPerHour(fresh.getRainMmPerHour())
                 .rainSurchargeRate(fresh.getRainSurchargeRate())
+                .routeSource(fresh.getRouteSource())
                 .createdAt(now)
                 .expiresAt(now.plusMinutes(ttlMinutes))
                 .build());
@@ -146,6 +147,7 @@ public class QuotedPriceService {
                 .rainFee(stored.getRainFee())
                 .rainMmPerHour(stored.getRainMmPerHour())
                 .rainSurchargeRate(stored.getRainSurchargeRate())
+                .routeSource(stored.getRouteSource())
                 .build();
     }
 }

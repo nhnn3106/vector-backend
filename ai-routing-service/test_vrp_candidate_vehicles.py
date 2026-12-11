@@ -180,6 +180,19 @@ def test_solve_time_scales_with_stops(monkeypatch):
     assert vrp_module._solve_time_limit_ms(80) == 3000     # bài lớn giữ trần cũ
 
 
+def test_solve_time_is_capped_while_other_solves_wait(monkeypatch):
+    monkeypatch.setattr(vrp_module, "SOLVE_MS_PER_STOP", 100)
+    monkeypatch.setattr(vrp_module, "SOLVE_MIN_MS", 300)
+    monkeypatch.setattr(vrp_module, "SOLVE_MAX_MS", 3000)
+    monkeypatch.setattr(vrp_module, "SOLVE_BUSY_MAX_MS", 1000)
+    monkeypatch.setattr(vrp_module, "_waiting_solves", 1)
+    assert vrp_module._solve_time_limit_ms(80) == 1000     # có bài chờ: rút trần
+    assert vrp_module._solve_time_limit_ms(5) == 500       # bài nhỏ không đổi
+    assert vrp_module._solve_time_limit_ms(2) == 300
+    monkeypatch.setattr(vrp_module, "_waiting_solves", 0)
+    assert vrp_module._solve_time_limit_ms(80) == 3000
+
+
 @pytest.mark.skipif(not vrp_module.ORTOOLS_AVAILABLE, reason="OR-Tools not installed")
 def test_single_order_solves_well_under_old_three_seconds():
     import time

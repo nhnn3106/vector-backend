@@ -1,6 +1,6 @@
 import { Injectable, NestMiddleware } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
-import { createProxyMiddleware } from 'http-proxy-middleware';
+import { createProxyMiddleware, type Options, type RequestHandler } from 'http-proxy-middleware';
 import type { IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 
@@ -8,6 +8,34 @@ type UpgradeableProxy = {
   (req: Request, res: Response, next: NextFunction): void;
   upgrade(req: IncomingMessage, socket: Socket, head: Buffer): void;
 };
+
+/**
+ * Cửa ngõ là ranh giới CORS duy nhất (`app.enableCors()` trong main.ts trả lời
+ * preflight và gắn header CORS cho trình duyệt). Dịch vụ phía sau không phải
+ * trang web gọi thẳng, nên bỏ header `Origin` khi chuyển tiếp HTTP: nếu không,
+ * dịch vụ Spring có danh sách CORS riêng (fleet-service chỉ cho localhost) sẽ
+ * chặn mọi lệnh ghi từ web admin trên Vercel bằng "403 Invalid CORS request" -
+ * admin không chuyển được sự cố sang đã xử lý, tài xế kẹt INCIDENT mãi.
+ * Chỉ dùng cho proxy HTTP: proxy socket.io giữ `Origin` vì kết nối WebSocket
+ * đi qua `upgrade()`, không qua hook `proxyReq` này.
+ */
+export function stripOriginHeader(proxyReq: { removeHeader(name: string): void }): void {
+  proxyReq.removeHeader('origin');
+}
+
+function createRestProxy(options: Options<Request, Response>): RequestHandler<Request, Response> {
+  const forwardedProxyReq = options.on?.proxyReq;
+  return createProxyMiddleware<Request, Response>({
+    ...options,
+    on: {
+      ...options.on,
+      proxyReq: (proxyReq, req, res, proxyOptions) => {
+        stripOriginHeader(proxyReq);
+        forwardedProxyReq?.(proxyReq, req, res, proxyOptions);
+      },
+    },
+  });
+}
 
 @Injectable()
 export class ProxyMiddleware implements NestMiddleware {
@@ -30,7 +58,7 @@ export class ProxyMiddleware implements NestMiddleware {
    * tiền tố đó đúng như `storageProxy` đang làm — nếu không `/api/v1/auth/*`
    * và `/api/v1/admin/kyc/*` đều rơi vào 404 của IAM.
    */
-  private readonly iamProxy = createProxyMiddleware({
+  private readonly iamProxy = createRestProxy({
     target: this.iamServiceUrl,
     changeOrigin: true,
     pathRewrite: {
@@ -38,12 +66,12 @@ export class ProxyMiddleware implements NestMiddleware {
     },
   });
 
-  private readonly fleetProxy = createProxyMiddleware({
+  private readonly fleetProxy = createRestProxy({
     target: this.fleetServiceUrl,
     changeOrigin: true,
   });
 
-  private readonly storageProxy = createProxyMiddleware({
+  private readonly storageProxy = createRestProxy({
     target: this.storageServiceUrl,
     changeOrigin: true,
     pathRewrite: {
@@ -51,12 +79,12 @@ export class ProxyMiddleware implements NestMiddleware {
     },
   });
 
-  private readonly orderProxy = createProxyMiddleware({
+  private readonly orderProxy = createRestProxy({
     target: this.orderServiceUrl,
     changeOrigin: true,
   });
 
-  private readonly locationProxy = createProxyMiddleware({
+  private readonly locationProxy = createRestProxy({
     target: this.locationServiceUrl,
     changeOrigin: true,
   });
@@ -80,20 +108,20 @@ export class ProxyMiddleware implements NestMiddleware {
     changeOrigin: true,
   }) as UpgradeableProxy;
 
-  private readonly dispatcherProxy = createProxyMiddleware({
+  private readonly dispatcherProxy = createRestProxy({
     target: this.dispatcherServiceUrl,
     changeOrigin: true,
   });
-  private readonly dispatcherAgentProxy = createProxyMiddleware({
+  private readonly dispatcherAgentProxy = createRestProxy({
     target: this.dispatcherAgentServiceUrl,
     changeOrigin: true,
   });
-  private readonly dispatcherAgentApprovalProxy = createProxyMiddleware({
+  private readonly dispatcherAgentApprovalProxy = createRestProxy({
     target: this.dispatcherAgentApprovalServiceUrl,
     changeOrigin: true,
   });
 
-  private readonly storageDocsProxy = createProxyMiddleware({
+  private readonly storageDocsProxy = createRestProxy({
     target: this.storageServiceUrl,
     changeOrigin: true,
     pathRewrite: { '^/dev/storage': '' },
@@ -107,12 +135,12 @@ export class ProxyMiddleware implements NestMiddleware {
     },
   }) as UpgradeableProxy;
 
-  private readonly aiRoutingProxy = createProxyMiddleware({
+  private readonly aiRoutingProxy = createRestProxy({
     target: this.aiRoutingServiceUrl,
     changeOrigin: true,
   });
 
-  private readonly paymentProxy = createProxyMiddleware({
+  private readonly paymentProxy = createRestProxy({
     target: this.paymentServiceUrl,
     changeOrigin: true,
   });
@@ -122,12 +150,12 @@ export class ProxyMiddleware implements NestMiddleware {
     changeOrigin: true,
   }) as UpgradeableProxy;
 
-  private readonly chatProxy = createProxyMiddleware({
+  private readonly chatProxy = createRestProxy({
     target: this.chatServiceUrl,
     changeOrigin: true,
   });
 
-  private readonly notificationProxy = createProxyMiddleware({
+  private readonly notificationProxy = createRestProxy({
     target: this.notificationServiceUrl,
     changeOrigin: true,
   });
@@ -186,6 +214,14 @@ export class ProxyMiddleware implements NestMiddleware {
   use(req: Request, res: Response, next: NextFunction) {
     const pathname = this.getPathname(req.originalUrl);
     console.log(`[API Gateway] Incoming: ${req.method} ${req.originalUrl}`);
+
+    // Trang /admin/logs: gateway tự trả lời (AdminLogsController đọc log qua
+    // docker-socket-proxy), không chuyển tiếp. Phải thoát TRƯỚC khi ghi đè
+    // req.url bên dưới: Express ghép lại tiền tố đã cắt vào req.url sau next(),
+    // url đầy đủ sẽ bị nhân đôi và router của Nest trả 404.
+    if (/^\/api\/v1\/admin\/logs(?:\/|$)/.test(pathname)) {
+      return next();
+    }
 
     // Nest's route matcher can strip a prefix. Preserve the complete path for
     // every downstream service and for pathRewrite rules below.

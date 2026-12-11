@@ -1789,7 +1789,8 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
   afterEach(() => jest.restoreAllMocks());
 
   it('passes length/width/height of every shipment unit to AI Routing, not just the volume', async () => {
-    const { service, manifestRepo, addonOfferRepo } = buildService();
+    const { service, manifestRepo, addonOfferRepo, stopRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]); // no stop holds these orders
     manifestRepo.find.mockResolvedValue([]); // no active manifests
     addonOfferRepo.find.mockResolvedValue([]); // no pending add-on offers
     const order = {
@@ -1845,8 +1846,64 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
     expect(unit.volumeCbm).toBeCloseTo(6, 5);
   });
 
+  it('skips a unit already held by a stop on an offered route (looked up only for these orders)', async () => {
+    const { service, addonOfferRepo, stopRepo } = buildService();
+    addonOfferRepo.find.mockResolvedValue([]);
+    stopRepo.find.mockResolvedValue([
+      { orderId: 'order-9', status: 'PENDING', shipmentUnitIds: ['unit-9'], manifest: { status: 'OFFERED' } },
+      { orderId: 'order-9', status: 'PENDING', shipmentUnitIds: ['unit-10'], manifest: { status: 'REJECTED' } },
+    ]);
+    const order = {
+      status: 'CREATED', id: 'order-9', orderCode: 'ORD-9', customerId: 'cust-1', paymentMethod: 'PREPAID', shippingFee: 12000,
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69 },
+      items: [{ id: 'item-9', weight: 5, quantity: 2 }],
+      shipmentUnits: [
+        { id: 'unit-9', orderItemId: 'item-9', status: 'CREATED', unitCode: 'ORD-9-P001' },
+        { id: 'unit-10', orderItemId: 'item-9', status: 'CREATED', unitCode: 'ORD-9-P002' },
+      ],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=CREATED') ? [order] : [] } }),
+      })) as any);
+
+    const candidates = await (service as any).gatherCandidateOrders({});
+
+    expect(candidates.map((c: any) => c.shipmentUnitId)).toEqual(['unit-10']);
+    expect(stopRepo.find).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orderId: expect.anything() } }),
+    );
+  });
+
+  it('leaves units still queued for new-order dispatch to that path', async () => {
+    const { service, addonOfferRepo, stopRepo } = buildService();
+    addonOfferRepo.find.mockResolvedValue([]);
+    stopRepo.find.mockResolvedValue([]);
+    (service as any).pendingNewOrders.push({ orders: [{ orderId: 'unit-12' }], resolve: jest.fn(), reject: jest.fn() });
+    const order = {
+      status: 'CREATED', id: 'order-12', orderCode: 'ORD-12', customerId: 'cust-1', paymentMethod: 'PREPAID', shippingFee: 12000,
+      contact: { senderLat: 10.78, senderLng: 106.7, receiverLat: 10.77, receiverLng: 106.69 },
+      items: [{ id: 'item-12', weight: 5, quantity: 2 }],
+      shipmentUnits: [
+        { id: 'unit-11', orderItemId: 'item-12', status: 'CREATED', unitCode: 'ORD-12-P001' },
+        { id: 'unit-12', orderItemId: 'item-12', status: 'CREATED', unitCode: 'ORD-12-P002' },
+      ],
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(((url: string) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ data: { content: url.includes('status=CREATED') ? [order] : [] } }),
+      })) as any);
+
+    const candidates = await (service as any).gatherCandidateOrders({});
+
+    expect(candidates.map((c: any) => c.shipmentUnitId)).toEqual(['unit-11']);
+  });
+
   it('also fetches DELAYED orders (a failed accident redispatch never goes back to CREATED)', async () => {
-    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    const { service, manifestRepo, addonOfferRepo, stopRepo, orderRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]); // no stop holds these orders
     manifestRepo.find.mockResolvedValue([]);
     addonOfferRepo.find.mockResolvedValue([]);
     orderRepo.find.mockResolvedValue([]); // no handoff record for this order
@@ -1908,7 +1965,8 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
   });
 
   it('drops a DELAYED order unit that is genuinely terminal (delivered/canceled/returned)', async () => {
-    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    const { service, manifestRepo, addonOfferRepo, stopRepo, orderRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]); // no stop holds these orders
     manifestRepo.find.mockResolvedValue([]);
     addonOfferRepo.find.mockResolvedValue([]);
     orderRepo.find.mockResolvedValue([]);
@@ -1959,7 +2017,8 @@ describe('DispatchService — gatherCandidateOrders keeps item dimensions', () =
   });
 
   it('sends a DELAYED order with a recorded handoff to the crash site, with the crashed driver as contact', async () => {
-    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    const { service, manifestRepo, addonOfferRepo, stopRepo, orderRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]); // no stop holds these orders
     manifestRepo.find.mockResolvedValue([]);
     addonOfferRepo.find.mockResolvedValue([]);
     // This is exactly what abortManifestForAccident persists when the first
@@ -2054,7 +2113,8 @@ describe('DispatchService — gatherCandidateOrders: cancelled while goods wait 
       })) as any);
 
   it('redispatches a RETURNING unit with a crash-site handoff as a return leg back to the merchant', async () => {
-    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    const { service, manifestRepo, addonOfferRepo, stopRepo, orderRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]); // no stop holds these orders
     manifestRepo.find.mockResolvedValue([]); // old manifest is ABORTED_INCIDENT, not active
     addonOfferRepo.find.mockResolvedValue([]);
     orderRepo.find.mockResolvedValue([{
@@ -2071,7 +2131,8 @@ describe('DispatchService — gatherCandidateOrders: cancelled while goods wait 
   });
 
   it('leaves a RETURNING order alone when there is no handoff (its RETURN stop is on a live route)', async () => {
-    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    const { service, manifestRepo, addonOfferRepo, stopRepo, orderRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]); // no stop holds these orders
     manifestRepo.find.mockResolvedValue([]);
     addonOfferRepo.find.mockResolvedValue([]);
     orderRepo.find.mockResolvedValue([]);
@@ -2081,7 +2142,8 @@ describe('DispatchService — gatherCandidateOrders: cancelled while goods wait 
   });
 
   it('does not send a not-yet-returning unit of a RETURNING order to the customer', async () => {
-    const { service, manifestRepo, addonOfferRepo, orderRepo } = buildService();
+    const { service, manifestRepo, addonOfferRepo, stopRepo, orderRepo } = buildService();
+    stopRepo.find.mockResolvedValue([]); // no stop holds these orders
     manifestRepo.find.mockResolvedValue([]);
     addonOfferRepo.find.mockResolvedValue([]);
     orderRepo.find.mockResolvedValue([{ orderId: 'order-5', handoffLat: 10.795, handoffLng: 106.7218 }]);
