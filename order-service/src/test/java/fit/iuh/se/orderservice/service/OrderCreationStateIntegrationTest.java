@@ -108,9 +108,12 @@ class OrderCreationStateIntegrationTest {
         verifyNoInteractions(orderService);
     }
 
-    @Test void codResponseRoundTripsThroughJsonbAndOnlyPublishesAfterCommit() {
+    @Test void codResponseRoundTripsThroughJsonbAndWritesOrderCreatedInsideCommittingTransaction() {
         UUID key = UUID.randomUUID(); Order order = order("COD");
         doAnswer(invocation -> {
+            // order.created đi qua outbox: phải ghi trong chính transaction tạo đơn
+            // (beforeCommit), sau khi operation đã SUCCEEDED.
+            assertTrue(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
             assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM order_create_operations WHERE idempotency_key = ? AND status = 'SUCCEEDED'", Integer.class, key));
             return null;
         }).when(orderService).publishOrderCreatedEvent(any());
