@@ -8,6 +8,7 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -42,6 +43,7 @@ public class OutboxWriter {
     private final JdbcTemplate jdbc;
     private final RabbitTemplate rabbitTemplate;
     private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate newTransactionTemplate;
     private final OutboxRelay relay;
     private final ObjectMapper headerMapper = new ObjectMapper();
 
@@ -50,6 +52,8 @@ public class OutboxWriter {
         this.jdbc = jdbc;
         this.rabbitTemplate = rabbitTemplate;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.newTransactionTemplate = new TransactionTemplate(transactionManager);
+        this.newTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.relay = relay;
     }
 
@@ -64,8 +68,17 @@ public class OutboxWriter {
         String payload = new String(message.getBody(), charset(props));
         String headers = toJson(props.getHeaders());
         UUID messageId = UUID.randomUUID();
-        transactionTemplate.executeWithoutResult(status -> jdbc.update(INSERT_SQL,
-                messageId, aggregate, eventType, exchange, routingKey, payload, headers, props.getContentType()));
+        Object[] args = {messageId, aggregate, eventType, exchange, routingKey, payload, headers,
+                props.getContentType()};
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+            // Transaction chỉ-đọc không có thay đổi nghiệp vụ để gắn kèm, và Postgres
+            // từ chối INSERT trong đó: ghi outbox bằng transaction riêng.
+            newTransactionTemplate.executeWithoutResult(status -> jdbc.update(INSERT_SQL, args));
+            relay.wakeUp();
+            return;
+        }
+        transactionTemplate.executeWithoutResult(status -> jdbc.update(INSERT_SQL, args));
         wakeRelayAfterCommit();
     }
 

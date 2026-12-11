@@ -157,6 +157,19 @@ class OutboxRelayTest {
     }
 
     @Test
+    void enqueueInsideReadOnlyTransactionUsesOwnTransaction() {
+        TransactionTemplate readOnly = new TransactionTemplate(txManager);
+        readOnly.setReadOnly(true);
+        readOnly.executeWithoutResult(s -> writer.enqueue("Order:R", "Test", "vector.events", "read.only",
+                Map.of("routingKey", "read.only")));
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox_events WHERE routing_key = 'read.only'",
+                Integer.class)).isEqualTo(1);
+        assertThat(relay.relayDue()).isEqualTo(1);
+        assertThat(routingKeysSent()).containsExactly("read.only");
+    }
+
+    @Test
     void brokerDownKeepsEventPendingWithBackoffThenPublishesOnRetry() {
         enqueue("Order:A", "order.status.changed");
         brokerFailuresLeft.set(1);
