@@ -1,13 +1,14 @@
 package fit.iuh.se.paymentservice.listener;
 
 import fit.iuh.se.paymentservice.config.RabbitMQConfig;
+import fit.iuh.se.paymentservice.outbox.OutboxWriter;
+import org.springframework.beans.factory.ObjectProvider;
 import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.TransactionStatus;
 import fit.iuh.se.paymentservice.entity.TransactionType;
 import jakarta.persistence.PostPersist;
 import jakarta.persistence.PostUpdate;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -63,10 +64,12 @@ public class PaymentTransactionNotifyListener {
             TransactionType.DRIVER_ESCROW_HOLD
     );
 
-    private static RabbitTemplate rabbitTemplate;
+    // ObjectProvider (lấy lúc dùng): Hibernate dựng entity listener trong lúc tạo
+    // EntityManagerFactory, còn OutboxWriter cần transaction manager dựng từ chính EMF đó.
+    private static ObjectProvider<OutboxWriter> outbox;
 
-    public PaymentTransactionNotifyListener(RabbitTemplate rabbitTemplate) {
-        PaymentTransactionNotifyListener.rabbitTemplate = rabbitTemplate;
+    public PaymentTransactionNotifyListener(ObjectProvider<OutboxWriter> outbox) {
+        PaymentTransactionNotifyListener.outbox = outbox;
     }
 
     @PostPersist
@@ -83,7 +86,7 @@ public class PaymentTransactionNotifyListener {
         // Durable C3 fencing entries move no money and must not notify the driver.
         if ("ESCROW_ACCEPTANCE_OPERATION".equals(tx.getReferenceType())) return;
         TransactionStatus status = tx.getStatus();
-        if (status == null || rabbitTemplate == null) {
+        if (status == null || outbox == null) {
             return;
         }
         // PENDING thuong nghia la tien chua thuc su di/den dau ca (vd lenh rut
@@ -121,7 +124,10 @@ public class PaymentTransactionNotifyListener {
             event.put("title", title);
             event.put("body", body);
 
-            rabbitTemplate.convertAndSend(RabbitMQConfig.VECTOR_EVENTS_EXCHANGE, ROUTING_KEY, event);
+            // Ghi outbox ngay trong flush của transaction đang lưu bút toán: rollback thì
+            // không còn thông báo "ma" cho giao dịch không tồn tại.
+            outbox.getObject().enqueue("Wallet:" + tx.getWallet().getUserId(), "WalletTransactionRecorded",
+                    RabbitMQConfig.VECTOR_EVENTS_EXCHANGE, ROUTING_KEY, event);
         } catch (Exception e) {
             log.warn("Không thể phát sự kiện {} cho giao dịch {}: {}", ROUTING_KEY, tx.getId(), e.getMessage());
         }

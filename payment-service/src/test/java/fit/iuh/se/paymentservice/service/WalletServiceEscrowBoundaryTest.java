@@ -4,7 +4,7 @@ import fit.iuh.se.paymentservice.entity.*;
 import fit.iuh.se.paymentservice.listener.PaymentTransactionNotifyListener;
 import fit.iuh.se.paymentservice.repository.*;
 import org.junit.jupiter.api.Test;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import fit.iuh.se.paymentservice.outbox.OutboxWriter;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -61,8 +61,9 @@ class WalletServiceEscrowBoundaryTest {
                 .transactionType(TransactionType.DRIVER_ESCROW_REFUND).status(TransactionStatus.SUCCESS).build();
         when(transactions.findByWalletIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(marker, movement));
         assertEquals(List.of(movement), service.getTransactionsByUserId("driver"));
-        RabbitTemplate rabbit = mock(RabbitTemplate.class);
-        new PaymentTransactionNotifyListener(rabbit).onUpdated(marker);
-        verifyNoInteractions(rabbit);
+        OutboxWriter outbox = mock(OutboxWriter.class);
+        new PaymentTransactionNotifyListener(new org.springframework.beans.factory.support.StaticListableBeanFactory(
+                java.util.Map.of("outboxWriter", outbox)).getBeanProvider(OutboxWriter.class)).onUpdated(marker);
+        verifyNoInteractions(outbox);
     }
 }
