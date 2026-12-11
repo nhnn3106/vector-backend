@@ -12,9 +12,9 @@
 #                      IMAGE_REPO=<tài khoản docker hub>/vector
 #                      DATA_HOST=<IP riêng máy dữ liệu>   (khi dùng docker-compose.remote-data.yml)
 #
-# Postgres / Mongo / RabbitMQ / Redis chạy trên MÁY DỮ LIỆU riêng (docker-compose.data.yml, cập nhật
-# bằng deploy/data.sh ngay trên máy đó). Máy này chỉ chạy bộ chuyển tiếp mang cùng tên container;
-# script kiểm tra máy dữ liệu trả lời được TRƯỚC khi đụng vào service nào.
+# Postgres / Mongo chạy trên MÁY DỮ LIỆU riêng (docker-compose.data.yml, cập nhật bằng deploy/data.sh
+# ngay trên máy đó); máy này chỉ chạy bộ chuyển tiếp mang cùng tên container. RabbitMQ + Redis chạy
+# ngay trên máy này. Script kiểm tra máy dữ liệu trả lời được TRƯỚC khi đụng vào service nào.
 #   deploy/tags.env  tag đang chạy của từng service (script tự ghi; tags.env.prev = lần trước)
 # Biến môi trường tuỳ chọn: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN (đăng nhập Docker Hub để pull
 # repo private; GitHub Actions truyền vào, chạy tay thì `docker login` một lần là đủ).
@@ -43,7 +43,7 @@ check_data_host() {
   case " $COMPOSE_FILES " in *" docker-compose.remote-data.yml "*) ;; *) return 0;; esac
   : "${DATA_HOST:?COMPOSE_FILES có docker-compose.remote-data.yml nhưng chưa đặt DATA_HOST trong deploy/ec2.env}"
   local port down=""
-  for port in 5432 27017 5672 6379; do
+  for port in 5432 27017; do
     timeout 5 bash -c "</dev/tcp/$DATA_HOST/$port" 2>/dev/null || down="$down $port"
   done
   if [ -n "$down" ]; then

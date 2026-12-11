@@ -1,4 +1,6 @@
-# MÁY DỮ LIỆU (vector-data): Postgres + Mongo + RabbitMQ + Redis, chạy RIÊNG file này:
+# MÁY DỮ LIỆU (vector-data): Postgres + Mongo + RabbitMQ + Redis, chạy RIÊNG file này.
+# Từ 12/2026 máy dịch vụ KHÔNG còn dùng RabbitMQ / Redis ở đây (chạy tại chỗ, xem
+# docker-compose.remote-data.yml) — dừng được: docker compose -f docker-compose.data.yml stop rabbitmq redis
 #   docker compose -f docker-compose.data.yml up -d
 # Cổng chỉ mở trên IP riêng trong VPC (DATA_BIND_IP) — security group vector-data chỉ cho
 # SG của máy dịch vụ (launch-wizard-3) vào. Trang quản lý RabbitMQ chỉ ở 127.0.0.1 (SSH tunnel).

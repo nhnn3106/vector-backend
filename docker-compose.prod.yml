@@ -4,6 +4,9 @@ services:
   redis:
     ports: !override
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    # Giống Redis ở máy dữ liệu trước 12/2026: chặn trần 128 MB, đầy thì báo lỗi thay vì âm thầm
+    # đẩy khoá ra (phiên đăng nhập / khoá tạm không được tự biến mất).
+    command: !override redis-server --requirepass ${REDIS_PASSWORD:-redis123} --maxmemory 128mb --maxmemory-policy noeviction
   rabbitmq:
     ports: !override
       - "127.0.0.1:15672:15672"   # trang quản lý, xem qua SSH tunnel
