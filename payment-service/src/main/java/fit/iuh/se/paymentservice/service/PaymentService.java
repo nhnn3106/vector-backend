@@ -5,11 +5,11 @@ import fit.iuh.se.paymentservice.entity.PaymentTransaction;
 import fit.iuh.se.paymentservice.entity.TransactionStatus;
 import fit.iuh.se.paymentservice.entity.TransactionType;
 import fit.iuh.se.paymentservice.entity.Wallet;
+import fit.iuh.se.paymentservice.outbox.OutboxWriter;
 import fit.iuh.se.paymentservice.repository.PaymentTransactionRepository;
 import fit.iuh.se.paymentservice.repository.WalletRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,7 +21,7 @@ public class PaymentService {
     private final WalletService walletService;
     private final WalletRepository walletRepository;
     private final PaymentTransactionRepository transactionRepository;
-    private final RabbitTemplate rabbitTemplate;
+    private final OutboxWriter outbox;
 
     @Transactional
     public boolean processOrderPayment(PaymentRequestDto requestDto) {
@@ -51,9 +51,12 @@ public class PaymentService {
 
         // Publish event
         // TODO: define proper event DTO, publishing orderId for now
-        rabbitTemplate.convertAndSend(
-                "payment.exchange", 
-                "payment.order.completed", 
+        // Qua outbox: chỉ gửi khi transaction trừ tiền đã commit.
+        outbox.enqueue(
+                "Order:" + requestDto.getOrderId(),
+                "PaymentOrderCompleted",
+                "payment.exchange",
+                "payment.order.completed",
                 requestDto.getOrderId()
         );
 

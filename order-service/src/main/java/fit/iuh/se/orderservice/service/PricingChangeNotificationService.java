@@ -3,6 +3,7 @@ package fit.iuh.se.orderservice.service;
 import fit.iuh.se.orderservice.client.FleetGateway;
 import fit.iuh.se.orderservice.client.IamGateway;
 import fit.iuh.se.orderservice.config.RabbitMQConfig;
+import fit.iuh.se.orderservice.outbox.OutboxWriter;
 import fit.iuh.se.orderservice.dto.event.PricingChangeNoticeEvent;
 import fit.iuh.se.orderservice.entities.DriverTier;
 import fit.iuh.se.orderservice.entities.EnterpriseTier;
@@ -15,7 +16,6 @@ import fit.iuh.se.orderservice.service.feepolicy.FeePolicy;
 import fit.iuh.se.orderservice.service.feepolicy.FeePolicyNoticeComposer;
 import fit.iuh.se.orderservice.service.feepolicy.FeePolicyService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.OffsetDateTime;
@@ -45,7 +45,7 @@ public class PricingChangeNotificationService {
 
     private final IamGateway iamGateway;
     private final FleetGateway fleetGateway;
-    private final RabbitTemplate rabbitTemplate;
+    private final OutboxWriter outbox;
     private final EnterpriseTierRepository enterpriseTierRepository;
     private final DriverTierRepository driverTierRepository;
     private final TierPolicy tierPolicy;
@@ -54,14 +54,14 @@ public class PricingChangeNotificationService {
     public PricingChangeNotificationService(
             IamGateway iamGateway,
             FleetGateway fleetGateway,
-            RabbitTemplate rabbitTemplate,
+            OutboxWriter outbox,
             EnterpriseTierRepository enterpriseTierRepository,
             DriverTierRepository driverTierRepository,
             TierPolicy tierPolicy,
             FeePolicyService feePolicyService) {
         this.iamGateway = iamGateway;
         this.fleetGateway = fleetGateway;
-        this.rabbitTemplate = rabbitTemplate;
+        this.outbox = outbox;
         this.enterpriseTierRepository = enterpriseTierRepository;
         this.driverTierRepository = driverTierRepository;
         this.tierPolicy = tierPolicy;
@@ -119,8 +119,8 @@ public class PricingChangeNotificationService {
             }
             for (int start = 0; start < group.userIds().size(); start += BATCH_SIZE) {
                 List<UUID> batch = group.userIds().subList(start, Math.min(start + BATCH_SIZE, group.userIds().size()));
-                rabbitTemplate.convertAndSend(RabbitMQConfig.EXCHANGE_NAME, NOTIFICATION_BROADCAST_ROUTING_KEY,
-                        payload(broadcastId, batch, content, groupData));
+                outbox.enqueue(null, "NotificationBroadcast", RabbitMQConfig.EXCHANGE_NAME,
+                        NOTIFICATION_BROADCAST_ROUTING_KEY, payload(broadcastId, batch, content, groupData));
                 recipients += batch.size();
             }
         }
