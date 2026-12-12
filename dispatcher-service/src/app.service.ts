@@ -8,7 +8,7 @@ import { DispatchService } from './dispatch/dispatch.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
 import { shippingFeeShare } from './dispatch/shipping-fee-share';
 import { ManifestStop } from './entities/manifest-stop.entity';
-import { codAmountFor } from './entities/manifest-stop-cod-amount.subscriber';
+import { codAmountFor, packageCodValuesFor } from './entities/manifest-stop-cod-amount.subscriber';
 import { StopStatus } from './entities/statuses';
 
 @Injectable()
@@ -186,7 +186,10 @@ export class AppService {
         if (done.includes(stop.status)) continue;
         await manager.getRepository(ManifestStop).update(
           { id: stop.id },
-          { codAmount: codAmountFor(stop.shipmentUnitIds, values) },
+          {
+            codAmount: codAmountFor(stop.shipmentUnitIds, values),
+            packageCodValues: packageCodValuesFor(stop.shipmentUnitIds, values),
+          },
         );
       }
     });

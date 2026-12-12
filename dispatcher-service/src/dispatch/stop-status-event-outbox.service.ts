@@ -10,7 +10,7 @@ import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { StopStatus, isTerminalStop } from '../entities/statuses';
 import { DispatcherOrder } from '../entities/dispatcher-order.entity';
-import { codAmountFor } from '../entities/manifest-stop-cod-amount.subscriber';
+import { codAmountFor, packageCodValuesFor } from '../entities/manifest-stop-cod-amount.subscriber';
 
 export type StopTransitionInput = {
   stopId: string;
@@ -152,6 +152,14 @@ export class StopStatusEventOutboxService {
           stop.evidenceImageUrl = input.evidenceImageUrl.trim() || null;
         if (missing.length) {
           stop.missingUnitIds = missing;
+          if (stop.stopType === 'DELIVERY' && stop.packageCodValues?.length === stop.shipmentUnitIds?.length) {
+            // Tiền hàng thực thu = kiện đã giao (app cũng hiển thị đúng số này).
+            const lost = new Set(missing);
+            stop.codAmount = (stop.shipmentUnitIds || []).reduce(
+              (sum, id, index) => (lost.has(id) ? sum : sum + Number(stop.packageCodValues![index] || 0)),
+              0,
+            );
+          }
           stop.missingReason =
             stop.stopType === 'PICKUP'
               ? 'NOT_HANDED_OVER'
@@ -275,6 +283,7 @@ export class StopStatusEventOutboxService {
       delivery.packageCodes = pick(delivery.packageCodes);
       delivery.shipmentUnitIds = keep.map(({ id }) => id);
       delivery.codAmount = codAmountFor(delivery.shipmentUnitIds, order?.unitCodValues);
+      delivery.packageCodValues = packageCodValuesFor(delivery.shipmentUnitIds, order?.unitCodValues);
       if (!delivery.shipmentUnitIds.length) {
         delivery.status = StopStatus.CANCELED;
         delivery.completionNotes = 'Shop không giao kiện nào của điểm này lúc lấy hàng.';

@@ -128,6 +128,10 @@ export class ManifestStop {
    * Kiện tài xế KHÔNG tick khi hoàn tất điểm dừng: PICKUP = shop không giao
    * (kiện huỷ, bị gỡ khỏi điểm giao), DELIVERY = thiếu khi giao (mở hồ sơ).
    */
+  /** Tiền hàng từng kiện, cùng thứ tự shipmentUnitIds (xem packageCodValuesFor). */
+  @Column({ name: 'package_cod_values', type: 'jsonb', nullable: true })
+  packageCodValues: number[] | null;
+
   @Column({ name: 'missing_unit_ids', type: 'jsonb', nullable: true })
   missingUnitIds: string[] | null;
 
