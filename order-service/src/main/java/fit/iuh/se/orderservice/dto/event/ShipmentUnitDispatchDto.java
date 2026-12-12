@@ -30,4 +30,8 @@ public class ShipmentUnitDispatchDto implements Serializable {
      * xế đó chở.
      */
     private BigDecimal declaredValue;
+    /** Người nhận đã trả tiền hàng của kiện này — tài xế không thu. */
+    private Boolean goodsPaid;
+    /** Tiền hàng tài xế thu của kiện này (= goodsPaid ? 0 : declaredValue). */
+    private BigDecimal codValue;
 }

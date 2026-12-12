@@ -20,5 +20,6 @@ public class OrderItemResponse {
     private Integer quantity;
     private Boolean isFragile;
     private BigDecimal declaredValue;
+    private Boolean goodsPaid;
     private String notes;
 }

@@ -88,13 +88,17 @@ public class CodCollectionContractService {
         BigDecimal declaredValue = driverUnits.stream()
                 .map(this::declaredValue)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        // Đơn COD khai giá 0 không có tiền hàng để thu, nhưng người nhận vẫn
-        // trả phí ship — cho phép trả phí ship đó qua QR thay cho tiền mặt.
-        boolean shippingFeeOnly = declaredValue.signum() == 0;
+        // Tiền hàng tài xế phải thu = giá khai các kiện chưa "Đã thanh toán", cho
+        // MỌI đơn: COD/PREPAID chỉ còn quyết định ai trả phí ship.
+        BigDecimal collectibleValue = GoodsCollection.sumCodValue(driverUnits);
+        boolean cod = "COD".equalsIgnoreCase(order.getPaymentMethod());
+        // Đơn COD không có tiền hàng phải thu (mọi kiện đã thanh toán, hoặc đơn
+        // cũ khai giá 0) nhưng người nhận vẫn trả phí ship — cho phép trả phí
+        // ship đó qua QR thay cho tiền mặt. Đơn PREPAID không thu phí ship.
+        boolean shippingFeeOnly = cod && collectibleValue.signum() == 0;
         BigDecimal shippingFee = shippingFeeOnly ? driverShippingFee(order, driverUnits.size(), orderUnits.size()) : BigDecimal.ZERO;
-        BigDecimal collectionAmount = shippingFeeOnly ? shippingFee : declaredValue;
+        BigDecimal collectionAmount = shippingFeeOnly ? shippingFee : collectibleValue;
         boolean eligible = !handoffRelease && !partialRelease
-                && "COD".equalsIgnoreCase(order.getPaymentMethod())
                 && order.getCustomerId() != null
                 && collectionAmount.compareTo(BigDecimal.ZERO) > 0
                 && driverUnits.stream().anyMatch(unit -> COLLECTION_ELIGIBLE_UNIT_STATUSES.contains(unit.getStatus()))
@@ -111,6 +115,7 @@ public class CodCollectionContractService {
                 .paymentMethod(order.getPaymentMethod())
                 .orderStatus(order.getStatus())
                 .declaredValue(declaredValue)
+                .collectibleValue(collectibleValue)
                 .collectionKind(shippingFeeOnly ? "SHIPPING_FEE" : "GOODS")
                 .shippingFee(shippingFee)
                 .collectionEligible(eligible)

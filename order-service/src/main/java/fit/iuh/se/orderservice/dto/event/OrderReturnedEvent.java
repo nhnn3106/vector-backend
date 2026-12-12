@@ -28,6 +28,13 @@ public class OrderReturnedEvent implements Serializable {
     /** STANDARD / EXPRESS — như OrderDeliveredEvent.serviceType. */
     private String serviceType;
     private BigDecimal declaredValue;
+    /**
+     * Tiền hàng tài xế đã thu của người nhận trong phần kiện này (Σ giá khai các
+     * quy cách chưa "Đã thanh toán"), ≤ declaredValue. Phần còn lại của ký quỹ
+     * (declaredValue − codValue) hoàn về tài xế. Null = event cũ: dùng
+     * COD ? declaredValue : 0.
+     */
+    private BigDecimal codValue;
     private BigDecimal shippingFee;
     private BigDecimal baseShippingFee;
     private BigDecimal returnFee;

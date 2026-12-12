@@ -48,6 +48,15 @@ public class OrderItem {
     @Column(name = "declared_value", precision = 15, scale = 2)
     private BigDecimal declaredValue;
 
+    /**
+     * Người nhận đã trả tiền hàng của quy cách này cho doanh nghiệp: tài xế không
+     * thu tiền hàng các kiện của nó (giá khai vẫn dùng để giữ ký quỹ / đền bù).
+     * Áp cho cả đơn COD lẫn PREPAID — paymentMethod chỉ quyết định ai trả phí ship.
+     */
+    @Builder.Default
+    @Column(name = "goods_paid", nullable = false)
+    private Boolean goodsPaid = Boolean.FALSE;
+
     @Column(name = "notes", columnDefinition = "TEXT")
     private String notes;
 }

@@ -59,7 +59,7 @@ public class CodSettlementService {
         if (pending.isEmpty() && !contract.isShippingFeeCollection()) {
             transactionRepository.save(PaymentTransaction.builder()
                     .wallet(lockWallet(contract.getBusinessUserId()))
-                    .amount(contract.getDeclaredValue())
+                    .amount(contract.collectionAmount())
                     .orderId(contract.getOrderId())
                     .referenceId(contract.getDriverUserId())
                     .referenceType(REFERENCE_TYPE)
@@ -77,6 +77,7 @@ public class CodSettlementService {
                 .driverUserId(contract.getDriverUserId())
                 .businessUserId(contract.getBusinessUserId())
                 .declaredValue(contract.getDeclaredValue())
+                .collectibleValue(contract.goodsAmount())
                 .collectionKind(contract.kind())
                 .shippingFee(contract.getShippingFee())
                 .build();
@@ -116,17 +117,19 @@ public class CodSettlementService {
             return;
         }
         if (settlement.getState() == CodSettlementState.CANCELLED) {
-            recordReview(event.getOrderId(), driverUserId, null, event.getDeclaredValue(),
+            recordReview(event.getOrderId(), driverUserId, null, event.effectiveCodValue(),
                     "Delivery arrived after COD settlement cancellation", event.getOrderCode());
             return;
         }
 
+        // Chỉ chuyển phần ký quỹ ứng với tiền hàng tài xế đã thu (kiện chưa "Đã
+        // thanh toán"); phần còn lại WalletService#settleOrderDelivery hoàn về tài xế.
         // Chỉ chuyển ký quỹ của ĐÚNG đơn này (khoá ví tài xế trước, rồi mới
         // tới ví doanh nghiệp — cùng thứ tự mọi nơi). Thiếu ký quỹ thì doanh
         // nghiệp nhận phần có được và sổ ký quỹ ghi review, KHÔNG ném lỗi: ném
         // lỗi ở đây rollback cả phần trả cước tài xế và message bị gửi lại mãi.
         BigDecimal remitted = escrowLedger.consume(
-                driverUserId, event.getOrderId(), event.getOrderCode(), event.getDeclaredValue());
+                driverUserId, event.getOrderId(), event.getOrderCode(), event.effectiveCodValue());
         Wallet driverWallet = lockWallet(driverUserId);
         Wallet businessWallet = lockWallet(event.getBusinessUserId());
         BigDecimal businessBefore = businessWallet.getBalance();
@@ -372,8 +375,8 @@ public class CodSettlementService {
     }
 
     private void requireEligible(CodCollectionContractDto contract) {
-        if (contract == null || !contract.isCollectionEligible()
-                || !"COD".equalsIgnoreCase(contract.getPaymentMethod())) {
+        // COD (người nhận trả ship) hoặc đơn bất kỳ còn tiền hàng phải thu.
+        if (contract == null || !contract.isCollectionEligible() || !contract.collectsFromRecipient()) {
             throw new IllegalStateException("Order portion is not eligible for COD collection.");
         }
     }
@@ -386,6 +389,7 @@ public class CodSettlementService {
         contract.setDriverUserId(session.getDriverUserId());
         contract.setBusinessUserId(session.getBusinessUserId());
         contract.setDeclaredValue(session.getDeclaredValue());
+        contract.setCollectibleValue(session.getCollectibleValue());
         contract.setCollectionKind(session.getCollectionKind());
         contract.setShippingFee(session.getShippingFee());
         contract.setPaymentMethod("COD");
@@ -411,6 +415,7 @@ public class CodSettlementService {
         contract.setDriverUserId(driverUserId);
         contract.setBusinessUserId(event.getBusinessUserId());
         contract.setDeclaredValue(event.getDeclaredValue());
+        contract.setCollectibleValue(event.effectiveCodValue());
         contract.setPaymentMethod(event.getPaymentMethod());
         cancel(contract);
     }
@@ -423,6 +428,7 @@ public class CodSettlementService {
         contract.setDriverUserId(driverUserId);
         contract.setBusinessUserId(event.getBusinessUserId());
         contract.setDeclaredValue(event.getDeclaredValue());
+        contract.setCollectibleValue(event.effectiveCodValue());
         contract.setPaymentMethod(event.getPaymentMethod());
         contract.setCollectionEligible(true);
         return contract;

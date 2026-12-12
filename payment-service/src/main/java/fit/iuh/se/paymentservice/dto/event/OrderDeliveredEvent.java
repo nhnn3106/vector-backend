@@ -24,6 +24,22 @@ public class OrderDeliveredEvent {
     /** STANDARD / EXPRESS — chỉ để ghi sổ doanh thu nền tảng; null với event cũ. */
     private String serviceType;
     private BigDecimal declaredValue;
+    /**
+     * Tiền hàng tài xế thu của người nhận (giá khai các kiện chưa "Đã thanh
+     * toán"), ≤ declaredValue. Null = order-service bản cũ: COD ? declaredValue : 0.
+     */
+    private BigDecimal codValue;
+
+    /** codValue đã tính mặc định cho event cũ, chặn trong [0, declaredValue]. */
+    public BigDecimal effectiveCodValue() {
+        BigDecimal declared = declaredValue != null && declaredValue.signum() > 0 ? declaredValue : BigDecimal.ZERO;
+        BigDecimal cod = codValue != null ? codValue
+                : ("COD".equalsIgnoreCase(paymentMethod) ? declared : BigDecimal.ZERO);
+        if (cod.signum() < 0) {
+            return BigDecimal.ZERO;
+        }
+        return cod.compareTo(declared) > 0 ? declared : cod;
+    }
     private BigDecimal shippingFee;
     /** Phần cước GỐC (trước ưu đãi hạng doanh nghiệp) của tài xế này; null với event cũ / đơn không có ưu đãi. */
     private BigDecimal baseShippingFee;

@@ -40,7 +40,12 @@ public class CreateOrderItemRequest {
 
     private Boolean isFragile;
 
+    @NotNull(message = "Declared value is required")
+    @Positive(message = "Declared value must be greater than 0")
     private BigDecimal declaredValue;
+
+    /** Người nhận đã trả tiền hàng — tài xế không thu tiền hàng của quy cách này. */
+    private Boolean goodsPaid;
 
     private String notes;
 }

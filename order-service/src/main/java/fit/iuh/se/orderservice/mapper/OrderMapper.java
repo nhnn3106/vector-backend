@@ -5,6 +5,7 @@ import fit.iuh.se.orderservice.dto.response.OrderResponse;
 import fit.iuh.se.orderservice.entities.Order;
 import org.mapstruct.AfterMapping;
 import org.mapstruct.Mapper;
+import org.mapstruct.Mapping;
 import org.mapstruct.MappingTarget;
 import org.mapstruct.NullValuePropertyMappingStrategy;
 import org.mapstruct.ReportingPolicy;
@@ -17,6 +18,8 @@ import org.mapstruct.ReportingPolicy;
 )
 public interface OrderMapper {
 
+    @Mapping(target = "codAmount",
+            expression = "java(fit.iuh.se.orderservice.service.GoodsCollection.computeTotalCodValue(entity))")
     OrderResponse toResponse(Order entity);
 
     Order toEntity(CreateOrderRequest request);

@@ -303,30 +303,30 @@ public class OrderTrackingService {
     }
 
     /**
-     * Số tiền người nhận trả khi nhận hàng, đúng như app tài xế thu: đơn COD thu
-     * tiền hàng (giá trị khai báo của các kiện chưa huỷ) + phí ship; đơn trả
-     * trước không thu gì nên không trả block này — giá trị khai báo của đơn trả
-     * trước là mức bồi thường nội bộ, không phải giá bán.
+     * Số tiền người nhận trả khi nhận hàng, đúng như app tài xế thu: tiền hàng
+     * các kiện chưa huỷ và chưa "Đã thanh toán" (cả đơn COD lẫn PREPAID) + phí
+     * ship nếu người nhận trả ship (COD). Không phải trả gì thì không trả block.
      */
     static CashOnDelivery cashOnDelivery(Order order, List<ShipmentUnit> units) {
-        if (!"COD".equalsIgnoreCase(order.getPaymentMethod())
-                || (order.getStatus() != null && NO_COLLECTION_STATUSES.contains(order.getStatus()))) {
+        if (order.getStatus() != null && NO_COLLECTION_STATUSES.contains(order.getStatus())) {
             return null;
         }
+        boolean cod = "COD".equalsIgnoreCase(order.getPaymentMethod());
         BigDecimal goods;
         if (!units.isEmpty()) {
             goods = units.stream()
                     .filter(unit -> unit.getStatus() != ShipmentUnitStatus.CANCELED)
-                    .map(unit -> unit.getOrderItem() != null && unit.getOrderItem().getDeclaredValue() != null
-                            ? unit.getOrderItem().getDeclaredValue()
-                            : BigDecimal.ZERO)
+                    .map(GoodsCollection::codValue)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
         } else {
             goods = order.getItems() == null ? BigDecimal.ZERO : order.getItems().stream()
                     .map(OrderTrackingService::itemValue)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
         }
-        BigDecimal shippingFee = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
+        BigDecimal shippingFee = cod && order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
+        if (goods.signum() <= 0 && shippingFee.signum() <= 0) {
+            return null;
+        }
         return CashOnDelivery.builder()
                 .goodsAmount(goods)
                 .shippingFee(shippingFee)
@@ -335,10 +335,10 @@ public class OrderTrackingService {
     }
 
     private static BigDecimal itemValue(OrderItem item) {
-        if (item.getDeclaredValue() == null || item.getQuantity() == null) {
+        if (item.getQuantity() == null) {
             return BigDecimal.ZERO;
         }
-        return item.getDeclaredValue().multiply(BigDecimal.valueOf(item.getQuantity()));
+        return GoodsCollection.codValue(item).multiply(BigDecimal.valueOf(item.getQuantity()));
     }
 
     static String area(String district, String province) {

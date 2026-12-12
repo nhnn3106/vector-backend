@@ -26,6 +26,8 @@ public class OrderResponse {
     private BigDecimal totalAmount;
     private BigDecimal shippingFee;
     private BigDecimal finalAmount;
+    /** Tiền hàng tài xế thu của người nhận (Σ giá khai các quy cách chưa thanh toán), không gồm phí ship. */
+    private BigDecimal codAmount;
     /** Cước trước ưu đãi hạng; shippingFee là cước sau ưu đãi. */
     private BigDecimal baseShippingFee;
     private BigDecimal tierDiscountRate;

@@ -47,6 +47,7 @@ public class OrderController {
     private final CustomerOrderService customerOrderService;
     private final fit.iuh.se.orderservice.service.OrderCreationService orderCreationService;
     private final fit.iuh.se.orderservice.service.PendingPaymentService pendingPaymentService;
+    private final fit.iuh.se.orderservice.service.GoodsPaidService goodsPaidService;
 
     @Operation(summary = "Get a delivery quote", description = "Calculates the route-based shipping fee, including any active surge pricing")
     @PostMapping("/quote")
@@ -272,6 +273,16 @@ public class OrderController {
         CancellationPolicyService.ActorContext actor = authorizeCancellation(id, authentication);
         CancellationResultResponse result = orderService.cancelOrder(id, request, operationKey, actor);
         return ResponseEntity.ok(ApiResponse.success("Order cancellation processed successfully", result));
+    }
+
+    @Operation(summary = "Sửa cờ \"Đã thanh toán\" tiền hàng của các quy cách khi chưa lấy hàng")
+    @PatchMapping("/{id}/items/goods-paid")
+    public ResponseEntity<ApiResponse<OrderResponse>> updateGoodsPaid(
+            @PathVariable UUID id,
+            @jakarta.validation.Valid @RequestBody fit.iuh.se.orderservice.dto.request.UpdateGoodsPaidRequest request,
+            Authentication authentication) {
+        goodsPaidService.update(id, pendingPaymentOwner(authentication), request);
+        return ResponseEntity.ok(ApiResponse.success(orderService.getOrderById(id)));
     }
 
     @Operation(summary = "Thanh toán lại cước bằng ví cho đơn PREPAID chưa giữ được cước (ví không đủ)")

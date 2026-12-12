@@ -148,12 +148,14 @@ public class CustomerOrderService {
                 tierDiscount = tierDiscount.add(nullSafe(order.getTierDiscountAmount()));
             }
 
-            if ("COD".equalsIgnoreCase(order.getPaymentMethod()) && !isCanceled) {
+            // Tiền thu hộ = tiền hàng các quy cách chưa "Đã thanh toán", ở cả đơn
+            // COD lẫn PREPAID (paymentMethod chỉ còn là người trả phí ship).
+            BigDecimal collectible = isCanceled ? BigDecimal.ZERO : GoodsCollection.computeTotalCodValue(order);
+            if (collectible.signum() > 0) {
                 codOrders++;
-                BigDecimal declared = OrderServiceImpl.computeTotalDeclaredValue(order);
-                codValue = codValue.add(declared);
+                codValue = codValue.add(collectible);
                 if (isDelivered) {
-                    collectedCod = collectedCod.add(declared);
+                    collectedCod = collectedCod.add(collectible);
                 }
             }
 
