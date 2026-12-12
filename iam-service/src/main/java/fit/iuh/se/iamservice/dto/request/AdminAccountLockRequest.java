@@ -16,4 +16,6 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class AdminAccountLockRequest {
     private String reason;
+    /** Khoá tạm N ngày (1–365); bỏ trống = khoá tới khi admin mở. */
+    private Integer durationDays;
 }

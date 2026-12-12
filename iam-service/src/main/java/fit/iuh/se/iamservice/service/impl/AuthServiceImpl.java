@@ -196,10 +196,14 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = userOpt.get();
+        if (user.releaseExpiredAdminLock()) {
+            log.info("Admin lock of user {} expired, unlocking", user.getId());
+            userRepository.save(user);
+        }
         // Admin khoá (khác khoá tạm 15' do sai mật khẩu): phải chặn trước nhánh
         // LOCKED bên dưới - nhánh đó tự mở khoá khi lockedUntil trống/đã qua. Chỉ
         // báo lý do khi mật khẩu đúng, và không tính vào số lần sai mật khẩu.
-        if (user.getAdminLockedAt() != null) {
+        if (user.isAdminLockActive()) {
             if (user.getPasswordHash() == null || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
                 log.warn("Login failed: admin-locked user {} supplied wrong credentials", user.getId());
                 return AuthResponse.builder().status(401).message("Invalid credentials").build();
@@ -300,7 +304,7 @@ public class AuthServiceImpl implements AuthService {
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
         // Đặt lại mật khẩu chỉ gỡ khoá tạm do sai mật khẩu, không gỡ khoá của admin.
-        if (user.getAdminLockedAt() == null) {
+        if (!user.isAdminLockActive()) {
             user.setStatus(UserStatus.ACTIVE);
         }
         userRepository.save(user);
@@ -544,7 +548,7 @@ public class AuthServiceImpl implements AuthService {
         }
 
         User user = session.getUser();
-        if (user.getAdminLockedAt() != null) {
+        if (user.isAdminLockActive()) {
             // Lúc khoá đã xoá session; chốt chặn này cho refresh chạy đua với lệnh khoá.
             log.warn("Refresh refused: user {} is locked by an administrator", user.getId());
             sessionRepository.delete(session);
@@ -1039,7 +1043,7 @@ public class AuthServiceImpl implements AuthService {
         if (!isDriver) {
             return AuthResponse.builder().status(403).message("Chỉ cấp token giả lập cho tài khoản tài xế").build();
         }
-        if (user.getAdminLockedAt() != null) {
+        if (user.isAdminLockActive()) {
             return adminLockedResponse(user);
         }
 

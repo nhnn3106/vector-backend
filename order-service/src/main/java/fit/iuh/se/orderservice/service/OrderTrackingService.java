@@ -178,6 +178,7 @@ public class OrderTrackingService {
             case RETURNING -> "Đang hoàn hàng về người gửi";
             case RETURNED -> "Đã hoàn hàng về người gửi";
             case CANCELED -> "Đơn hàng đã bị huỷ";
+            case LOST -> "Kiện hàng bị thất lạc";
         };
     }
 

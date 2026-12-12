@@ -3,7 +3,7 @@ import { AgentApprovalService } from './agent-approval.service';
 import { AgentMultiVehicleApprovalService } from './agent-multi-vehicle-approval.service';
 import type { AuthenticatedDispatcherRequest } from './dispatcher-auth.guard';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth, ApiBody, ApiHeader } from '@nestjs/swagger';
-import { DELIVERY_FAILURE_REASONS, StopStatusUpdateDto } from './dto/stop-status.dto';
+import { DELIVERY_FAILURE_REASONS, MISSING_UNIT_REASONS, StopStatusUpdateDto } from './dto/stop-status.dto';
 import { DispatchService } from './dispatch.service';
 import { DriverManifestListCache } from './driver-manifest-list.cache';
 import {
@@ -593,6 +593,27 @@ export class DispatchController {
     } else if (body.failureReason !== undefined) {
       throw new BadRequestException('failureReason is only allowed with status FAILED.');
     }
+    if (body.missingUnitIds !== undefined) {
+      if (body.status !== StopStatus.COMPLETED) {
+        throw new BadRequestException('missingUnitIds is only allowed with status COMPLETED.');
+      }
+      if (
+        !Array.isArray(body.missingUnitIds) ||
+        body.missingUnitIds.length > 100 ||
+        body.missingUnitIds.some((id) => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))
+      ) {
+        throw new BadRequestException('missingUnitIds must be an array of shipment unit UUIDs.');
+      }
+      if (body.missingUnitIds.length > 0 && !body.evidenceImageUrl) {
+        throw new BadRequestException('An evidence photo is required when parcels are missing.');
+      }
+    }
+    if (
+      body.missingReason !== undefined &&
+      !(MISSING_UNIT_REASONS as readonly string[]).includes(body.missingReason)
+    ) {
+      throw new BadRequestException('Invalid missingReason.');
+    }
     await this.dispatchService.assertStopOwner(stopId, request.driver.id);
     const manifest = await this.dispatchService.updateStopStatus(
       stopId,
@@ -601,6 +622,8 @@ export class DispatchController {
         notes: body.notes,
         evidenceImageUrl: body.evidenceImageUrl,
         failureReason: body.failureReason,
+        missingUnitIds: body.missingUnitIds,
+        missingReason: body.missingReason,
       },
       request.driver.id,
       operationKey,

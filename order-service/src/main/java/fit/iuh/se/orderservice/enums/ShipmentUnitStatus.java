@@ -6,10 +6,12 @@ package fit.iuh.se.orderservice.enums;
  */
 public enum ShipmentUnitStatus {
     CREATED, ASSIGNED, PICKING_UP, PICKED_UP, IN_TRANSIT, DELIVERED,
-    DELAYED, RETURNING, RETURNED, CANCELED;
+    DELAYED, RETURNING, RETURNED, CANCELED,
+    /** Thiếu khi giao hoặc hồ sơ thiếu kiện được duyệt: không tới tay người nhận. */
+    LOST;
 
     public boolean isTerminal() {
-        return this == DELIVERED || this == RETURNED || this == CANCELED;
+        return this == DELIVERED || this == RETURNED || this == CANCELED || this == LOST;
     }
 
     public boolean isLifecycleRegressionFrom(ShipmentUnitStatus currentStatus) {

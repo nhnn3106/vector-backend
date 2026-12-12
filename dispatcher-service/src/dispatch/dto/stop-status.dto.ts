@@ -16,6 +16,10 @@ export const DELIVERY_FAILURE_REASONS = [
 
 export type DeliveryFailureReason = (typeof DELIVERY_FAILURE_REASONS)[number];
 
+/** Lý do kiện thiếu. NOT_HANDED_OVER = lúc lấy hàng; MISSING_ON_ARRIVAL = lúc giao. */
+export const MISSING_UNIT_REASONS = ['NOT_HANDED_OVER', 'MISSING_ON_ARRIVAL'] as const;
+export type MissingUnitReason = (typeof MISSING_UNIT_REASONS)[number];
+
 export class StopStatusUpdateDto {
   @ApiProperty({
     enum: ['IN_PROGRESS', 'ARRIVED', 'COMPLETED', 'FAILED'], // status-literal-ok: metadata Swagger
@@ -40,4 +44,14 @@ export class StopStatusUpdateDto {
     description: 'Required with status FAILED on a DELIVERY stop (together with evidenceImageUrl). The stop must have been ARRIVED for at least FAILED_DELIVERY_MIN_WAIT_SECONDS (default 300, otherwise 422 FAILED_DELIVERY_TOO_EARLY); a RETURN stop back to the pickup address is appended automatically.',
   })
   failureReason?: DeliveryFailureReason;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Only with status COMPLETED. Shipment units of this stop the driver did NOT tick. PICKUP: the shop did not hand them over (units are canceled and removed from their delivery stop). DELIVERY: missing at handover (units become LOST and a claim is opened).',
+  })
+  missingUnitIds?: string[];
+
+  @ApiPropertyOptional({ enum: MISSING_UNIT_REASONS })
+  missingReason?: MissingUnitReason;
 }

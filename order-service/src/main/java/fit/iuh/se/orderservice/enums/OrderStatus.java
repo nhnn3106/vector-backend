@@ -3,10 +3,12 @@ package fit.iuh.se.orderservice.enums;
 public enum OrderStatus {
     PAYMENT_PENDING, CREATED, PARTIALLY_ASSIGNED, ASSIGNED, PICKING_UP, PARTIALLY_PICKED_UP,
     PICKED_UP, PARTIALLY_IN_TRANSIT, IN_TRANSIT, PARTIALLY_DELIVERED,
-    DELIVERED, DELAYED, RETURNING, RETURNED, CANCELED;
+    DELIVERED, DELAYED, RETURNING, RETURNED, CANCELED,
+    /** Mọi kiện đều mất (hoặc mất + huỷ), không kiện nào tới người nhận. */
+    LOST;
 
     public boolean isTerminal() {
-        return this == DELIVERED || this == RETURNED || this == CANCELED;
+        return this == DELIVERED || this == RETURNED || this == CANCELED || this == LOST;
     }
 
     /**
@@ -43,6 +45,7 @@ public enum OrderStatus {
             case RETURNING -> "Đơn hàng đang được hoàn trả.";
             case RETURNED -> "Hàng đã được hoàn về điểm lấy.";
             case CANCELED -> "Đơn hàng đã bị huỷ.";
+            case LOST -> "Kiện hàng của đơn đã bị thất lạc, hồ sơ bồi thường đang được xử lý.";
             default -> "Đơn hàng có cập nhật mới.";
         };
     }

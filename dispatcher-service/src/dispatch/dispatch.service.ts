@@ -6697,7 +6697,13 @@ export class DispatchService {
     stopId: string,
     status: string,
     details?:
-      | { notes?: string; evidenceImageUrl?: string; failureReason?: string }
+      | {
+          notes?: string;
+          evidenceImageUrl?: string;
+          failureReason?: string;
+          missingUnitIds?: string[];
+          missingReason?: string;
+        }
       | string,
     driverId?: string,
     operationKey?: string,
@@ -6708,6 +6714,10 @@ export class DispatchService {
       typeof details === 'string' ? undefined : details?.evidenceImageUrl;
     const failureReason =
       typeof details === 'string' ? undefined : details?.failureReason;
+    const missingUnitIds =
+      typeof details === 'string' ? undefined : details?.missingUnitIds;
+    const missingReason =
+      typeof details === 'string' ? undefined : details?.missingReason;
     if (driverId) await this.assertDriverMayUpdateStop(stopId, nextStatus);
     if (nextStatus === StopStatus.ARRIVED) {
       if (!driverId)
@@ -6781,6 +6791,7 @@ export class DispatchService {
     }
     const transition = await this.stopStatusEventOutbox.transition({
       stopId, status: nextStatus as StopStatus, notes, evidenceImageUrl, failureReason, operationKey,
+      missingUnitIds, missingReason,
     });
     if (!transition.changed) return transition.stop;
     const stop = transition.stop;

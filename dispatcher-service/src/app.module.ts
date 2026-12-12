@@ -16,6 +16,7 @@ import { ArrivalExceptionRequest } from './entities/arrival-exception-request.en
 import { ManifestStopPackageNamesSubscriber } from './entities/manifest-stop-package-names.subscriber';
 import { ManifestStopCodAmountSubscriber } from './entities/manifest-stop-cod-amount.subscriber';
 import { ManifestStopCodAmount1760000000008 } from './migrations/1760000000008-ManifestStopCodAmount';
+import { ManifestStopMissingUnits1760000000009 } from './migrations/1760000000009-ManifestStopMissingUnits';
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
 import { AgentApprovalService } from './dispatch/agent-approval.service';
@@ -112,6 +113,7 @@ import { ScheduleModule } from '@nestjs/schedule';
           DispatchRejectionWarnings1760000000006,
           AgentApprovalReceiptParts1760000000007,
           ManifestStopCodAmount1760000000008,
+          ManifestStopMissingUnits1760000000009,
         ],
         // Ordering (synchronize, then migrations) is handled by dataSourceFactory.
         migrationsRun: false,

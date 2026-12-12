@@ -85,6 +85,10 @@ public class FleetEventListener {
     /** Phí hoàn theo chính sách phí chốt trên đơn; thiếu (test) thì dùng app.return-fee-rate. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private fit.iuh.se.orderservice.service.feepolicy.FeePolicyService feePolicyService;
+    /** Hồ sơ thiếu kiện (giao thiếu tự mở hồ sơ); thiếu (test) thì bỏ qua. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private fit.iuh.se.orderservice.service.claim.ParcelClaimService parcelClaimService;
 
     @RabbitListener(queues = RabbitMQConfig.TASK_STATUS_QUEUE)
     @Transactional
@@ -158,10 +162,24 @@ public class FleetEventListener {
         boolean changed = false;
         boolean arrivalRecorded = false;
         boolean deliveryFailure = isDeliveryFailure(event);
+        java.util.Set<UUID> missing = missingUnitIds(event);
+        boolean pickupTask = "PICKUP".equalsIgnoreCase(event.getTaskType());
+        List<ShipmentUnit> notHandedOver = new java.util.ArrayList<>();
+        List<ShipmentUnit> lostOnDelivery = new java.util.ArrayList<>();
         for (ShipmentUnit unit : units) {
             ShipmentUnitStatus unitTarget = unitTargetFor(unit.getReturnCause(), event, targetUnitStatus);
             if (unitTarget == null) {
                 continue;
+            }
+            boolean unitMissing = missing.contains(unit.getId()) && !unit.getStatus().isTerminal();
+            if (unitMissing) {
+                // Tài xế không tick kiện này khi hoàn tất điểm dừng: lấy hàng thì
+                // shop không giao (huỷ, lỗi DN); giao hàng thì kiện không tới tay
+                // người nhận (LOST, tự mở hồ sơ khiếu nại).
+                unitTarget = pickupTask ? ShipmentUnitStatus.CANCELED : ShipmentUnitStatus.LOST;
+                unit.setMissingReason(pickupTask ? "NOT_HANDED_OVER"
+                        : event.getMissingReason() != null ? event.getMissingReason() : "MISSING_ON_ARRIVAL");
+                (pickupTask ? notHandedOver : lostOnDelivery).add(unit);
             }
             // A return command has already taken ownership of this physical
             // unit. Delayed pickup/delivery events must not put it back on the
@@ -246,7 +264,11 @@ public class FleetEventListener {
                     .taskType(event.getTaskType())
                     .taskStatus(event.getNewStatus())
                     .previousTaskStatus(event.getPreviousStatus())
-                    .description(deliveryFailure
+                    .description(unitMissing
+                            ? (pickupTask
+                                    ? "Tài xế báo shop không giao kiện " + unit.getUnitCode() + " lúc lấy hàng — kiện đã huỷ."
+                                    : "Kiện " + unit.getUnitCode() + " thiếu khi giao — đã mở hồ sơ khiếu nại.")
+                            : deliveryFailure
                             ? describeDeliveryFailure(event)
                             : event.getNotes() != null && !event.getNotes().isBlank()
                             ? event.getNotes()
@@ -287,7 +309,24 @@ public class FleetEventListener {
         markCodCollectedIfApplicable(order, derivedStatus, allOrderUnits);
         driverEscrowLifecycle(order, derivedStatus, allOrderUnits);
         orderRepository.save(order);
-        pushOrderStatus(order, derivedStatus, event.getDriverId(), customerDescription(event, derivedStatus));
+        if (!lostOnDelivery.isEmpty() && parcelClaimService != null) {
+            parcelClaimService.openDriverDeclared(order, lostOnDelivery, event);
+        }
+        String description = !notHandedOver.isEmpty()
+                ? "Tài xế báo chỉ nhận " + (units.size() - notHandedOver.size()) + "/" + units.size()
+                        + " kiện lúc lấy hàng; kiện thiếu đã huỷ."
+                : !lostOnDelivery.isEmpty()
+                ? "Giao thiếu " + lostOnDelivery.size() + " kiện; hồ sơ khiếu nại đã được mở."
+                : customerDescription(event, derivedStatus);
+        pushOrderStatus(order, derivedStatus, event.getDriverId(), description);
+    }
+
+    private static java.util.Set<UUID> missingUnitIds(TaskStatusChangedEvent event) {
+        if (event.getMissingUnitIds() == null || event.getMissingUnitIds().isEmpty()
+                || !isPickupDone(event.getNewStatus())) {
+            return java.util.Set.of();
+        }
+        return new java.util.HashSet<>(event.getMissingUnitIds());
     }
 
     private void handleLegacyOrderTransition(Order order, TaskStatusChangedEvent event, OrderStatus taskStatus) {
@@ -426,12 +465,13 @@ public class FleetEventListener {
     }
 
     private void markDeliveredAt(Order order, OrderStatus status, List<ShipmentUnit> units) {
-        boolean settled = status == OrderStatus.DELIVERED
+        boolean settled = status == OrderStatus.DELIVERED || status == OrderStatus.LOST
                 || (status == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
         if (settled && order.getDeliveredAt() == null) {
             order.setDeliveredAt(java.time.LocalDateTime.now());
             // Chỉ đơn giao đủ (DELIVERED) mới được tính vào mốc khuyến mãi.
-            if (status == OrderStatus.DELIVERED && order.getEnterpriseId() != null && applicationEventPublisher != null) {
+            if (status == OrderStatus.DELIVERED && order.getEnterpriseId() != null && applicationEventPublisher != null
+                    && units.stream().noneMatch(unit -> unit.getStatus() == ShipmentUnitStatus.LOST)) {
                 applicationEventPublisher.publishEvent(new fit.iuh.se.orderservice.service.promotion
                         .EnterpriseOrderDeliveredEvent(order.getId(), order.getEnterpriseId(), order.getCustomerId()));
             }
@@ -447,7 +487,14 @@ public class FleetEventListener {
                 && units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED
                         || unit.getStatus() == ShipmentUnitStatus.CANCELED)) return OrderStatus.RETURNED;
         if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.CANCELED)) return OrderStatus.CANCELED;
-        if (units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.DELIVERED;
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.LOST)
+                && units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.LOST
+                        || unit.getStatus() == ShipmentUnitStatus.CANCELED)) return OrderStatus.LOST;
+        // Kiện mất khi giao không làm đơn "giao dở": đơn vẫn là đã giao, hồ sơ
+        // khiếu nại theo dõi riêng (huy hiệu "Thiếu N kiện").
+        if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)
+                && units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED
+                        || unit.getStatus() == ShipmentUnitStatus.LOST)) return OrderStatus.DELIVERED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.PARTIALLY_DELIVERED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED)
                 && units.stream().allMatch(unit -> unit.getStatus().isTerminal())) return OrderStatus.RETURNED;
@@ -555,8 +602,9 @@ public class FleetEventListener {
         // đủ tuyến bất kể khách nhận hay từ chối từng kiện. Giao không thành
         // công rồi hoàn (RETURNED) cũng vậy: tài xế đã chạy tới điểm giao, phí
         // hoàn thu riêng qua order.returned.
+        // Kiện mất: DN đã trả cước cho cả tuyến; phần cước kiện mất hoàn qua hồ sơ khiếu nại.
         boolean deliveredOrSettled = targetStatus == OrderStatus.DELIVERED
-                || targetStatus == OrderStatus.RETURNED
+                || targetStatus == OrderStatus.RETURNED || targetStatus == OrderStatus.LOST
                 || (targetStatus == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units));
         String walletUserId = order.getCustomerId().toString();
         try {
@@ -594,7 +642,8 @@ public class FleetEventListener {
      * không còn escrow để hoàn.
      */
     private void driverEscrowLifecycle(Order order, OrderStatus targetStatus, List<ShipmentUnit> units) {
-        boolean fullyDelivered = targetStatus == OrderStatus.DELIVERED || targetStatus == OrderStatus.RETURNED;
+        boolean fullyDelivered = targetStatus == OrderStatus.DELIVERED || targetStatus == OrderStatus.RETURNED
+                || targetStatus == OrderStatus.LOST;
         boolean mixedButSettled = targetStatus == OrderStatus.PARTIALLY_DELIVERED && allUnitsSettled(units);
 
         // Lưới an toàn: đơn đã xong mà ký quỹ của tài xế gặp sự cố vẫn giữ (lỡ sự
@@ -674,10 +723,17 @@ public class FleetEventListener {
             List<ShipmentUnit> otherUnits = byReturned.get(false);
 
             if (!otherUnits.isEmpty()) {
-                BigDecimal declared = sumDeclaredValue(otherUnits);
-                publishDeliveredEvent(order, driverId, declared, GoodsCollection.sumCodValue(otherUnits),
-                        driverShare(shippingFee, declared, totalDeclaredValue, otherUnits.size(), units.size(), driverCount),
-                        driverShare(baseShippingFee, declared, totalDeclaredValue, otherUnits.size(), units.size(), driverCount),
+                // Cước theo mọi kiện tài xế đã nhận (kể cả kiện mất — hoàn/trừ lại
+                // qua hồ sơ khiếu nại). Tiền hàng thì khác: kiện mất giữ nguyên ký
+                // quỹ chờ admin xét, kiện huỷ không thu đồng nào.
+                BigDecimal fareBasis = sumDeclaredValue(otherUnits);
+                List<ShipmentUnit> escrowUnits = otherUnits.stream()
+                        .filter(unit -> unit.getStatus() != ShipmentUnitStatus.LOST).toList();
+                List<ShipmentUnit> collectedUnits = escrowUnits.stream()
+                        .filter(unit -> unit.getStatus() != ShipmentUnitStatus.CANCELED).toList();
+                publishDeliveredEvent(order, driverId, sumDeclaredValue(escrowUnits), GoodsCollection.sumCodValue(collectedUnits),
+                        driverShare(shippingFee, fareBasis, totalDeclaredValue, otherUnits.size(), units.size(), driverCount),
+                        driverShare(baseShippingFee, fareBasis, totalDeclaredValue, otherUnits.size(), units.size(), driverCount),
                         null);
             }
             if (!returnedUnits.isEmpty()) {
@@ -731,8 +787,12 @@ public class FleetEventListener {
 
             DriverSettlement carrierSettlement = bucket.computeIfAbsent(carrier, id -> new DriverSettlement());
             carrierSettlement.carriesUnit = true;
-            carrierSettlement.declaredValue = carrierSettlement.declaredValue.add(unitDeclaredValue(unit));
-            carrierSettlement.codValue = carrierSettlement.codValue.add(GoodsCollection.codValue(unit));
+            if (unit.getStatus() != ShipmentUnitStatus.LOST) {
+                carrierSettlement.declaredValue = carrierSettlement.declaredValue.add(unitDeclaredValue(unit));
+                if (unit.getStatus() != ShipmentUnitStatus.CANCELED) {
+                    carrierSettlement.codValue = carrierSettlement.codValue.add(GoodsCollection.codValue(unit));
+                }
+            }
 
             Map<UUID, Double> outbound = HandoffFareSplit.outboundWeights(unitHandoffs, pickup, dropoff, carrier);
             HandoffFareSplit.allocate(fare, outbound).forEach((driver, amount) -> {

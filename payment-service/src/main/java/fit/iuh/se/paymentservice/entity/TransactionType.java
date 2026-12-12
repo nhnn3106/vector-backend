@@ -50,5 +50,13 @@ public enum TransactionType {
      * ở điểm giao phần cước của tài xế chở đoạn trước — xem
      * WalletService#transferHandoffFare. Được phép làm ví xuống âm.
      */
-    HANDOFF_FARE_TRANSFER
+    HANDOFF_FARE_TRANSFER,
+    /** Hồ sơ thiếu/mất kiện được duyệt — xem ParcelClaimSettlementService. */
+    PARCEL_CLAIM_COMPENSATION,
+    PARCEL_CLAIM_FARE_REFUND,
+    /** Lỗi tài xế: phần đền vượt ký quỹ còn giữ, trừ ví tài xế (được âm). */
+    PARCEL_CLAIM_DEDUCTION,
+    PARCEL_CLAIM_FARE_CLAWBACK,
+    /** Ký quỹ của kiện thiếu lúc giao bị dùng để đền doanh nghiệp. */
+    DRIVER_ESCROW_CLAIM_CONSUMED
 }
