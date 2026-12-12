@@ -30,8 +30,15 @@ const ITEM_SCHEMA = {
     length: { type: 'integer', description: 'Dài (cm).' },
     width: { type: 'integer', description: 'Rộng (cm).' },
     height: { type: 'integer', description: 'Cao (cm).' },
-    declaredValue: { type: 'number', description: 'Giá trị khai báo MỖI kiện (VND). Đơn COD: người nhận trả tổng giá trị này + phí ship.' },
+    declaredValue: {
+      type: 'number',
+      description: 'Giá trị khai báo MỖI kiện (VND), BẮT BUỘC > 0 — hỏi người dùng nếu chưa có. Tài xế thu tiền hàng này của người nhận trừ khi goodsPaid = true.',
+    },
     isFragile: { type: 'boolean' },
+    goodsPaid: {
+      type: 'boolean',
+      description: 'true nếu người nhận ĐÃ trả tiền hàng cho doanh nghiệp (tài xế không thu tiền hàng kiện này). Mặc định false.',
+    },
   },
 };
 
@@ -344,11 +351,17 @@ async function fetchOrders(context: ToolContext, args: Record<string, any>) {
   return { orders, truncated: true };
 }
 
-/** Tiền người nhận trả cho hàng (đơn COD) = tổng giá trị khai báo × số kiện; totalAmount của order-service là phí ship. */
+/**
+ * Tiền hàng tài xế thu của người nhận: order-service trả sẵn codAmount (quy cách
+ * chưa "Đã thanh toán", mọi phương thức trả ship). Bản cũ không có thì COD = tổng
+ * giá trị khai báo × số kiện. totalAmount của order-service là phí ship.
+ */
 const codAmountOf = (order: any) =>
-  order.paymentMethod === 'COD'
-    ? (order.items ?? []).reduce((sum: number, item: any) => sum + Number(item.declaredValue ?? 0) * Number(item.quantity ?? 1), 0)
-    : 0;
+  order.codAmount !== undefined && order.codAmount !== null
+    ? Number(order.codAmount) || 0
+    : order.paymentMethod === 'COD'
+      ? (order.items ?? []).reduce((sum: number, item: any) => sum + Number(item.declaredValue ?? 0) * Number(item.quantity ?? 1), 0)
+      : 0;
 
 const dayOf = (iso?: string) =>
   iso ? new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }) : 'Không rõ';

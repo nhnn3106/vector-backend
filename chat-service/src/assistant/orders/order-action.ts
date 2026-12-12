@@ -249,6 +249,7 @@ export type ChatOrderInput = {
     height?: number;
     declaredValue?: number;
     isFragile?: boolean;
+    goodsPaid?: boolean;
   }[];
   paymentMethod?: string;
   serviceType?: string;
@@ -284,6 +285,7 @@ export function chatOrderToRows(input: ChatOrderInput, firstLine = 1): SourceRow
       height: asText(item.height),
       declaredValue: asText(item.declaredValue ?? ''),
       fragile: item.isFragile ? 'Có' : 'Không',
+      goodsPaid: item.goodsPaid ? 'Có' : 'Không',
     },
   }));
 }
@@ -697,7 +699,8 @@ export function orderPreview(draft: OrderActionDraft, walletAvailable: number | 
       packageCount: summary.packageCount,
       totalWeightKg: Math.round(summary.totalWeightKg * 100) / 100,
       declaredTotal: summary.declaredTotal,
-      codAmount: state.order.paymentMethod === 'COD' ? summary.declaredTotal : 0,
+      // Tiền hàng tài xế thu (không gồm phí ship), ở cả đơn COD lẫn trả ship qua ví.
+      codAmount: summary.codTotal,
       quote: state.quote,
       quoteError: state.quoteError,
       errors: state.order.errors,
