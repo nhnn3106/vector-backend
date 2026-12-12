@@ -14,8 +14,6 @@ import fit.iuh.se.orderservice.exception.ResourceNotFoundException;
 import fit.iuh.se.orderservice.publisher.OrderEventPublisher;
 import fit.iuh.se.orderservice.repositories.OrderHistoryRepository;
 import fit.iuh.se.orderservice.repositories.ShipmentUnitRepository;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -47,7 +45,7 @@ public class GoodsPaidService {
     private static final Set<ShipmentUnitStatus> EDITABLE_UNIT_STATUSES =
             EnumSet.of(ShipmentUnitStatus.CREATED, ShipmentUnitStatus.ASSIGNED, ShipmentUnitStatus.PICKING_UP);
 
-    private final EntityManager entityManager;
+    private final fit.iuh.se.orderservice.repositories.OrderRepository orderRepository;
     private final ShipmentUnitRepository shipmentUnitRepository;
     private final OrderHistoryRepository orderHistoryRepository;
     private final OrderEventPublisher orderEventPublisher;
@@ -57,11 +55,14 @@ public class GoodsPaidService {
      */
     @Transactional
     public Order update(UUID orderId, UUID owner, UpdateGoodsPaidRequest request) {
-        // Khoá dòng đơn để không chạy đua với sự kiện lấy hàng.
-        Order order = entityManager.find(Order.class, orderId, LockModeType.PESSIMISTIC_WRITE);
-        if (order == null) {
+        // Khoá dòng đơn (cùng khoá với luồng đổi trạng thái) để không chạy đua với
+        // sự kiện lấy hàng. Không dùng em.find(..., PESSIMISTIC_WRITE): Hibernate
+        // không dựng được câu khoá cho Order vì quan hệ contact (OneToOne mappedBy).
+        if (orderRepository.lockForStatusChange(orderId).isEmpty()) {
             throw new ResourceNotFoundException("Order not found with ID: " + orderId);
         }
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with ID: " + orderId));
         if (owner != null && !owner.equals(order.getCustomerId())) {
             throw new ForbiddenException("You may only edit your own order.");
         }
