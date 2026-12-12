@@ -14,6 +14,8 @@ import { ManifestStop } from './entities/manifest-stop.entity';
 import { ManifestAddonOffer } from './entities/manifest-addon-offer.entity';
 import { ArrivalExceptionRequest } from './entities/arrival-exception-request.entity';
 import { ManifestStopPackageNamesSubscriber } from './entities/manifest-stop-package-names.subscriber';
+import { ManifestStopCodAmountSubscriber } from './entities/manifest-stop-cod-amount.subscriber';
+import { ManifestStopCodAmount1760000000008 } from './migrations/1760000000008-ManifestStopCodAmount';
 import { DispatchController } from './dispatch/dispatch.controller';
 import { DispatchService } from './dispatch/dispatch.service';
 import { AgentApprovalService } from './dispatch/agent-approval.service';
@@ -96,7 +98,7 @@ import { ScheduleModule } from '@nestjs/schedule';
           ArrivalExceptionRequest,
           EscrowAcceptanceOperation,
         ],
-        subscribers: [ManifestStopPackageNamesSubscriber],
+        subscribers: [ManifestStopPackageNamesSubscriber, ManifestStopCodAmountSubscriber],
         synchronize: synchronizeSchema,
         migrations: [
           StopStatusEventOutbox1760000000000,
@@ -109,6 +111,7 @@ import { ScheduleModule } from '@nestjs/schedule';
           DispatchOfferOutcomes1760000000005,
           DispatchRejectionWarnings1760000000006,
           AgentApprovalReceiptParts1760000000007,
+          ManifestStopCodAmount1760000000008,
         ],
         // Ordering (synchronize, then migrations) is handled by dataSourceFactory.
         migrationsRun: false,

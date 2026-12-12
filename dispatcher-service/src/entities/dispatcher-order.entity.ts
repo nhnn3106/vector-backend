@@ -101,6 +101,14 @@ export class DispatcherOrder {
   @Column({ name: 'unit_codes', type: 'jsonb', nullable: true })
   unitCodes: Record<string, string> | null;
 
+  /**
+   * shipmentUnitId -> tiền hàng tài xế thu của kiện (0 nếu doanh nghiệp đánh
+   * dấu "Đã thanh toán"), từ order.created và order.goods-paid.changed.
+   * ManifestStopCodAmountSubscriber tính cod_amount cho stop giao từ đây.
+   */
+  @Column({ name: 'unit_cod_values', type: 'jsonb', nullable: true })
+  unitCodValues: Record<string, number> | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
