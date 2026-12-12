@@ -20,8 +20,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.util.EnumSet;
@@ -109,23 +107,8 @@ public class GoodsPaidService {
                 .unitCodValues(unitCodValues)
                 .totalCodValue(total)
                 .build();
-        Runnable publish = () -> {
-            try {
-                orderEventPublisher.publishOrderGoodsPaidChanged(event);
-            } catch (Exception e) {
-                log.error("Không phát được order.goods-paid.changed cho đơn {}: {}", orderId, e.getMessage());
-            }
-        };
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    publish.run();
-                }
-            });
-        } else {
-            publish.run();
-        }
+        // Ghi outbox cùng transaction: commit thì relay mới gửi, rollback thì không có event.
+        orderEventPublisher.publishOrderGoodsPaidChanged(event);
         return order;
     }
 }

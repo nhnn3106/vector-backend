@@ -29,8 +29,10 @@ public class OrderEventPublisher {
     }
 
     public void publishOrderGoodsPaidChanged(fit.iuh.se.orderservice.dto.event.OrderGoodsPaidChangedEvent event) {
-        log.info("Publishing goods-paid change for orderId: {}", event.getOrderId());
-        rabbitTemplate.convertAndSend(
+        log.info("Enqueue outbox goods-paid change for orderId: {}", event.getOrderId());
+        outbox.enqueue(
+                "Order:" + event.getOrderId(),
+                "OrderGoodsPaidChanged",
                 RabbitMQConfig.EXCHANGE_NAME,
                 RabbitMQConfig.ORDER_GOODS_PAID_CHANGED_ROUTING_KEY,
                 event
