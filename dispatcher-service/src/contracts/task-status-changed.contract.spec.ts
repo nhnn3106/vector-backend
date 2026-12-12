@@ -8,15 +8,37 @@ import { readContractSample, shapeDiff } from './contract-samples';
  * outbox rồi so với mẫu contracts/events/task.status.changed.json. Bên nhận
  * (order-service) có TaskStatusChangedContractTest đọc cùng mẫu.
  */
+const FAILED_INPUT = {
+  status: 'FAILED',
+  notes: 'Khong lien lac duoc nguoi nhan',
+  evidenceImageUrl: 'https://example.test/evidence/1.jpg',
+  failureReason: 'RECIPIENT_UNREACHABLE',
+};
+// missingUnitIds/missingReason chỉ có khi hoàn tất điểm dừng mà thiếu kiện.
+const SHORT_DELIVERY_INPUT = {
+  status: 'COMPLETED',
+  notes: 'Nguoi nhan dem thieu 1 kien',
+  evidenceImageUrl: 'https://example.test/evidence/2.jpg',
+  missingUnitIds: ['77777777-7777-4777-8777-777777777777'],
+  missingReason: 'MISSING_ON_ARRIVAL',
+};
+
 describe('task.status.changed contract (publisher)', () => {
   const sample = readContractSample('task.status.changed');
 
-  async function publishedPayload(): Promise<Record<string, any>> {
+  /** Mẫu gộp 2 tình huống: giao thất bại + giao thiếu kiện (field riêng của từng loại). */
+  async function combinedPayload(): Promise<Record<string, any>> {
+    const failed = await publishedPayload();
+    const short = await publishedPayload(SHORT_DELIVERY_INPUT);
+    return { ...failed, missingUnitIds: short.missingUnitIds, missingReason: short.missingReason };
+  }
+
+  async function publishedPayload(input: Record<string, any> = FAILED_INPUT): Promise<Record<string, any>> {
     const stop: any = {
       id: '99999999-9999-4999-8999-999999999999',
       orderId: '11111111-1111-4111-8111-111111111111',
       manifestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      shipmentUnitIds: ['66666666-6666-4666-8666-666666666666'],
+      shipmentUnitIds: ['66666666-6666-4666-8666-666666666666', '77777777-7777-4777-8777-777777777777'],
       stopType: 'DELIVERY',
       status: 'ARRIVED',
       // Đã chờ quá lâu để qua kiểm tra thời gian chờ tối thiểu trước khi báo giao thất bại.
@@ -47,13 +69,7 @@ describe('task.status.changed contract (publisher)', () => {
       .spyOn(service as any, 'appendReturnStop')
       .mockResolvedValue(undefined);
 
-    await service.transition({
-      stopId: stop.id,
-      status: 'FAILED',
-      notes: 'Khong lien lac duoc nguoi nhan',
-      evidenceImageUrl: 'https://example.test/evidence/1.jpg',
-      failureReason: 'RECIPIENT_UNREACHABLE',
-    });
+    await service.transition({ stopId: stop.id, ...input } as any);
 
     const insert = queries.find((q) =>
       q.sql.includes('INSERT INTO stop_status_event_outbox'),
@@ -63,13 +79,13 @@ describe('task.status.changed contract (publisher)', () => {
   }
 
   it('phát ra đúng tập field và kiểu như mẫu', async () => {
-    const payload = await publishedPayload();
+    const payload = await combinedPayload();
 
     expect(shapeDiff('task.status.changed', sample, payload)).toEqual([]);
   });
 
   it('không có field nào của mẫu bị null', async () => {
-    const payload = await publishedPayload();
+    const payload = await combinedPayload();
 
     for (const key of Object.keys(sample)) {
       expect({ key, value: payload[key] }).not.toEqual({ key, value: null });
@@ -86,5 +102,12 @@ describe('task.status.changed contract (publisher)', () => {
     expect(typeof payload.timestamp).toBe('string');
     expect(new Date(payload.timestamp).toISOString()).toBe(payload.timestamp);
     expect(payload.plannedEtaAt).toBe('2026-11-20T09:00:00.000Z');
+  });
+
+  it('giao thiếu: phát đúng kiện thiếu và lý do', async () => {
+    const payload = await publishedPayload(SHORT_DELIVERY_INPUT);
+
+    expect(payload.missingUnitIds).toEqual(['77777777-7777-4777-8777-777777777777']);
+    expect(payload.missingReason).toBe('MISSING_ON_ARRIVAL');
   });
 });

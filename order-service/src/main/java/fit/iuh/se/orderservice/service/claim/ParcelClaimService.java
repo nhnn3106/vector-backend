@@ -51,7 +51,8 @@ public class ParcelClaimService {
     private final ShipmentUnitRepository shipmentUnitRepository;
     private final OrderHistoryRepository orderHistoryRepository;
     private final OrderEventPublisher orderEventPublisher;
-    private final ObjectMapper objectMapper;
+    /** order-service không đăng ký bean ObjectMapper (Jackson 2): dùng instance riêng như OutboxRelay. */
+    private final ObjectMapper objectMapper = new ObjectMapper();
     private final SecureRandom random = new SecureRandom();
 
     // ---------------------------------------------------------------- mở hồ sơ

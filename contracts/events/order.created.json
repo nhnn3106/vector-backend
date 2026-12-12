@@ -19,6 +19,7 @@
   "paymentMethod": "COD",
   "shippingFee": 45000.00,
   "totalDeclaredValue": 1500000.00,
+  "totalCodValue": 1500000.00,
   "shipmentUnits": [
     {
       "shipmentUnitId": "66666666-6666-4666-8666-666666666666",
@@ -31,7 +32,9 @@
       "heightCm": 30.0,
       "volumeCbm": 0.06,
       "fragile": false,
-      "declaredValue": 1500000.00
+      "declaredValue": 1500000.00,
+      "goodsPaid": false,
+      "codValue": 1500000.00
     }
   ],
   "timestamp": [2026, 11, 20, 8, 0, 0]

@@ -48,6 +48,9 @@ describe('order.created contract (consumer)', () => {
       unitCodes: {
         [sample.shipmentUnits[0].shipmentUnitId]: sample.shipmentUnits[0].unitCode,
       },
+      unitCodValues: {
+        [sample.shipmentUnits[0].shipmentUnitId]: sample.shipmentUnits[0].codValue,
+      },
     });
     expect(orderRepo.save).toHaveBeenCalledTimes(1);
   });
