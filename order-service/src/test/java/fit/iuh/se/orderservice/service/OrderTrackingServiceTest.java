@@ -146,9 +146,26 @@ class OrderTrackingServiceTest {
         assertEquals(0, BigDecimal.valueOf(180_000).compareTo(collection.getTotalAmount()));
 
         Order prepaid = codOrder(OrderStatus.PICKED_UP);
-        prepaid.setPaymentMethod("WALLET");
-        // Giá trị khai báo của đơn trả trước là mức bồi thường, không phải giá bán: không trả ra.
+        prepaid.setPaymentMethod("PREPAID");
+        // Đơn trả ship qua ví, mọi kiện "Đã thanh toán": người nhận không trả gì.
+        prepaid.getItems().forEach(item -> item.setGoodsPaid(true));
         assertNull(OrderTrackingService.cashOnDelivery(prepaid, prepaid.getShipmentUnits()));
+
+        // Đơn trả ship qua ví còn kiện chưa thanh toán: chỉ thu tiền hàng, không thu phí ship.
+        Order prepaidCollect = codOrder(OrderStatus.PICKED_UP);
+        prepaidCollect.setPaymentMethod("PREPAID");
+        var goodsOnly = OrderTrackingService.cashOnDelivery(prepaidCollect, prepaidCollect.getShipmentUnits());
+        assertNotNull(goodsOnly);
+        assertEquals(0, BigDecimal.ZERO.compareTo(goodsOnly.getShippingFee()));
+        assertEquals(0, goodsOnly.getGoodsAmount().compareTo(goodsOnly.getTotalAmount()));
+
+        // COD mọi kiện đã thanh toán: chỉ thu phí ship.
+        Order codAllPaid = codOrder(OrderStatus.PICKED_UP);
+        codAllPaid.getItems().forEach(item -> item.setGoodsPaid(true));
+        var shipOnly = OrderTrackingService.cashOnDelivery(codAllPaid, codAllPaid.getShipmentUnits());
+        assertNotNull(shipOnly);
+        assertEquals(0, BigDecimal.ZERO.compareTo(shipOnly.getGoodsAmount()));
+        assertEquals(0, BigDecimal.valueOf(30_000).compareTo(shipOnly.getTotalAmount()));
 
         Order canceled = codOrder(OrderStatus.CANCELED);
         assertNull(OrderTrackingService.cashOnDelivery(canceled, canceled.getShipmentUnits()));
