@@ -34,6 +34,10 @@ public class RabbitMQConfig {
     /** Admin khoá/mở khoá tài khoản (UserAccountLockChangedEvent) - fleet-service nghe để chặn nhận chuyến. */
     public static final String USER_ACCOUNT_LOCK_CHANGED_ROUTING_KEY = "user.account.lock_changed";
 
+    /** order-service: áp mức xử lý tài xế sau khi admin chốt hồ sơ thiếu kiện (khoá 7/30 ngày, khoá hẳn). */
+    public static final String DRIVER_SANCTION_APPLY_ROUTING_KEY = "driver.sanction.apply";
+    public static final String IAM_DRIVER_SANCTION_QUEUE = "iam.driver_sanction.queue";
+
     public static final String DRIVER_EXCHANGE = "driver.exchange";
     public static final String DRIVER_SETUP_QUEUE = "driver.setup.queue";
     public static final String DRIVER_SETUP_ROUTING_KEY = "driver.setup.completed";
@@ -63,6 +67,16 @@ public class RabbitMQConfig {
     @Bean
     public Binding driverSetupBinding(Queue driverSetupQueue, TopicExchange driverExchange) {
         return BindingBuilder.bind(driverSetupQueue).to(driverExchange).with(DRIVER_SETUP_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue iamDriverSanctionQueue() {
+        return new Queue(IAM_DRIVER_SANCTION_QUEUE, true);
+    }
+
+    @Bean
+    public Binding iamDriverSanctionBinding(Queue iamDriverSanctionQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(iamDriverSanctionQueue).to(eventExchange).with(DRIVER_SANCTION_APPLY_ROUTING_KEY);
     }
 
     // --- Dispatcher Queues & Bindings ---

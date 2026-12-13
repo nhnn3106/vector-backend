@@ -79,7 +79,11 @@ export class AuthMiddleware implements NestMiddleware {
    * gateway không chuẩn hoá `..`, nên chặn ở dạng chặt nhất có thể; phần còn
    * lại của `/api/v1/orders` vẫn bắt buộc có token.
    */
-  private static readonly PUBLIC_PATTERNS = [/^\/api\/v1\/orders\/track\/[A-Za-z0-9_-]{16,64}$/];
+  private static readonly PUBLIC_PATTERNS = [
+    /^\/api\/v1\/orders\/track\/[A-Za-z0-9_-]{16,64}$/,
+    // Người nhận báo thiếu kiện từ trang tra cứu (order-service kiểm 4 số cuối SĐT).
+    /^\/api\/v1\/orders\/track\/[A-Za-z0-9_-]{16,64}\/missing-report$/,
+  ];
 
   /**
    * Các socket tự xác thực trong gateway riêng của chúng (xem

@@ -26,6 +26,8 @@ public class ShipmentUnitResponse {
     // xế từ order.driverId (chỉ giữ được MỘT tài xế), không bao giờ biết đơn
     // đang có nhiều tài xế cùng lúc. Xem ShipmentUnit#driverId.
     private UUID driverId;
+    /** NOT_HANDED_OVER (shop giao thiếu lúc lấy), MISSING_ON_ARRIVAL / CLAIM_APPROVED (thất lạc). */
+    private String missingReason;
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)
     private LocalDateTime createdAt;
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN)

@@ -30,6 +30,8 @@ public class RabbitMQConfig {
 
     public static final String ORDER_RETURNED_QUEUE = "payment.order-returned.queue";
     public static final String ORDER_RETURNED_ROUTING_KEY = "order.returned";
+    public static final String PARCEL_CLAIM_DECIDED_QUEUE = "payment.parcel-claim-decided.queue";
+    public static final String PARCEL_CLAIM_DECIDED_ROUTING_KEY = "parcel.claim.decided";
 
     /**
      * Message mà listener xử lý lỗi sau hết số lần thử (spring.rabbitmq.listener.simple.retry.*)
@@ -80,6 +82,16 @@ public class RabbitMQConfig {
     @Bean
     public Binding orderReturnedBinding(Queue orderReturnedQueue, TopicExchange vectorEventsExchange) {
         return BindingBuilder.bind(orderReturnedQueue).to(vectorEventsExchange).with(ORDER_RETURNED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue parcelClaimDecidedQueue() {
+        return new Queue(PARCEL_CLAIM_DECIDED_QUEUE, true);
+    }
+
+    @Bean
+    public Binding parcelClaimDecidedBinding(Queue parcelClaimDecidedQueue, TopicExchange vectorEventsExchange) {
+        return BindingBuilder.bind(parcelClaimDecidedQueue).to(vectorEventsExchange).with(PARCEL_CLAIM_DECIDED_ROUTING_KEY);
     }
 
     @Bean

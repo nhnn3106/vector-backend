@@ -27,7 +27,26 @@ export class ManifestStopCodAmountSubscriber implements EntitySubscriberInterfac
       select: { id: true, unitCodValues: true },
     });
     stop.codAmount = codAmountFor(stop.shipmentUnitIds, order?.unitCodValues);
+    stop.packageCodValues = packageCodValuesFor(stop.shipmentUnitIds, order?.unitCodValues);
   }
+}
+
+/**
+ * Tiền hàng từng kiện, cùng thứ tự shipmentUnitIds — app tính lại số phải thu
+ * khi tài xế giao thiếu kiện. Thiếu số của kiện nào thì null (không đoán).
+ */
+export function packageCodValuesFor(
+  shipmentUnitIds: string[] | null | undefined,
+  byUnit: Record<string, number> | null | undefined,
+): number[] | null {
+  if (!byUnit || !shipmentUnitIds || shipmentUnitIds.length === 0) return null;
+  const values: number[] = [];
+  for (const unitId of shipmentUnitIds) {
+    const value = byUnit[unitId];
+    if (value === undefined || value === null || !Number.isFinite(Number(value))) return null;
+    values.push(Number(value));
+  }
+  return values;
 }
 
 /**

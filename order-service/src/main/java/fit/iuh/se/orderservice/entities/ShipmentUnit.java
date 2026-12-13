@@ -87,6 +87,10 @@ public class ShipmentUnit {
     @Column(name = "return_cause", length = 30)
     private String returnCause;
 
+    /** NOT_HANDED_OVER (shop không giao lúc lấy) / MISSING_ON_ARRIVAL (thiếu lúc giao) / CLAIM_APPROVED. */
+    @Column(name = "missing_reason", length = 30)
+    private String missingReason;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

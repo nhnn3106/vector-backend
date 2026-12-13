@@ -9,6 +9,8 @@ import { DataSource, EntityManager } from 'typeorm';
 import { Manifest } from '../entities/manifest.entity';
 import { ManifestStop } from '../entities/manifest-stop.entity';
 import { StopStatus, isTerminalStop } from '../entities/statuses';
+import { DispatcherOrder } from '../entities/dispatcher-order.entity';
+import { codAmountFor, packageCodValuesFor } from '../entities/manifest-stop-cod-amount.subscriber';
 
 export type StopTransitionInput = {
   stopId: string;
@@ -17,6 +19,9 @@ export type StopTransitionInput = {
   evidenceImageUrl?: string;
   failureReason?: string;
   operationKey?: string;
+  /** Kiện không tick khi hoàn tất (xem StopStatusUpdateDto#missingUnitIds). */
+  missingUnitIds?: string[];
+  missingReason?: string;
 };
 
 @Injectable()
@@ -47,6 +52,10 @@ export class StopStatusEventOutboxService {
           notes: input.notes ?? null,
           evidenceImageUrl: input.evidenceImageUrl ?? null,
           failureReason: input.failureReason ?? null,
+          missingUnitIds: input.missingUnitIds?.length
+            ? [...input.missingUnitIds].map((id) => id.toLowerCase()).sort()
+            : null,
+          missingReason: input.missingReason ?? null,
         }),
       )
       .digest('hex');
@@ -128,6 +137,7 @@ export class StopStatusEventOutboxService {
           );
         }
         if (deliveryFailure) this.assertMinimumWaitElapsed(stop);
+        const missing = this.validateMissingUnits(stop, input);
         const manifest = await manager.findOne(Manifest, {
           where: { id: stop.manifestId },
         });
@@ -140,7 +150,28 @@ export class StopStatusEventOutboxService {
           stop.completionNotes = input.notes.trim() || null;
         if (input.evidenceImageUrl !== undefined)
           stop.evidenceImageUrl = input.evidenceImageUrl.trim() || null;
+        if (missing.length) {
+          stop.missingUnitIds = missing;
+          if (stop.stopType === 'DELIVERY' && stop.packageCodValues?.length === stop.shipmentUnitIds?.length) {
+            // Tiền hàng thực thu = kiện đã giao (app cũng hiển thị đúng số này).
+            const lost = new Set(missing);
+            stop.codAmount = (stop.shipmentUnitIds || []).reduce(
+              (sum, id, index) => (lost.has(id) ? sum : sum + Number(stop.packageCodValues![index] || 0)),
+              0,
+            );
+          }
+          stop.missingReason =
+            stop.stopType === 'PICKUP'
+              ? 'NOT_HANDED_OVER'
+              : input.missingReason || 'MISSING_ON_ARRIVAL';
+        }
         await manager.save(ManifestStop, stop);
+        // Shop không giao đủ: kiện thiếu không lên xe, gỡ khỏi điểm giao của
+        // cùng đơn trong CÙNG transaction — không thì màn giao vẫn đòi tick kiện
+        // tài xế chưa từng nhận và ép "giao thiếu" oan.
+        if (missing.length && stop.stopType === 'PICKUP') {
+          await this.removeUnitsFromDeliveryStops(manager, stop, missing);
+        }
 
         // Giao không thành công: hàng vẫn trên xe, phải quay về điểm lấy.
         // Chèn điểm RETURN trong CÙNG transaction để chuyến không bao giờ bị
@@ -166,6 +197,8 @@ export class StopStatusEventOutboxService {
           // durable stop state and may belong to an earlier transition.
           notes: input.notes?.trim() || null,
           failureReason: stop.failureReason ?? null,
+          missingUnitIds: missing.length ? missing : null,
+          missingReason: missing.length ? stop.missingReason : null,
           timestamp: new Date().toISOString(),
           plannedEtaAt: stop.plannedEtaAt
             ? new Date(stop.plannedEtaAt).toISOString()
@@ -192,6 +225,75 @@ export class StopStatusEventOutboxService {
         );
       }
       throw error;
+    }
+  }
+
+  /**
+   * Kiện thiếu phải thuộc chính điểm dừng. Lấy hàng phải còn ít nhất một kiện
+   * (shop không giao gì thì là huỷ đơn, không phải lấy thiếu); giao hàng thì
+   * thiếu hết vẫn được (mọi kiện vào hồ sơ khiếu nại).
+   */
+  private validateMissingUnits(stop: ManifestStop, input: StopTransitionInput): string[] {
+    const requested = Array.from(
+      new Set((input.missingUnitIds || []).map((id) => id.toLowerCase())),
+    );
+    if (!requested.length) return [];
+    if (input.status !== StopStatus.COMPLETED && input.status !== StopStatus.SUCCESS) {
+      throw new UnprocessableEntityException('missingUnitIds is only allowed when completing a stop.');
+    }
+    if (stop.stopType !== 'PICKUP' && stop.stopType !== 'DELIVERY') {
+      throw new UnprocessableEntityException('Missing parcels can only be reported at pickup or delivery.');
+    }
+    const own = new Map(
+      (stop.shipmentUnitIds || []).map((id) => [id.toLowerCase(), id] as const),
+    );
+    if (!own.size || requested.some((id) => !own.has(id))) {
+      throw new UnprocessableEntityException('Some missing parcels do not belong to this stop.');
+    }
+    if (stop.stopType === 'PICKUP' && requested.length >= own.size) {
+      throw new UnprocessableEntityException(
+        'Không nhận được kiện nào thì báo huỷ đơn, không xác nhận lấy hàng.',
+      );
+    }
+    return requested.map((id) => own.get(id)!);
+  }
+
+  private async removeUnitsFromDeliveryStops(
+    manager: EntityManager,
+    pickup: ManifestStop,
+    unitIds: string[],
+  ): Promise<void> {
+    const removed = new Set(unitIds);
+    const stops = await manager.find(ManifestStop, {
+      where: { manifestId: pickup.manifestId, orderId: pickup.orderId, stopType: 'DELIVERY' },
+      lock: { mode: 'pessimistic_write' },
+    });
+    const order = await manager.getRepository(DispatcherOrder).findOne({
+      where: { orderId: pickup.orderId },
+      select: { id: true, unitCodValues: true },
+    });
+    for (const delivery of stops) {
+      if (isTerminalStop(delivery.status)) continue;
+      const ids = delivery.shipmentUnitIds || [];
+      if (!ids.some((id) => removed.has(id))) continue;
+      const keep = ids.map((id, index) => ({ id, index })).filter(({ id }) => !removed.has(id));
+      const pick = <T>(values: T[] | null) =>
+        values && values.length === ids.length ? keep.map(({ index }) => values[index]) : values;
+      const removedCodes = (delivery.packageCodes || []).filter((_, index) => removed.has(ids[index]));
+      delivery.packageNames = pick(delivery.packageNames);
+      delivery.packageCodes = pick(delivery.packageCodes);
+      // Mã hiển thị của điểm giao là mã kiện đầu tiên; kiện đó vừa bị gỡ thì đổi sang kiện còn lại.
+      if (delivery.orderCode && removedCodes.includes(delivery.orderCode) && delivery.packageCodes?.length) {
+        delivery.orderCode = delivery.packageCodes[0];
+      }
+      delivery.shipmentUnitIds = keep.map(({ id }) => id);
+      delivery.codAmount = codAmountFor(delivery.shipmentUnitIds, order?.unitCodValues);
+      delivery.packageCodValues = packageCodValuesFor(delivery.shipmentUnitIds, order?.unitCodValues);
+      if (!delivery.shipmentUnitIds.length) {
+        delivery.status = StopStatus.CANCELED;
+        delivery.completionNotes = 'Shop không giao kiện nào của điểm này lúc lấy hàng.';
+      }
+      await manager.save(ManifestStop, delivery);
     }
   }
 

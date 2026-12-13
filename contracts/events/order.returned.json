@@ -6,6 +6,7 @@
   "paymentMethod": "PREPAID",
   "serviceType": "EXPRESS",
   "declaredValue": 800000.00,
+  "codValue": 800000.00,
   "shippingFee": 60000.00,
   "baseShippingFee": 65000.00,
   "returnFee": 30000.00,

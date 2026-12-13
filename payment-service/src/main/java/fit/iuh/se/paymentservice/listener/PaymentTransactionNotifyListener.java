@@ -47,7 +47,9 @@ public class PaymentTransactionNotifyListener {
             TransactionType.REFUND,
             TransactionType.DRIVER_ESCROW_REFUND,
             TransactionType.SHIPPING_FEE_PAYOUT,
-            TransactionType.COD_REMITTANCE_TO_BUSINESS
+            TransactionType.COD_REMITTANCE_TO_BUSINESS,
+            TransactionType.PARCEL_CLAIM_COMPENSATION,
+            TransactionType.PARCEL_CLAIM_FARE_REFUND
     );
 
     /**
@@ -169,6 +171,11 @@ public class PaymentTransactionNotifyListener {
             // Không thực sự phát ra (status NEEDS_REVIEW bị chặn ở publish()
             // trước khi chạm titleFor) — vẫn cần case vì switch cạn kiệt theo enum.
             case UNMATCHED_SEPAY_TRANSFER -> "Giao dịch cần tra soát";
+            case PARCEL_CLAIM_COMPENSATION -> "Đã nhận tiền đền kiện mất";
+            case PARCEL_CLAIM_FARE_REFUND -> "Đã hoàn cước kiện mất";
+            case PARCEL_CLAIM_DEDUCTION -> "Đã trừ tiền đền kiện mất";
+            case PARCEL_CLAIM_FARE_CLAWBACK -> "Đã trừ lại cước kiện mất";
+            case DRIVER_ESCROW_CLAIM_CONSUMED -> "Ký quỹ đã dùng đền kiện mất";
         };
     }
 

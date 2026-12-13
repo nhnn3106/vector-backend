@@ -60,6 +60,8 @@ public class SecurityConfig {
                         // Link theo dõi cho người nhận: đúng một đoạn token sau /track/,
                         // chỉ GET. Token ngẫu nhiên 128 bit, xem OrderTrackingService.
                         .requestMatchers(HttpMethod.GET, PUBLIC_TRACKING_PATH).permitAll()
+                        // Người nhận báo thiếu kiện từ trang tra cứu (cần 4 số cuối SĐT, xem ParcelClaimService).
+                        .requestMatchers(HttpMethod.POST, PUBLIC_TRACKING_PATH + "/missing-report").permitAll()
                         .anyRequest().authenticated())
                 // Mặc định Spring Security trả 403 cho khách vãng lai; API cần 401
                 // để client biết là phải đăng nhập lại chứ không phải thiếu quyền.

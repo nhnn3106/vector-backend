@@ -62,6 +62,17 @@ public class OrderEventPublisher {
         );
     }
 
+    public void publishParcelClaimDecided(fit.iuh.se.orderservice.dto.event.ParcelClaimDecidedEvent event) {
+        log.info("Enqueue outbox ParcelClaimDecided claim {} order {}", event.getClaimCode(), event.getOrderId());
+        outbox.enqueue(
+                "ParcelClaim:" + event.getClaimId(),
+                "ParcelClaimDecided",
+                RabbitMQConfig.EXCHANGE_NAME,
+                RabbitMQConfig.PARCEL_CLAIM_DECIDED_ROUTING_KEY,
+                event
+        );
+    }
+
     public void publishOrderDelivered(fit.iuh.se.orderservice.dto.event.OrderDeliveredEvent event) {
         log.info("Enqueue outbox OrderDeliveredEvent for orderId: {}, orderCode: {}", event.getOrderId(), event.getOrderCode());
         outbox.enqueue(

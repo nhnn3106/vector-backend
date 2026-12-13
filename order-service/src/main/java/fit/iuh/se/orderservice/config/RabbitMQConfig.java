@@ -20,6 +20,8 @@ public class RabbitMQConfig {
     public static final String ORDER_STATUS_CHANGED_ROUTING_KEY = "order.status.changed";
     public static final String ORDER_DELIVERED_ROUTING_KEY = "order.delivered";
     public static final String ORDER_RETURNED_ROUTING_KEY = "order.returned";
+    /** Hồ sơ thiếu/mất kiện đã chốt → payment-service đền/hoàn/trừ tài xế. */
+    public static final String PARCEL_CLAIM_DECIDED_ROUTING_KEY = "parcel.claim.decided";
     public static final String TASK_STATUS_CHANGED_ROUTING_KEY = "task.status.changed";
     public static final String TASK_STATUS_QUEUE = "order.task-status.queue";
     

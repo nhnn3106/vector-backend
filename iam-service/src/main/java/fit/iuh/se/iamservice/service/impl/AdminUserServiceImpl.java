@@ -109,8 +109,13 @@ public class AdminUserServiceImpl implements AdminUserService {
             // khoản quản trị phải làm trực tiếp trên DB.
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Không thể khoá tài khoản quản trị viên (SUPER_ADMIN).");
         }
-        if (user.getAdminLockedAt() != null) {
+        user.releaseExpiredAdminLock();
+        if (user.isAdminLockActive()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Tài khoản này đã bị khoá trước đó.");
+        }
+        Integer days = request != null ? request.getDurationDays() : null;
+        if (days != null && (days < 1 || days > 365)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Số ngày khoá phải từ 1 tới 365.");
         }
         User admin = requireAdmin(adminId);
 
@@ -119,6 +124,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         user.setAdminLockedAt(now);
         user.setAdminLockReason(reason);
         user.setAdminLockedBy(admin.getId());
+        user.setAdminLockedUntil(days == null ? null : now.plus(days, java.time.temporal.ChronoUnit.DAYS));
         // Khoá của admin thay thế khoá tạm do sai mật khẩu (nếu đang có).
         user.setLockedUntil(null);
         user.setFailedLoginAttempts(0);
@@ -164,6 +170,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         user.setAdminLockedAt(null);
         user.setAdminLockReason(null);
         user.setAdminLockedBy(null);
+        user.setAdminLockedUntil(null);
         user.setLockedUntil(null);
         user.setFailedLoginAttempts(0);
         userRepository.save(user);
@@ -309,6 +316,7 @@ public class AdminUserServiceImpl implements AdminUserService {
                 .accountStatus(status.name())
                 .lockedAt(user.getAdminLockedAt())
                 .lockReason(user.getAdminLockReason())
+                .adminLockedUntil(user.getAdminLockedAt() != null ? user.getAdminLockedUntil() : null)
                 .temporarilyLockedUntil(status == AdminAccountStatus.TEMP_LOCKED ? user.getLockedUntil() : null)
                 .createdAt(user.getCreatedAt())
                 .deletedAt(user.getDeletedAt())

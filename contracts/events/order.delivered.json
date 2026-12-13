@@ -6,6 +6,7 @@
   "paymentMethod": "COD",
   "serviceType": "STANDARD",
   "declaredValue": 1500000.00,
+  "codValue": 1200000.00,
   "shippingFee": 45000.00,
   "baseShippingFee": 50000.00,
   "platformFeeRate": 0.08,

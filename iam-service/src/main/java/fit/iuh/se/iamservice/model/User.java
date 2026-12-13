@@ -67,6 +67,32 @@ public class User {
     /** Id tài khoản admin đã khoá (lịch sử đầy đủ nằm ở audit_logs). */
     private UUID adminLockedBy;
 
+    /**
+     * Khoá tạm có hạn của admin (xử lý tài xế làm mất kiện: 7/30 ngày). Null =
+     * khoá tới khi admin mở. Hết hạn thì lần đăng nhập/refresh kế tiếp tự mở.
+     */
+    private Instant adminLockedUntil;
+
+    /** Đang bị admin khoá (khoá có hạn đã quá hạn thì không còn tính). */
+    public boolean isAdminLockActive() {
+        return adminLockedAt != null && (adminLockedUntil == null || Instant.now().isBefore(adminLockedUntil));
+    }
+
+    /** Khoá có hạn của admin đã hết hạn: gỡ hết dấu khoá, trả tài khoản về hoạt động. */
+    public boolean releaseExpiredAdminLock() {
+        if (adminLockedAt == null || adminLockedUntil == null || Instant.now().isBefore(adminLockedUntil)) {
+            return false;
+        }
+        adminLockedAt = null;
+        adminLockReason = null;
+        adminLockedBy = null;
+        adminLockedUntil = null;
+        if (status == fit.iuh.se.iamservice.enums.UserStatus.LOCKED) {
+            status = fit.iuh.se.iamservice.enums.UserStatus.ACTIVE;
+        }
+        return true;
+    }
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     @Builder.Default

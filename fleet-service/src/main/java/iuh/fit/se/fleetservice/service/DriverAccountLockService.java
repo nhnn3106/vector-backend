@@ -64,9 +64,15 @@ public class DriverAccountLockService {
         }
 
         if (driver.getAccountLockedAt() != null) {
+            if (driver.getDispatchHoldAt() != null) {
+                driver.setDispatchHoldAt(null);
+                driversRepository.save(driver);
+            }
             return Result.IGNORED_DUPLICATE;
         }
         driver.setAccountLockedAt(LocalDateTime.now());
+        // Lệnh khoá thật đã tới: cờ chờ khoá hết vai trò.
+        driver.setDispatchHoldAt(null);
         Result result = Result.LOCKED;
         if (driver.getStatus() == DriverStatus.AVAILABLE) {
             driver.setStatus(DriverStatus.OFFLINE);

@@ -133,6 +133,15 @@ public class DriversServiceImpl implements DriversService {
             throw new BusinessRuleViolationException(
                     "Tài khoản tài xế đang bị khoá — không thể bật nhận chuyến");
         }
+        // Chờ khoá theo hồ sơ khiếu nại: xong chuyến thì về OFFLINE, không bật lại được.
+        if (driver.getDispatchHoldAt() != null && request.getStatus() == DriverStatus.AVAILABLE) {
+            if (driver.getStatus() == DriverStatus.BUSY) {
+                driver.setStatus(DriverStatus.OFFLINE);
+                return toResponse(driversRepository.save(driver));
+            }
+            throw new BusinessRuleViolationException(
+                    "Tài khoản sắp bị khoá theo hồ sơ khiếu nại — không thể nhận chuyến mới");
+        }
         if (request.getStatus() != DriverStatus.OFFLINE
                 && driver.getVerifyStatus() != DriverVerifyStatus.APPROVED) {
             throw new BusinessRuleViolationException(
@@ -183,6 +192,7 @@ public class DriversServiceImpl implements DriversService {
                 .verifyStatus(driver.getVerifyStatus())
                 .accountLocked(driver.getAccountLockedAt() != null)
                 .accountLockedAt(driver.getAccountLockedAt())
+                .dispatchHold(driver.getDispatchHoldAt() != null)
                 .build();
     }
 }

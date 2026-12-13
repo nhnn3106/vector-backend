@@ -93,7 +93,7 @@ class AdminUserServiceImplTest {
         when(driverVehicleDocumentRepository.findByDriverId(any())).thenReturn(Optional.empty());
 
         AdminUserDetailResponse detail = service.lockUser(driverUserId,
-                new AdminAccountLockRequest("  Gian lận COD nhiều lần  "), adminId);
+                new AdminAccountLockRequest("  Gian lận COD nhiều lần  ", null), adminId);
 
         assertEquals(UserStatus.LOCKED, driverUser.getStatus());
         assertNotNull(driverUser.getAdminLockedAt());
@@ -126,7 +126,7 @@ class AdminUserServiceImplTest {
     void lockRequiresAReason() {
         UUID targetId = UUID.randomUUID();
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
-                () -> service.lockUser(targetId, new AdminAccountLockRequest("   "), adminId));
+                () -> service.lockUser(targetId, new AdminAccountLockRequest("   ", null), adminId));
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
         assertEquals("Vui lòng nhập lý do khoá tài khoản.", error.getReason());
         verify(authService, never()).revokeAllSessions(any());
@@ -135,7 +135,7 @@ class AdminUserServiceImplTest {
     @Test
     void adminCannotLockThemselves() {
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
-                () -> service.lockUser(adminId, new AdminAccountLockRequest("Thử"), adminId));
+                () -> service.lockUser(adminId, new AdminAccountLockRequest("Thử", null), adminId));
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
         verify(authService, never()).revokeAllSessions(any());
     }
@@ -146,7 +146,7 @@ class AdminUserServiceImplTest {
         when(userRepository.findById(otherAdminId)).thenReturn(Optional.of(user(otherAdminId, RoleType.SUPER_ADMIN)));
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
-                () -> service.lockUser(otherAdminId, new AdminAccountLockRequest("Nghỉ việc"), adminId));
+                () -> service.lockUser(otherAdminId, new AdminAccountLockRequest("Nghỉ việc", null), adminId));
 
         assertEquals(HttpStatus.FORBIDDEN, error.getStatusCode());
         verify(userRepository, never()).save(any());
@@ -162,7 +162,7 @@ class AdminUserServiceImplTest {
         when(userRepository.findById(targetId)).thenReturn(Optional.of(target));
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
-                () -> service.lockUser(targetId, new AdminAccountLockRequest("Lần 2"), adminId));
+                () -> service.lockUser(targetId, new AdminAccountLockRequest("Lần 2", null), adminId));
 
         assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
         verify(authService, never()).revokeAllSessions(any());
@@ -180,7 +180,7 @@ class AdminUserServiceImplTest {
         when(userRepository.findById(adminId)).thenReturn(Optional.of(admin));
         when(sessionRepository.findByUser_Id(targetId)).thenReturn(List.of());
 
-        AdminUserDetailResponse detail = service.unlockUser(targetId, new AdminAccountLockRequest("Đã xác minh"), adminId);
+        AdminUserDetailResponse detail = service.unlockUser(targetId, new AdminAccountLockRequest("Đã xác minh", null), adminId);
 
         assertEquals(UserStatus.ACTIVE, target.getStatus());
         assertNull(target.getAdminLockedAt());
