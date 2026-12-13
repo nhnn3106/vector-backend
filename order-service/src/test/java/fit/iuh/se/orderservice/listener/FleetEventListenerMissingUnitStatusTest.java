@@ -37,6 +37,15 @@ class FleetEventListenerMissingUnitStatusTest {
     }
 
     @Test
+    void remainingUnitsAllDeliveredAfterPickupShortageIsDelivered() {
+        assertThat(derive(
+                unit(ShipmentUnitStatus.DELIVERED, null),
+                unit(ShipmentUnitStatus.DELIVERED, null),
+                unit(ShipmentUnitStatus.CANCELED, "NOT_HANDED_OVER")))
+                .isEqualTo(OrderStatus.DELIVERED);
+    }
+
+    @Test
     void otherCanceledUnitsKeepPartialDelivery() {
         assertThat(derive(
                 unit(ShipmentUnitStatus.DELIVERED, null),
