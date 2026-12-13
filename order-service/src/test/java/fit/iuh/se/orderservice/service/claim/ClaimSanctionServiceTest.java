@@ -79,14 +79,16 @@ class ClaimSanctionServiceTest {
     }
 
     @Test
-    void ban_locksImmediatelyEvenWhileDriving() {
+    void ban_alsoWaitsUntilTheTripIsDone() {
         ParcelClaim claim = claim("BAN");
         activeUnits(3);
 
         service.onDecided(claim);
 
-        assertThat(claim.getSanctionStatus()).isEqualTo("APPLIED");
-        verify(outbox).enqueue(anyString(), eq("DriverSanctionApply"), anyString(), anyString(), any());
+        assertThat(claim.getSanctionStatus()).isEqualTo("PENDING");
+        verify(outbox).enqueue(anyString(), eq("DriverDispatchHold"), anyString(),
+                eq(ClaimSanctionService.DISPATCH_HOLD_ROUTING_KEY), any());
+        verify(outbox, never()).enqueue(anyString(), eq("DriverSanctionApply"), anyString(), anyString(), any());
     }
 
     @Test

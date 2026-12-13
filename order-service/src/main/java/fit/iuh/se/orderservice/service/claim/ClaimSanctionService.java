@@ -19,11 +19,12 @@ import java.util.*;
  * Áp mức xử lý tài xế sau khi admin chốt hồ sơ (PLAN_BaoThieuKien.md mục 4.2, Q10).
  *
  * <ul>
- *   <li>Khoá tạm (7/30 ngày) mà tài xế còn kiện đang nhận / chở: hồ sơ ở
+ *   <li>Khoá (7/30 ngày hay vĩnh viễn) mà tài xế còn kiện đang nhận / chở: hồ sơ ở
  *       {@code PENDING}, fleet chặn nhận chuyến mới ({@code driver.dispatch-hold}),
- *       tài xế chạy nốt chuyến. Job quét thấy hết kiện thì mới gửi lệnh khoá sang iam.</li>
- *   <li>Khoá hẳn (BAN) hoặc không còn kiện nào: gửi lệnh khoá ngay. Kiện còn trên xe
- *       của tài xế bị khoá hẳn do admin chuyển qua luồng bàn giao đã có.</li>
+ *       tài xế chạy nốt chuyến. Job quét thấy hết kiện thì mới gửi lệnh khoá sang iam.
+ *       Khoá vĩnh viễn cũng chờ (user chốt 13/12): khoá ngay thì tài xế bị đá khỏi app,
+ *       kiện trên xe kẹt vì luồng bàn giao do chính tài xế mở.</li>
+ *   <li>Không còn kiện nào: gửi lệnh khoá ngay.</li>
  *   <li>Cảnh cáo / không xử lý: chỉ thông báo, không khoá.</li>
  * </ul>
  * Lệnh khoá đi qua outbox ({@code driver.sanction.apply}); iam khoá bằng đúng luồng
@@ -58,7 +59,7 @@ public class ClaimSanctionService {
             claim.setSanctionStatus(NONE);
             return;
         }
-        if (!ban && hasActiveUnits(claim)) {
+        if (hasActiveUnits(claim)) {
             claim.setSanctionStatus(PENDING);
             driverIds(claim).forEach(driverId -> enqueueHold(driverId, claim));
             notifier.send(claim, ClaimNotifier.sanctionPending(claim));
