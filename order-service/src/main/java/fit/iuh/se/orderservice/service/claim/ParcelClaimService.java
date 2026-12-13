@@ -20,6 +20,7 @@ import fit.iuh.se.orderservice.dto.event.TaskStatusChangedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.hibernate.Hibernate;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -334,7 +335,11 @@ public class ParcelClaimService {
 
     @Transactional(readOnly = true)
     public Optional<Order> order(UUID orderId) {
-        return orderRepository.findById(orderId);
+        // open-in-view=false: controller dem so kien sau khi transaction dong.
+        return orderRepository.findById(orderId).map(order -> {
+            Hibernate.initialize(order.getShipmentUnits());
+            return order;
+        });
     }
 
     public List<String> evidenceUrls(ParcelClaim claim) {

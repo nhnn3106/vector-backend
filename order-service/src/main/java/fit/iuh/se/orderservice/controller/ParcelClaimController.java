@@ -15,6 +15,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
+import com.fasterxml.jackson.annotation.JsonFormat;
+import fit.iuh.se.orderservice.config.UtcTimestamps;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -41,18 +43,18 @@ public class ParcelClaimController {
                                     BigDecimal declaredValue, boolean goodsPaid, BigDecimal fareShare,
                                     boolean escrowStillHeld) {}
     public record ClaimEventResponse(String actorType, String fromStatus, String toStatus, String note,
-                                     LocalDateTime createdAt) {}
+                                     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime createdAt) {}
     public record EvidenceResponse(UUID shipmentUnitId, String taskType, String taskStatus, String eventType,
                                    String status, String description, String evidenceImageUrl, UUID driverId,
-                                   LocalDateTime createdAt) {}
+                                   @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime createdAt) {}
     public record ClaimResponse(UUID id, String claimCode, UUID orderId, String orderCode, String source,
                                 String status, String liability, String reason, String description,
                                 List<String> evidenceUrls, BigDecimal requestedAmount, BigDecimal approvedAmount,
                                 BigDecimal fareRefundAmount, String driverSanction, String decisionNote,
-                                LocalDateTime decidedAt, LocalDateTime dueAt, LocalDateTime createdAt,
-                                LocalDateTime updatedAt, List<ClaimUnitResponse> units,
+                                @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime decidedAt, @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime dueAt, @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime createdAt,
+                                @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime updatedAt, List<ClaimUnitResponse> units,
                                 List<ClaimEventResponse> events, List<EvidenceResponse> evidence,
-                                Map<String, Long> reputation, Integer totalUnits, LocalDateTime deliveredAt,
+                                Map<String, Long> reputation, Integer totalUnits, @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime deliveredAt,
                                 String paymentMethod) {}
 
     // ------------------------------------------------------------ doanh nghiệp
