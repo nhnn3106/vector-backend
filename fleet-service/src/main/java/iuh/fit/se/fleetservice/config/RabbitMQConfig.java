@@ -57,6 +57,9 @@ public class RabbitMQConfig {
     // khoá phải rời trạng thái AVAILABLE và không được bật nhận chuyến lại.
     public static final String USER_ACCOUNT_LOCK_CHANGED_ROUTING_KEY = "user.account.lock_changed";
     public static final String FLEET_USER_ACCOUNT_LOCK_CHANGED_QUEUE = "fleet.user.account_lock_changed.queue";
+    // order-service: chờ khoá tài xế theo hồ sơ khiếu nại (chạy nốt chuyến, không nhận chuyến mới).
+    public static final String DRIVER_DISPATCH_HOLD_ROUTING_KEY = "driver.dispatch-hold";
+    public static final String FLEET_DRIVER_DISPATCH_HOLD_QUEUE = "fleet.driver_dispatch_hold.queue";
     public static final String FLEET_LISTENER_DLX = "fleet.listener.dlx";
     public static final String FLEET_LISTENER_DLQ = "fleet.listener.dlq";
 
@@ -137,6 +140,16 @@ public class RabbitMQConfig {
     @Bean
     public Binding fleetDriverVerifiedBinding(Queue fleetDriverVerifiedQueue, TopicExchange userExchange) {
         return BindingBuilder.bind(fleetDriverVerifiedQueue).to(userExchange).with(DRIVER_VERIFIED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Queue fleetDriverDispatchHoldQueue() {
+        return new Queue(FLEET_DRIVER_DISPATCH_HOLD_QUEUE, true);
+    }
+
+    @Bean
+    public Binding fleetDriverDispatchHoldBinding(Queue fleetDriverDispatchHoldQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(fleetDriverDispatchHoldQueue).to(eventExchange).with(DRIVER_DISPATCH_HOLD_ROUTING_KEY);
     }
 
     @Bean

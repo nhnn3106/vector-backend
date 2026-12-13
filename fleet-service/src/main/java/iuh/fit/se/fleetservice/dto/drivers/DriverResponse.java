@@ -30,4 +30,6 @@ public class DriverResponse {
     /** Tài khoản bị admin khoá (iam-service) - dispatcher không mời nhận chuyến/đơn ghép. */
     boolean accountLocked;
     LocalDateTime accountLockedAt;
+    /** Chờ khoá theo hồ sơ khiếu nại: chạy nốt chuyến, không nhận chuyến mới. */
+    boolean dispatchHold;
 }

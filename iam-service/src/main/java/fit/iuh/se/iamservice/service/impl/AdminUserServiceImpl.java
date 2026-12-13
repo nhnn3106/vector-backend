@@ -316,6 +316,7 @@ public class AdminUserServiceImpl implements AdminUserService {
                 .accountStatus(status.name())
                 .lockedAt(user.getAdminLockedAt())
                 .lockReason(user.getAdminLockReason())
+                .adminLockedUntil(user.getAdminLockedAt() != null ? user.getAdminLockedUntil() : null)
                 .temporarilyLockedUntil(status == AdminAccountStatus.TEMP_LOCKED ? user.getLockedUntil() : null)
                 .createdAt(user.getCreatedAt())
                 .deletedAt(user.getDeletedAt())

@@ -15,4 +15,7 @@ public interface ShipmentUnitRepository extends JpaRepository<ShipmentUnit, UUID
     List<ShipmentUnit> findForAssignmentEscrow(@org.springframework.data.repository.query.Param("orderId") UUID orderId);
 
     List<ShipmentUnit> findByIdIn(Collection<UUID> ids);
+
+    /** Số kiện tài xế (id fleet) còn đang nhận / chở — dùng để hoãn khoá tới khi xong chuyến (Q10). */
+    long countByDriverIdAndStatusIn(UUID driverId, Collection<fit.iuh.se.orderservice.enums.ShipmentUnitStatus> statuses);
 }

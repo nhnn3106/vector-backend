@@ -52,6 +52,8 @@ public class ParcelClaimService {
     private final ShipmentUnitRepository shipmentUnitRepository;
     private final OrderHistoryRepository orderHistoryRepository;
     private final OrderEventPublisher orderEventPublisher;
+    private final ClaimNotifier notifier;
+    private final ClaimSanctionService sanctionService;
     /** order-service không đăng ký bean ObjectMapper (Jackson 2): dùng instance riêng như OutboxRelay. */
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final SecureRandom random = new SecureRandom();
@@ -75,6 +77,9 @@ public class ParcelClaimService {
         save(claim, null, "DRIVER", fresh ? null : claim.getStatus().name(), claim.getStatus().name(),
                 "Tài xế giao thiếu " + lostUnits.size() + " kiện: "
                         + lostUnits.stream().map(ShipmentUnit::getUnitCode).collect(Collectors.joining(", ")));
+        if (fresh) {
+            notifier.send(claim, ClaimNotifier.opened(claim));
+        }
         return claim;
     }
 
@@ -119,6 +124,7 @@ public class ParcelClaimService {
         addUnits(claim, order, chosen, all, false);
         save(claim, callerId, "BUSINESS", fresh ? null : "AWAITING_BUSINESS", claim.getStatus().name(),
                 "Doanh nghiệp báo thiếu " + chosen.size() + " kiện.");
+        notifier.send(claim, ClaimNotifier.opened(claim));
         return claim;
     }
 
@@ -159,6 +165,7 @@ public class ParcelClaimService {
         claim.setRequestedAmount(BigDecimal.ZERO);
         claim.setDueAt(LocalDateTime.now().plusHours(REPORT_WINDOW_HOURS));
         save(claim, null, "RECIPIENT", null, ClaimStatus.AWAITING_BUSINESS.name(), note);
+        notifier.send(claim, ClaimNotifier.opened(claim));
         return claim;
     }
 
@@ -210,6 +217,7 @@ public class ParcelClaimService {
         }
         claim.setDueAt(LocalDateTime.now().plusHours(NEED_INFO_HOURS));
         transition(claim, ClaimStatus.NEED_INFO, adminId, "ADMIN", note.trim());
+        notifier.send(claim, ClaimNotifier.needInfo(claim, note.trim()));
         return claim;
     }
 
@@ -267,6 +275,95 @@ public class ParcelClaimService {
             markUnitsLost(claim);
         }
         publishDecision(claim, requested, approved);
+        sanctionService.onDecided(claim);
+        claimRepository.save(claim);
+        notifier.send(claim, ClaimNotifier.decided(claim));
+        return claim;
+    }
+
+    // ---------------------------------------------------------------- job
+
+    /**
+     * Tự đóng hồ sơ quá hạn: người nhận báo mà DN không xác nhận trong 24 giờ →
+     * DISMISSED; cần bổ sung mà quá 72 giờ → REJECTED (trả ký quỹ còn giữ, không đền).
+     */
+    @Transactional
+    public int closeExpired() {
+        LocalDateTime now = LocalDateTime.now();
+        int closed = 0;
+        for (ParcelClaim claim : claimRepository.findByStatusAndDueAtBefore(ClaimStatus.AWAITING_BUSINESS, now)) {
+            transition(claim, ClaimStatus.DISMISSED, null, "SYSTEM",
+                    "Quá " + REPORT_WINDOW_HOURS + " giờ doanh nghiệp không xác nhận, tự bỏ qua.");
+            notifier.send(claim, ClaimNotifier.autoClosed(claim));
+            closed++;
+        }
+        for (ParcelClaim claim : claimRepository.findByStatusAndDueAtBefore(ClaimStatus.NEED_INFO, now)) {
+            String note = "Quá " + NEED_INFO_HOURS + " giờ không bổ sung thông tin, hồ sơ tự bác.";
+            BigDecimal requested = claim.getRequestedAmount() == null ? BigDecimal.ZERO : claim.getRequestedAmount();
+            claim.setLiability("NONE");
+            claim.setApprovedAmount(BigDecimal.ZERO);
+            claim.setFareRefundAmount(BigDecimal.ZERO);
+            claim.setDriverSanction("NONE");
+            claim.setSanctionStatus(ClaimSanctionService.NONE);
+            claim.setDecidedAt(now);
+            claim.setDecisionNote(note);
+            transition(claim, ClaimStatus.REJECTED, null, "SYSTEM", note);
+            publishDecision(claim, requested, BigDecimal.ZERO);
+            notifier.send(claim, ClaimNotifier.autoClosed(claim));
+            closed++;
+        }
+        return closed;
+    }
+
+    // ---------------------------------------------------------------- tài xế
+
+    @Transactional(readOnly = true)
+    public List<ParcelClaim> listForDriver(UUID fleetDriverId) {
+        return claimRepository.findForDriver(fleetDriverId);
+    }
+
+    @Transactional(readOnly = true)
+    public ParcelClaim getForDriver(UUID claimId, UUID fleetDriverId) {
+        return requireDriverClaim(claimId, fleetDriverId);
+    }
+
+    /**
+     * Tài xế gửi giải trình. Hồ sơ đang cần bổ sung thì quay lại xét duyệt (như DN
+     * bổ sung); hồ sơ đã chốt thì không nhận nữa.
+     */
+    @Transactional
+    public ParcelClaim explainByDriver(UUID claimId, UUID fleetDriverId, UUID actorUserId, String note) {
+        ParcelClaim claim = requireDriverClaim(claimId, fleetDriverId);
+        if (note == null || note.isBlank()) {
+            throw new BadRequestException("Nhập nội dung giải trình.");
+        }
+        String text = note.trim();
+        if (text.length() > 2000) {
+            throw new BadRequestException("Giải trình tối đa 2000 ký tự.");
+        }
+        if (!claim.getStatus().isOpen() || claim.getStatus() == ClaimStatus.AWAITING_BUSINESS) {
+            throw new ConflictException("Hồ sơ không còn nhận giải trình.");
+        }
+        claim.setDriverExplanation(joinText(claim.getDriverExplanation(), text));
+        claim.setDriverExplainedAt(LocalDateTime.now());
+        if (claim.getStatus() == ClaimStatus.NEED_INFO) {
+            claim.setDueAt(null);
+            transition(claim, ClaimStatus.UNDER_REVIEW, actorUserId, "DRIVER", "Tài xế giải trình: " + text);
+        } else {
+            save(claim, actorUserId, "DRIVER", claim.getStatus().name(), claim.getStatus().name(),
+                    "Tài xế giải trình: " + text);
+        }
+        return claim;
+    }
+
+    private ParcelClaim requireDriverClaim(UUID claimId, UUID fleetDriverId) {
+        ParcelClaim claim = requireClaim(claimId);
+        boolean mine = fleetDriverId != null && claim.getUnits().stream()
+                .anyMatch(unit -> fleetDriverId.equals(unit.getDriverId()));
+        if (!mine) {
+            // Không lộ hồ sơ của tài xế khác.
+            throw new ResourceNotFoundException("Không tìm thấy hồ sơ.");
+        }
         return claim;
     }
 

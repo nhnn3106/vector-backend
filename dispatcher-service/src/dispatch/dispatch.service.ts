@@ -1046,7 +1046,7 @@ export class DispatchService {
   }
 
   private fleetEligibilityError(driver: any, vehicle: any, isAddon: boolean): string | null {
-    if (!driver || driver.verifyStatus !== 'APPROVED' || driver.accountLocked) return 'DRIVER_NOT_ELIGIBLE';
+    if (!driver || driver.verifyStatus !== 'APPROVED' || driver.accountLocked || driver.dispatchHold) return 'DRIVER_NOT_ELIGIBLE';
     if (driver.status !== (isAddon ? 'BUSY' : 'AVAILABLE')) return 'DRIVER_NOT_AVAILABLE';
     if (!vehicle || vehicle.status !== 'ACTIVE') return 'VEHICLE_NOT_ACTIVE';
     if (driver.currentVehicleId !== vehicle.id || vehicle.currentDriverId !== driver.id) return 'DRIVER_VEHICLE_PAIRING_CHANGED';
@@ -3634,14 +3634,17 @@ export class DispatchService {
       // Chỉ tài xế đã được duyệt KYC mới được mời nhận chuyến hoặc đơn ghép.
       // Tài xế bị thu hồi khi đang chạy chuyến vẫn BUSY cho tới hết chuyến dở,
       // nhưng không được nhận thêm đơn ghép. Tài khoản bị admin khoá
-      // (accountLocked, đồng bộ từ iam qua fleet) cũng vậy.
+      // (accountLocked, đồng bộ từ iam qua fleet) cũng vậy, và tài xế đang chờ
+      // khoá theo hồ sơ khiếu nại (dispatchHold: chạy nốt chuyến, không nhận thêm).
       const drivers = (
         Array.isArray(rawDrivers)
           ? rawDrivers
           : rawDrivers.value || rawDrivers.data || []
       ).filter(
         (driver: any) =>
-          driver.verifyStatus === 'APPROVED' && !driver.accountLocked,
+          driver.verifyStatus === 'APPROVED' &&
+          !driver.accountLocked &&
+          !driver.dispatchHold,
       );
       if (!vehicles.length || !drivers.length) {
         // No vehicle or no driver at all in the fleet — nothing to match

@@ -38,6 +38,8 @@ public class AdminUserSummaryResponse {
     private String accountStatus;
     private Instant lockedAt;
     private String lockReason;
+    /** Hạn của khoá do admin (khoá tạm N ngày); null = khoá tới khi admin mở / không bị khoá. */
+    private Instant adminLockedUntil;
     /** Chỉ có khi đang TEMP_LOCKED. */
     private Instant temporarilyLockedUntil;
     private Instant createdAt;

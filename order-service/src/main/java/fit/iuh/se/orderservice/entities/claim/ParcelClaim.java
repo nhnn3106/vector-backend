@@ -77,6 +77,20 @@ public class ParcelClaim {
     @Column(name = "decision_note", columnDefinition = "text")
     private String decisionNote;
 
+    /** NONE / PENDING_TRIP (chờ xong chuyến mới khoá, Q10) / APPLIED. */
+    @Column(name = "sanction_status", length = 20)
+    private String sanctionStatus;
+
+    @Column(name = "sanction_applied_at")
+    private LocalDateTime sanctionAppliedAt;
+
+    /** Lời giải trình của tài xế (gửi từ app), nối thêm mỗi lần. */
+    @Column(name = "driver_explanation", columnDefinition = "text")
+    private String driverExplanation;
+
+    @Column(name = "driver_explained_at")
+    private LocalDateTime driverExplainedAt;
+
     /** Hạn DN xác nhận báo của người nhận / hạn bổ sung khi NEED_INFO. */
     @Column(name = "due_at")
     private LocalDateTime dueAt;

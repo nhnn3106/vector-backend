@@ -26,4 +26,11 @@ public interface ParcelClaimRepository extends JpaRepository<ParcelClaim, UUID> 
 
     @Query("select count(distinct c) from ParcelClaim c join c.units u where u.driverId = ?1 and c.liability = 'DRIVER' and c.decidedAt >= ?2")
     long countDriverFaultsSince(UUID driverId, java.time.LocalDateTime since);
+
+    List<ParcelClaim> findByStatusAndDueAtBefore(ClaimStatus status, java.time.LocalDateTime now);
+
+    List<ParcelClaim> findBySanctionStatus(String sanctionStatus);
+
+    @Query("select distinct c from ParcelClaim c join c.units u where u.driverId = ?1 order by c.createdAt desc")
+    List<ParcelClaim> findForDriver(UUID driverId);
 }

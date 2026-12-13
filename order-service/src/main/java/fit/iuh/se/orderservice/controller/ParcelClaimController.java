@@ -6,6 +6,7 @@ import fit.iuh.se.orderservice.entities.OrderHistory;
 import fit.iuh.se.orderservice.entities.claim.ParcelClaim;
 import fit.iuh.se.orderservice.entities.claim.ParcelClaimEvent;
 import fit.iuh.se.orderservice.entities.claim.ParcelClaimUnit;
+import fit.iuh.se.orderservice.service.FleetDriverResolver;
 import fit.iuh.se.orderservice.service.claim.ParcelClaimService;
 import io.swagger.v3.oas.annotations.Operation;
 import lombok.RequiredArgsConstructor;
@@ -32,6 +33,7 @@ public class ParcelClaimController {
     private static final Set<String> ADMIN_ROLES = Set.of("ROLE_SUPER_ADMIN");
 
     private final ParcelClaimService claimService;
+    private final FleetDriverResolver fleetDriverResolver;
 
     public record CreateClaimRequest(List<UUID> unitIds, String description, List<String> evidenceUrls) {}
     public record ReplyRequest(String note, List<String> evidenceUrls) {}
@@ -55,7 +57,10 @@ public class ParcelClaimController {
                                 @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime updatedAt, List<ClaimUnitResponse> units,
                                 List<ClaimEventResponse> events, List<EvidenceResponse> evidence,
                                 Map<String, Long> reputation, Integer totalUnits, @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime deliveredAt,
-                                String paymentMethod) {}
+                                String paymentMethod, String sanctionStatus,
+                                @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime sanctionAppliedAt,
+                                String driverExplanation,
+                                @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = UtcTimestamps.PATTERN) LocalDateTime driverExplainedAt) {}
 
     // ------------------------------------------------------------ doanh nghiệp
 
@@ -103,6 +108,31 @@ public class ParcelClaimController {
                                                               Authentication authentication) {
         UUID caller = CallerIdentity.userId(authentication);
         return ok(toResponse(claimService.dismissByBusiness(claimId, caller, body == null ? null : body.note()), true, false));
+    }
+
+    // ------------------------------------------------------------ tài xế
+
+    @Operation(summary = "Driver: claims involving my parcels")
+    @GetMapping("/claims/driver")
+    public ResponseEntity<ApiResponse<List<ClaimResponse>>> driverList(Authentication authentication) {
+        UUID driverId = fleetDriverResolver.resolveFleetDriverId(CallerIdentity.userId(authentication));
+        return ok(claimService.listForDriver(driverId).stream().map(c -> toDriverResponse(c, false)).toList());
+    }
+
+    @GetMapping("/claims/driver/{claimId}")
+    public ResponseEntity<ApiResponse<ClaimResponse>> driverGet(@PathVariable UUID claimId, Authentication authentication) {
+        UUID driverId = fleetDriverResolver.resolveFleetDriverId(CallerIdentity.userId(authentication));
+        return ok(toDriverResponse(claimService.getForDriver(claimId, driverId), true));
+    }
+
+    @Operation(summary = "Driver: send an explanation for a claim (reopens review when info was requested)")
+    @PostMapping("/claims/driver/{claimId}/explanation")
+    public ResponseEntity<ApiResponse<ClaimResponse>> driverExplain(@PathVariable UUID claimId, @RequestBody NoteRequest body,
+                                                                    Authentication authentication) {
+        UUID caller = CallerIdentity.userId(authentication);
+        UUID driverId = fleetDriverResolver.resolveFleetDriverId(caller);
+        return ok(toDriverResponse(claimService.explainByDriver(claimId, driverId, caller,
+                body == null ? null : body.note()), true));
     }
 
     // ------------------------------------------------------------ người nhận (công khai)
@@ -157,22 +187,39 @@ public class ParcelClaimController {
     // ------------------------------------------------------------ ánh xạ
 
     private ClaimResponse toResponse(ParcelClaim claim, boolean detail, boolean admin) {
+        return toResponse(claim, detail, admin, false);
+    }
+
+    /** Tài xế: không có bằng chứng nội bộ, uy tín DN hay mô tả của DN ngoài phần chung. */
+    private ClaimResponse toDriverResponse(ParcelClaim claim, boolean detail) {
+        return toResponse(claim, detail, false, true);
+    }
+
+    private ClaimResponse toResponse(ParcelClaim claim, boolean detail, boolean admin, boolean driverView) {
         Order order = detail ? claimService.order(claim.getOrderId()).orElse(null) : null;
         List<ClaimUnitResponse> units = claim.getUnits().stream().map(this::toUnit).toList();
         List<ClaimEventResponse> events = detail
-                ? claimService.events(claim.getId()).stream().map(this::toEvent).toList() : List.of();
+                ? claimService.events(claim.getId()).stream()
+                        // Giải trình của tài xế chỉ admin và chính tài xế xem.
+                        .filter(e -> admin || driverView || !"DRIVER".equals(e.getActorType()) || e.getNote() == null
+                                || !e.getNote().startsWith("Tài xế giải trình"))
+                        .map(this::toEvent).toList() : List.of();
         List<EvidenceResponse> evidence = admin
                 ? claimService.evidenceHistory(claim.getOrderId()).stream().map(this::toEvidence).toList() : List.of();
         return new ClaimResponse(claim.getId(), claim.getClaimCode(), claim.getOrderId(), claim.getOrderCode(),
                 claim.getSource().name(), claim.getStatus().name(), claim.getLiability(), claim.getReason(),
                 claim.getDescription(), claimService.evidenceUrls(claim), claim.getRequestedAmount(),
                 claim.getApprovedAmount(), claim.getFareRefundAmount(),
-                admin || claim.getStatus().name().startsWith("APPROVED") ? claim.getDriverSanction() : null,
+                admin || driverView || claim.getStatus().name().startsWith("APPROVED") ? claim.getDriverSanction() : null,
                 claim.getDecisionNote(), claim.getDecidedAt(), claim.getDueAt(), claim.getCreatedAt(),
                 claim.getUpdatedAt(), units, events, evidence, admin ? claimService.reputation(claim) : Map.of(),
                 order != null ? order.getShipmentUnits().size() : null,
                 order != null ? order.getDeliveredAt() : null,
-                order != null ? order.getPaymentMethod() : null);
+                order != null ? order.getPaymentMethod() : null,
+                admin || driverView ? claim.getSanctionStatus() : null,
+                admin || driverView ? claim.getSanctionAppliedAt() : null,
+                admin || driverView ? claim.getDriverExplanation() : null,
+                admin || driverView ? claim.getDriverExplainedAt() : null);
     }
 
     private ClaimUnitResponse toUnit(ParcelClaimUnit unit) {

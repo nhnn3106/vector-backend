@@ -83,4 +83,18 @@ class DriversServiceImplAccountLockTest {
 
         assertEquals(DriverStatus.OFFLINE, locked.getStatus());
     }
+
+    @Test
+    void aDriverAwaitingClaimLockFinishesTheTripThenGoesOffline() {
+        Drivers held = lockedDriver(DriverStatus.BUSY);
+        held.setAccountLockedAt(null);
+        held.setDispatchHoldAt(LocalDateTime.now());
+
+        var response = service.updateStatus(held.getId(), to(DriverStatus.AVAILABLE));
+
+        assertEquals(DriverStatus.OFFLINE, held.getStatus());
+        assertTrue(response.isDispatchHold());
+        assertThrows(BusinessRuleViolationException.class,
+                () -> service.updateStatus(held.getId(), to(DriverStatus.AVAILABLE)));
+    }
 }

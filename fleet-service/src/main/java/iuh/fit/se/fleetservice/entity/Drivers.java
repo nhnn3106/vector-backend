@@ -85,4 +85,12 @@ public class Drivers {
      */
     @Column(name = "account_locked_at")
     private LocalDateTime accountLockedAt;
+
+    /**
+     * Chờ khoá theo hồ sơ khiếu nại (order-service, driver.dispatch-hold): tài xế
+     * chạy nốt chuyến đang có nhưng không nhận chuyến mới; xong chuyến thì về
+     * OFFLINE và iam khoá thật. Gỡ khi lệnh khoá từ iam tới.
+     */
+    @Column(name = "dispatch_hold_at")
+    private LocalDateTime dispatchHoldAt;
 }

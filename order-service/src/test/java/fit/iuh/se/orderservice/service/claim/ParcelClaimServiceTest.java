@@ -47,6 +47,8 @@ class ParcelClaimServiceTest {
     @Mock private ShipmentUnitRepository shipmentUnitRepository;
     @Mock private OrderHistoryRepository orderHistoryRepository;
     @Mock private OrderEventPublisher orderEventPublisher;
+    @Mock private ClaimNotifier notifier;
+    @Mock private ClaimSanctionService sanctionService;
     @InjectMocks private ParcelClaimService service;
 
     private final UUID business = UUID.randomUUID();
@@ -187,5 +189,66 @@ class ParcelClaimServiceTest {
                 units.stream().map(ShipmentUnit::getId).toList(), null, null);
         service.decide(claim.getId(), admin, "PLATFORM", null, null, "Mất cả đơn");
         assertThat(order.getStatus()).isEqualTo(OrderStatus.LOST);
+    }
+
+    // ---------------------------------------------------------------- đợt 2: job, thông báo, giải trình, khoá
+
+    @Test
+    void decide_handsSanctionToSanctionService_andNotifies() {
+        ParcelClaim claim = service.createByBusiness(order.getId(), business, List.of(units.get(0).getId()), "thiếu", List.of());
+        service.decide(claim.getId(), admin, "DRIVER_FAULT", null, "SUSPEND_7D", "lỗi tài xế");
+
+        verify(sanctionService).onDecided(claim);
+        verify(notifier, org.mockito.Mockito.times(2)).send(any(), any());
+    }
+
+    @Test
+    void closeExpired_dismissesUnconfirmedRecipientReport_andRejectsStaleNeedInfo() {
+        ParcelClaim awaiting = ParcelClaim.builder().id(UUID.randomUUID()).claimCode("KN-1").orderId(order.getId())
+                .source(ClaimSource.RECIPIENT).status(ClaimStatus.AWAITING_BUSINESS)
+                .dueAt(LocalDateTime.now().minusMinutes(1)).build();
+        ParcelClaim needInfo = service.createByBusiness(order.getId(), business, List.of(units.get(0).getId()), "thiếu", List.of());
+        service.requestInfo(needInfo.getId(), admin, "gửi thêm ảnh");
+        needInfo.setDueAt(LocalDateTime.now().minusMinutes(1));
+        when(claimRepository.findByStatusAndDueAtBefore(org.mockito.ArgumentMatchers.eq(ClaimStatus.AWAITING_BUSINESS), any()))
+                .thenReturn(List.of(awaiting));
+        when(claimRepository.findByStatusAndDueAtBefore(org.mockito.ArgumentMatchers.eq(ClaimStatus.NEED_INFO), any()))
+                .thenReturn(List.of(needInfo));
+
+        assertThat(service.closeExpired()).isEqualTo(2);
+
+        assertThat(awaiting.getStatus()).isEqualTo(ClaimStatus.DISMISSED);
+        assertThat(needInfo.getStatus()).isEqualTo(ClaimStatus.REJECTED);
+        assertThat(needInfo.getLiability()).isEqualTo("NONE");
+        assertThat(needInfo.getApprovedAmount()).isEqualByComparingTo("0");
+        // Kiện báo sau giao vẫn là đã giao khi hồ sơ bị bác.
+        assertThat(units.get(0).getStatus()).isEqualTo(ShipmentUnitStatus.DELIVERED);
+    }
+
+    @Test
+    void driverExplanation_onNeedInfo_returnsToReview() {
+        ParcelClaim claim = service.createByBusiness(order.getId(), business, List.of(units.get(0).getId()), "thiếu", List.of());
+        service.requestInfo(claim.getId(), admin, "tài xế giải trình");
+
+        service.explainByDriver(claim.getId(), driver, UUID.randomUUID(), "Tôi giao đủ, có ảnh");
+
+        assertThat(claim.getStatus()).isEqualTo(ClaimStatus.UNDER_REVIEW);
+        assertThat(claim.getDriverExplanation()).isEqualTo("Tôi giao đủ, có ảnh");
+        assertThat(claim.getDueAt()).isNull();
+    }
+
+    @Test
+    void driverExplanation_byOtherDriver_looksLikeMissingClaim() {
+        ParcelClaim claim = service.createByBusiness(order.getId(), business, List.of(units.get(0).getId()), "thiếu", List.of());
+        assertThatThrownBy(() -> service.explainByDriver(claim.getId(), UUID.randomUUID(), UUID.randomUUID(), "x"))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void driverExplanation_afterDecision_isRefused() {
+        ParcelClaim claim = service.createByBusiness(order.getId(), business, List.of(units.get(0).getId()), "thiếu", List.of());
+        service.decide(claim.getId(), admin, "REJECTED", null, null, "giao đủ");
+        assertThatThrownBy(() -> service.explainByDriver(claim.getId(), driver, UUID.randomUUID(), "x"))
+                .isInstanceOf(ConflictException.class);
     }
 }
