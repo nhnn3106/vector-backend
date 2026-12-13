@@ -293,8 +293,14 @@ public class OrderCreationState {
         order.getItems().size();
         order.getShipmentUnits().forEach(unit -> unit.getOrderItem().getItemName());
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override public void afterCommit() {
+            // order.created đi qua outbox nên phải ghi TRƯỚC commit, cùng transaction với
+            // đơn: rollback (vd thua tranh chấp idempotency key) thì không có event ma,
+            // commit xong OutboxRelay mới gửi. Ghi trong afterCommit sẽ không được commit.
+            @Override public void beforeCommit(boolean readOnly) {
                 orderService.publishOrderCreatedEvent(order);
+            }
+
+            @Override public void afterCommit() {
                 try {
                     histories.save(OrderHistory.builder().orderId(order.getId()).status(OrderStatus.CREATED)
                             .description("Order created successfully").updatedByUserId(order.getCustomerId()).build());

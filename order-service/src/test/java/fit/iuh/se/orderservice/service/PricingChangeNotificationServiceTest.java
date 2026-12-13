@@ -13,7 +13,6 @@ import fit.iuh.se.orderservice.service.feepolicy.FeePolicyService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
@@ -31,7 +30,7 @@ import static org.mockito.Mockito.*;
 class PricingChangeNotificationServiceTest {
 
     private final RestTemplate restTemplate = mock(RestTemplate.class);
-    private final RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
+    private final fit.iuh.se.orderservice.outbox.OutboxWriter outbox = mock(fit.iuh.se.orderservice.outbox.OutboxWriter.class);
     private final EnterpriseTierRepository enterpriseTiers = mock(EnterpriseTierRepository.class);
     private final DriverTierRepository driverTiers = mock(DriverTierRepository.class);
     private PricingChangeNotificationService service;
@@ -54,7 +53,7 @@ class PricingChangeNotificationServiceTest {
         service = new PricingChangeNotificationService(
                 fit.iuh.se.orderservice.client.TestGateways.iam(restTemplate, "http://iam"),
                 fit.iuh.se.orderservice.client.TestGateways.fleet(restTemplate, "http://fleet", ""),
-                rabbitTemplate, enterpriseTiers, driverTiers, new TierPolicy(properties), feePolicy);
+                outbox, enterpriseTiers, driverTiers, new TierPolicy(properties), feePolicy);
         when(enterpriseTiers.findAllById(any())).thenReturn(List.of(EnterpriseTier.builder()
                 .enterpriseId(goldEnterprise).ownerUserId(goldOwner).tier(MembershipTier.VANG)
                 .discountRate(new BigDecimal("0.05")).build()));
@@ -93,8 +92,8 @@ class PricingChangeNotificationServiceTest {
         service.notify(event());
 
         ArgumentCaptor<Object> payloads = ArgumentCaptor.forClass(Object.class);
-        verify(rabbitTemplate, times(4)).convertAndSend(eq(RabbitMQConfig.EXCHANGE_NAME), eq("notification.broadcast"),
-                payloads.capture());
+        verify(outbox, times(4)).enqueue(isNull(), eq("NotificationBroadcast"), eq(RabbitMQConfig.EXCHANGE_NAME),
+                eq("notification.broadcast"), payloads.capture());
         Map<String, Map<String, Object>> byUser = new HashMap<>();
         for (Object raw : payloads.getAllValues()) {
             Map<String, Object> payload = (Map<String, Object>) raw;
@@ -132,7 +131,7 @@ class PricingChangeNotificationServiceTest {
                 .thenThrow(new ResourceAccessException("fleet down"));
 
         assertThatThrownBy(() -> service.notify(event())).isInstanceOf(ResourceAccessException.class);
-        verifyNoInteractions(rabbitTemplate);
+        verifyNoInteractions(outbox);
     }
 
     @Test
@@ -145,6 +144,6 @@ class PricingChangeNotificationServiceTest {
 
         service.notify(event());
 
-        verify(rabbitTemplate, times(2)).convertAndSend(anyString(), anyString(), any(Object.class));
+        verify(outbox, times(2)).enqueue(isNull(), anyString(), anyString(), anyString(), any(Object.class));
     }
 }
