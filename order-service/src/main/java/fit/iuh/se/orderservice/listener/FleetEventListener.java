@@ -494,7 +494,8 @@ public class FleetEventListener {
         // khiếu nại theo dõi riêng (huy hiệu "Thiếu N kiện").
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)
                 && units.stream().allMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED
-                        || unit.getStatus() == ShipmentUnitStatus.LOST)) return OrderStatus.DELIVERED;
+                        || unit.getStatus() == ShipmentUnitStatus.LOST
+                        || isNotHandedOver(unit))) return OrderStatus.DELIVERED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)) return OrderStatus.PARTIALLY_DELIVERED;
         if (units.stream().anyMatch(unit -> unit.getStatus() == ShipmentUnitStatus.RETURNED)
                 && units.stream().allMatch(unit -> unit.getStatus().isTerminal())) return OrderStatus.RETURNED;
@@ -510,6 +511,11 @@ public class FleetEventListener {
             return allAtLeast(units, ShipmentUnitStatus.ASSIGNED) ? OrderStatus.ASSIGNED : OrderStatus.PARTIALLY_ASSIGNED;
         }
         return OrderStatus.CREATED;
+    }
+
+    /** Kiện shop không giao lúc lấy hàng: huỷ khỏi chuyến, không làm đơn thành "giao dở". */
+    private boolean isNotHandedOver(ShipmentUnit unit) {
+        return unit.getStatus() == ShipmentUnitStatus.CANCELED && "NOT_HANDED_OVER".equals(unit.getMissingReason());
     }
 
     private boolean allAtLeast(List<ShipmentUnit> units, ShipmentUnitStatus minimum) {

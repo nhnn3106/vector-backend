@@ -279,8 +279,13 @@ export class StopStatusEventOutboxService {
       const keep = ids.map((id, index) => ({ id, index })).filter(({ id }) => !removed.has(id));
       const pick = <T>(values: T[] | null) =>
         values && values.length === ids.length ? keep.map(({ index }) => values[index]) : values;
+      const removedCodes = (delivery.packageCodes || []).filter((_, index) => removed.has(ids[index]));
       delivery.packageNames = pick(delivery.packageNames);
       delivery.packageCodes = pick(delivery.packageCodes);
+      // Mã hiển thị của điểm giao là mã kiện đầu tiên; kiện đó vừa bị gỡ thì đổi sang kiện còn lại.
+      if (delivery.orderCode && removedCodes.includes(delivery.orderCode) && delivery.packageCodes?.length) {
+        delivery.orderCode = delivery.packageCodes[0];
+      }
       delivery.shipmentUnitIds = keep.map(({ id }) => id);
       delivery.codAmount = codAmountFor(delivery.shipmentUnitIds, order?.unitCodValues);
       delivery.packageCodValues = packageCodValuesFor(delivery.shipmentUnitIds, order?.unitCodValues);
