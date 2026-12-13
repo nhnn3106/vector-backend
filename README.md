@@ -94,8 +94,8 @@ Seed dữ liệu demo và kịch bản kiểm thử: xem [scripts/TEST_SCENARIOS
 | `docker-compose.images.yml` | Máy chủ: chạy image có sẵn trên Docker Hub thay vì build |
 | `docker-compose.db.yml` | Máy chủ: Postgres + Mongo chạy cùng máy |
 | `docker-compose.prod.yml` | Máy chủ: chỉ mở gateway cho Nginx (127.0.0.1) |
-| `docker-compose.data.yml` | Máy dữ liệu riêng: Postgres, Mongo, RabbitMQ, Redis |
-| `docker-compose.remote-data.yml` | Máy dịch vụ trỏ sang máy dữ liệu riêng (socat) |
+| `docker-compose.data.yml` | Máy dữ liệu riêng: Postgres, Mongo (RabbitMQ, Redis không còn dùng) |
+| `docker-compose.remote-data.yml` | Máy dịch vụ trỏ Postgres + Mongo sang máy dữ liệu riêng (socat); RabbitMQ + Redis chạy tại chỗ |
 
 ## Kiểm thử
 
