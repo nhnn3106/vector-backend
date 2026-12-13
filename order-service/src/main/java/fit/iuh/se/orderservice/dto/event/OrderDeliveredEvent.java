@@ -23,6 +23,13 @@ public class OrderDeliveredEvent implements Serializable {
     /** STANDARD / EXPRESS — payment-service ghi vào sổ doanh thu nền tảng để báo cáo theo loại dịch vụ. */
     private String serviceType;
     private BigDecimal declaredValue;
+    /**
+     * Tiền hàng tài xế đã thu của người nhận trong phần kiện này (Σ giá khai các
+     * quy cách chưa "Đã thanh toán"), ≤ declaredValue. Phần còn lại của ký quỹ
+     * (declaredValue − codValue) hoàn về tài xế. Null = event cũ: dùng
+     * COD ? declaredValue : 0.
+     */
+    private BigDecimal codValue;
     private BigDecimal shippingFee;
     /** Phần cước GỐC (trước ưu đãi hạng doanh nghiệp) của tài xế này — cơ sở trả tài xế. */
     private BigDecimal baseShippingFee;

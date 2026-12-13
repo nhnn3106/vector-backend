@@ -17,10 +17,17 @@ public class CodCollectionContractResponse {
     UUID businessUserId;
     String paymentMethod;
     OrderStatus orderStatus;
+    /** Giá khai các kiện của tài xế — số ký quỹ đang giữ (dùng khi nhả/hoàn ký quỹ). */
     BigDecimal declaredValue;
     /**
-     * GOODS: QR thu tiền hàng (= declaredValue) trả cho doanh nghiệp.
-     * SHIPPING_FEE: đơn COD khai giá 0 — QR chỉ thu phí ship (= shippingFee) thay cho tiền mặt.
+     * Tiền hàng tài xế phải thu của người nhận = Σ giá khai các kiện chưa "Đã
+     * thanh toán" (≤ declaredValue), áp cho cả COD lẫn PREPAID.
+     */
+    BigDecimal collectibleValue;
+    /**
+     * GOODS: QR thu tiền hàng (= collectibleValue) trả cho doanh nghiệp.
+     * SHIPPING_FEE: đơn COD không có tiền hàng phải thu (mọi kiện đã thanh toán,
+     * hoặc đơn cũ khai giá 0) — QR chỉ thu phí ship (= shippingFee) thay cho tiền mặt.
      */
     String collectionKind;
     /** Phần phí ship của tài xế này (đã làm tròn tới đồng), chỉ dùng cho SHIPPING_FEE. */

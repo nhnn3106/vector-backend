@@ -488,11 +488,18 @@ public class WalletService {
         boolean isCod = "COD".equalsIgnoreCase(event.getPaymentMethod());
 
         BigDecimal declaredValue = event.getDeclaredValue();
+        // Tiền hàng tài xế đã thu của người nhận (kiện chưa "Đã thanh toán"), áp
+        // cho cả COD lẫn PREPAID — paymentMethod chỉ còn quyết định ai trả ship.
+        BigDecimal codValue = event.effectiveCodValue();
         if (declaredValue != null && declaredValue.compareTo(BigDecimal.ZERO) > 0) {
-            if (isCod) {
+            if (codValue.signum() > 0) {
+                // Phần đã thu: chuyển ký quỹ sang doanh nghiệp (hoặc đã đi QR).
                 codSettlementService.settleCash(event);
-            } else {
-                refundDriverEscrow(event.getDriverId(), orderId, event.getOrderCode(), declaredValue);
+            }
+            // Phần kiện người nhận đã thanh toán trước: ký quỹ hoàn về tài xế.
+            BigDecimal paidPart = declaredValue.subtract(codValue);
+            if (paidPart.signum() > 0) {
+                refundDriverEscrow(event.getDriverId(), orderId, event.getOrderCode(), paidPart);
             }
         }
 
@@ -533,10 +540,11 @@ public class WalletService {
                         transferHandoffFare(collector, event.getDriverId(), orderId, event.getOrderCode(), shippingFee);
                     }
                 } else {
-                    // Đơn COD khai giá 0 có thể đã thu phí ship qua QR về tài khoản
-                    // công ty: tài xế không cầm đồng nào nên trả cước như PREPAID.
+                    // Đơn COD không có tiền hàng phải thu (mọi kiện đã thanh toán / đơn
+                    // cũ khai giá 0) có thể đã thu phí ship qua QR về tài khoản công
+                    // ty: tài xế không cầm đồng nào nên trả cước như PREPAID.
                     feePaidByQr = isCod
-                            && (declaredValue == null || declaredValue.signum() <= 0)
+                            && codValue.signum() <= 0
                             && codSettlementService.settleShippingFeeOnDelivery(orderId, event.getDriverId());
                 }
                 CashflowAllocationService.TripFareSplit split;
@@ -594,8 +602,11 @@ public class WalletService {
         BigDecimal returnFee = nonNegative(event.getReturnFee());
 
         BigDecimal declaredValue = event.getDeclaredValue();
+        BigDecimal codValue = event.effectiveCodValue();
         if (declaredValue != null && declaredValue.signum() > 0) {
-            if (isCod) {
+            if (codValue.signum() > 0) {
+                // Có phần thu hộ đang mở (tiền hàng chưa "Đã thanh toán"): đóng nó và
+                // nhả toàn bộ ký quỹ — hàng hoàn nguyên, tài xế không thu đồng nào.
                 codSettlementService.cancelForReturn(event);
             } else {
                 refundDriverEscrow(event.getDriverId(), orderId, event.getOrderCode(), declaredValue);
@@ -605,7 +616,7 @@ public class WalletService {
         // Người nhận đã trả phí ship qua QR rồi mới giao thất bại: cước đã có,
         // không thu thêm của doanh nghiệp.
         boolean feePaidByQr = isCod
-                && (declaredValue == null || declaredValue.signum() <= 0)
+                && codValue.signum() <= 0
                 && codSettlementService.settleShippingFeeOnReturn(orderId, event.getDriverId());
         if (event.getBusinessUserId() != null) {
             if (isCod && !feePaidByQr) {

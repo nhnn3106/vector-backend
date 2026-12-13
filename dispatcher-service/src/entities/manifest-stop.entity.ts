@@ -71,6 +71,20 @@ export class ManifestStop {
   })
   declaredValue: number | null;
 
+  /**
+   * Tiền hàng tài xế thu ở điểm giao = Σ tiền hàng các kiện chưa "Đã thanh
+   * toán" (áp cho cả COD lẫn PREPAID; không gồm phí ship). Null = stop cũ hoặc
+   * thiếu dữ liệu: app tính như trước (COD ? declaredValue : 0).
+   */
+  @Column({
+    name: 'cod_amount',
+    type: 'numeric',
+    precision: 15,
+    scale: 2,
+    nullable: true,
+  })
+  codAmount: number | null;
+
   /** Id người dùng IAM của doanh nghiệp đặt đơn. */
   @Column({ name: 'business_user_id', type: 'varchar', nullable: true })
   businessUserId: string | null;

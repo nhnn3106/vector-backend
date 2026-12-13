@@ -29,6 +29,22 @@ public class OrderReturnedEvent {
     private String serviceType;
     /** Tiền hàng của các kiện tài xế này đã hoàn — đúng số ký quỹ cần nhả. */
     private BigDecimal declaredValue;
+    /**
+     * Tiền hàng tài xế thu của người nhận (giá khai các kiện chưa "Đã thanh
+     * toán"), ≤ declaredValue. Null = order-service bản cũ: COD ? declaredValue : 0.
+     */
+    private BigDecimal codValue;
+
+    /** codValue đã tính mặc định cho event cũ, chặn trong [0, declaredValue]. */
+    public BigDecimal effectiveCodValue() {
+        BigDecimal declared = declaredValue != null && declaredValue.signum() > 0 ? declaredValue : BigDecimal.ZERO;
+        BigDecimal cod = codValue != null ? codValue
+                : ("COD".equalsIgnoreCase(paymentMethod) ? declared : BigDecimal.ZERO);
+        if (cod.signum() < 0) {
+            return BigDecimal.ZERO;
+        }
+        return cod.compareTo(declared) > 0 ? declared : cod;
+    }
     /** Phần cước doanh nghiệp thực trả cho các kiện này (sau ưu đãi hạng). */
     private BigDecimal shippingFee;
     /** Phần cước gốc trước ưu đãi — tài xế được trả trên số này. */

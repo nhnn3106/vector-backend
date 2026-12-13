@@ -190,6 +190,8 @@ class FleetEventListenerReturnTest {
                 .id(orderId)
                 .status(OrderStatus.IN_TRANSIT)
                 .driverId(driverB) // tài xế "chính" hiện tại là người nhận sau cùng
+                // Có tiền hàng phải chuyển cho doanh nghiệp nên đơn phải có chủ ví.
+                .customerId(UUID.randomUUID())
                 .shippingFee(BigDecimal.valueOf(200_000))
                 // Doanh nghiệp được giảm theo hạng: cước gốc 210.000, trả 200.000.
                 .baseShippingFee(BigDecimal.valueOf(210_000))

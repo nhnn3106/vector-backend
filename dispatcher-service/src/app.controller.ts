@@ -19,6 +19,11 @@ export class AppController {
     // channel.ack(originalMsg);
   }
 
+  @EventPattern('order.goods-paid.changed')
+  async handleGoodsPaidChanged(@Payload() data: any) {
+    await this.appService.processGoodsPaidChanged(data);
+  }
+
   @EventPattern('order.cancellation.requested')
   async handleOrderCancellationRequested(
     @Payload() data: any,

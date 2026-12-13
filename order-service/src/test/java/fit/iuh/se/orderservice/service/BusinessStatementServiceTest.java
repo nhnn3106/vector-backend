@@ -259,6 +259,8 @@ class BusinessStatementServiceTest {
         order.setDeliveredAt(LocalDateTime.of(2026, 10, 4, 2, 0));
         unit(order, 600_000, ShipmentUnitStatus.DELIVERED, UUID.randomUUID());
         unit(order, 200_000, ShipmentUnitStatus.CANCELED, null);
+        // Đơn PREPAID kiểu cũ: không thu tiền hàng (migration V17 đánh dấu đã thanh toán).
+        order.getShipmentUnits().forEach(u -> u.getOrderItem().setGoodsPaid(true));
 
         assertMoney(5_000, BusinessStatementService.cancelledBeforePickupShare(order.getShipmentUnits(), money(20_000)));
 

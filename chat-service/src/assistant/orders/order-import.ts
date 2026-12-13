@@ -40,6 +40,7 @@ export type ImportField =
   | 'dimensions'
   | 'declaredValue'
   | 'fragile'
+  | 'goodsPaid'
   | 'paymentMethod'
   | 'serviceType'
   | 'note';
@@ -197,7 +198,7 @@ export const IMPORT_COLUMNS: ImportColumn[] = [
     required: false,
     aliases: ['gia tri khai bao moi kien', 'gia tri khai bao', 'khai gia', 'gia tri hang', 'declared value'],
     example: 150000,
-    hint: 'Tuỳ chọn, mặc định 0. Đơn COD: người nhận trả tổng giá trị khai báo (× số kiện) cộng phí ship. Đơn trả qua ví: chỉ là mức khai giá, không thu tiền hàng.',
+    hint: 'Bắt buộc, lớn hơn 0 — giá trị hàng, căn cứ giữ ký quỹ và đền bù. Tài xế thu tiền hàng (× số kiện) của các kiện chưa đánh dấu "Đã thanh toán".',
     width: 18,
   },
   {
@@ -208,6 +209,15 @@ export const IMPORT_COLUMNS: ImportColumn[] = [
     example: 'Không',
     hint: 'Tuỳ chọn: Có / Không (mặc định Không).',
     width: 14,
+  },
+  {
+    field: 'goodsPaid',
+    header: 'Đã thanh toán tiền hàng (Có/Không)',
+    required: false,
+    aliases: ['da thanh toan tien hang', 'da thanh toan', 'goods paid', 'paid'],
+    example: 'Không',
+    hint: 'Tuỳ chọn: Có = người nhận đã trả tiền hàng, tài xế không thu. Mặc định Không (tài xế thu tiền hàng).',
+    width: 16,
   },
   {
     field: 'paymentMethod',
@@ -268,6 +278,7 @@ const FIELD_LABELS: Record<ImportField, string> = {
   dimensions: 'Kích thước',
   declaredValue: 'Giá trị khai báo',
   fragile: 'Hàng dễ vỡ',
+  goodsPaid: 'Đã thanh toán tiền hàng',
   paymentMethod: 'Thanh toán phí ship',
   serviceType: 'Dịch vụ',
   note: 'Ghi chú',
@@ -310,6 +321,8 @@ export interface DraftItem {
   height: number;
   declaredValue: number;
   isFragile: boolean;
+  /** Người nhận đã trả tiền hàng — tài xế không thu tiền hàng của quy cách này. */
+  goodsPaid: boolean;
   /** Phần của kiện lấy theo quy cách chung người dùng nói trong chat (file thiếu cột / ô trống) — thẻ hiện nhãn "Quy cách chung". */
   defaulted?: PackageDefaultPart[];
 }
@@ -1026,6 +1039,10 @@ function parseItem(row: SourceRow, order: DraftOrder, error: (message: string) =
 
   const declared = parseMoney(get('declaredValue'));
   if (!declared.ok) fail(`Giá trị khai báo "${get('declaredValue')}" không hợp lệ — ghi số tiền nguyên, VD 150000.`);
+  else if (declared.value === null || declared.value <= 0) fail('Giá trị khai báo mỗi kiện là bắt buộc và phải lớn hơn 0đ.');
+
+  const goodsPaid = parseYesNo(get('goodsPaid'));
+  if (goodsPaid === null) fail(`Đã thanh toán tiền hàng "${get('goodsPaid')}" không hợp lệ — ghi Có hoặc Không.`);
 
   const fragile = parseYesNo(get('fragile'));
   if (fragile === null) fail(`Hàng dễ vỡ "${get('fragile')}" không hợp lệ — ghi Có hoặc Không.`);
@@ -1039,6 +1056,7 @@ function parseItem(row: SourceRow, order: DraftOrder, error: (message: string) =
     ...dimensions,
     declaredValue: declared.ok && declared.value !== null ? declared.value : 0,
     isFragile: fragile === true,
+    goodsPaid: goodsPaid === true,
   };
 }
 
@@ -1086,8 +1104,10 @@ export function orderPackageSummary(order: Pick<DraftOrder, 'items'>) {
       packageCount: sum.packageCount + item.quantity,
       totalWeightKg: sum.totalWeightKg + item.weight * item.quantity,
       declaredTotal: sum.declaredTotal + item.declaredValue * item.quantity,
+      // Tiền hàng tài xế thu: quy cách chưa "Đã thanh toán", ở mọi phương thức trả ship.
+      codTotal: sum.codTotal + (item.goodsPaid ? 0 : item.declaredValue * item.quantity),
     }),
-    { packageCount: 0, totalWeightKg: 0, declaredTotal: 0 },
+    { packageCount: 0, totalWeightKg: 0, declaredTotal: 0, codTotal: 0 },
   );
 }
 
@@ -1144,6 +1164,7 @@ export function buildCreatePayload(params: {
       height: item.height,
       isFragile: item.isFragile,
       declaredValue: item.declaredValue,
+      goodsPaid: item.goodsPaid,
     })),
     contact: {
       senderLabel: pickup.label?.trim() || undefined,

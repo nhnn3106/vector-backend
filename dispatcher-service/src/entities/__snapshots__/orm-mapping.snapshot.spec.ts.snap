@@ -1785,6 +1785,18 @@ exports[`ORM mapping snapshot khớp ánh xạ entity đã chốt 1`] = `
     {
       "mode": "regular",
       "options": {
+        "name": "cod_amount",
+        "nullable": true,
+        "precision": 15,
+        "scale": 2,
+        "type": "numeric",
+      },
+      "propertyName": "codAmount",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
         "name": "completion_notes",
         "nullable": true,
         "type": "text",
@@ -3506,6 +3518,16 @@ exports[`ORM mapping snapshot khớp ánh xạ entity đã chốt 1`] = `
         "type": "varchar",
       },
       "propertyName": "trackingCode3pl",
+      "target": "DispatcherOrder",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "unit_cod_values",
+        "nullable": true,
+        "type": "jsonb",
+      },
+      "propertyName": "unitCodValues",
       "target": "DispatcherOrder",
     },
     {

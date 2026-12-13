@@ -7,6 +7,9 @@ import { Merchant } from './entities/merchant.entity';
 import { DispatchService } from './dispatch/dispatch.service';
 import { DispatchGateway } from './dispatch/dispatch.gateway';
 import { shippingFeeShare } from './dispatch/shipping-fee-share';
+import { ManifestStop } from './entities/manifest-stop.entity';
+import { codAmountFor } from './entities/manifest-stop-cod-amount.subscriber';
+import { StopStatus } from './entities/statuses';
 
 @Injectable()
 export class AppService {
@@ -49,6 +52,7 @@ export class AppService {
           pickupLng: Number.isFinite(data.senderLng) ? data.senderLng : null,
           unitItemNames: this.unitItemNamesOf(data),
           unitCodes: this.unitCodesOf(data),
+          unitCodValues: this.unitCodValuesOf(data),
         });
         await this.orderRepo.save(dispatcherOrder);
         console.log(`[Dispatcher] Saved order ${data.orderId} to local DB.`);
@@ -131,6 +135,62 @@ export class AppService {
       if (unit?.shipmentUnitId && name) names[unit.shipmentUnitId] = name;
     }
     return Object.keys(names).length > 0 ? names : null;
+  }
+
+  /** Tiền hàng tài xế thu của từng kiện; event cũ không có codValue thì null. */
+  private unitCodValuesOf(data: any): Record<string, number> | null {
+    if (!Array.isArray(data.shipmentUnits)) return null;
+    const values: Record<string, number> = {};
+    for (const unit of data.shipmentUnits) {
+      if (!unit?.shipmentUnitId || unit.codValue === undefined || unit.codValue === null) return null;
+      const value = Number(unit.codValue);
+      if (!Number.isFinite(value) || value < 0) return null;
+      values[unit.shipmentUnitId] = value;
+    }
+    return Object.keys(values).length > 0 ? values : null;
+  }
+
+  /**
+   * Doanh nghiệp sửa cờ "Đã thanh toán" trước khi lấy hàng: cập nhật tiền hàng
+   * từng kiện và cod_amount của các điểm giao chưa xong.
+   */
+  async processGoodsPaidChanged(data: any) {
+    if (!data?.orderId || !data.unitCodValues || typeof data.unitCodValues !== 'object') {
+      console.error('[Dispatcher] Ignoring goods-paid change without orderId/unitCodValues.');
+      return;
+    }
+    const values: Record<string, number> = {};
+    for (const [unitId, raw] of Object.entries(data.unitCodValues)) {
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value < 0) {
+        console.error(`[Dispatcher] Invalid codValue for unit ${unitId} of order ${data.orderId}.`);
+        return;
+      }
+      values[unitId] = value;
+    }
+    await this.orderRepo.manager.transaction(async (manager) => {
+      await manager.getRepository(DispatcherOrder).update(
+        { orderId: data.orderId },
+        { unitCodValues: values },
+      );
+      const stops = await manager.getRepository(ManifestStop).find({
+        where: { orderId: data.orderId, stopType: 'DELIVERY' },
+      });
+      const done: string[] = [
+        StopStatus.SUCCESS,
+        StopStatus.COMPLETED,
+        StopStatus.FAILED,
+        StopStatus.CANCELED,
+      ];
+      for (const stop of stops) {
+        if (done.includes(stop.status)) continue;
+        await manager.getRepository(ManifestStop).update(
+          { id: stop.id },
+          { codAmount: codAmountFor(stop.shipmentUnitIds, values) },
+        );
+      }
+    });
+    console.log(`[Dispatcher] Updated goods-paid amounts for order ${data.orderId}.`);
   }
 
   private unitCodesOf(data: any): Record<string, string> | null {

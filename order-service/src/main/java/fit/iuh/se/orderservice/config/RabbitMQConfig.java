@@ -76,6 +76,19 @@ public class RabbitMQConfig {
     public static final String DISPATCH_ATTENTION_QUEUE = "order.dispatch-attention.queue";
     public static final String DISPATCH_ATTENTION_ROUTING_KEY = "dispatch.manual_intervention_required";
     public static final String ORDER_CANCELLATION_REQUESTED_ROUTING_KEY = "order.cancellation.requested";
+    public static final String ORDER_GOODS_PAID_CHANGED_ROUTING_KEY = "order.goods-paid.changed";
+    public static final String DISPATCHER_ORDER_GOODS_PAID_QUEUE = "dispatcher.order_goods_paid.queue";
+
+    @Bean
+    public Queue dispatcherOrderGoodsPaidQueue() {
+        return new Queue(DISPATCHER_ORDER_GOODS_PAID_QUEUE, true);
+    }
+
+    @Bean
+    public Binding dispatcherOrderGoodsPaidBinding(Queue dispatcherOrderGoodsPaidQueue, TopicExchange eventExchange) {
+        return BindingBuilder.bind(dispatcherOrderGoodsPaidQueue).to(eventExchange)
+                .with(ORDER_GOODS_PAID_CHANGED_ROUTING_KEY);
+    }
 
     @Bean
     public Queue dispatcherOrderCreatedQueue() {

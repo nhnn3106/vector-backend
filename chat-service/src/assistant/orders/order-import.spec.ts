@@ -7,7 +7,7 @@ const HEADER_WITHOUT_PACKAGE = ['Tên người nhận', 'SĐT người nhận', 
 const ROWS_WITHOUT_PACKAGE = [
   HEADER_WITHOUT_PACKAGE,
   ['Nguyễn Văn An', '0912345678', '45 Lê Lợi, Quận 1, TP. Hồ Chí Minh', 'Áo thun', '0.5', '150000', 'COD'],
-  ['Trần Thị Bình', '0987654321', '12 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh', 'Quần jean', '0.8', '0', 'VÍ'],
+  ['Trần Thị Bình', '0987654321', '12 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh', 'Quần jean', '0.8', '200000', 'VÍ'],
 ];
 
 const PACKAGE = { quantity: 1, lengthCm: 20, widthCm: 15, heightCm: 10 };
@@ -43,9 +43,9 @@ describe('parseImportRows — quy cách chung (OBS-7)', () => {
 
   it('ô trống được bù, ô có giá trị trong file giữ nguyên', () => {
     const rows = [
-      ['Tên người nhận', 'SĐT người nhận', 'Địa chỉ giao hàng', 'Tên hàng', 'Số kiện', 'Cân nặng', 'Kích thước', 'Thanh toán'],
-      ['Nguyễn Văn An', '0912345678', '45 Lê Lợi, Quận 1', 'Áo', '3', '', '40x30x30', 'COD'],
-      ['Trần Thị Bình', '0987654321', '12 Nguyễn Huệ, Quận 1', 'Quần', '', '1,2', '', 'COD'],
+      ['Tên người nhận', 'SĐT người nhận', 'Địa chỉ giao hàng', 'Tên hàng', 'Số kiện', 'Cân nặng', 'Kích thước', 'Giá trị khai báo', 'Thanh toán'],
+      ['Nguyễn Văn An', '0912345678', '45 Lê Lợi, Quận 1', 'Áo', '3', '', '40x30x30', '100000', 'COD'],
+      ['Trần Thị Bình', '0987654321', '12 Nguyễn Huệ, Quận 1', 'Quần', '', '1,2', '', '100000', 'COD'],
     ];
 
     const parsed = parseImportRows(rows, { defaults: { package: { ...PACKAGE, weightKg: 2 } } });
@@ -76,8 +76,8 @@ describe('parseImportRows — quy cách chung (OBS-7)', () => {
 
   it('dòng đủ dữ liệu thì không bị gắn nhãn quy cách chung', () => {
     const rows = [
-      ['Tên người nhận', 'SĐT người nhận', 'Địa chỉ giao hàng', 'Tên hàng', 'Số kiện', 'Cân nặng', 'Kích thước', 'Thanh toán'],
-      ['Nguyễn Văn An', '0912345678', '45 Lê Lợi, Quận 1', 'Áo', '2', '1', '30x20x10', 'COD'],
+      ['Tên người nhận', 'SĐT người nhận', 'Địa chỉ giao hàng', 'Tên hàng', 'Số kiện', 'Cân nặng', 'Kích thước', 'Giá trị khai báo', 'Thanh toán'],
+      ['Nguyễn Văn An', '0912345678', '45 Lê Lợi, Quận 1', 'Áo', '2', '1', '30x20x10', '100000', 'COD'],
     ];
 
     const parsed = parseImportRows(rows, { defaults: { package: PACKAGE } });
@@ -85,5 +85,33 @@ describe('parseImportRows — quy cách chung (OBS-7)', () => {
     assert.equal(parsed.orders[0].items[0].defaulted, undefined);
     assert.deepEqual(parsed.orders[0].warnings, []);
     assert.ok(!parsed.notices.some((notice) => notice.includes('quy cách chung')));
+  });
+});
+
+describe('parseImportRows — giá khai bắt buộc + "Đã thanh toán"', () => {
+  const HEADER = ['Tên người nhận', 'SĐT người nhận', 'Địa chỉ giao hàng', 'Tên hàng', 'Số kiện', 'Cân nặng', 'Kích thước', 'Giá trị khai báo', 'Đã thanh toán tiền hàng', 'Thanh toán'];
+  const row = (declared: string, paid: string) =>
+    ['Nguyễn Văn An', '0912345678', '45 Lê Lợi, Quận 1', 'Áo', '2', '1', '30x20x10', declared, paid, 'VÍ'];
+
+  for (const declared of ['', '0', '-5', 'abc']) {
+    it(`giá khai "${declared}" bị chặn`, () => {
+      const parsed = parseImportRows([HEADER, row(declared, '')]);
+      assert.equal(parsed.orders[0].items.length, 0);
+      assert.ok(parsed.orders[0].errors.some((message) => message.includes('Giá trị khai báo')));
+    });
+  }
+
+  it('1đ hợp lệ; mặc định chưa thanh toán (tài xế thu)', () => {
+    const parsed = parseImportRows([HEADER, row('1', '')]);
+    assert.equal(parsed.orders[0].items[0].declaredValue, 1);
+    assert.equal(parsed.orders[0].items[0].goodsPaid, false);
+  });
+
+  it('"Có" = đã thanh toán, "Không" = chưa, giá trị lạ bị chặn', () => {
+    assert.equal(parseImportRows([HEADER, row('150000', 'Có')]).orders[0].items[0].goodsPaid, true);
+    assert.equal(parseImportRows([HEADER, row('150000', 'Không')]).orders[0].items[0].goodsPaid, false);
+    const bad = parseImportRows([HEADER, row('150000', 'chắc rồi')]);
+    assert.equal(bad.orders[0].items.length, 0);
+    assert.ok(bad.orders[0].errors.some((message) => message.includes('Đã thanh toán')));
   });
 });

@@ -161,11 +161,14 @@ public class PaymentController {
             Authentication authentication) {
         assertInternal(authentication);
         CodCollectionContractDto contract = orderCodContractClient.get(orderId, driverId, shipmentUnitIds);
-        if ("COD".equalsIgnoreCase(contract.getPaymentMethod()) && contract.isPartialRelease()) {
+        // Có thu tiền người nhận (COD, hoặc PREPAID còn tiền hàng chưa "Đã thanh
+        // toán") thì đi qua cod_settlements để đóng luôn phần thu hộ đang mở.
+        boolean collects = contract.collectsFromRecipient();
+        if (collects && contract.isPartialRelease()) {
             // Huỷ một phần: chỉ nhả ký quỹ các kiện bị huỷ. Huỷ cả phần thu hộ COD
             // (cancel) sẽ làm mất tiền hàng của kiện tài xế đã giao trước đó (F-01).
             codSettlementService.releaseEscrowForUnits(contract);
-        } else if ("COD".equalsIgnoreCase(contract.getPaymentMethod())) {
+        } else if (collects) {
             // Tài xế gặp sự cố trên chặng hoàn đã bàn giao kiện cho tài xế thay: nhả
             // ký quỹ của họ dù đơn còn đang hoàn (người thay giữ ký quỹ riêng).
             if ("RETURNING".equalsIgnoreCase(contract.getOrderStatus()) && !contract.isHandoffRelease()) {

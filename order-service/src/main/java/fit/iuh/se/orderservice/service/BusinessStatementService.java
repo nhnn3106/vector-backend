@@ -344,15 +344,14 @@ public class BusinessStatementService {
         BigDecimal codCredited = nz(book.getCodCredited());
         BigDecimal stillHeld = held.subtract(settled).subtract(refunded);
 
-        BigDecimal codCollected = BigDecimal.ZERO;
-        if (cod) {
-            codCollected = units.isEmpty()
-                    ? (status == OrderStatus.DELIVERED ? OrderServiceImpl.computeTotalDeclaredValue(order) : BigDecimal.ZERO)
-                    : units.stream()
-                            .filter(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)
-                            .map(BusinessStatementService::declaredValueOf)
-                            .reduce(BigDecimal.ZERO, BigDecimal::add);
-        }
+        // Tiền hàng tài xế thu hộ: kiện đã giao và chưa "Đã thanh toán", ở cả đơn
+        // COD lẫn PREPAID (paymentMethod chỉ còn quyết định ai trả phí ship).
+        BigDecimal codCollected = units.isEmpty()
+                ? (status == OrderStatus.DELIVERED ? GoodsCollection.computeTotalCodValue(order) : BigDecimal.ZERO)
+                : units.stream()
+                        .filter(unit -> unit.getStatus() == ShipmentUnitStatus.DELIVERED)
+                        .map(GoodsCollection::codValue)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         String payer = canceled ? PAYER_NONE
                 : prepaid || (cod && status == OrderStatus.RETURNED) ? PAYER_WALLET
@@ -372,7 +371,7 @@ public class BusinessStatementService {
                 flags.add(FLAG_SETTLEMENT_MISMATCH);
             }
         }
-        if (cod && codCollected.subtract(codCredited).abs().compareTo(TOLERANCE) > 0) {
+        if ((cod || codCollected.signum() > 0) && codCollected.subtract(codCredited).abs().compareTo(TOLERANCE) > 0) {
             flags.add(FLAG_COD_MISMATCH);
         }
         // Chỉ hoàn vì không có người nhận mới thu phí hoàn; hoàn vì doanh nghiệp

@@ -40,6 +40,8 @@ public class OrderCreatedEvent implements Serializable {
     private String paymentMethod;
     private java.math.BigDecimal shippingFee;
     private java.math.BigDecimal totalDeclaredValue;
+    /** Tổng tiền hàng tài xế thu (Σ giá khai các quy cách chưa "Đã thanh toán"), không gồm phí ship. */
+    private java.math.BigDecimal totalCodValue;
     private List<ShipmentUnitDispatchDto> shipmentUnits;
     
     private LocalDateTime timestamp;

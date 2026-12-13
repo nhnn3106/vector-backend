@@ -1,5 +1,6 @@
 package fit.iuh.se.orderservice.service.impl;
 
+import fit.iuh.se.orderservice.service.GoodsCollection;
 import fit.iuh.se.orderservice.client.PaymentGateway;
 import fit.iuh.se.orderservice.dto.request.CreateOrderItemRequest;
 import fit.iuh.se.orderservice.dto.request.PricingLocationRequest;
@@ -168,6 +169,10 @@ public class OrderServiceImpl implements OrderService {
 
         Order order = orderMapper.toEntity(request);
         orderMapper.linkRelationships(order); // Explicitly link relationships because MapStruct builder bypasses @AfterMapping
+        // Cột goods_paid NOT NULL: client cũ không gửi cờ = chưa thanh toán (tài xế thu).
+        if (order.getItems() != null) {
+            order.getItems().forEach(item -> item.setGoodsPaid(Boolean.TRUE.equals(item.getGoodsPaid())));
+        }
 
         // Set generated & calculated fields
         order.setOrderCode(generateOrderCode());
@@ -962,6 +967,7 @@ private void cancelLegacyOrder(
                     .paymentMethod(order.getPaymentMethod())
                     .shippingFee(order.getShippingFee())
                     .totalDeclaredValue(computeTotalDeclaredValue(order))
+                    .totalCodValue(GoodsCollection.computeTotalCodValue(order))
                     .shipmentUnits(toShipmentUnitDispatchDtos(order))
                     .timestamp(java.time.LocalDateTime.now())
                     .build();
@@ -1013,6 +1019,8 @@ private void cancelLegacyOrder(
                     .volumeCbm((lengthCm * widthCm * heightCm) / 1_000_000D)
                     .fragile(Boolean.TRUE.equals(item.getIsFragile()))
                     .declaredValue(item.getDeclaredValue() != null ? item.getDeclaredValue() : BigDecimal.ZERO)
+                    .goodsPaid(GoodsCollection.goodsPaid(item))
+                    .codValue(GoodsCollection.codValue(item))
                     .build();
         }).toList();
     }
