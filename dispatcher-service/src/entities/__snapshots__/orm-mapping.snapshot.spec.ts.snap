@@ -1226,6 +1226,17 @@ exports[`ORM mapping snapshot khớp ánh xạ entity đã chốt 1`] = `
     {
       "mode": "regular",
       "options": {
+        "length": 30,
+        "name": "missing_reason",
+        "nullable": true,
+        "type": "varchar",
+      },
+      "propertyName": "missingReason",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
         "length": 32,
         "name": "actual_provider_id",
         "nullable": true,
@@ -2693,6 +2704,16 @@ exports[`ORM mapping snapshot khớp ánh xạ entity đã chốt 1`] = `
     {
       "mode": "regular",
       "options": {
+        "name": "missing_unit_ids",
+        "nullable": true,
+        "type": "jsonb",
+      },
+      "propertyName": "missingUnitIds",
+      "target": "ManifestStop",
+    },
+    {
+      "mode": "regular",
+      "options": {
         "name": "model_http_attempts",
         "type": "smallint",
       },
@@ -2846,6 +2867,16 @@ exports[`ORM mapping snapshot khớp ánh xạ entity đã chốt 1`] = `
       },
       "propertyName": "outputTokens",
       "target": "AgentModelAttempt",
+    },
+    {
+      "mode": "regular",
+      "options": {
+        "name": "package_cod_values",
+        "nullable": true,
+        "type": "jsonb",
+      },
+      "propertyName": "packageCodValues",
+      "target": "ManifestStop",
     },
     {
       "mode": "regular",
