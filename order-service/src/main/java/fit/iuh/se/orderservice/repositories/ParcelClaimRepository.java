@@ -33,4 +33,7 @@ public interface ParcelClaimRepository extends JpaRepository<ParcelClaim, UUID> 
 
     @Query("select distinct c from ParcelClaim c join c.units u where u.driverId = ?1 order by c.createdAt desc")
     List<ParcelClaim> findForDriver(UUID driverId);
+
+    /** Ứng viên chứa URL ảnh (cột JSON text); người gọi phải kiểm lại đúng phần tử. */
+    List<ParcelClaim> findByEvidenceUrlsContaining(String fileUrl);
 }

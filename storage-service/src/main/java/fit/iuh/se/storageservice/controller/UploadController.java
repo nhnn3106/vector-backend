@@ -322,6 +322,28 @@ public class UploadController {
         ));
     }
 
+    /**
+     * Ảnh bằng chứng doanh nghiệp đính kèm khi báo thiếu kiện / bổ sung hồ sơ.
+     * Nằm dưới evidences/ (bucket private) nên chỉ xem được qua /evidence/view-url,
+     * và order-service chỉ cho chủ đơn + admin xem (EvidenceAccessService).
+     */
+    @GetMapping("/business/claim-evidence/presigned-url")
+    public ResponseEntity<Map<String, String>> getClaimEvidencePresignedUrl(
+            @RequestParam String fileName,
+            @RequestParam(required = false, defaultValue = "application/octet-stream") String contentType,
+            Authentication authentication) {
+        requireRole(authentication, "ROLE_BUSINESS");
+        if (contentType == null || !contentType.trim().toLowerCase(java.util.Locale.ROOT).startsWith("image/")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Chỉ nhận ảnh JPEG, PNG hoặc WEBP");
+        }
+        S3Service.PresignedUrlResponse response =
+                s3Service.generatePresignedUrl(fileName, contentType, "evidences/claims", authentication.getName());
+        return ResponseEntity.ok(Map.of(
+                "uploadUrl", response.uploadUrl(),
+                "fileUrl", response.fileUrl()
+        ));
+    }
+
     @GetMapping("/driver/incident/presigned-url")
     public ResponseEntity<Map<String, String>> getIncidentPresignedUrl(
             @RequestParam String fileName,
