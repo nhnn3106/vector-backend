@@ -946,6 +946,10 @@ export class DispatchService {
           .filter((stop) => stop.status !== StopStatus.CANCELED)
           .map((stop) => stop.orderId),
       ).size;
+      // Huỷ đúng các điểm cuối chưa xong trong khi phần còn lại đã giao: chuyến
+      // kết thúc ở đây chứ không qua updateStopStatus, nên phải tự làm các việc
+      // của lúc hoàn thành chuyến (trả tài xế về AVAILABLE, manifest.completed).
+      let completedByCancellation = false;
       const allStopsCanceled = manifest.stops.every(
         (stop) => stop.status === StopStatus.CANCELED,
       );
@@ -960,6 +964,7 @@ export class DispatchService {
         await this.restoreFleetAvailabilityIfSafe(manifest);
       } else if (allStopsTerminal) {
         manifest.status = ManifestStatus.COMPLETED;
+        completedByCancellation = true;
       } else {
         // An unaccepted offer must stay an offer. Starting its remaining stops
         // here would assign work to a driver who has not accepted the route.
@@ -967,6 +972,17 @@ export class DispatchService {
           manifestStatusBeforeUpdate === ManifestStatus.OFFERED ? ManifestStatus.OFFERED : ManifestStatus.IN_PROGRESS;
       }
       await this.manifestRepo.save(manifest);
+
+      if (completedByCancellation) {
+        // Như nhánh huỷ hết: chỉ trả AVAILABLE khi tài xế còn BUSY trên đúng
+        // xe của chuyến này, tài xế đã OFFLINE thì giữ OFFLINE.
+        await this.restoreFleetAvailabilityIfSafe(manifest);
+        await this.publishEvent('manifest.completed', {
+          manifestId: manifest.id,
+          vehicleId: manifest.vehicleId,
+          driverId: manifest.driverId,
+        });
+      }
 
       const nextStop = this.findNextReadyStop(manifest.stops);
       if (nextStop && manifest.status !== ManifestStatus.OFFERED) {

@@ -2324,6 +2324,49 @@ describe('DispatchService order cancellation cleanup', () => {
       const sync = await cancelOnlyOrderOf('ASSIGNED', { id: 'driver-1', status: 'BUSY', currentVehicleId: 'vehicle-1' });
       expect(sync).toHaveBeenCalledWith('driver-1', 'AVAILABLE', 'reconciled terminal MNF-C');
     });
+
+    // Chuyến ghép 2 đơn: đơn A đã giao xong, doanh nghiệp huỷ đơn B (chưa lấy).
+    // Mọi điểm đều đã kết thúc nên chuyến COMPLETED ngay trong lúc huỷ.
+    const cancelLastOrderAfterOtherDelivered = async (fleetDriver: any) => {
+      const { service, stopRepo, manifestRepo } = buildService();
+      const manifest: any = {
+        id: 'manifest-m', manifestCode: 'MNF-M', status: 'IN_PROGRESS', totalOrders: 2,
+        driverId: 'driver-1', vehicleId: 'vehicle-1',
+        stops: [
+          { id: 'pa', manifestId: 'manifest-m', orderId: 'order-a', shipmentUnitIds: ['ua'], stopType: 'PICKUP', status: 'COMPLETED', sequenceOrder: 1 },
+          { id: 'da', manifestId: 'manifest-m', orderId: 'order-a', shipmentUnitIds: ['ua'], stopType: 'DELIVERY', status: 'COMPLETED', sequenceOrder: 2 },
+          { id: 'pb', manifestId: 'manifest-m', orderId: 'order-b', shipmentUnitIds: ['ub'], stopType: 'PICKUP', status: 'PENDING', sequenceOrder: 3 },
+          { id: 'db', manifestId: 'manifest-m', orderId: 'order-b', shipmentUnitIds: ['ub'], stopType: 'DELIVERY', status: 'PENDING', sequenceOrder: 4 },
+        ],
+      };
+      stopRepo.find.mockResolvedValue([{ manifestId: manifest.id }]);
+      manifestRepo.find.mockResolvedValue([manifest]);
+      manifestRepo.findOne.mockResolvedValue(null);
+      global.fetch = jest.fn(async () => ({ ok: true, json: async () => fleetDriver })) as any;
+      const sync = jest.spyOn(service as any, 'synchronizeFleetDriverStatus').mockResolvedValue(undefined);
+      const publish = jest.spyOn(service as any, 'publishEvent').mockResolvedValue(undefined);
+
+      await service.applyOrderCancellation({
+        orderId: 'order-b', cancelShipmentUnitIds: ['ub'], returnShipmentUnitIds: [],
+        cancelWholeOrder: true, returnWholeOrder: false,
+      });
+      expect(manifest.status).toBe('COMPLETED');
+      return { sync, publish };
+    };
+
+    it('frees a BUSY driver and publishes manifest.completed when cancelling the last open order completes the manifest', async () => {
+      const { sync, publish } = await cancelLastOrderAfterOtherDelivered({ id: 'driver-1', status: 'BUSY', currentVehicleId: 'vehicle-1' });
+      expect(sync).toHaveBeenCalledWith('driver-1', 'AVAILABLE', 'reconciled terminal MNF-M');
+      expect(publish).toHaveBeenCalledWith('manifest.completed', {
+        manifestId: 'manifest-m', vehicleId: 'vehicle-1', driverId: 'driver-1',
+      });
+    });
+
+    it('keeps an OFFLINE driver OFFLINE when cancellation completes the manifest', async () => {
+      const { sync, publish } = await cancelLastOrderAfterOtherDelivered({ id: 'driver-1', status: 'OFFLINE', currentVehicleId: 'vehicle-1' });
+      expect(sync).not.toHaveBeenCalled();
+      expect(publish).toHaveBeenCalledWith('manifest.completed', expect.objectContaining({ manifestId: 'manifest-m' }));
+    });
   });
 });
 
