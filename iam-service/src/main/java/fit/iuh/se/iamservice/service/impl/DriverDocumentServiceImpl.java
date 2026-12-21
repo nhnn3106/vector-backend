@@ -11,6 +11,7 @@ import fit.iuh.se.iamservice.repository.DriverVehicleDocumentRepository;
 import fit.iuh.se.iamservice.repository.UserRepository;
 import fit.iuh.se.iamservice.service.DocumentExpiry;
 import fit.iuh.se.iamservice.service.DriverDocumentService;
+import fit.iuh.se.iamservice.service.IdentityMatch;
 import fit.iuh.se.iamservice.service.UserEventPublisherService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -41,6 +42,10 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
         if (isMotorbike(request.getVehicleType())) {
             return AuthResponse.builder().status(400)
                     .message("Vector chỉ nhận xe tải hoặc xe van chở hàng, không nhận xe máy.").build();
+        }
+        String identityProblem = identityProblem(request);
+        if (identityProblem != null) {
+            return AuthResponse.builder().status(400).message(identityProblem).build();
         }
         if (trimToNull(request.getNationalIdFrontImageUrl()) == null
                 || trimToNull(request.getNationalIdBackImageUrl()) == null) {
@@ -178,6 +183,25 @@ public class DriverDocumentServiceImpl implements DriverDocumentService {
 
         log.info("Saved registration documents for driver: {}", driver.getId());
         return AuthResponse.builder().status(200).message("Đã lưu giấy tờ thành công").build();
+    }
+
+    /**
+     * CCCD và GPLX phải cùng một người (họ tên + ngày sinh). Gửi một phần bốn trường là thiếu
+     * dữ liệu để so nên báo lỗi; không gửi trường nào thì bỏ qua (app cũ chưa gửi).
+     */
+    static String identityProblem(DriverVehicleDocumentRequest request) {
+        String idName = trimToNull(request.getNationalIdFullName());
+        String idBirth = trimToNull(request.getNationalIdDateOfBirth());
+        String licName = trimToNull(request.getLicenseFullName());
+        String licBirth = trimToNull(request.getLicenseDateOfBirth());
+        if (idName == null && idBirth == null && licName == null && licBirth == null) {
+            return null;
+        }
+        if (idName == null || idBirth == null || licName == null || licBirth == null) {
+            return "Chưa đọc đủ họ tên và ngày sinh trên CCCD và GPLX để đối chiếu. "
+                    + "Vui lòng chụp lại ảnh rõ nét hơn.";
+        }
+        return IdentityMatch.mismatchMessage(idName, idBirth, licName, licBirth);
     }
 
     private static boolean isMotorbike(String vehicleType) {
