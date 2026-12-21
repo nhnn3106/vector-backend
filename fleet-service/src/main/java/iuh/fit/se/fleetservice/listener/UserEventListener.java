@@ -36,6 +36,8 @@ public class UserEventListener {
 
     private final DriversRepository driversRepository;
     private final VehiclesRepository vehiclesRepository;
+    private static final java.util.regex.Pattern VAN_WORD = java.util.regex.Pattern.compile("(?<![\\p{L}\\p{N}])van(?![\\p{L}\\p{N}])");
+
     private final VehicleCategoryRepository vehicleCategoryRepository;
     private final ObjectProvider<DemoFleetFixture> demoFleetFixtureProvider;
     private final DriverProjectionService driverProjectionService;
@@ -180,16 +182,22 @@ public class UserEventListener {
                 || normalized.contains("motorbike") || normalized.contains("scooter");
     }
 
-    private VehicleType guessVehicleType(String declaredType) {
+    /**
+     * Đoán loại xe từ chữ in trên giấy đăng kiểm / tài xế tự khai. Kiểm "van" và "bán tải"
+     * TRƯỚC "tải": "Ô tô bán tải", "Ô tô tải van" đều chứa chữ "tải" nên nếu kiểm TRUCK trước
+     * thì nhánh VAN không bao giờ chạy tới. Chữ có dấu có thể ở dạng tổ hợp (NFD) nên chuẩn
+     * hoá NFC trước, giống {@link #isMotorbike}. Không nhận ra thì trả null (giữ nguyên loại cũ).
+     */
+    static VehicleType guessVehicleType(String declaredType) {
         if (declaredType == null || declaredType.isBlank()) {
             return null;
         }
-        String normalized = declaredType.toLowerCase(Locale.ROOT);
+        String normalized = Normalizer.normalize(declaredType, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+        if (normalized.contains("bán tải") || VAN_WORD.matcher(normalized).find()) {
+            return VehicleType.VAN;
+        }
         if (normalized.contains("tải") || normalized.contains("truck")) {
             return VehicleType.TRUCK;
-        }
-        if (normalized.contains("van") || normalized.contains("bán tải")) {
-            return VehicleType.VAN;
         }
         return null;
     }
