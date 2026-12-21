@@ -6,6 +6,7 @@ import fit.iuh.se.iamservice.dto.response.AuthResponse;
 import fit.iuh.se.iamservice.dto.response.DriverLicenseFields;
 import fit.iuh.se.iamservice.dto.response.NationalIdFields;
 import fit.iuh.se.iamservice.dto.response.VehicleRegistrationFields;
+import fit.iuh.se.iamservice.enums.DocumentKind;
 import fit.iuh.se.iamservice.enums.DocumentType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -50,6 +51,30 @@ public class GeminiDocumentVisionService {
             - nationalId: "Số/No." hoặc "Số định danh cá nhân" — chỉ gồm chữ số, bỏ mọi khoảng trắng/dấu chấm.
             - fullName: "Họ và tên/Full name", giữ nguyên dấu tiếng Việt.
             - dateOfBirth: "Ngày sinh/Date of birth", định dạng dd/MM/yyyy.
+            """;
+
+    private static final String NATIONAL_ID_BACK_PROMPT = """
+            Bạn là hệ thống kiểm tra ảnh giấy tờ. Ảnh được cung cấp phải là MẶT SAU của Căn cước công dân
+            (CCCD) / thẻ Căn cước Việt Nam: có mục "Đặc điểm nhân dạng", ngày cấp, chip, hai ô vân tay
+            "Ngón trỏ trái / Ngón trỏ phải" và các dòng mã máy đọc ở cuối thẻ. Không có trường nào cần đọc;
+            chỉ xác định đúng loại giấy tờ trong ảnh (documentKind).
+            """;
+
+    /**
+     * Gắn sau prompt từng loại: bắt Gemini luôn khai báo loại giấy tờ THỰC SỰ trong ảnh, để chặn
+     * ảnh bỏ nhầm ô (vd. ảnh GPLX tải vào ô CCCD) trước khi điền dữ liệu vào form.
+     */
+    private static final String DOCUMENT_KIND_INSTRUCTION = """
+
+            Trước hết xác định loại giấy tờ THỰC SỰ có trong ảnh và trả về ở trường documentKind
+            (bất kể loại nào được yêu cầu ở trên):
+            - NATIONAL_ID_FRONT: mặt trước CCCD / thẻ Căn cước (có số, họ tên, ngày sinh, ảnh chân dung)
+            - NATIONAL_ID_BACK: mặt sau CCCD / thẻ Căn cước (đặc điểm nhân dạng, vân tay, chip, mã máy đọc)
+            - DRIVER_LICENSE: giấy phép lái xe (GPLX)
+            - VEHICLE_REGISTRATION: giấy chứng nhận kiểm định an toàn kỹ thuật và bảo vệ môi trường (đăng kiểm) xe cơ giới
+            - OTHER: bất kỳ thứ gì khác, hoặc ảnh không phải giấy tờ, hoặc không nhận ra được
+            Nếu loại thực tế KHÔNG phải loại được yêu cầu ở trên, vẫn trả documentKind đúng loại thực tế
+            và để trống các trường còn lại. Không đoán documentKind theo loại được yêu cầu.
             """;
 
     private static final String DRIVER_LICENSE_PROMPT = """
@@ -139,9 +164,20 @@ public class GeminiDocumentVisionService {
             Map<String, Object> requestBody = buildGeminiRequest(documentType, base64Image, mimeType);
             String rawResponse = callWithFallback(requestBody);
 
-            String extractedJson = extractModelJson(rawResponse);
+            JsonNode extracted = objectMapper.readTree(extractModelJson(rawResponse));
+            String detectedKind = extracted.path("documentKind").asText("");
+            AuthResponse wrongDocument = wrongDocumentResponse(documentType, detectedKind);
+            if (wrongDocument != null) {
+                log.info("Document scan rejected: expected {} but image looks like {}", documentType, detectedKind);
+                return wrongDocument;
+            }
+            if (extracted instanceof com.fasterxml.jackson.databind.node.ObjectNode object) {
+                object.remove("documentKind");
+            }
+            String extractedJson = objectMapper.writeValueAsString(extracted);
             Object fields = switch (documentType) {
                 case NATIONAL_ID -> normalizeNationalId(objectMapper.readValue(extractedJson, NationalIdFields.class));
+                case NATIONAL_ID_BACK -> Map.of();
                 case DRIVER_LICENSE -> objectMapper.readValue(extractedJson, DriverLicenseFields.class);
                 case VEHICLE_REGISTRATION -> toVehicleRegistrationFields(
                         objectMapper.readValue(extractedJson, VehicleRegistrationRawFields.class));
@@ -269,6 +305,28 @@ public class GeminiDocumentVisionService {
     }
 
     /**
+     * Ảnh tải vào ô này phải đúng loại giấy tờ của ô. Trả 422 kèm data.code = WRONG_DOCUMENT_TYPE
+     * (app dùng code để phân biệt với 422 "giấy đã hết hạn"); null nếu đúng loại hoặc Gemini không
+     * khai báo loại (không đủ cơ sở để chặn).
+     */
+    static AuthResponse wrongDocumentResponse(DocumentType documentType, String detectedKindRaw) {
+        DocumentKind expected = documentType.expectedKind();
+        DocumentKind detected = DocumentKind.parse(detectedKindRaw).orElse(null);
+        if (detected == null || detected == expected) {
+            return null;
+        }
+        String message = detected == DocumentKind.OTHER
+                ? "Ảnh này không phải " + expected.label() + ". Vui lòng chụp hoặc chọn đúng ảnh " + expected.label() + "."
+                : "Ảnh này là " + detected.label() + ", không phải " + expected.label()
+                        + ". Vui lòng chọn đúng ảnh " + expected.label() + ".";
+        return AuthResponse.builder()
+                .status(422)
+                .message(message)
+                .data(Map.of("code", "WRONG_DOCUMENT_TYPE", "expected", expected.name(), "detected", detected.name()))
+                .build();
+    }
+
+    /**
      * Thông báo chặn khi hạn GPLX in trên giấy đã qua (theo ngày giờ Việt Nam).
      * Không đọc được hạn thì không chặn ở đây — bước nộp hồ sơ bắt tài xế
      * nhập hạn và kiểm lại.
@@ -306,9 +364,10 @@ public class GeminiDocumentVisionService {
     private Map<String, Object> buildGeminiRequest(DocumentType documentType, String base64Image, String mimeType) {
         String prompt = switch (documentType) {
             case NATIONAL_ID -> NATIONAL_ID_PROMPT;
+            case NATIONAL_ID_BACK -> NATIONAL_ID_BACK_PROMPT;
             case DRIVER_LICENSE -> DRIVER_LICENSE_PROMPT;
             case VEHICLE_REGISTRATION -> VEHICLE_REGISTRATION_PROMPT;
-        };
+        } + DOCUMENT_KIND_INSTRUCTION;
 
         return Map.of(
                 "contents", List.of(Map.of(
@@ -332,43 +391,46 @@ public class GeminiDocumentVisionService {
         );
     }
 
+    private static final Map<String, Object> DOCUMENT_KIND_SCHEMA = Map.of(
+            "type", "STRING",
+            "enum", List.of("NATIONAL_ID_FRONT", "NATIONAL_ID_BACK", "DRIVER_LICENSE", "VEHICLE_REGISTRATION", "OTHER"));
+
     private Map<String, Object> buildResponseSchema(DocumentType documentType) {
-        if (documentType == DocumentType.NATIONAL_ID) {
-            return Map.of(
-                    "type", "OBJECT",
-                    "properties", Map.of(
-                            "nationalId", Map.of("type", "STRING"),
-                            "fullName", Map.of("type", "STRING"),
-                            "dateOfBirth", Map.of("type", "STRING")
-                    )
-            );
-        }
-        if (documentType == DocumentType.DRIVER_LICENSE) {
-            return Map.of(
-                    "type", "OBJECT",
-                    "properties", Map.of(
-                            "fullName", Map.of("type", "STRING"),
-                            "dateOfBirth", Map.of("type", "STRING"),
-                            "licenseNumber", Map.of("type", "STRING"),
-                            "licenseClass", Map.of("type", "STRING"),
-                            "issueDate", Map.of("type", "STRING"),
-                            "expiryDate", Map.of("type", "STRING")
-                    )
-            );
+        Map<String, Object> properties = new java.util.LinkedHashMap<>();
+        properties.put("documentKind", DOCUMENT_KIND_SCHEMA);
+        switch (documentType) {
+            case NATIONAL_ID -> {
+                properties.put("nationalId", Map.of("type", "STRING"));
+                properties.put("fullName", Map.of("type", "STRING"));
+                properties.put("dateOfBirth", Map.of("type", "STRING"));
+            }
+            case NATIONAL_ID_BACK -> {
+                // chỉ cần documentKind
+            }
+            case DRIVER_LICENSE -> {
+                properties.put("fullName", Map.of("type", "STRING"));
+                properties.put("dateOfBirth", Map.of("type", "STRING"));
+                properties.put("licenseNumber", Map.of("type", "STRING"));
+                properties.put("licenseClass", Map.of("type", "STRING"));
+                properties.put("issueDate", Map.of("type", "STRING"));
+                properties.put("expiryDate", Map.of("type", "STRING"));
+            }
+            case VEHICLE_REGISTRATION -> {
+                properties.put("plateNumber", Map.of("type", "STRING"));
+                properties.put("vehicleType", Map.of("type", "STRING"));
+                properties.put("brand", Map.of("type", "STRING"));
+                properties.put("maxWeightKg", Map.of("type", "NUMBER"));
+                properties.put("boxLengthMm", Map.of("type", "NUMBER"));
+                properties.put("boxWidthMm", Map.of("type", "NUMBER"));
+                properties.put("boxHeightMm", Map.of("type", "NUMBER"));
+                properties.put("inspectionExpiryDate", Map.of("type", "STRING"));
+                properties.put("ownerName", Map.of("type", "STRING"));
+            }
         }
         return Map.of(
                 "type", "OBJECT",
-                "properties", Map.ofEntries(
-                        Map.entry("plateNumber", Map.of("type", "STRING")),
-                        Map.entry("vehicleType", Map.of("type", "STRING")),
-                        Map.entry("brand", Map.of("type", "STRING")),
-                        Map.entry("maxWeightKg", Map.of("type", "NUMBER")),
-                        Map.entry("boxLengthMm", Map.of("type", "NUMBER")),
-                        Map.entry("boxWidthMm", Map.of("type", "NUMBER")),
-                        Map.entry("boxHeightMm", Map.of("type", "NUMBER")),
-                        Map.entry("inspectionExpiryDate", Map.of("type", "STRING")),
-                        Map.entry("ownerName", Map.of("type", "STRING"))
-                )
+                "properties", properties,
+                "required", List.of("documentKind")
         );
     }
 
