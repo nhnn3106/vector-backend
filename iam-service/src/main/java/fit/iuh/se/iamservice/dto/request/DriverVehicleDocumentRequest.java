@@ -27,6 +27,20 @@ public class DriverVehicleDocumentRequest {
     @Size(max = 20, message = "Hạng GPLX quá dài")
     private String licenseClass;
 
+    // Họ tên + ngày sinh như đọc được trên từng giấy tờ (dd/MM/yyyy). Gửi cả bốn thì iam-service
+    // kiểm CCCD và GPLX là của cùng một người; không gửi thì bỏ qua (app cũ).
+    @Size(max = 100, message = "Họ tên trên CCCD quá dài")
+    private String nationalIdFullName;
+
+    @Size(max = 20, message = "Ngày sinh trên CCCD quá dài")
+    private String nationalIdDateOfBirth;
+
+    @Size(max = 100, message = "Họ tên trên GPLX quá dài")
+    private String licenseFullName;
+
+    @Size(max = 20, message = "Ngày sinh trên GPLX quá dài")
+    private String licenseDateOfBirth;
+
     /** Ảnh chân dung (selfie) chụp khi đăng ký - dùng làm ảnh đại diện của tài xế. */
     @Size(max = 500, message = "Portrait image URL must not exceed 500 characters")
     private String portraitImageUrl;
